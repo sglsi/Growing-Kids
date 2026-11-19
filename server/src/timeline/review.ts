@@ -54,9 +54,14 @@ export const REVIEW_STAGES = REVIEW_INTERVALS.length
  */
 export type GraduateStages = 2 | 5
 
-/** 非法值一律回退标准档（防御性：库里可能有手工脏数据） */
+/**
+ * 非法值一律回退默认档（防御性：库里可能有手工脏数据）。
+ * P-035（L2，D-105 评审通过）：默认由 5（标准）改为 2（快节奏）——
+ * 这是「没选过时用什么」的**目标锚点**，不是效果优化（Latimier 2021 g=.034 精确零，
+ * 2 与 5 无优劣证据）。用户显式选 5 仍返回 5，地位对等，不宣称 2 更科学。
+ */
 export function normalizeGraduateStages(n: unknown): GraduateStages {
-  return n === 2 ? 2 : 5
+  return n === 5 ? 5 : 2
 }
 
 /** 首次进入复习本后的第一次复习延迟（天）= 第一档 */
@@ -185,7 +190,7 @@ export function isDue(next: string | null | undefined, now: Date = new Date()): 
 export function buildReviewPlan(
   state: ReviewState,
   now: Date = new Date(),
-  graduateStages: GraduateStages = REVIEW_STAGES,
+  graduateStages: GraduateStages = 2, // P-035：默认档 5→2（目标锚点，非效果优化；见 D-105）
 ): ReviewPlan {
   const inBook = !!state.in_review_book
   const paused = !!state.review_paused
@@ -223,7 +228,12 @@ export function buildReviewPlan(
       : status === 'upcoming' && nextDate ? Math.max(0, dayDiff(nextDate, now))
         : null
 
-  const schedule: ReviewStage[] = REVIEW_INTERVALS.map((interval, i) => ({
+  /**
+   * P-035 显示跟随：只画「所选档数」个圈（选 2 画 2 个），不再永远画 5 个。
+   * 🔴 间隔表常量 REVIEW_INTERVALS 本身一字未动（M8 硬锁）——这里只是按档数截取
+   *    前 stages 档（1/3 天 for 快节奏），绝不改表、不改做错归零。
+   */
+  const schedule: ReviewStage[] = REVIEW_INTERVALS.slice(0, stages).map((interval, i) => ({
     stage: i + 1,
     interval_days: interval,
     done: i < count,

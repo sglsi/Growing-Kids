@@ -585,8 +585,9 @@ export class TimelineService {
 
   /**
    * P-034 §3.2：读用户的毕业档数设置（2 快节奏 / 5 标准）。
-   * 与 ownerGrade 同款降级：列未迁移（0035 未执行）/ 查询失败一律回退标准档，
+   * 与 ownerGrade 同款降级：列未迁移（0035 未执行）/ 查询失败一律回退默认档，
    * 不打扰用户，也不让一个展示性设置把整条复习链路拖挂。
+   * P-035（D-105）：回退默认由 5 改 2（与 normalizeGraduateStages / 0036 库默认一致）。
    */
   private async graduateStages(userId: string): Promise<GraduateStages> {
     try {
@@ -597,7 +598,7 @@ export class TimelineService {
         .maybeSingle()
       return normalizeGraduateStages((data as { review_graduate_stages?: number | null } | null)?.review_graduate_stages)
     } catch {
-      return 5
+      return 2
     }
   }
 
