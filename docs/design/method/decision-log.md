@@ -3886,3 +3886,33 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - `8f9b048..415959a  main -> main` RC=0；`ahead=0 behind=0`，本地 HEAD＝origin/main＝`415959a`（109 笔全部上远端）。
 - 仓库终态：`visibility=public`、`secret_scanning=enabled`、`push_protection=enabled`（secret scanning 由 disabled 改 enabled 为本次启用，保留作安全增强）。
 - 临时日志 `.tmp-push*.log` 已清理，工作区干净。未改写任何历史、未强推。
+
+## D-105 · P-035 默认毕业档数 5→2 + 排程显示跟随（2026-11-19，思傅真机反馈 + 拍板）
+> 触发：思傅真机「选了快节奏2次，但做对后排程仍按5次显示」，追问后拍板「把系统默认也改成2档」。｜ 性质：L2（改 M8 落地栏默认值口径）+ L1（显示跟随修正）。提案 P-035，OPS-22 六栏评审通过。
+
+### 一、根因（两件事叠加）
+- **存储没问题**：迁移前生产 `users.review_graduate_stages` 分布 2档1人（思傅账号）/ 5档83人——用户选的 2 **确实存上了**。
+- **显示层写死 5**：① `buildReviewPlan.schedule` 用 `REVIEW_INTERVALS.map` 无条件画 5 个圈（不按档数截取）；② 前端 `planTextOf`/毕业卡/引导/协议多处文案写死「五档/1→3→7→14→28」。⇒ 选 2 的用户仍看到 5 档。
+
+### 二、决议与边界（D 降维，非效果优化）
+- Latimier 2021 g=.034（精确零）⇒ 2 与 5 **无优劣证据**；改默认只是**目标锚点**（采纳层），不宣称 2 更科学/更有效。
+- 维持 L2 定级（改 M8 落地栏默认值口径），按 OPS-22 六栏补评审，见 P-035；falsifier 沿用 D-101：档数 2 到期首次作答正确率显著低于 5 且 >0.2 SD ⇒ 撤下快节奏默认。
+- 🔴 间隔表 `[1,3,7,14,28]` 与做错归零**一字未动**（M8/M15 硬锁，M73 A7）；判定层 `question-match.ts` 未动（sha 仍 36b3cde9）。
+
+### 三、改动
+- 后端 `review.ts`：`normalizeGraduateStages` 回退 5→2、`buildReviewPlan` 默认参数 5→2、`schedule` 改 `REVIEW_INTERVALS.slice(0, stages).map`；`timeline.service.ts` `graduateStages()` catch 回退 5→2。
+- 前端：detail 排程/毕业文案跟随 `total_stages`，queue/guide/agreement 去写死「五档」，api/types 注释同步。
+- 迁移 **0036**：`users.review_graduate_stages` 列默认值 5→2，**只改 default、不 UPDATE 存量**（83 人选 5 保持，1 人选 2 保持）。
+- 断言：M74 A3 默认 5→2；M15 静态 schedule 长度改跟随 `total_stages`；新增 **M77** 6/6 锁默认值/显示跟随/文案/边界/宣称。
+
+### 四、发货与验证
+- 备份 `gk-db-20261119-204749.gkbk`（RC=0 + 读回自检通过）；0036 dry-run + apply（新增 1 跳过 0）+ 回读 default=2、分布 2|1 & 5|83 不变。
+- dist 精准换 2 文件（`review.js`/`timeline.service.js`，全量 198/198 零差异，备份 `/opt/gk/backups/P035-dist-20261119204829/`）→ `restart gk-api` active/NRestarts=0、本地+公网 health 200、ERROR 0；生产 dist 确认含 `slice(0, stages)` 与 `=== 5 ? 5 : 2`。
+- 前端 `build:weapp` 8.54s + `release-check --dev` 11 通过/0 阻断（角标 0a109d4=HEAD）→ CLI 上传开发版 **2026.11.19.2**（950.8 KB / 973,618 Byte，RC=0）。
+- 门禁：method:check 三绿；M12/13/16/18/73/74/75/76/77 共 68/68；lint 0 error；双 build 通过。
+
+### 五、边界
+- **存量用户不强制改**：0036 只改列默认值；83 名选 5 的用户保持 5。若要全员改 2 是另一个决策（需 UPDATE 存量 + 单独提案）。
+- **未真机验证 / 未提审未发版**：本轮证据止于接口回包、生产 dist 特征、卷面/构建产物，手机真机待思傅设体验版后复现。
+- **已知既有问题（非本轮引入）**：M35–M43 判定层 sha 断言期望值停在 84f998ff（11-07），而判定层在 11-13 `5c26f5f`（qobj-2 合法修复）变为 36b3cde9，未同步这批断言 → 跑全量会报这些模块失败；本轮不改判定层、不顺手改这批断言（避免触碰"判定层一行未动"红线）。M15 的 13 条 live 用例因本地 API 匿名登录频率闸失败，与改动无关。
+- 未 push（等思傅指示）。
