@@ -3,10 +3,11 @@
 // 锁住 P-034 §3 的落地：
 //   A1 迁移 0035（暂停列 + 档数设置列 + 幂等 + 约束 2/5）
 //   A2 后端：暂停/恢复/已暂停/档数读写端点齐全，且暂停不写 review_events
-//   A3 后端：档数默认 5、非法回退、毕业判定与汇总统计都按 stages（非写死裸数字）
+//   A3 后端：档数默认 2（P-035 改，原 5）、非法回退、毕业判定与汇总统计都按 stages（非写死裸数字）
 //   A4 前端：错因只在「做错了」之后问、可跳过；作答卡仍不持有提示数据（M73 A6 边界延续）
 //   A5 前端：暂停入口/恢复面板/档数切换/挂起提示都在；今日进度只陈述事实
 //   A6 边界：间隔表 1/3/7/14/28 未动、做错归零未动、判定层未动、无连续天数/徽章
+//        （P-035 默认档改 2 见 M77；本模块只锁 P-034 当时的边界事实）
 //   A7 禁令：未点题不得默认按做对（review_events 写入点仍在 review() 内、按真实 result）
 
 import fs from 'fs'
@@ -58,13 +59,15 @@ m.test('A2 后端端点齐全 + 暂停不写 review_events', async (c) => {
   c.ok(/\.eq\('user_id',\s*userId\)/.test(listBody), '已暂停列表须带 user_id 隔离（无 RLS）')
 })
 
-m.test('A3 档数：默认5 + 非法回退 + 判定/统计都按 stages', async (c) => {
+m.test('A3 档数：默认2(P-035) + 非法回退 + 判定/统计都按 stages', async (c) => {
   const rev = read(REVIEW)
   c.ok(/export type GraduateStages\s*=\s*2\s*\|\s*5/.test(rev), '档数类型须是 2|5')
   c.ok(/normalizeGraduateStages/.test(rev), '须有非法值回退函数')
-  c.ok(/n === 2 \? 2 : 5/.test(rev), '非法值须回退标准 5')
+  // P-035（D-105）：默认档 5→2，非法值回退与显式选 5 并存
+  c.ok(/n === 5 \? 5 : 2/.test(rev), '非法值须回退默认 2（P-035）；显式 5 仍保留')
+  c.ok(/graduateStages:\s*GraduateStages = 2/.test(rev), 'buildReviewPlan 默认参数须是 2（P-035）')
   const svc = read(SVC)
-  c.ok(/async graduateStages\(/.test(svc), 'service 须有档数读取（失败降级 5）')
+  c.ok(/async graduateStages\(/.test(svc), 'service 须有档数读取')
   c.ok(/async setGraduateStages\(/.test(svc), 'service 须有档数写入')
   c.ok(/value !== 2 && value !== 5/.test(svc), '写入须拒绝非法值（BadRequest，不静默回退）')
   // 毕业判定与汇总统计都按 stages，不能写死 5

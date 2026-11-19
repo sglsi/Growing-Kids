@@ -194,7 +194,9 @@ m.test('排程健壮性：脏数据不抛错（count 越界 / 非法日期 / 空
     }
     c.ok(plan.review_count >= 0 && plan.review_count <= R.REVIEW_STAGES,
       `档位未 clamp 到 [0,${R.REVIEW_STAGES}]：${JSON.stringify(cs)} → ${plan.review_count}`)
-    c.ok(Array.isArray(plan.schedule) && plan.schedule.length === R.REVIEW_STAGES, 'schedule 结构不全')
+    // P-035：默认档 2 后 schedule 只画 2 个圈；长度须跟随 total_stages，而非固定 5
+    c.ok(Array.isArray(plan.schedule) && plan.schedule.length === plan.total_stages,
+      `schedule 长度须等于 total_stages(${plan.total_stages})：实际 ${plan.schedule?.length}`)
   }
 })
 
