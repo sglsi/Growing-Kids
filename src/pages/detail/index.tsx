@@ -41,8 +41,9 @@ import { guardPrivacy } from '@/utils/privacy'
  */
 function planTextOf(plan: ReviewPlan | null): string {
   if (!plan) return ''
-  if (plan.completed) return '五档已走完'
-  if (plan.status === 'graduated') return '五档已走完'
+  // P-035：档数跟随用户设置（2 快节奏 / 5 标准），不再写死「五档」
+  if (plan.completed) return `${plan.total_stages} 档已走完`
+  if (plan.status === 'graduated') return `${plan.total_stages} 档已走完`
   if (!plan.next_review_at) return '未排程'
   const d = new Date(plan.next_review_at)
   const days = plan.days_until_due ?? 0
@@ -930,12 +931,12 @@ export default function DetailPage() {
 
         {/* P-033（B）：这个开关**不是**掌握判定，只是导出口径。
             思傅 2026-11-18 拍板「掌握由系统判定、自动出本」，故此处改名并讲清边界——
-            旧文案「已掌握」会让家长以为点了就等于学会了，而系统另有一套五档判定，
+            旧文案「已掌握」会让家长以为点了就等于学会了，而系统另有一套按档数的判定，
             两套权威并存必然互相打脸（M7：做成的次数 > 夸出来的信心感）。 */}
         <View className="flex flex-row items-center justify-between bg-muted rounded-xl px-4 py-3 mb-2">
           <View className="flex-1">
             <Text className="block text-sm font-medium text-foreground">不进入导出</Text>
-            <Text className="block text-xs text-muted-foreground">只影响「汇总导出」是否纳入这题，不影响复习。是否算掌握由系统按 1/3/7/14/28 天五档判定，走完自动移出复习本</Text>
+            <Text className="block text-xs text-muted-foreground">只影响「汇总导出」是否纳入这题，不影响复习。是否算掌握由系统按所选档数判定，走完自动移出复习本</Text>
           </View>
           <Switch checked={mastered} onCheckedChange={(v) => setMastered(v)} />
         </View>
@@ -1114,7 +1115,7 @@ export default function DetailPage() {
             </View>
             <Text className="block text-xs text-muted-foreground mb-2">
               {plan.status === 'graduated'
-                ? `五档都做对了，系统判定已掌握，已自动移出复习本${plan.review_lapses > 0 ? ` · 曾做错 ${plan.review_lapses} 次` : ''}`
+                ? `${plan.total_stages} 档都做对了，系统判定已掌握，已自动移出复习本${plan.review_lapses > 0 ? ` · 曾做错 ${plan.review_lapses} 次` : ''}`
                 : plan.status === 'due'
                   ? (plan.overdue_days > 0 ? `已逾期 ${plan.overdue_days} 天，今天补上` : '今天就该复习')
                   : plan.status === 'unscheduled'
@@ -1159,7 +1160,7 @@ export default function DetailPage() {
               </View>
             )}
             <Text className="block text-xs text-muted-foreground mt-2">
-              做对推进一档（1→3→7→14→28 天），做错回到第 1 档、明天再来。分几次复习，比一次做三遍记得更久。
+              做对推进一档、做错回到第 1 档明天再来；走完所选档数即自动移出复习本。分几次复习，比一次做三遍记得更久。
             </Text>
           </Card>
         )}

@@ -129,7 +129,7 @@ export interface ReviewStage {
   current: boolean
 }
 
-/** 到期状态：out 不在本 / unscheduled 未排程 / due 今天该复习 / upcoming 未到期 / graduated 走完五档 */
+/** 到期状态：out 不在本 / unscheduled 未排程 / due 今天该复习 / upcoming 未到期 / graduated 走完所选档数 */
 export type ReviewDueStatus = 'out' | 'unscheduled' | 'due' | 'upcoming' | 'graduated'
 
 export interface ReviewPlan {

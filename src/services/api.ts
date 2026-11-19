@@ -832,7 +832,7 @@ export function fetchSimilar(id: string, limit = 5) {
  * ⚠️ 必须传对错（'correct' | 'wrong'）：
  *   旧签名只发空 body = 「今天复习了 ✓」，做对做错一样推进档位，
  *   等于把「是否真的记住」从数据里抹掉了 —— 分散练习因此拿不到效应量。
- *   做错归零并次日再来，做对推进一档，满五档毕业。
+ *   做错归零并次日再来，做对推进一档，走完所选档数毕业（默认 2 快节奏，可切 5 标准）。
  */
 export function markReviewed(id: string, result: 'correct' | 'wrong' = 'correct') {
   return invalidateAfter(

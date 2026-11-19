@@ -199,7 +199,7 @@ export default function ReviewQueue({ items, onExit, previousReasonLabels }: Pro
       )}
 
       <Text className="block text-xs text-muted-foreground mt-3">
-        做对推进一档（1→3→7→14→28 天），做错回到第 1 档、明天再来。
+        做对推进一档、做错回到第 1 档明天再来；走完所选档数即自动移出复习本。
       </Text>
     </View>
   )
