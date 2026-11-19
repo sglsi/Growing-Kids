@@ -3916,3 +3916,28 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - **未真机验证 / 未提审未发版**：本轮证据止于接口回包、生产 dist 特征、卷面/构建产物，手机真机待思傅设体验版后复现。
 - **已知既有问题（非本轮引入）**：M35–M43 判定层 sha 断言期望值停在 84f998ff（11-07），而判定层在 11-13 `5c26f5f`（qobj-2 合法修复）变为 36b3cde9，未同步这批断言 → 跑全量会报这些模块失败；本轮不改判定层、不顺手改这批断言（避免触碰"判定层一行未动"红线）。M15 的 13 条 live 用例因本地 API 匿名登录频率闸失败，与改动无关。
 - 未 push（等思傅指示）。
+
+
+## D-106 · 裁剪后存入全图修复（2026-11-19，思傅真机反馈）
+> 触发：思傅「当前进行裁剪后，存入答案中的图片依然为全图，而不是选择的裁剪图片，请修复」。｜ 性质：L1（裁剪结果正确性 bug，不改方法论/判定/排程）。
+
+### 一、根因（两步流程的状态错位）
+- `cropOnly + highResCrop` 下（answer-editor 裁答案图 / recognize 页内裁剪两处均开启），`framing` 初始为 true ⇒ 中间主按钮是「确定裁剪」。
+- 用户点「确定裁剪」→ `handleConfirmCrop` 把 `currentSrc` 换成**本地 Canvas 裁块**，并把 `crop` 状态重置为**全图** `{0,0,1,1}`（为「干净预览态不再二次裁」的设计，2026-10-19）。
+- 再点底部「用作答案图」→ `handleConfirm` 的 P-032 后端高分直裁：`sourceUrl = isRemoteImageUrl(currentSrc)?…:(isRemoteImageUrl(src)?src:’)` —— currentSrc 已是本地裁块 ⇒ 回退到 `src` 原图；而框用 `crop`（已被重置为全图）⇒ 后端 `cropByBox` 按「原图 + 全框」裁 ⇒ **整页原图当答案存入**。
+- 一句话：框与源图来自两个不同时刻的状态，配错了。D-093/094 单步（直接底部确认）不走这条链，故当时未暴露。
+
+### 二、决议与边界
+- 修法＝引入**相对 src 原图的有效框** `highResBoxRef`（三态：`undefined` 原图 / `Rect` 有效框 / `null` 不可映射），确认时以它为准，不再用被重置的 `crop`。
+- 「确定裁剪」先记框再重置 crop；二次裁剪/重新框选用 `composeCrop` 叠加回原图坐标；旋转等破坏坐标系的操作置 `null`，跳过后端、只回传本地成品（fail-closed）。
+- 🔴 判定层 `question-match.ts` 未动；后端 `cropByBox` 端点未动；D-093/094 单步路径与高分/绕过 Canvas 墙的结论不变；不宣称命中/清晰提升。
+
+### 三、改动
+- `src/components/image-editor.tsx`：加 `Rect`/`composeCrop` 纯函数、`highResBoxRef` 三态 ref；reset effect 与 `openImage` 复位 ref；`handleConfirmCrop` 记录应用框（含叠加）；`handleConfirm` 送有效框而非 `crop`，`null` 跳过后端；`handleRotate` 置 null。
+- 新增 **M78** 5/5：锁 ref 三态、先记后重置、送后端的是有效框、旋转置 null、回归护栏（端点/调用方/判定层）。
+
+### 四、验证
+- `pnpm tsc` RC=0；`pnpm lint:build` RC=0；`pnpm build:weapp` 10.66s RC=0；`method:check` H1/H2/H3 全绿；`release-check --dev` 11 通过/2 警告/0 阻断（角标 `bab7042`=HEAD）。
+- `M72+M78` 11/11（后端高分直裁未被破坏 + 本修复断言全过）。
+- 未换生产 dist（本修复纯前端、无需后端变更）、未上传开发版、未真机复现、未提审/发版、未 push（等思傅指示）。
+

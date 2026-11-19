@@ -67,6 +67,21 @@ interface Rect {
 }
 
 /**
+ * D-106：把「相对当前图的框 next」叠加到「当前图相对原图的框 base」上，得到相对原图的框。
+ * 用于「确定裁剪后又重新框选」：currentSrc 已是 crop(base) 的结果，第二次框不能直接送后端，
+ * 必须先换算回原图坐标系，否则后端按原图裁会裁错区域。
+ * base=null/undefined 的分支由调用方处理（这里只处理 base 存在）。
+ */
+function composeCrop(base: Rect, next: Rect): Rect {
+  return {
+    x: base.x + next.x * base.w,
+    y: base.y + next.y * base.h,
+    w: base.w * next.w,
+    h: base.h * next.h,
+  }
+}
+
+/**
  * 去手写「框选补擦」区域。
  * 结构与 Rect 相同、但语义独立：**归一化 0~1（相对整张预览图）**，
  * 与服务端 `ProcessImageDto.manual_regions` 严格同构，直接透传。
@@ -285,6 +300,14 @@ export default function ImageEditor({
   const [canvasCss, setCanvasCss] = useState<{ w: number; h: number }>({ w: CANVAS_CSS_SIDE, h: CANVAS_CSS_SIDE })
 
   const canvasNodeRef = useRef<any>(null)
+  /**
+   * D-106：高分裁剪「相对 src 原图的有效框」。
+   *  undefined = 原图未被本地加工，确认时用当前 crop 框走后端高分裁（D-093 正常路径）；
+   *  Rect      = 已点过「确定裁剪」，记下当时应用的框，确认时仍用该框从原图高分裁；
+   *  null      = 之后又做了旋转/AI/二次框选，框已不能映射回原图 ⇒ 只回传 currentSrc。
+   * ⛔ 绝不能拿「加工后被重置为全图的 crop」去裁 src 原图 —— 那会把整页当结果存入。
+   */
+  const highResBoxRef = useRef<Rect | null | undefined>(undefined)
   /** 强度滑杆拖动节流定时器（顶部声明，遵守 hooks 调用顺序） */
   const sliderTimerRef = useRef<any>(null)
   const dragRef = useRef<{
@@ -388,6 +411,8 @@ export default function ImageEditor({
   /** 打开一张图：远程先落本地，再读尺寸并算展示盒 */
   const openImage = async (target: string) => {
     setPreviewError(false)
+    // D-106：换图/重置 ⇒ 原图坐标系重建，旧的高分裁框作废
+    highResBoxRef.current = undefined
     const local = await toLocalIfRemote(target)
     try {
       const info = await Taro.getImageInfo({ src: local })
@@ -412,6 +437,8 @@ export default function ImageEditor({
     setRotation(0)
     // P-031：候选框预置（绝对不信任外部传值，一律过 clampCrop 收敛到图内）
     setCrop(initialCrop ? clampCrop(initialCrop) : DEFAULT_CROP)
+    // D-106：换图/重开必须清空「相对原图的有效框」，否则上一图的框会带到下一图
+    highResBoxRef.current = undefined
     setQuad(DEFAULT_QUAD)
     setCornerMode('rect')
     setActiveCorner(null)
@@ -735,6 +762,9 @@ export default function ImageEditor({
       // -1 顺时针等价于 +270°，归一化后正好落进 drawAndExport 已支持的 270 分支。
       const out = await exportEdited((rotation + dir * 90 + 360) % 360, true)
       const info = await Taro.getImageInfo({ src: out })
+      // D-106：旋转后 currentSrc 是本地烘焙成品，原框已不能映射回 src 原图 ⇒
+      // 置 null 让底部确认走「回传 currentSrc」，不再用后端原图裁（否则旋转丢失）。
+      highResBoxRef.current = null
       setCurrentSrc(out)
       setRotation(0)
       setNaturalW(info.width)
@@ -1034,6 +1064,15 @@ export default function ImageEditor({
     // 但「退出」必须一直能按（否则就是用户报的「卡住」）
     Taro.showLoading({ title: '裁剪中…', mask: false })
     try {
+      // D-106：先把「本次应用的框」记进 ref，再重置 crop 为全图。
+      // 原实现直接 setCrop(全图) ⇒ 底部确认拿 src 原图 + 全框重裁 = 存进整页（用户实测 bug）。
+      //  - highResCrop：记下框，底部确认用它从 src 高分原图再裁一次（高分辨率，结果正确）；
+      //  - 本地图：记 null，底部确认只回传已裁好的 currentSrc，不再重裁。
+      const applied: Rect = { x: crop.x, y: crop.y, w: crop.w, h: crop.h }
+      const prev = highResBoxRef.current
+      highResBoxRef.current = highResCrop && cropOnly
+        ? (prev ? composeCrop(prev, applied) : applied)
+        : null
       const out = await exportEdited()
       const info = await Taro.getImageInfo({ src: out })
       setCurrentSrc(out)
@@ -1380,17 +1419,27 @@ export default function ImageEditor({
     if (busy || aiBusy) return
     setBusy(true)
     try {
-      // P-032：后端高分直裁。cropOnly + 矩形框 + 开启开关 + 调用方提供回传出口时，
+      // P-032 / D-106：后端高分直裁。cropOnly + 矩形框 + 开启开关 + 调用方提供回传出口时，
       // 只把「来源图 URL + 归一化框」送后端用 sharp 从原始高分图裁（绕开 Canvas 1365 墙），
       // 后端已入库，结果直接从 onConfirmUploaded 回传（不再走本地 Canvas 导出/二次上传）。
-      // 任一条件不满足（含后端失败）→ 回退老路径，保证功能不缺出口。
-      if (highResCrop && cropOnly && cornerMode === 'rect' && onConfirmUploaded) {
-        const sourceUrl = isRemoteImageUrl(currentSrc) ? currentSrc : (isRemoteImageUrl(src) ? src : '')
+      // 🔴 D-106 根因：旧代码用 `crop` 状态当框，但用户点过「确定裁剪」后 crop 被重置成全图
+      //    {0,0,1,1}；此时 currentSrc 已变本地裁块，sourceUrl 回退到 src 原图 + 全框
+      //    ⇒ 后端把整页原图裁回来当答案（思傅实测「裁剪后存入的依然是全图」）。
+      // 修法：框只认 `highResBoxRef`（相对 src 原图的有效框，已叠加历次裁剪/换框）；
+      //   若 ref=null（本地图或做过旋转/AI，无法映射回原图）→ 跳过后端，走本地 currentSrc。
+      const baseBox = highResBoxRef.current
+      if (highResCrop && cropOnly && cornerMode === 'rect' && onConfirmUploaded && baseBox !== null) {
+        const sourceUrl = isRemoteImageUrl(src) ? src : (isRemoteImageUrl(currentSrc) ? currentSrc : '')
         if (sourceUrl) {
+          const live: Rect = { x: crop.x, y: crop.y, w: crop.w, h: crop.h }
+          // baseBox=undefined ⇒ currentSrc 就是原图，直接用实时框（D-093 原路径）；
+          // baseBox=Rect ⇒ currentSrc 已是 crop(原图, baseBox) 的成品，实时框要叠加回原图坐标，
+          //   否则「确定裁剪 → 重新框选 → 确认」会把第二次框当原图框，裁错区域。
+          const box = baseBox ? composeCrop(baseBox, live) : live
           try {
             const up = await cropBoxHighRes({
               image_url: sourceUrl,
-              box: { x: crop.x, y: crop.y, w: crop.w, h: crop.h },
+              box,
               rotation: 0,
             })
             onConfirmUploaded({ key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url })
