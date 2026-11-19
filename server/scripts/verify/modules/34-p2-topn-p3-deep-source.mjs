@@ -81,16 +81,16 @@ m.test('🔴 B5 来源卡片只在 exact 渲染，不给无出处答案背书', 
   const e = read(EDITOR)
   c.ok(/candidate\.match_level === 'exact' && candidate\.source_location/.test(e),
     '来源卡片没有限定 exact + 有位置（topic/none 展示＝给无出处答案背书）')
-  c.ok(/请打开文件核对原题与解析后采纳/.test(e), '缺「请核对」——残余风险期间唯一诚实的兜底')
+  c.ok(/不需要核对，也不用存疑/.test(e), '缺「不需要核对、不用存疑」常驻声明（检索只作参考，不暗示用户怀疑自己录入的答案）')
   c.ok(/source_location\.source_name/.test(e) && /source_location\.label/.test(e)
     && /source_location\.object_index/.test(e), '来源卡片没把文件名 / 题号 / 序号展示全')
   c.ok(!/onClick=\{\(\) => \{[\s\S]{0,200}source_location/.test(e),
     '来源卡片做了点击跳题（会变成拍照搜题形态）')
 })
 
-m.test('🔴 B6 CACHE_VERSION v14、strict 仍锁、六条硬闸未放宽', (c) => {
+m.test('🔴 B6 CACHE_VERSION v17、strict 仍锁、六条硬闸未放宽', (c) => {
   const as = read(SERVICE_AS)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as),
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as),
     '候选池与结果内容变了却没 bump（answer_cache 会原样吐 v7 旧命中）')
   c.ok(as.includes('${CACHE_VERSION}:${question}'), '版本没参与 qHash，bump 无效')
   const store = read(STORE)

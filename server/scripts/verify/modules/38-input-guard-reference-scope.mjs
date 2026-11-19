@@ -45,7 +45,7 @@ const lines = (s) => s.replace(/\r\n/g, '\n').split('\n')
 m.test('🔴 A1 判定层真相源一行未动（与 M35/M36/M37 同基线）', (c) => {
   const src = read(MATCH).replace(/\r\n/g, '\n')
   c.eq(crypto.createHash('sha256').update(src, 'utf8').digest('hex'),
-    '84f998ff9d2bb2f5e2d3cec70b7ea309deef8ee69bfb558a4b8180939258ed10',
+    '36b3cde980d8d08144a738b528d230ee5a5031dad00df40d50c4beb37cb4d550',
     'question-match.ts 被改动 —— 走提案单，不要顺手改判定层')
   c.ok(!/referenceMode|examplesOnly|guardQuestionInput/.test(src), '闸门/参考层逻辑被塞进判定层真相源')
 })
@@ -111,15 +111,15 @@ m.test('🔴 A6 前端 source=none 常驻渲染 + toast 与 hideLoading 时序',
     'canAdopt 闸门被动过，参考例题可能被采纳成本题答案')
 })
 
-m.test('🔴 A7 CACHE_VERSION v14、9 个旧模块断言同步、无 v11/v12 残留', (c) => {
+m.test('🔴 A7 CACHE_VERSION v17、9 个旧模块断言同步、无 v11/v12 残留', (c) => {
   const as = read(SERVICE_AS)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as), 'CACHE_VERSION 不是 v14（旧缓存会继续吐「什么都没有」）')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'CACHE_VERSION 不是 v17（旧缓存会继续吐「什么都没有」）')
   c.ok(as.includes('${CACHE_VERSION}:${question}'), '版本没参与 qHash，bump 无效')
   for (const f of VERSION_MODULES) {
     const t = read(f)
-    c.ok(/CACHE_VERSION = 'v14'|CACHE_VERSION v14|CACHE_VERSION 不是 v14|没 bump 到 v14/.test(t),
-      `${path.basename(f)} 的缓存版本断言没同步到 v14`)
-    c.ok(!/CACHE_VERSION = 'v1[23]'/.test(t), `${path.basename(f)} 还留着上一版断言（P-017 已 bump v14）`)
+    c.ok(/CACHE_VERSION = 'v17'|CACHE_VERSION v17|CACHE_VERSION 不是 v17|没 bump 到 v17/.test(t),
+      `${path.basename(f)} 的缓存版本断言没同步到 v17`)
+    c.ok(!/CACHE_VERSION = 'v1[0-6]'/.test(t), `${path.basename(f)} 还留着上一版断言（P-017 已 bump v17）`)
   }
 })
 

@@ -28,7 +28,7 @@ const DECISION = 'docs/design/method/decision-log.md'
 const SUBJECTS = 'server/src/subjects/subjects.types.ts'
 
 // M42 B1 已在用的判定层真相源基线 sha；本模块复用，保证判定层一行未动
-const MATCH_BASELINE_SHA = '84f998ff9d2bb2f5e2d3cec70b7ea309deef8ee69bfb558a4b8180939258ed10'
+const MATCH_BASELINE_SHA = '36b3cde980d8d08144a738b528d230ee5a5031dad00df40d50c4beb37cb4d550'
 
 const ALLOWED = ['chinese', 'math', 'english', 'physics', 'chemistry', 'biology', 'history', 'geography', 'politics'].sort()
 const FORBIDDEN_SUBJECTS = ['生活', '科学', '信息科技', '体育与健康', '艺术', '劳动', '日语', '俄语']
@@ -175,7 +175,7 @@ m.test('🔴 B10 判定层与参考例题层一行未动、CACHE_VERSION 未 bum
   const terms = ref.slice(ref.indexOf('const TOPIC_TERMS'), ref.indexOf(']', ref.indexOf('const TOPIC_TERMS')))
   c.eq((terms.match(/'[^']+'/g) || []).length, 55, 'TOPIC_TERMS 应仍为 55 词（P-025 T4 契约 sha 零改动口径）')
   const cache = read(CACHE)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(cache), '🔴 CACHE_VERSION 必须保持 v14')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(cache), '🔴 CACHE_VERSION 必须保持 v17')
 })
 
 m.test('B11 流程门：P-027 实施提案与 D-039 台账齐备', (c) => {

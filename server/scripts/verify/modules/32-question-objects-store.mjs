@@ -282,7 +282,7 @@ m.test('🔴 取数红线：无 RLS 必须带 user_id，两处数据源都走同
   c.ok(as.includes('judgeWithStore(question, text, rows,'), 'library_docs 没接结构化入口')
   c.ok(nd.includes('loadQuestionObjects(') && as.includes('loadQuestionObjects('), '取数口没有共用')
   c.ok(nd.includes('judgeObjects(question, text,') && as.includes('judgeObjects(question, text,'), 'P0 回退路径被删掉')
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as), 'CACHE_VERSION 没 bump 到 v14，老缓存会绕过人工修复')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'CACHE_VERSION 没 bump 到 v17，老缓存会绕过人工修复')
 })
 
 // ============================================================
@@ -327,7 +327,7 @@ m.test('🔴 L3 全量铺量（2026-11-07）：派生表不进备份 + 铺量≠
   // 「整表 lines[] + join」撑爆 Node 默认 2GB 堆），且失败时不产出任何文件，
   // 每日 03:17 的备份会静默失效。修法是排除可重建的派生表 + 恢复后重建。
   const bk = read(BACKUP)
-  c.ok(/const DERIVED_TABLES = \['question_objects'\]/.test(bk), 'db-backup 没显式排除 question_objects，每日备份会 OOM')
+  c.ok(/const DERIVED_TABLES = \['question_objects', 'question_figures', 'question_inline_figures'\]/.test(bk), 'db-backup 没显式排除三张可重建派生表，每日备份会 OOM')
   c.ok(/for \(const name of backupTables\)/.test(bk), '导出循环仍遍历全表，排除规则形同虚设')
   c.ok(/excludedTables/.test(bk) && /rebuild:[\s\S]{0,220}question-objects-build\.mjs --apply/.test(bk), 'manifest 缺重建命令，恢复后会漏掉派生表')
   const report = read(REPORT)
@@ -365,7 +365,7 @@ m.test('🔴 部署新 dist（2026-11-07）：口径修复已登记且 strict �
   const p = read(PROPOSAL)
   c.ok(/部署新 dist|判定链路/.test(p), 'P-010 没登记部署决策')
   const s = read('server/src/answer-search/answer-search.service.ts')
-  c.ok(/const CACHE_VERSION = 'v14'/.test(s), '部署后 result 结构变了但缓存版本没 bump')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(s), '部署后 result 结构变了但缓存版本没 bump')
 })
 
 export default m

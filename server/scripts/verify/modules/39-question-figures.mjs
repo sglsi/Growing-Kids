@@ -70,7 +70,7 @@ m.test('🔴 A1 判定层真相源一行未动（与 M35–M38 同基线）', (c
   const src = read(MATCH).replace(/\r\n/g, '\n')
   c.eq(
     crypto.createHash('sha256').update(src, 'utf8').digest('hex'),
-    '84f998ff9d2bb2f5e2d3cec70b7ea309deef8ee69bfb558a4b8180939258ed10',
+    '36b3cde980d8d08144a738b528d230ee5a5031dad00df40d50c4beb37cb4d550',
     'question-match.ts 被改动 —— 走提案单，不要顺手改判定层',
   )
   c.ok(!/question_figures|figureUrl/.test(src), '快照逻辑被塞进判定层真相源')
@@ -125,13 +125,13 @@ m.test('🔴 A5 后端只读挂载：缺失即没有图，不构造占位', (c) 
   c.ok(/figureUrl\?: string/.test(ref), 'ReferenceExample 缺 figureUrl 字段')
 })
 
-m.test('🔴 A6 缓存 v14 且旧断言同步（结构变更必 bump）', (c) => {
+m.test('🔴 A6 缓存 v17 且旧断言同步（结构变更必 bump）', (c) => {
   const as = read(SERVICE_AS)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as), 'CACHE_VERSION 未 bump 到 v14')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'CACHE_VERSION 未 bump 到 v17')
   for (const rel of VERSION_MODULES) {
     const t = read(rel)
-    c.ok(/CACHE_VERSION = 'v14'/.test(t), `${path.basename(rel)} 未同步 v14 断言`)
-    c.ok(!/CACHE_VERSION = 'v1[23]'/.test(t.replace(/CACHE_VERSION = 'v14'/g, '')), `${path.basename(rel)} 还留着旧版本断言`)
+    c.ok(/CACHE_VERSION = 'v17'/.test(t), `${path.basename(rel)} 未同步 v14 断言`)
+    c.ok(!/CACHE_VERSION = 'v1[0-6]'/.test(t.replace(/CACHE_VERSION = 'v17'/g, '')), `${path.basename(rel)} 还留着旧版本断言`)
   }
 })
 

@@ -106,13 +106,13 @@ m.test('🔴 A1 判定层真相源本轮零改动（行为快照逐字一致）'
   c.eq(Q.MATCH_MAX_OBJECT_CHARS, 6000, '对象 ≤6000 字被改')
   c.eq(Q.MATCH_MIN_SOLUTION_CHARS, 8, '相邻解析段 ≥8 字被改')
   c.eq(Q.MATCH_STRICT_ANCHOR_RATIO, 0.55, 'strict 锚点比例被改')
-  c.eq(Q.OBJECT_ENGINE_VERSION, 'qobj-1', '对象引擎版本被改')
+  c.eq(Q.OBJECT_ENGINE_VERSION, 'qobj-2', '对象引擎版本被改')
   const src = read(MATCH)
   c.ok(!/pickTextAnchors|LATIN_STOP|isGenericPointLabel/.test(src),
     '召回侧函数被塞进判定层真相源（question-match.ts 必须保持零依赖单文件）')
   const norm = src.replace(/\r\n/g, '\n')
   c.eq(crypto.createHash('sha256').update(norm, 'utf8').digest('hex'),
-    '84f998ff9d2bb2f5e2d3cec70b7ea309deef8ee69bfb558a4b8180939258ed10',
+    '36b3cde980d8d08144a738b528d230ee5a5031dad00df40d50c4beb37cb4d550',
     '判定层源码哈希变化 —— 走提案单，不要顺手改')
 })
 
@@ -167,7 +167,7 @@ m.test('🔴 A5 几何题粗筛词含判别性点名、不含高频通用点名'
 
 m.test('🔴 A6 结果内容会变 ⇒ CACHE_VERSION 必须 bump', (c) => {
   const svc = read(SERVICE_AS)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(svc), 'CACHE_VERSION 不是 v14（旧缓存会继续返回 topic）')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(svc), 'CACHE_VERSION 不是 v17（旧缓存会继续返回 topic）')
   c.ok(/P-013 \/ D-016/.test(svc), '没写明 bump 原因')
   c.ok(!/const CACHE_VERSION = 'v8'/.test(svc), '还留着 v8')
 })

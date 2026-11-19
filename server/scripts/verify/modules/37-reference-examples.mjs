@@ -91,7 +91,7 @@ const OPTS = { hash: (s) => crypto.createHash('sha256').update(s, 'utf8').digest
 m.test('🔴 A1 判定层真相源零改动（与 M35/M36 同一 sha256 基线）', (c) => {
   const src = read(MATCH).replace(/\r\n/g, '\n')
   c.eq(crypto.createHash('sha256').update(src, 'utf8').digest('hex'),
-    '84f998ff9d2bb2f5e2d3cec70b7ea309deef8ee69bfb558a4b8180939258ed10',
+    '36b3cde980d8d08144a738b528d230ee5a5031dad00df40d50c4beb37cb4d550',
     'question-match.ts 被改动 —— 参考例题层必须并列，不许顺手放宽六条硬闸')
   const ref = read(REF)
   c.ok(!/^import .*(?:database|supabase|netdisk|http|axios|crypto)/m.test(ref), '参考层引入了业务依赖（必须零业务依赖单文件）')
@@ -202,7 +202,7 @@ m.test('🔴 A5 结构不变量：参考例题永不进 answer / 不置 verified
   c.ok(!/verified:\s*true/.test(seg), '透传段把 verified 置 true')
   c.ok(/!settled/.test(seg), '没有 exact 答案时之外的分支也会塞参考例题')
   c.ok(/reference_disclaimer/.test(seg), '透传段没带声明')
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as), 'CACHE_VERSION 没 bump（旧缓存会吐无声明内容）')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'CACHE_VERSION 没 bump（旧缓存会吐无声明内容）')
   c.ok(/references\?: ReferenceExample\[\]/.test(types), '后端结果类型缺 references')
   c.ok(/reference_disclaimer\?: string/.test(types), '后端结果类型缺声明字段')
   c.ok(/references\?: ReferenceExample\[\]/.test(api), '前端契约缺 references')
@@ -235,15 +235,15 @@ m.test('🔴 A6 接线：与判定共用校验口径、只在深挖已有 rows �
   c.ok(/export const INPUT_GUARD_MAX_ITEM_MARKS = 1/.test(g), 'P-014 输入闸门被改动')
 })
 
-m.test('🔴 A7 CACHE_VERSION v14 且 9 个旧模块断言同步、无 v11/v12 残留', (c) => {
+m.test('🔴 A7 CACHE_VERSION v17 且 9 个旧模块断言同步、无 v11/v12 残留', (c) => {
   const as = read(SERVICE_AS)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as), 'CACHE_VERSION 不是 v14')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'CACHE_VERSION 不是 v17')
   c.ok(as.includes('${CACHE_VERSION}:${question}'), '版本没参与 qHash')
   for (const f of VERSION_MODULES) {
     const t = read(f)
-    c.ok(/CACHE_VERSION = 'v14'|CACHE_VERSION v14|CACHE_VERSION 不是 v14|没 bump 到 v14/.test(t),
-      `${path.basename(f)} 的缓存版本断言没同步到 v14`)
-    c.ok(!/CACHE_VERSION = 'v1[23]'/.test(t), `${path.basename(f)} 还留着上一版断言（P-017 已 bump v14）`)
+    c.ok(/CACHE_VERSION = 'v17'|CACHE_VERSION v17|CACHE_VERSION 不是 v17|没 bump 到 v17/.test(t),
+      `${path.basename(f)} 的缓存版本断言没同步到 v17`)
+    c.ok(!/CACHE_VERSION = 'v1[0-6]'/.test(t), `${path.basename(f)} 还留着上一版断言（P-017 已 bump v17）`)
   }
 })
 

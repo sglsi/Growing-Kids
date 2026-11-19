@@ -79,7 +79,7 @@ m.test('A4 错题提取从资料库选文件：PDF 出页图 / 图片直用 / �
 
   const picker = read(PICKER)
   c.ok(/export default function MaterialPicker\(/.test(picker), '复用现有资料库选择器，不另造一套')
-  c.ok(/fetchLibrary\(\{ pageSize: 100 \}\)/.test(picker), '选择器须从 /api/library 拉真实资料')
+  c.ok(/fetchLibrary\(\{ pageSize: 100[,}]/.test(picker), '选择器须从 /api/library 拉真实资料')
   c.ok(/pickerForBoard \? '从资料库选择来源文件' : '从资料库选择文档'/.test(s), '同一弹窗按场景切换标题')
   c.ok(/if \(pickerForBoard\) void addBoardPagesFromLibraryDoc\(d\)/.test(s), '选中后须按场景分派到错题提取')
   const entries = (s.match(/setPickerForBoard\(true\); setPicker\(true\)/g) || []).length

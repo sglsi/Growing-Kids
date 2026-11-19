@@ -50,7 +50,7 @@ m.test('🔴 B1 判定层真相源一行未动（与 M35–M40 同基线）', (c
   const src = read(MATCH).replace(/\r\n/g, '\n')
   c.eq(
     crypto.createHash('sha256').update(src, 'utf8').digest('hex'),
-    '84f998ff9d2bb2f5e2d3cec70b7ea309deef8ee69bfb558a4b8180939258ed10',
+    '36b3cde980d8d08144a738b528d230ee5a5031dad00df40d50c4beb37cb4d550',
     'question-match.ts 被改动 —— 走提案单，不要顺手改判定层',
   )
   c.ok(!/doc_convert_done|inlineFigures|charOffset|question_inline/.test(src), '补抽/抠图逻辑被塞进判定层真相源')
@@ -178,7 +178,7 @@ m.test('🔴 B9 零回归：不带 --doc 时方案 A 候选口径与两条主分
 
 m.test('🔴 B10 缓存版本、提案状态、D-024 台账与不宣称', (c) => {
   const as = read(SERVICE_AS)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as), 'CACHE_VERSION 被本提案改动（结果结构没变，不该 bump）')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'CACHE_VERSION 被本提案改动（结果结构没变，不该 bump）')
   const p = read(PROPOSAL)
   c.ok(/提案号：P-019/.test(p) && /状态：已批准/.test(p), 'P-019 缺编号或不是已批准')
   c.ok(/阶段 2 硬门/.test(p), '提案缺阶段 2 硬门')

@@ -64,7 +64,8 @@ m.test('B4 列表卡片：按 slot 带图 + 无图零回归', (c) => {
   c.ok(/inlineFigs\.map\(\(f, i\) => \(\{ slot: f\.slot, url: inlineUrls\[i\] \}\)\)/.test(s), '须按 content 同序把 URL 映射到 slot')
   c.ok(/<RichText nodes=\{stemNodes\} \/>/.test(s), '有图时用 RichText 渲染题干')
   c.ok(/maxHeight: 160/.test(s), '列表图片摘要须限高，避免撑爆卡片')
-  c.ok(/truncate\(c\.question \|\| '', 80\)/.test(s), '无内嵌图时仍走原纯文本摘要（零回归）')
+  c.ok(/const stemText = latexToReadable\(c\.question \|\| ''\)/.test(s) && /truncate\(stemText, 80\)/.test(s),
+    '无内嵌图时仍走原纯文本摘要（展示态过 latexToReadable，D-091~094）')
 })
 
 m.test('B5 动态实证脚本覆盖', (c) => {

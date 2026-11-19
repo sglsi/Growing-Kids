@@ -55,10 +55,10 @@ m.test('A3 错题提取过程可裁答案', (c) => {
 m.test('A4 已存题目：答案可从本地图片/文件/PDF/资料库裁剪', (c) => {
   const s = read(ANS)
   c.ok(/openCroppableSource = async/.test(s), '须有统一的「选源→裁剪」入口')
-  c.ok(/fetchDocPages\(url, 10\)/.test(s), 'PDF 须出页图后才可裁剪')
+  c.ok(/fetchDocPages\([^)]*, 10(?:, [^)]*)?\)/.test(s), 'PDF 须出页图后才可裁剪')
   // D-085 起页码选择改为页缩略图面板：这里只锁「多页必须让用户选」这个能力，
   // 具体交互细节由 M64 断言。
-  c.ok(/const session = \{ docName: name \|\| 'PDF 资料', pages \}/.test(s), '多页 PDF 须开页缩略图面板')
+  c.ok(/const session(: PdfSession)? = \{ docName: name \|\| 'PDF 资料'/.test(s), '多页 PDF 须开页缩略图面板')
   c.ok(/setPdfPages\(session\)/.test(s), '页图须交给缩略图面板（不再用文字页码）')
   c.ok(!/const askPage = \(offset: number\)/.test(s), '文字页码分批已废弃，别回来')
   c.ok(

@@ -183,11 +183,12 @@ m.test('🔴 A3 0027 只加列 + 索引；回填脚本默认 dry-run、只写 te
 // 三、缓存版本与合规文案（A7 / A8）
 // ============================================================
 
-m.test('🔴 A7 CACHE_VERSION = v14 且参与 qHash（P-017：result 增 figureUrl / figurePage）', (c) => {
+m.test('🔴 A7 CACHE_VERSION = v17 且参与 qHash（P-017：result 增 figureUrl / figurePage）', (c) => {
   const as = read(SERVICE_AS)
-  c.ok(/const CACHE_VERSION = 'v14'/.test(as), 'CACHE_VERSION 没 bump 到 v14')
+  c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'CACHE_VERSION 没 bump 到 v17')
   c.ok(as.includes('${CACHE_VERSION}:${question}'), '版本没参与 qHash，bump 无效')
-  c.ok(/公共资料库里找到了这道题的答案/.test(as), '面客 note 还写着「你自己的题库」')
+  c.ok(/在你的资料库里找到了这道题的解析/.test(as) && /来自资料库（已定位到这道题的解析段）/.test(as)
+    && !/你自己的题库/.test(as), '面客 note 口径：自有说「你的资料库」、公共说「来自资料库」，禁「你自己的题库」')
   const nd = read(SERVICE_ND)
   c.ok(/双通道检索/.test(nd), '双通道没有体现在 note 里（改了文案就必须 bump）')
 })
@@ -208,8 +209,9 @@ m.test('🔴 A8 隐私政策 r11、两处口径一致、面客不再说「你自
   c.ok(/百度网盘（公共资料索引）|百度网盘（资料归档）/.test(doc), '法定第三方清单网盘条目被删/没改口径')
   const editor = read('src/components/answer-editor.tsx')
   c.ok(/guardPolicy\('检索公共资料库'\)/.test(editor), '前端 guardPolicy action 还是「我的资料库」')
-  const profile = read('src/pages/profile/index.tsx')
-  c.ok(/检索运营者提供的公共资料库/.test(profile), 'profile 面客文案没改')
+  // D-060 后「资料库搜题」入口已不在 profile 页；面客口径落在 answer-editor 常驻声明 + 隐私政策。
+  c.ok(/资料库里的资料/.test(editor) && /检索.{0,12}运营者提供的公共资料库/.test(pp),
+    '面客文案没说清检索范围（常驻声明 + 隐私政策两处都要写）')
 })
 
 // D-058：r9 把 AI 开关 / 智能客服 / 大模型服务商从法律文本里删净。
