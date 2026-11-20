@@ -6,6 +6,10 @@ import type { Document, CreateDocumentInput, DocumentQuery } from './documents.t
 
 const TABLE = 'documents'
 
+/**
+ * export-archive（导出归档，D-108 正名）：合成产物（PDF/DOCX）的 documents 表记录与 blob 引用 CRUD。
+ * 只管「产物记录」，不负责合成（合成在 DocumentService / export-composer）；二者刻意分离，不合并。
+ */
 @Injectable()
 export class DocumentsService {
   constructor(

@@ -447,16 +447,6 @@ export function fetchReviewSummary() {
   )
 }
 
-/** 兼容旧签名：fetchQuestions → 最近题目 */
-export function fetchQuestions(q: {
-  subjectId?: string
-  keyword?: string
-  page?: number
-  pageSize?: number
-} = {}) {
-  return fetchTimeline({ scope: 'recent', ...q })
-}
-
 export function fetchTimelineDetail(id: string) {
   return unwrap<TimelineItem>(
     Network.request({ url: `/api/timeline/${id}`, method: 'GET', header: authHeaders() }),
@@ -482,7 +472,7 @@ export interface TimelineContentPayload {
   parent_index?: number | null
   /** 所属大题完整题干（子题携带，独立可读） */
   stem?: string
-  /** P3：规范题号标签（如 "预习案·Ⅱ.汉译英 18"），错题库唯一指认题目 */
+  /** P3：规范题号标签（如 "预习案·Ⅱ.汉译英 18"），收件箱唯一指认题目 */
   question_label?: string
   /** P-034 §3.4：家长/孩子在「做错了」后选的错因（写入由 recordMistakeReason 负责） */
   error_analysis?: ErrorAnalysis
@@ -523,42 +513,6 @@ export function createTimelineBatch(payloads: CreateTimelinePayload[]) {
     ),
     'tl',
   )
-}
-
-/** 兼容旧签名：createQuestion → 创建 kind=question 条目 */
-export function createQuestion(payload: {
-  subject_id?: string | null
-  question_content: string
-  question_image_keys?: string[]
-  answer_content?: string
-  answer_image_keys?: string[]
-  solution?: string
-  wrong_answer?: string
-  source?: string
-  status?: 'answered' | 'pending'
-  mastered?: boolean
-  level?: number
-  parent_index?: number | null
-  stem?: string
-}) {
-  return createTimeline({
-    kind: 'question',
-    subject_id: payload.subject_id ?? null,
-    source: payload.source,
-    content: {
-      question: payload.question_content,
-      answer: payload.answer_content || '',
-      solution: payload.solution || '',
-      wrong_answer: payload.wrong_answer || '',
-      status: payload.status || (payload.answer_content ? 'answered' : 'pending'),
-      // 题面图 / 答题卡图区分存储，并落地层级（不再混写 images[]，前端只读 question_images/answer_images）
-      question_images: payload.question_image_keys || [],
-      answer_images: payload.answer_image_keys || [],
-      level: typeof payload.level === 'number' ? payload.level : undefined,
-      parent_index: payload.parent_index ?? null,
-      stem: payload.stem || '',
-    },
-  })
 }
 
 export function updateTimeline(
@@ -666,9 +620,6 @@ export function deleteTimeline(id: string) {
     'tl',
   )
 }
-
-/** 兼容旧签名 */
-export const deleteQuestion = deleteTimeline
 
 /** 批量软删 */
 export function batchDeleteTimeline(ids: string[]) {
@@ -923,15 +874,6 @@ export function fetchLibrary(q: LibraryQuery = {}) {
   return unwrap<Paged<LibraryDoc>>(
     Network.request({ url: '/api/library', method: 'GET', data, header: authHeaders() }),
   )
-}
-
-/** 兼容旧签名：fetchMaterials(type=document) → 资料库 */
-export function fetchMaterials(opts: { type?: 'image' | 'document'; subjectId?: string; page?: number; pageSize?: number } = {}) {
-  if (opts.type === 'document') {
-    return fetchLibrary({ subjectId: opts.subjectId, page: opts.page, pageSize: opts.pageSize })
-  }
-  // type=image / 未指定 → 走统一收件箱（图片已并入 timeline）
-  return fetchTimeline({ scope: 'recent', subjectId: opts.subjectId, page: opts.page, pageSize: opts.pageSize })
 }
 
 export function createLibraryDoc(payload: {

@@ -3969,3 +3969,34 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - 前端 CLI 直连 GUI IDE（端口 46737，`islogin:true`）上传开发版 **2026.11.19.3**：AppID `wx48bf5ba9bae0bf39`，951.1 KB / 973,917 Byte，`√ upload` RC=0。本包含 **D-106 裁剪后存所选区域修复**（订正 D-106 台账中「未上传开发版」一句：现已上传，但仍未设体验版）。
 - 🔴 边界：未提审 / 未发正式版 / 未真机复现 / 未 push（等思傅）；未换生产 dist、未写库。
 
+
+
+## D-108 · 模块功能定位梳理稿 6 项建议落地（2026-11-20，思傅「6 个检查出来的问题全部按建议实施」）
+> 触发：思傅对 `docs/reports/模块功能定位与重叠合并方案-梳理稿-20261120.md`（L0 梳理稿）6 个决策点全部回复「按建议实施」。性质 **L1 工程治理**：清理冗余 + 术语统一 + 职责正名 + 只读核查，**未改任何学习行为、判定层、数据结构、路由契约**。依据 GK-OPS-22 §3；判定层 `question-match.ts` 一字未动。
+
+### 一、六项逐条落地（对照方案 Q1–Q6）
+| 项 | 建议 | 实际动作 | 偏差说明 |
+|---|---|---|---|
+| Q1 | 删 `question-card.tsx` 转发层 | **已删**。全仓零引用（仅自身/注释提及） | 无 |
+| Q2 | 退场 5 个 API 兼容别名 | **退场 4 个**：`fetchQuestions`/`createQuestion`/`deleteQuestion`/`fetchMaterials` | 🔴 **纠偏**：`updateQuestion` 实有 10+ 处业务调用（detail/index/subject 三页），不满足「零调用」前提，**保留**。方案稿 A2 的「5 个全零调用」判断有误，以实测为准 |
+| Q3 | 术语统一，只改新文案+注释、历史文档保留 | **src 内 23 处**：错题库→收件箱（22）、导出记录→文档（导出件）（1）；覆盖识别页 toast/按钮/guardPolicy 文案 + 各处注释 | 「流水账」是普通汉语词非产品术语，保留；docs 历史文档、verify 模块标题未动（加注即可） |
+| Q4 | 后端 `document`/`documents` 只正名不合并 | **注释级正名**：两 module/service 加职责定位（export-composer 合成器 / export-archive 归档），注明刻意分离不合并 | 🔴 边界收窄：目录名/class 名/`@Controller('document'/'documents')` 路由是前端契约 + method-gates H3 硬编码路径，**均不动**（改名会破坏契约/门禁）。故正名只落注释 + 本台账，未重命名标识符 |
+| Q5 | v3 `questions`/`materials`/`chat` 只读核查后定去留 | **ssh 生产只读核查完成**（未改库）：`questions` 45 行/15 用户（10-28~30）、`materials` 0 行、`chat_messages` 47 行/20 用户（10-19~29）、`knowledge_articles` 1 行 | 🔴 全部**保留 + 标 DEPRECATED**：三块均有历史数据；`chat` 还是 `requireAiEnabled`（D-057 fail-closed）守护对象，禁止下线。只加废弃注释，不删表/模块/数据 |
+| Q6 | D1–D4 结构重构本期不做 | **本期明确不做**，仅记录备案 | 触碰学习行为，须另过 20a §5.1/§6.2 + P 提案 + L2 评审 |
+
+### 二、改动清单
+- 删 1 文件：`src/components/question-card.tsx`。
+- `src/services/api.ts`：删 4 个零调用别名（保留 `updateQuestion` 及其类型）。
+- 术语统一：`review-item-card.tsx`/`privacy-policy.ts`/`recognize/index.tsx`/`api.ts`/`types/index.ts`（共 23 处）。
+- 后端注释正名/DEPRECATED：`document/{document.module,document.service}.ts`、`documents/{documents.module,documents.service}.ts`、`questions/questions.module.ts`、`materials/materials.module.ts`、`chat/chat.module.ts`（7 文件，纯注释）。
+
+### 三、验证
+- `pnpm tsc` RC=0；`pnpm lint:build` RC=0；`pnpm build:server` RC=0；`pnpm build:weapp` 11.38s RC=0。
+- `pnpm method:check` H1(33)/H2(145)/H3(2) 全绿；`release-check --dev` 11 通过 / 2 警告 / 0 阻断（角标 `72d308b`=HEAD）。
+- verify：静态断言全过；接口用例在本地 dev 环境因「缺少 X-Device-Id」（本地鉴权配置差异）未全绿——与本次改动无关（本轮只动文案/注释，未动任何运行时逻辑/接口）。🔴 不宣称接口全绿。
+
+### 四、边界
+- 🔴 未换生产 dist、未上传开发版（本轮为纯前端文案+后端注释，无后端逻辑变更，暂不发货；如需发货按 D-106/107 流程另走）、未提审/发版、未 push（等思傅）。
+- 🔴 判定层、间隔表 `[1,3,7,14,28]`、做错归零、三模式、自有 vs 公共资料库、AI 闸门——全部未动。
+- 生产库本轮**只读**，未写一行。
+

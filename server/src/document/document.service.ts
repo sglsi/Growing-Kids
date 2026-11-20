@@ -10,6 +10,12 @@ import { cleanStr, cleanDate } from '../shared/query-param'
 import { splitQuestionRuns, hasInlineFigure } from '../shared/inline-figure-runs'
 import { reviewHintFor } from '../shared/review-hint'
 
+/**
+ * export-composer（导出合成器，D-108 正名）：把条目/资料合成 PDF/DOCX 的生成逻辑。
+ * 与 DocumentsService（export-archive，只管 documents 表产物记录）职责分离；二者不是重复实现，不合并。
+ * 同仓库还有 pdf.service / ocr.service 两处 DOCX：面向不同数据源与版式，亦不合并。
+ */
+
 /** 单题最多嵌入的图片数：防止一份汇总卷被几十张原图撑到打不开 */
 const MAX_IMAGES_PER_QUESTION = 6
 /** 单图字节上限（与 OcrService.fetchDocxImage 对齐） */

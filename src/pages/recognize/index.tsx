@@ -59,7 +59,7 @@ interface Draft extends RecognizeResult {
   block_id?: number
   /** P2：系统原框（用户改框基线，回传 IoU 用） */
   system_box?: PageBox
-  /** #109：是否勾选「存入错题库」（undefined 视为选中——识别结果默认全选） */
+  /** #109：是否勾选「存入收件箱」（undefined 视为选中——识别结果默认全选） */
   selected?: boolean
 }
 
@@ -175,7 +175,7 @@ export default function RecognizePage() {
   const [answerImage, setAnswerImage] = useState('')
   const [docFile, setDocFile] = useState('')
   // 导入文档（思傅 2026-10-21：「导入并识别」拆两步）——先「导入」上传文档拿 URL，
-  // 再「识别题目」提取内容；识别结果不自动入库，由用户点底部「存入错题库」自选。
+  // 再「识别题目」提取内容；识别结果不自动入库，由用户点底部「存入收件箱」自选。
   const [docName, setDocName] = useState('')     // 展示名（文件名）
   const [docUrl, setDocUrl] = useState('')       // 已导入的云端 URL（识别用）
   const [docImporting, setDocImporting] = useState(false)
@@ -498,7 +498,7 @@ export default function RecognizePage() {
 
   /**
    * 「识别题目」：对已导入文档跑 OCR/题目提取（原「导入并识别」的后半段）。
-   * 结果只进 drafts 供修改，**不自动入库**——底部操作条由用户自选是否存入错题库。
+   * 结果只进 drafts 供修改，**不自动入库**——底部操作条由用户自选是否存入收件箱。
    */
   const handleRecognizeDoc = async () => {
     if (!docUrl) {
@@ -636,7 +636,7 @@ export default function RecognizePage() {
     }
     // 🔴 两条分支的基准必须一致（2026-10-29 分模块测试发现并修复，缺陷 P1-F）：
     // byLabel 存的是 0-based 下标，而下面原写 `idxSet.has(i + 1)`（1-based）⇒
-    // 按印刷题号勾选时整体错位一位，存入错题库的题不是用户点的那道。
+    // 按印刷题号勾选时整体错位一位，存入收件箱的题不是用户点的那道。
     setDrafts((prev) => prev.map((d, i) => ({ ...d, selected: idxSet!.has(i) })))
     Taro.showToast({ title: `已选 ${idxSet.size} 题`, icon: 'success' })
   }
@@ -649,7 +649,7 @@ export default function RecognizePage() {
 
   /**
    * 思傅 2026-10-26：把勾选的多题合并为 1 题（仅相同学科）——
-   * 题干/答案/解析按顺序拼接，题面图与答案图并入并集；合并后作为一道题存入错题库。
+   * 题干/答案/解析按顺序拼接，题面图与答案图并入并集；合并后作为一道题存入收件箱。
    * 场景：文档把一道大题切成了多题，或用户想把一组小题归到一道题里复习。
    */
   const mergeSelectedDrafts = () => {
@@ -1375,7 +1375,7 @@ export default function RecognizePage() {
       // ⭐⚠️ purpose='attach'（思傅 2026-10-21 复测修复，勿改回 'save'）：
       //    裁剪图是「挂到题目上」的附件，**不能**再单独建一条记录——
       //    purpose='save' 会让后端 upload.controller 在上传时就建一条 kind='image'
-      //    的 timeline 记录（archive=true 分支），之后「存入错题库」又建一条
+      //    的 timeline 记录（archive=true 分支），之后「存入收件箱」又建一条
       //    kind='question' ⇒ **首页出现两道题**（图一条、题一条），即分家的真正根因。
       //    'attach' 在后端属于「非 archive、非 temp」：走 ingest() 正式存储
       //    （引用计数 +1，永久保留，不会被 24h 孤儿 GC 回收），且不建任何条目，
@@ -1401,7 +1401,7 @@ export default function RecognizePage() {
       }
       // ⚠️ 思傅 2026-10-21：裁剪后**不再自动识别**——识别与否交给用户点「识别本题」决定。
       //    （旧行为裁完自动跑快速 OCR：不想要文字的题白等 1~3s，想精准识别的还要先清一遍）
-      //    不识别也能直接存入错题库（只存图），后端已放宽「无题干但有题面图」的校验。
+      //    不识别也能直接存入收件箱（只存图），后端已放宽「无题干但有题面图」的校验。
       Taro.showToast({
         title: task.kind === 'answer'
           ? '已裁剪解答图，随本题一起存入'
@@ -1442,7 +1442,7 @@ export default function RecognizePage() {
     board.filter((e) => e.text.trim() || e.images.length || (e.answerImages?.length ?? 0) > 0)
 
   /**
-   * 粘贴栏存入错题库（#150）：条目 → kind=question timeline 批量落库。
+   * 粘贴栏存入收件箱（#150）：条目 → kind=question timeline 批量落库。
    * 文字进 content.question，手动裁剪图进 content.question_images（file_key）。
    * ⚠️ 分家守护（思傅 2026-10-21 复测：同题图文仍被存成两道）：
    *    「恰好 1 个只有图 + 1 个只有文字」是经典分家签名（文字存进了另一题/新题）。
@@ -1509,13 +1509,13 @@ export default function RecognizePage() {
         },
       }))
       await createTimelineBatch(payloads)
-      Taro.showToast({ title: `已存入错题库 ${payloads.length} 题`, icon: 'success' })
+      Taro.showToast({ title: `已存入收件箱 ${payloads.length} 题`, icon: 'success' })
       // ⚠️ 成功必须清空粘贴栏（2026-10-29 分模块测试发现并修复，缺陷 P2-H）：
       // 原来只置 saving=false，内容仍在、按钮立刻可再点 ⇒ 同一批题被重复存两遍。
       setBoard([])
       nudgeLoginIfAnonymous()
     } catch (e) {
-      console.error('存入错题库失败', e)
+      console.error('存入收件箱失败', e)
       Taro.showToast({ title: e instanceof Error ? e.message : '保存失败，请重试', icon: 'none' })
     } finally {
       setSaving(false)
@@ -1658,11 +1658,11 @@ export default function RecognizePage() {
     // #109：只存勾选题（默认全选）。一张卷子只录有错题的题——序号/勾选两种入口都汇到这里
     const picked = drafts.filter((d) => isDraftSelected(d))
     if (!picked.length) {
-      Taro.showToast({ title: '请先勾选要存入错题库的题目', icon: 'none' })
+      Taro.showToast({ title: '请先勾选要存入收件箱的题目', icon: 'none' })
       return
     }
     // GK-23-24：写入前必须已同意隐私政策（纯文本也是孩子的学习内容）
-    if (!(await guardPolicy('存入错题库'))) return
+    if (!(await guardPolicy('存入收件箱'))) return
     setSaving(true)
     try {
       // parent_index 是「同批次内的数组下标」——部分保存时按选中子集重映射，
@@ -1689,7 +1689,7 @@ export default function RecognizePage() {
           level: typeof d.level === 'number' ? d.level : undefined,
           parent_index: d.parent_index != null && remap.has(d.parent_index) ? remap.get(d.parent_index)! : null,
           stem: d.stem || '',
-          // P3：规范题号标签随保存落库（错题库唯一指认「节·小类 题号」）
+          // P3：规范题号标签随保存落库（收件箱唯一指认「节·小类 题号」）
           question_label: d.question_label,
         },
       }))
@@ -1699,7 +1699,7 @@ export default function RecognizePage() {
       // 思傅 2026-10-26：保存后不再直接返回——继续支持把**整篇识别内容**另存为 Word
       // （含未勾选的全部题目）；不导出则回上一页。
       Taro.showModal({
-        title: `已存入错题库 ${picked.length} 题`,
+        title: `已存入收件箱 ${picked.length} 题`,
         content: `可将整篇识别内容（共 ${drafts.length} 题）另存为 Word 文档`,
         confirmText: '另存 Word',
         cancelText: '完成',
@@ -2063,7 +2063,7 @@ export default function RecognizePage() {
           </View>
         ) : null}
 
-        {/* 学科选择（人工整理的粘贴栏内容也要入错题库，故 split 模式同样需要学科） */}
+        {/* 学科选择（人工整理的粘贴栏内容也要入收件箱，故 split 模式同样需要学科） */}
         <View className="flex flex-row items-center justify-between mb-4">
           <Text className="block text-sm text-muted-foreground">默认归类学科</Text>
           <Picker
@@ -2626,7 +2626,7 @@ export default function RecognizePage() {
         ) : (
           <Card className="rounded-2xl border-border p-4 mb-4">
             <Text className="block text-xs text-muted-foreground mb-3">
-              支持 PDF / Word(.docx) / TXT：先「导入」文档，再「识别题目」；识别结果自行确认后，自选是否存入错题库
+              支持 PDF / Word(.docx) / TXT：先「导入」文档，再「识别题目」；识别结果自行确认后，自选是否存入收件箱
             </Text>
             {/* 页数上限提醒（2026-10-31）：PDF 链路固定走 PP-StructureV3（paddle），单页约 26 秒，
                 受 300s 任务时长与 OCR_PDF_MAX_*_PAGES 双重约束，超出的页会被截断且不报错——
@@ -2772,7 +2772,7 @@ export default function RecognizePage() {
               <Card key={idx} className="rounded-2xl border-border p-4 mb-3">
                 <View className="flex flex-row items-center justify-between mb-3">
                   <View className="flex flex-row items-center gap-2">
-                    {/* #109：勾选存入错题库（父题勾选联动子题）；负 margin 保持与原文字对齐 */}
+                    {/* #109：勾选存入收件箱（父题勾选联动子题）；负 margin 保持与原文字对齐 */}
                     <View
                       onClick={() => toggleDraftSelected(idx)}
                       style={{ padding: 6, marginLeft: -6, marginTop: -6, marginBottom: -6 }}
@@ -2861,7 +2861,7 @@ export default function RecognizePage() {
             onClick={handleSave}
           >
             <Text className="block text-sm">
-              {saving ? '保存中…' : `存入错题库（${drafts.filter(isDraftSelected).length}）`}
+              {saving ? '保存中…' : `存入收件箱（${drafts.filter(isDraftSelected).length}）`}
             </Text>
           </Button>
         </View>
@@ -2882,7 +2882,7 @@ export default function RecognizePage() {
               disabled={saving || exporting}
               onClick={handleBoardSave}
             >
-              <Text className="block text-sm">{saving ? '保存中…' : '存入错题库'}</Text>
+              <Text className="block text-sm">{saving ? '保存中…' : '存入收件箱'}</Text>
             </Button>
           </View>
           <View className="flex flex-row items-center gap-3">

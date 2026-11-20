@@ -240,7 +240,7 @@ export default function ReviewItemCard({
                   {ea.label}
                 </Badge>
               )}
-              {/* P3：规范题号标签（节·小类 题号）——复习本/错题库列表唯一指认题目 */}
+              {/* P3：规范题号标签（节·小类 题号）——复习本/收件箱列表唯一指认题目 */}
               {c.question_label ? (
                 <Badge className="border border-brand-line bg-brand-soft text-brand-text rounded-full px-2 py-0 text-xs">
                   {c.question_label}
