@@ -307,6 +307,12 @@ export default function LibraryPage() {
   /** ref 与 state 同步：useDidShow / 异步回调里拿到的闭包不能是旧的文件夹口径 */
   const folderSupportedRef = useRef(true)
   const currentFolderRef = useRef<string | null>(null)
+  /**
+   * D3（P-036）：从首页「导入 → 存为资料」切过来时自动展开导入选择。
+   * 用 ref 存最新闭包——`handleUpload` 定义在本组件下方，而 tab 页只会挂载一次
+   * （useDidShow 每次显示都会跑，但组件不重新执行，直接引用会拿到旧闭包或触发 use-before-define）。
+   */
+  const importOpenerRef = useRef<null | (() => void)>(null)
   const folderQuery = (): string | undefined =>
     folderSupportedRef.current ? (currentFolderRef.current ?? ROOT_FOLDER) : undefined
 
@@ -383,6 +389,16 @@ export default function LibraryPage() {
 
   useDidShow(() => {
     sel.exit()
+    /**
+     * D3（P-036）：首页「导入 → 存为资料」的落点就是这里。
+     * 用户的意图在首页已经选过了（明确是"存资料"而不是"录题"），切过来直接把导入选择摊开，
+     * 不再要求他找到右上角小按钮点第二次。标记是一次性的：消费即删，避免下次正常进入还弹。
+     * 延迟 350ms 等页面转场与列表首帧结束——否则弹层会被切页动画盖住（真机观感）。
+     */
+    if (Taro.getStorageSync('lib_import_pending')) {
+      Taro.removeStorageSync('lib_import_pending')
+      setTimeout(() => importOpenerRef.current?.(), 350)
+    }
     // 学科列表也走缓存（少一次请求；变化时 api.ts 已失效 subj 域）
     const cachedSubs = cacheGet<Subject[]>('subj:list')
     if (cachedSubs) setSubjects(cachedSubs)
@@ -774,6 +790,8 @@ export default function LibraryPage() {
       })
       .catch(() => { /* 取消 */ })
   }
+  /** D3：把这个闭包交给 useDidShow 消费「从首页带着存资料意图跳过来」的一次性标记 */
+  importOpenerRef.current = handleUpload
 
   /** 卡片「⋯」→ 重命名 / 归属学科 / 删除 */
   const handleMore = (d: LibraryDoc) => {
@@ -1208,9 +1226,11 @@ export default function LibraryPage() {
               })}
             </View>
           ) : (
+            // D3：原文案说「识别页导入文档会自动归档到这里」与实现不符——
+            // 识别页导入只上传拿 URL（purpose=temp），不写 library_docs。改为指路新意图入口。
             <EmptyCard
               title="资料库还是空的"
-              hint="导入 PDF / Word / TXT / 图片，或在识别页导入文档，会自动归档到这里"
+              hint="导入 PDF / Word / TXT / 图片，长期归档在这里；想把文件里的题目录进收件箱，用首页「导入 → 录入题目」"
               actionLabel="导入文件"
               onAction={handleUpload}
             />

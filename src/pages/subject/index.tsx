@@ -30,6 +30,7 @@ import { openStorageFile, isPdfFile } from '@/services/net'
 import { DANGER, INK, BRAND, BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
 import { formatDate, formatTime } from '@/types'
 import { hideLoadingSafe } from '@/lib/loading'
+import { askImportIntent, routeImportIntent } from '@/utils/import-intent'
 
 const PAGE_SIZE = 20
 
@@ -872,7 +873,13 @@ export default function SubjectPage() {
   const goSummary = () => Taro.navigateTo({ url: '/pages/summary/index' })
 
   const canLoadMore = items.length < total
-  const goRecognize = () => Taro.navigateTo({ url: '/pages/recognize/index' })
+  /**
+   * D3（P-036）：复习本空态也给统一「导入」入口——与首页同一套意图（先选"录入题目/存为资料"），
+   * 避免同一句"导入"在不同页面落到不同表（收件箱 vs library_docs）。导航细节见 utils/import-intent。
+   */
+  const handleEmptyImport = async () => {
+    routeImportIntent(await askImportIntent())
+  }
 
   return (
     <View className="bg-background" style={{ position: 'relative', height: '100vh' }}>
@@ -1106,8 +1113,8 @@ export default function SubjectPage() {
               <EmptyCard
                 title="复习本还是空的"
                 hint="到收件箱长按选择题目，点「加入复习本」即可归档到这里"
-                actionLabel="去拍照识别"
-                onAction={goRecognize}
+                actionLabel="导入 / 录入题目"
+                onAction={handleEmptyImport}
               />
             )}
           </View>

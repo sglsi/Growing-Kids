@@ -25,6 +25,7 @@ import PolicyConsent from '@/components/policy-consent'
 import { BUILD_META } from '@/build-meta'
 import { BRAND_TEXT, BRAND_FOREGROUND, DANGER, INK } from '@/lib/theme'
 import { hideLoadingSafe } from '@/lib/loading'
+import { askImportIntent, routeImportIntent } from '@/utils/import-intent'
 
 /** 未选年级提示的关闭状态（本机记住，关掉后不再出现；P-005 决策 8） */
 const GRADE_NOTICE_KEY = 'gk_grade_notice_off_v1'
@@ -433,9 +434,15 @@ export default function IndexPage() {
     Taro.setStorageSync('recog_mode', 'split')
     Taro.navigateTo({ url: '/pages/recognize/index' })
   }
-  const goDocImport = () => {
-    Taro.setStorageSync('recog_mode', 'doc')
-    Taro.navigateTo({ url: '/pages/recognize/index' })
+  /**
+   * D3（P-036）：统一「导入」入口先问意图再落地。
+   * 原来这里叫「导入文档」，直接跳识别页（识别后进**收件箱**）；而资料库自己也有「导入」
+   * （写 **library_docs**）。两处都叫导入、落点不同，用户点之前无法判断文件会去哪儿。
+   * 现在点「导入」先选：①录入题目 ②存为资料，落点由用户决定，导航细节见 utils/import-intent。
+   * 主操作「拍照 / 相册识别」保持直接跳转——最高频动作不加一步。
+   */
+  const handleImportIntent = async () => {
+    routeImportIntent(await askImportIntent())
   }
   const goReviewBook = () => {
     Taro.setStorageSync('filter_subject_id', '')
@@ -848,9 +855,9 @@ export default function IndexPage() {
                 <Images size={14} color="#5C5750" />
                 <Text className="block text-sm text-foreground">题答分传</Text>
               </View>
-              <View className="flex-1 flex flex-row items-center justify-center gap-1 h-10 rounded-xl border border-border bg-background" onClick={goDocImport}>
+              <View className="flex-1 flex flex-row items-center justify-center gap-1 h-10 rounded-xl border border-border bg-background" onClick={handleImportIntent}>
                 <FileText size={14} color="#5C5750" />
-                <Text className="block text-sm text-foreground">导入文档</Text>
+                <Text className="block text-sm text-foreground">导入</Text>
               </View>
               <View className="flex-1 flex flex-row items-center justify-center gap-1 h-10 rounded-xl border border-border bg-background" onClick={goLibrary}>
                 <BookmarkPlus size={14} color="#5C5750" />

@@ -9,10 +9,11 @@ import {
   fetchTimelineDetail, fetchSubjects, updateQuestion, updateTimeline, exportDocument,
   addToReviewBook, removeFromReviewBook, deleteTimeline,
   fetchSimilar, markReviewed, uploadImage, ocrPage, warmupQuiet,
-  type Subject, type TimelineItem,
+  type Subject, type TimelineItem, type PageTextSegment,
 } from '@/services/api'
 import { cacheGet, cacheSet } from '@/services/cache'
 import ImageEditor from '@/components/image-editor'
+import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
 import MathSymbolBar from '@/components/math-symbol-bar'
@@ -112,7 +113,14 @@ export default function DetailPage() {
   const [editorImg, setEditorImg] = useState('')           // 正在编辑的图片签名 URL
   const [editorBusy, setEditorBusy] = useState(false)      // 编辑结果上传/替换中
   const [ocrBusy, setOcrBusy] = useState(false)            // 图片文字识别中
-  const [ocrResult, setOcrResult] = useState('')           // 识别出的文字（非空=展示结果面板）
+  /**
+   * D4（P-036）：识别结果不再存"一整段纯文本 + 详情页自建弹层"，改为**段落列表**，
+   * 复用识别页那个 `wrongq-ocr-panel`（勾选 / 复制 / 追加 / 替换同一套交互）。
+   * 之前两页各写一套：识别页能勾选段落、详情页只能整段看，同一件事两种行为。
+   */
+  const [ocrSegments, setOcrSegments] = useState<PageTextSegment[]>([])
+  const [ocrError, setOcrError] = useState('')             // 识别失败原因（面板空态展示）
+  const ocrOpen = ocrSegments.length > 0 || !!ocrError
   // P-034（图文混排）：题干内嵌图。题干里 `[图N]` 是可见占位锚点，这里按 slot 存图片。
   //  展示态把 `[图N]` 换成真图（RichText），编辑态保留标记原文可见——微信 textarea 是原生
   //  组件，框内插不了真图，这是唯一不动光标补丁又能图文穿插的做法。
@@ -367,27 +375,34 @@ export default function DetailPage() {
   /** 「识别文字」：对该题面图跑快速 OCR（小图局部识别，快 1~3s），结果进面板供追加/替换题干 */
   const handleOcrImage = async (url: string) => {
     setOcrBusy(true)
+    setOcrError('')
+    setOcrSegments([])
     try {
       // D-079：统一先烘热 OCR 侧车（冷启动 ~15s，别算进识别请求的 60s 预算）
       await warmupQuiet()
       const r = await ocrPage(url, 'fast', { rectify: false })
-      const text = (r.page_text || []).map((s) => s.text.trim()).filter(Boolean).join('\n')
-      if (!text) {
-        Taro.showToast({ title: '未识别到文字，可手动输入', icon: 'none' })
+      const segs = (r.page_text || []).filter((s) => (s.text || '').trim())
+      if (!segs.length) {
+        // 不弹 toast 就完事：面板空态会把「没认到字」和「怎么继续」一起说清楚
+        setOcrError('未识别到文字，可手动输入，或先把图片裁清晰再试')
         return
       }
-      setOcrResult(text)
+      setOcrSegments(segs)
     } catch (e) {
       console.error('图片识别失败', e)
-      Taro.showToast({ title: e instanceof Error ? e.message : '识别失败，请重试', icon: 'none' })
+      setOcrError(e instanceof Error ? e.message : '识别失败，请重试')
     } finally {
       setOcrBusy(false)
     }
   }
 
-  /** 把识别结果写进题干：mode=append 追加 / replace 替换 */
-  const applyOcrResult = (mode: 'append' | 'replace') => {
-    const t = ocrResult.trim()
+  /**
+   * 把识别文字写进题干：mode=append 追加 / replace 替换。
+   * 🔴 目标永远是本页这一题的 `qDraftRef`（D4 falsifier：防串写）。
+   *    面板里勾选的是"本题这张图"的段落，写入点不存在第二个题目，故不需题目选择器。
+   */
+  const applyOcrText = (text: string, mode: 'append' | 'replace') => {
+    const t = (text || '').trim()
     if (!t) return
     const cur = qDraftRef.current
     const next = mode === 'replace' ? t : cur.trim() ? `${cur.trim()}\n${t}` : t
@@ -396,9 +411,49 @@ export default function DetailPage() {
     // 整段写入后光标自然落在末尾（一次性定位；之后打字不再干预）
     qCaret.request(next.length, next)
     dirtyRef.current = true
-    setOcrResult('')
+    setOcrSegments([])
+    setOcrError('')
     Taro.showToast({ title: mode === 'replace' ? '已替换题干' : '已追加到题干', icon: 'success' })
   }
+
+  /**
+   * D4：题面图识别结果面板（图片条目分支与题目分支共用一份渲染）。
+   * 两处各写一遍曾导致"图片条目识别后没面板"（2026-10-23 补挂过一次），
+   * 现在只有一份，改一次两处同时生效。
+   */
+  const renderOcrSheet = () =>
+    ocrOpen ? (
+      // ⚠️ z-index 200 压过底部「保存修改」悬浮条（zIndex:100），否则面板被盖住只能点关闭
+      <View
+        style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }}
+        onClick={() => { setOcrSegments([]); setOcrError('') }}
+      >
+        <View
+          className="bg-background rounded-t-2xl"
+          style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: '68vh', display: 'flex', flexDirection: 'column' }}
+          onClick={(e) => e.stopPropagation?.()}
+        >
+          <View className="flex flex-row items-center justify-between px-4 pt-3 pb-1">
+            <Text className="block text-sm font-semibold text-foreground">识别文字（本题）</Text>
+            <View className="block text-xs text-muted-foreground" onClick={() => { setOcrSegments([]); setOcrError('') }}>
+              关闭
+            </View>
+          </View>
+          <View className="flex-1" style={{ minHeight: 0 }}>
+            <WrongqOcrPanel
+              segments={ocrSegments}
+              title="本题文字"
+              busy={ocrBusy}
+              error={ocrError || undefined}
+              saveLabel="追加到题干"
+              replaceLabel="替换"
+              onPasteToEntry={(t) => applyOcrText(t, 'append')}
+              onReplaceToEntry={(t) => applyOcrText(t, 'replace')}
+            />
+          </View>
+        </View>
+      </View>
+    ) : null
 
   // ---------- P-034：题干内嵌图（图文混排） ----------
 
@@ -863,32 +918,9 @@ export default function DetailPage() {
           onConfirm={(p) => void handleFigureCropConfirm(p)}
         />
 
-        {/* 识别结果面板（思傅 2026-10-23：图片条目分支补挂——
-            此前只挂在题目分支里，图片条目「识别」后没有面板展示结果。
-            「追加/替换」写入题干 state，由底部「保存修改」统一入库。 */}
-        {ocrResult ? (
-          <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }} onClick={() => setOcrResult('')}>
-            <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '72vh' }} onClick={(e) => e.stopPropagation?.()}>
-              <Text className="block text-sm font-semibold text-foreground mb-3">识别结果（可追加或替换题干）</Text>
-              <ScrollView scrollY style={{ maxHeight: '42vh' }}>
-                <Text className="block text-sm text-foreground leading-relaxed">{ocrResult}</Text>
-              </ScrollView>
-              <View className="flex flex-row items-center gap-2 mt-4">
-                <Button className="flex-1 h-11 rounded-xl" onClick={() => applyOcrResult('append')}>
-                  <Text className="block text-sm">追加到题干</Text>
-                </Button>
-                <Button variant="outline" className="flex-1 h-11 rounded-xl" onClick={() => applyOcrResult('replace')}>
-                  <Text className="block text-sm">替换题干</Text>
-                </Button>
-              </View>
-              <View className="mt-2">
-                <Button variant="outline" className="w-full h-11 rounded-xl" onClick={() => setOcrResult('')}>
-                  <Text className="block text-sm">关闭</Text>
-                </Button>
-              </View>
-            </View>
-          </View>
-        ) : null}
+        {/* 识别结果面板（D4 收敛：与识别页同一个 OCR 面板；图片条目分支同样挂载，
+            写入目标仍是本题题干，由底部「保存修改」统一入库） */}
+        {renderOcrSheet()}
 
         {editorBusy ? (
           <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 300 }} />
@@ -1251,31 +1283,8 @@ export default function DetailPage() {
       </View>
     </ScrollView>
 
-      {/* 识别结果面板（思傅 2026-10-21）：题面图 OCR → 追加/替换进题干 */}
-      {ocrResult ? (
-        // ⚠️ z-index 200 压过底部「保存修改」悬浮条（zIndex:100），否则面板被盖住只能点关闭（2026-10-23 同 material-picker 一起修）
-        <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }} onClick={() => setOcrResult('')}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '72vh' }} onClick={(e) => e.stopPropagation?.()}>
-            <Text className="block text-sm font-semibold text-foreground mb-3">识别结果（可追加或替换题干）</Text>
-            <ScrollView scrollY style={{ maxHeight: '42vh' }}>
-              <Text className="block text-sm text-foreground leading-relaxed">{ocrResult}</Text>
-            </ScrollView>
-            <View className="flex flex-row items-center gap-2 mt-4">
-              <Button className="flex-1 h-11 rounded-xl" onClick={() => applyOcrResult('append')}>
-                <Text className="block text-sm">追加到题干</Text>
-              </Button>
-              <Button variant="outline" className="flex-1 h-11 rounded-xl" onClick={() => applyOcrResult('replace')}>
-                <Text className="block text-sm">替换题干</Text>
-              </Button>
-            </View>
-            <View className="mt-2">
-              <Button variant="outline" className="w-full h-11 rounded-xl" onClick={() => setOcrResult('')}>
-                <Text className="block text-sm">关闭</Text>
-              </Button>
-            </View>
-          </View>
-        </View>
-      ) : null}
+      {/* 识别结果面板（D4：与识别页共用同一个 OCR 面板，勾选段落 → 追加/替换题干） */}
+      {renderOcrSheet()}
 
       {/* 题面图编辑器：裁剪/旋转/黑白灰度/智能高清/去手写；点「保存并替换原图」才原位替换该图，不新建条目 */}
       <ImageEditor

@@ -37,6 +37,14 @@ interface Props {
    * 与「复制」并存——复制仍保留给想手动调整的用户。
    */
   onPasteToEntry?: (text: string) => void
+  /**
+   * 第二个直通动作（D4 · P-036）：详情页需要「追加」和「替换」两条出口，
+   * 勾选逻辑留在本面板内，调用方只拿到拼好的文本。
+   * 不传 = 只有 onPasteToEntry 一个动作（识别页行为不变）。
+   */
+  onReplaceToEntry?: (text: string) => void
+  /** 第二个动作的文案（默认「替换」） */
+  replaceLabel?: string
 }
 
 export default function WrongqOcrPanel({
@@ -47,9 +55,12 @@ export default function WrongqOcrPanel({
   error,
   saveLabel,
   onPasteToEntry,
+  onReplaceToEntry,
+  replaceLabel,
 }: Props) {
   const headTitle = title || 'OCR 文本'
   const saveText = saveLabel || '存入题目'
+  const replaceText = replaceLabel || '替换'
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [expanded, setExpanded] = useState(true)
   const n = selected.size
@@ -70,14 +81,21 @@ export default function WrongqOcrPanel({
     Taro.setClipboardData({ data: t })
   }
 
-  /** 多选复制：按阅读序拼接，空行分隔 */
-  const copySelected = () => {
-    const text = segments
+  /**
+   * 按阅读序拼接已选片段。复制 / 追加 / 替换三个出口共用同一份拼接口径——
+   * 三处各写一遍曾经导致「复制到的是 A、写进题干的是 B」这类难查的偏差（D4 收口）。
+   */
+  const pickedText = () =>
+    segments
       .map((s, i) => ({ s, i }))
       .filter(({ i }) => selected.has(i))
       .map(({ s }) => s.text.trim())
       .filter(Boolean)
       .join('\n')
+
+  /** 多选复制：按阅读序拼接，空行分隔 */
+  const copySelected = () => {
+    const text = pickedText()
     if (!text) return
     Taro.setClipboardData({ data: text })
   }
@@ -103,11 +121,13 @@ export default function WrongqOcrPanel({
       {expanded ? (
         <>
           <Text className="block text-xs text-muted-foreground px-2 py-1">
-            {saveLabel
-              ? `勾选需要的段落，点「${saveText}」直接填入`
-              : onPasteToEntry
-                ? '勾选后点「存入题目」选目标题；「·有图」=该题已有裁剪图，文字存回同一题，避免图文分家'
-                : '点「复制」后，到下方题目文本框长按粘贴'}
+            {saveLabel && onReplaceToEntry
+              ? `勾选需要的段落：点「${saveText}」接在原文后面，点「${replaceText}」覆盖原文`
+              : saveLabel
+                ? `勾选需要的段落，点「${saveText}」直接填入`
+                : onPasteToEntry
+                  ? '勾选后点「存入题目」选目标题；「·有图」=该题已有裁剪图，文字存回同一题，避免图文分家'
+                  : '点「复制」后，到下方题目文本框长按粘贴'}
           </Text>
 
           {/* 片段列表（阅读序，内部滚动） */}
@@ -190,16 +210,24 @@ export default function WrongqOcrPanel({
                 className="block text-xs mr-2"
                 style={{ color: BRAND_TEXT, fontWeight: '500' }}
                 onClick={() => {
-                  const text = segments
-                    .map((s, i) => ({ s, i }))
-                    .filter(({ i }) => selected.has(i))
-                    .map(({ s }) => s.text.trim())
-                    .filter(Boolean)
-                    .join('\n')
+                  const text = pickedText()
                   if (text) onPasteToEntry(text)
                 }}
               >
                 {saveText}（{n}）
+              </View>
+            ) : null}
+            {/* 第二个直通动作（详情页「替换题干」）：不传则整块不渲染，识别页行为零变化 */}
+            {n > 0 && onReplaceToEntry ? (
+              <View
+                className="block text-xs mr-2"
+                style={{ color: BRAND_TEXT }}
+                onClick={() => {
+                  const text = pickedText()
+                  if (text) onReplaceToEntry(text)
+                }}
+              >
+                {replaceText}（{n}）
               </View>
             ) : null}
             {n > 0 ? (
