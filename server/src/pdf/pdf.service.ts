@@ -672,7 +672,18 @@ export class PdfService {
     input: { title: string; type: string; file_key: string; mime_type: string; size_bytes: number; meta?: Record<string, unknown> },
   ): Promise<string> {
     try {
-      const doc = await this.documentsService.create(userId, input)
+      // P-036 D2：按 source_ids 反查学科归属（单一=该科 / 多科=mixed 虚拟综合 / 无=none）。
+      // 反查失败由 service 内部降级 none，不影响归档。
+      const sourceIds = Array.isArray(input.meta?.source_ids)
+        ? (input.meta!.source_ids as unknown[]).filter((x): x is string => typeof x === 'string')
+        : []
+      const scope = await this.documentsService.resolveSubjectScopeByQuestionIds(userId, sourceIds)
+      const doc = await this.documentsService.create(userId, {
+        ...input,
+        subject_id: scope.subject_id,
+        subject_scope: scope.subject_scope,
+        // 时间窗存在 meta.time_scope（由调用方/前端写入）；此处不覆盖既有 meta。
+      })
       return doc.id
     } catch (e) {
       console.error('[combine] 文档记录入库失败（不影响返回）', input.title, e)

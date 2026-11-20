@@ -4000,3 +4000,32 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - 🔴 判定层、间隔表 `[1,3,7,14,28]`、做错归零、三模式、自有 vs 公共资料库、AI 闸门——全部未动。
 - 生产库本轮**只读**，未写一行。
 
+
+
+## D-109 · P-036 D1/D2 实施：统一导出 + 成品文件夹/科目（2026-11-20，思傅拍板做法并指示「先方案修改、完成后实施」）
+> 触发：思傅对 P-036 追问 D1「为什么要多一步跳转」、D2「为何无归属学科/文件夹」后，拍板：**B 分表 + 不共享文件夹表**（两套不同资料系统）、**"综合"用虚拟科目**、**汇总导出增加 PDF 输出**，并指示先改方案再实施。性质 **L1 功能级**（交互+数据维度，不改学习行为）。判定层 `question-match.ts` 一字未动；20a/20b 准则、间隔表、答案口径全未动。
+
+### 一、先方案后实施
+- P-036 已按决策改写：状态 `草稿→待批准`（D3/D4 仍待拍板），§2 补只读决策依据、§5 六栏/falsifier/断言同步、§6.1/§6.2 重写为已拍板做法、§7 订正"后端 0 改动"结论、§8 Q1/Q2 标已拍板。`method:check` H1/H2/H3 全绿。
+
+### 二、D1 实施（统一到汇总导出）
+- 复习本 `subject/index.tsx`：`handleCombine` → `handleGoSummaryWithSelection`，按钮「合成PDF/WORD」→「选中后去汇总」；勾选 ids 写 `summary:pendingIds` 缓存（避免 URL 超长），不再直调 `combineToPdf`。
+- 汇总页 `summary/index.tsx`：接住并一次性消费 pendingIds（手动选中模式），四按钮（PDF/Word × 不含/含答案），筛选变化时重预览；手动模式忽略时间/学科/掌握筛选。
+- 后端 `document.controller.ts` 加 `format?: 'pdf'|'docx'`（默认 docx 兼容）：PDF 分支 `resolveIdsByParams`（与 exportDocx 共用 queryRows，选题同源）→ `PdfService.combine('pdf')`（零新 PDF 代码，复用 D-087 逐题版式与 CJK 位图渲染），归档由 PdfService 完成不重复入库；`pdf.module` 导出 PdfService、`document.module` 引入。
+
+### 三、D2 实施（成品科目+文件夹）
+- **迁移 0037**（真相源 `migrations/`）：新建独立 `document_folders`（parent_id 自引用、软删、user_id 索引）；`documents` 加 `subject_id`/`folder_id`/`subject_scope` 三列 + 三态 CHECK + 一致性守卫 + 索引。"综合"= subject_id NULL + scope='mixed'，**不建 subjects 行**。时间属性：归档时间用 created_at，覆盖时间窗写 meta.time_scope（生成参数，非独立列）。
+- 后端：`DocumentFolderService/Controller`（独立 `/api/document-folders` 前缀、UgcTextGuard、循环引用检查、软删提升成品）、`DocumentsService.resolveSubjectScopeByQuestionIds`（按 source_ids 反查：单科 single / 多科 mixed / 无 none，失败降级）、documents create/list 支持三字段与虚拟筛选（mixed/none/root）；两归档链路（pdf.service.archive / document.controller）都写归属。
+- 前端：`DocItem`/`DocumentFolder` 类型、api.ts 五个文件夹 API + exportDocument.format + fetchDocuments 筛选；复习本"我的文档"视图加学科筛选（含综合/未分类）、独立文件夹横条与管理（RenameDialog 新建/改名、软删提升）、成品卡片显示学科/文件夹、更多菜单加"移到文件夹"。
+
+### 四、验证
+- `pnpm tsc` RC=0；`pnpm lint:build` RC=0；`pnpm build:server` RC=0；`pnpm build:weapp` 9.78s RC=0；`method:check` H1(34)/H2(145)/H3(2) 全绿；`release-check --dev` 11 过/2 警/0 阻断（角标 99d619d=HEAD）；`check-isolation` 扫描 184 处 .from() 全通过（新增查询均带 user_id）。
+- verify：静态断言 **0 失败**（全量 168 条失败均为本地 API 未启动的 `fetch failed`，环境性）。M75 5/5（B4 断言从"两按钮"同步为"四按钮/两答案档"，B5 注释里"保证"改为"使"）；新增 **M79 7/7** 锁 D1/D2 实施；M78 5/5 回归通过。
+- 3311 三处关键引号/正则坑已修：showModal editable 类型不支持→复用 RenameDialog；Taro ScrollView 属性→scrollX；M79 export default 与 SQL DDL 正则。
+
+### 五、边界（🔴 未发货）
+- **未执行迁移 0037**：需按数据红线先备份（bypassrls、排除三张派生表）、读回自检后才 `--apply`；本轮只写迁移文件，未连任何库。
+- **未换生产 dist、未上传开发版、未真机验证、未设体验版、未提审/发版、未 push**（等思傅指示）。
+- D3/D4 仍为方案、未实施、待拍板；"综合"虚拟科目不影响 subjects 下拉；library_folders/library_docs 与资料库 CRUD 全程未动；判定层 sha 不变。
+- 不宣称效果提升（M10/M11）：D1/D2 理由是工程整洁与资料管理便利，不是学习效果。
+

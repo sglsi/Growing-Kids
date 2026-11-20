@@ -12,7 +12,7 @@ import {
   fetchTimeline, fetchSubjects, exportDocument,
   type Subject, type TimelineItem, type Paged,
 } from '@/services/api'
-import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
+import { cacheGet, cacheSet, cacheDel, cacheListKey } from '@/services/cache'
 import { openStorageFile } from '@/services/net'
 
 /**
@@ -53,6 +53,11 @@ export default function SummaryPage() {
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [includeMastered, setIncludeMastered] = useState(false)
+  /**
+   * P-036 D1：手动选中模式。null=条件收题（本页原逻辑）；
+   * string[]=从复习本带来的勾选题目 ids，只对这些题预览与导出。
+   */
+  const [manualIds, setManualIds] = useState<string[] | null>(null)
 
   /**
    * 按当前筛选条件拉取题目。
@@ -79,13 +84,20 @@ export default function SummaryPage() {
         cacheSet(listKey, res)
       }
       let list = res.list.filter((it) => it.kind === 'question')
-      // 自动模式：首次预览时把最新一条记录为锚点
-      if (!latestTimestamp && range === 'auto' && list[0]) {
-        setLatestTimestamp(list[0].created_at)
+      if (manualIds) {
+        // P-036 D1 手动选中：只保留从复习本带来的 ids，保持用户勾选语义，
+        // 不套时间/学科/掌握筛选（与 exportDocument 传 ids 时后端忽略筛选一致）。
+        const byId = new Map(list.map((it) => [it.id, it]))
+        list = manualIds.map((id) => byId.get(id)).filter((it): it is TimelineItem => !!it)
+      } else {
+        // 自动模式：首次预览时把最新一条记录为锚点
+        if (!latestTimestamp && range === 'auto' && list[0]) {
+          setLatestTimestamp(list[0].created_at)
+        }
+        if (!includeMastered) list = list.filter((it) => !it.mastered)
+        if (start) list = list.filter((it) => it.created_at >= start)
+        if (end) list = list.filter((it) => it.created_at <= end)
       }
-      if (!includeMastered) list = list.filter((it) => !it.mastered)
-      if (start) list = list.filter((it) => it.created_at >= start)
-      if (end) list = list.filter((it) => it.created_at <= end)
       setQuestions(list)
     } catch (e) {
       console.error('[summary] 预览失败', e)
@@ -96,6 +108,12 @@ export default function SummaryPage() {
   }
 
   useDidShow(() => {
+    // P-036 D1：接住复习本「选中后去汇总」带来的勾选题目 ids（一次性消费）。
+    const pending = cacheGet<string[]>('summary:pendingIds')
+    if (pending && pending.length) {
+      setManualIds(pending)
+      cacheDel('summary:pendingIds')
+    }
     const cachedSubs = cacheGet<Subject[]>('subj:list')
     if (cachedSubs && subjects.length === 0) setSubjects(cachedSubs)
     fetchSubjects()
@@ -117,7 +135,7 @@ export default function SummaryPage() {
     void preview()
     // preview 每次渲染都是新函数，放进依赖会无限循环；它读的 range/subject/includeMastered 已在下面列出
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range, activeSubject, includeMastered])
+  }, [range, activeSubject, includeMastered, manualIds])
 
   /**
    * 导出 Word/PDF（2026-10-28 起两种用途分开，默认练习卷）。
@@ -126,9 +144,9 @@ export default function SummaryPage() {
    * 拿到的却是答案纸（而复习本合成 PDF 的默认恰好相反，同一产品两套默认）。
    * 现在按钮把用途写明：**打印练习卷 = 不含答案**，另一颗按钮才是答疑解惑。
    */
-  const handleExport = async (withAnswers: boolean) => {
+  const handleExport = async (format: 'pdf' | 'docx', withAnswers: boolean) => {
     if (!questions.length) {
-      Taro.showToast({ title: '当前条件没有题目，先放宽筛选', icon: 'none' })
+      Taro.showToast({ title: manualIds ? '没有可导出的题目' : '当前条件没有题目，先放宽筛选', icon: 'none' })
       return
     }
     if (exporting) return
@@ -136,14 +154,22 @@ export default function SummaryPage() {
     try {
       const { start, end } = getDateRange(range, latestTimestamp)
       const res = await exportDocument({
-        subject_id: activeSubject || undefined,
-        start_date: start,
-        end_date: end,
-        include_mastered: includeMastered,
+        // P-036 D1：手动选中模式只导勾选题目；后端见 ids 即忽略学科/时间/掌握筛选。
+        ids: manualIds || undefined,
+        subject_id: manualIds ? undefined : (activeSubject || undefined),
+        start_date: manualIds ? undefined : start,
+        end_date: manualIds ? undefined : end,
+        include_mastered: manualIds ? undefined : includeMastered,
         include_answers: withAnswers,
+        format,
       })
-      openStorageFile(res.url, false, res.file_key)
-      Taro.showToast({ title: withAnswers ? '已生成答疑解惑版' : '已生成练习卷', icon: 'none' })
+      // 空态由后端返回 empty=true（PDF 分支无题），不打开文件
+      if ((res as { empty?: boolean }).empty) {
+        Taro.showToast({ title: '当前条件没有题目', icon: 'none' })
+        return
+      }
+      openStorageFile(res.url, format === 'pdf', res.file_key)
+      Taro.showToast({ title: `${withAnswers ? '答疑解惑' : '练习卷'}（${format === 'pdf' ? 'PDF' : 'Word'}）已生成`, icon: 'none' })
     } catch (e) {
       console.error('[summary] 导出失败', e)
       Taro.showToast({ title: '导出失败', icon: 'none' })
@@ -160,45 +186,60 @@ export default function SummaryPage() {
     <View className="bg-background" style={{ position: 'relative', height: '100vh' }}>
       <ScrollView scrollY style={{ height: '100vh' }}>
         <View className="px-4 pt-4 pb-32">
-          <Text className="block text-base font-semibold text-foreground mb-2">汇总时间段</Text>
-          <View className="mb-4">
-            <RangePicker value={range} onChange={setRange} />
-          </View>
-
-          <View className="mb-2">
-            <Text className="block text-base font-semibold text-foreground">选择学科（不选为全部学科）</Text>
-          </View>
-          <View className="flex flex-row flex-wrap gap-2 mb-5">
-            <SubjectBadge name="全部" active={activeSubject === ''} onClick={() => setActiveSubject('')} />
-            {subjects.map((s) => (
-              <SubjectBadge
-                key={s.id}
-                name={s.name}
-                color={s.color}
-                active={activeSubject === s.id}
-                onClick={() => setActiveSubject(s.id)}
-              />
-            ))}
-          </View>
-
-          <View className="flex flex-row items-center justify-between bg-muted rounded-xl px-4 py-3 mb-5">
-            <View className="flex-1">
-              <Text className="block text-sm font-medium text-foreground">包含已掌握题目</Text>
-              <Text className="block text-xs text-muted-foreground">默认仅汇总未掌握题目，开启后已掌握题一并纳入</Text>
+          {/* P-036 D1：手动选中模式（从复习本带 ids 过来） */}
+          {manualIds && (
+            <View className="bg-muted rounded-xl px-4 py-3 mb-5">
+              <Text className="block text-sm font-semibold text-foreground">手动选中：已带入复习本勾选的 {manualIds.length} 道题</Text>
+              <Text className="block text-xs text-muted-foreground mt-1">下面的导出的就是这 {manualIds.length} 道题，不受时间段/学科筛选影响。</Text>
+              <Button variant="outline" className="mt-2 h-9 rounded-lg" onClick={() => setManualIds(null)}>
+                <Text className="block text-xs">切回条件收题</Text>
+              </Button>
             </View>
-            <Switch checked={includeMastered} onCheckedChange={(v) => setIncludeMastered(v)} />
-          </View>
+          )}
+
+          {!manualIds && (
+            <>
+              <Text className="block text-base font-semibold text-foreground mb-2">汇总时间段</Text>
+              <View className="mb-4">
+                <RangePicker value={range} onChange={setRange} />
+              </View>
+
+              <View className="mb-2">
+                <Text className="block text-base font-semibold text-foreground">选择学科（不选为全部学科）</Text>
+              </View>
+              <View className="flex flex-row flex-wrap gap-2 mb-5">
+                <SubjectBadge name="全部" active={activeSubject === ''} onClick={() => setActiveSubject('')} />
+                {subjects.map((s) => (
+                  <SubjectBadge
+                    key={s.id}
+                    name={s.name}
+                    color={s.color}
+                    active={activeSubject === s.id}
+                    onClick={() => setActiveSubject(s.id)}
+                  />
+                ))}
+              </View>
+
+              <View className="flex flex-row items-center justify-between bg-muted rounded-xl px-4 py-3 mb-5">
+                <View className="flex-1">
+                  <Text className="block text-sm font-medium text-foreground">包含已掌握题目</Text>
+                  <Text className="block text-xs text-muted-foreground">默认仅汇总未掌握题目，开启后已掌握题一并纳入</Text>
+                </View>
+                <Switch checked={includeMastered} onCheckedChange={(v) => setIncludeMastered(v)} />
+              </View>
+
+              <Button variant="outline" className="w-full h-11 rounded-xl mb-5" disabled={loading} onClick={() => void preview()}>
+                <Text className="block text-sm">{loading ? '生成中…' : '重新生成预览'}</Text>
+              </Button>
+            </>
+          )}
 
           <View className="bg-muted rounded-xl px-4 py-3 mb-5">
-            <Text className="block text-sm font-medium text-foreground">两种导出用途</Text>
+            <Text className="block text-sm font-medium text-foreground">两种导出用途 × 两种格式</Text>
             <Text className="block text-xs text-muted-foreground mt-1">
-              「打印练习卷」＝不含答案与解析，打给孩子做；「答疑解惑」＝含答案/解析/错因，用于对答案与讲解。两份可分别导出。
+              「打印练习卷」＝不含答案，打给孩子做；「答疑解惑」＝含答案/解析/错因，用于对答案。每种可选 PDF 或 Word。
             </Text>
           </View>
-
-          <Button variant="outline" className="w-full h-11 rounded-xl mb-5" disabled={loading} onClick={() => void preview()}>
-            <Text className="block text-sm">{loading ? '生成中…' : '重新生成预览'}</Text>
-          </Button>
 
           {loading ? (
             <View className="space-y-3">
@@ -224,11 +265,17 @@ export default function SummaryPage() {
           padding: '12px 16px', backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
         }}
         >
-          <Button className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport(false)}>
-            <Text className="block text-sm">{exporting ? '导出中…' : '打印练习卷'}</Text>
+          <Button className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('pdf', false)}>
+            <Text className="block text-xs">{exporting ? '导出中…' : '练习卷 PDF'}</Text>
           </Button>
-          <Button variant="outline" className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport(true)}>
-            <Text className="block text-sm">答疑解惑（含答案）</Text>
+          <Button className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('docx', false)}>
+            <Text className="block text-xs">练习卷 Word</Text>
+          </Button>
+          <Button variant="outline" className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('pdf', true)}>
+            <Text className="block text-xs">答疑 PDF</Text>
+          </Button>
+          <Button variant="outline" className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('docx', true)}>
+            <Text className="block text-xs">答疑 Word</Text>
           </Button>
         </View>
       </ScrollView>

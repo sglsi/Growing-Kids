@@ -240,6 +240,15 @@ export class DocumentService {
     return (data || []) as unknown as RawRow[]
   }
 
+  /**
+   * P-036 D1：把「条件收题 / ids 白名单」解析为实际题目 id 列表，供 PDF 分支委托 PdfService.combine。
+   * 与 exportDocx 共用 queryRows，使 DOCX/PDF 两种格式选题取自同一份结果（不出现"同一条件两份卷题目不同"）。
+   */
+  async resolveIdsByParams(userId: string, params: ExportParams): Promise<string[]> {
+    const rows = await this.queryRows(userId, params)
+    return rows.map((r) => r.id)
+  }
+
   private textParagraphs(text: string, opts: { bold?: boolean; color?: string; size?: number; spacing?: number } = {}) {
     const lines = (text || '').split('\n')
     return lines.map(

@@ -9,5 +9,7 @@ import { DocumentsModule } from '../documents/documents.module'
   imports: [StorageModule, TimelineModule, DocumentsModule],
   controllers: [PdfController],
   providers: [PdfService],
+  // P-036 D1：汇总导出补 PDF，DocumentModule 委托本服务的智能拼页能力。
+  exports: [PdfService],
 })
 export class PdfModule {}

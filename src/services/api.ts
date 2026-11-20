@@ -18,13 +18,13 @@ import { invalidateDomain } from '@/services/cache'
 import { runJob } from '@/services/jobs'
 import type {
   ApiEnvelope, Paged, TimelineItem, Subject, LibraryDoc, DocItem, Overview, GradeScope,
-  SimilarItem, ReviewPlan, ReviewSummary, AnswerAttachment, AnswerSource, ErrorAnalysis,
+  SimilarItem, ReviewPlan, ReviewSummary, AnswerAttachment, AnswerSource, ErrorAnalysis, DocumentFolder,
 } from '@/types'
 // P-028 / D-045：知识点讲解标签只读字典（Q1② 独立端点，主 result 零改动）
 import type { CurriculumTopicsPayload, CurriculumTopicRow } from '@/lib/curriculum-tags'
 
 export type {
-  TimelineItem, Subject, LibraryDoc, DocItem, Overview, Paged, ReviewSummary, ReviewPlan, GradeScope,
+  TimelineItem, Subject, LibraryDoc, DocItem, DocumentFolder, Overview, Paged, ReviewSummary, ReviewPlan, GradeScope,
 }
 export type { CurriculumTopicsPayload, CurriculumTopicRow }
 export { getUserId } from '@/services/net'
@@ -1733,6 +1733,10 @@ export interface ExportParams {
    * ⚠️ 2026-10-28 起与 combineToPdf 一致：默认不含答案（旧默认是含答案）。
    */
   include_answers?: boolean
+  /**
+   * P-036 D1：导出格式。pdf=逐题清晰版式；docx=富文本汇总；不传=docx（兼容）。
+   */
+  format?: 'pdf' | 'docx'
 }
 
 export function exportDocument(params: ExportParams) {
@@ -1744,11 +1748,19 @@ export function exportDocument(params: ExportParams) {
   )
 }
 
-export function fetchDocuments(opts: { type?: string; keyword?: string; page?: number; pageSize?: number } = {}) {
-  const { type, keyword, page = 1, pageSize = 30 } = opts
+export function fetchDocuments(opts: {
+  type?: string; keyword?: string; page?: number; pageSize?: number
+  /** P-036 D2：学科筛选；'mixed'/'none' 为虚拟值 */
+  subjectId?: string
+  /** P-036 D2：文件夹筛选；'root'/'null'=未归类 */
+  folderId?: string
+} = {}) {
+  const { type, keyword, page = 1, pageSize = 30, subjectId, folderId } = opts
   const data: Record<string, unknown> = {}
   if (type) data.type = type
   if (keyword) data.keyword = keyword
+  if (subjectId) data.subject_id = subjectId
+  if (folderId) data.folder_id = folderId
   data.page = page
   data.page_size = pageSize
   return unwrap<{ total: number; list: DocItem[] }>(
@@ -1779,6 +1791,63 @@ export function renameDocument(id: string, title: string) {
   return invalidateAfter(
     unwrap<{ id: string; title: string }>(
       Network.request({ url: `/api/documents/${id}`, method: 'PATCH', data: { title }, header: authHeaders() }),
+    ),
+    'doc',
+  )
+}
+
+// ============================================================
+// 导出成品文件夹（P-036 D2，与资料库文件夹完全独立）
+// ============================================================
+
+/** 列出我的文档文件夹（扁平，前端按 parent_id 组树） */
+export function fetchDocumentFolders() {
+  return unwrap<DocumentFolder[]>(
+    Network.request({ url: '/api/document-folders', method: 'GET', header: authHeaders() }),
+  )
+}
+
+export function createDocumentFolder(name: string, parentId?: string | null) {
+  return invalidateAfter(
+    unwrap<DocumentFolder>(
+      Network.request({ url: '/api/document-folders', method: 'POST', data: { name, parent_id: parentId ?? null }, header: authHeaders() }),
+    ),
+    'doc',
+  )
+}
+
+export function renameDocumentFolder(id: string, name: string) {
+  return invalidateAfter(
+    unwrap<DocumentFolder>(
+      Network.request({ url: `/api/document-folders/${id}`, method: 'PATCH', data: { name }, header: authHeaders() }),
+    ),
+    'doc',
+  )
+}
+
+export function moveDocumentFolder(id: string, parentId: string | null) {
+  return invalidateAfter(
+    unwrap<DocumentFolder>(
+      Network.request({ url: `/api/document-folders/${id}`, method: 'PATCH', data: { parent_id: parentId }, header: authHeaders() }),
+    ),
+    'doc',
+  )
+}
+
+export function deleteDocumentFolder(id: string) {
+  return invalidateAfter(
+    unwrap<{ id: string; promoted_docs: number; promoted_folders: number }>(
+      Network.request({ url: `/api/document-folders/${id}`, method: 'DELETE', header: authHeaders() }),
+    ),
+    'doc',
+  )
+}
+
+/** 把成品移入/移出文件夹 */
+export function moveDocumentToFolder(docId: string, folderId: string | null) {
+  return invalidateAfter(
+    unwrap<{ id: string; folder_id: string | null }>(
+      Network.request({ url: `/api/document-folders/docs/${docId}`, method: 'PATCH', data: { folder_id: folderId }, header: authHeaders() }),
     ),
     'doc',
   )

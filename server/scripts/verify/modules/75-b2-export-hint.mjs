@@ -79,9 +79,13 @@ m.test('B4 练习卷零答案；答疑卷恒详解、不做成四档', async (c)
   const pdfHintBody = pdf.slice(pdfHintAt, pdfAnswersAt)
   c.ok(!/answer_image_urls|#t-answer|#t-solution|c\.answer|c\.solution/.test(pdfHintBody), '练习卷 hint 分支不得夹带答案图/答案文本')
   c.ok(/if \(includeAnswers\) \{/.test(pdf), '答疑卷合成分支仍在（两档不变）')
-  // 按钮仍是两颗，不做成「纯题/提示/详解/答疑」四档
+  // P-036 D1：导出按钮从两颗扩为四颗（PDF/Word × 不含/含答案），但「答案档」仍是两种，
+  // 不得做成 B2 的「纯题/提示/详解/答疑」四档提示。
   const s = read(SUMMARY)
-  c.ok((s.match(/handleExport\((?:false|true)\)/g) || []).length === 2, '导出按钮仍只对练/答两档')
+  const answerFlags = [...s.matchAll(/handleExport\('(?:pdf|docx)',\s*(true|false)\)/g)].map((x) => x[1])
+  c.ok(answerFlags.length === 4 && answerFlags.filter((x) => x === 'false').length === 2 && answerFlags.filter((x) => x === 'true').length === 2,
+    '导出按钮须为四颗（PDF/Word × 不含/含答案），答案档仍只有 true/false 两种')
+  c.ok(!/纯题|提示档|详解档/.test(s), '导出按钮不得做成 B2 的「纯题/提示/详解/答疑」四档')
 })
 
 m.test('B5 文案纪律：打印机密只陈述做法，不承诺效果', async (c) => {

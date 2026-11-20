@@ -3,6 +3,7 @@ import { DocumentController } from './document.controller'
 import { DocumentService } from './document.service'
 import { StorageModule } from '../storage/storage.module'
 import { DocumentsModule } from '../documents/documents.module'
+import { PdfModule } from '../pdf/pdf.module'
 
 /**
  * 职责正名：export-composer（导出合成器）。
@@ -10,7 +11,7 @@ import { DocumentsModule } from '../documents/documents.module'
  * 🔴 目录名、class 名、@Controller('document') 路由均为历史契约且被 method-gates H3 / 前端依赖，故只在此正名、不重命名（D-108）。
  */
 @Module({
-  imports: [StorageModule, DocumentsModule],
+  imports: [StorageModule, DocumentsModule, PdfModule],
   controllers: [DocumentController],
   providers: [DocumentService],
 })

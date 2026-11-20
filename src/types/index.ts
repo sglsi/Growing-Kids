@@ -273,8 +273,23 @@ export interface DocItem {
   mime_type: string | null
   size_bytes: number | null
   meta?: Record<string, unknown>
+  /** P-036 D2：归属学科（single 时非空） */
+  subject_id?: string | null
+  /** P-036 D2：single / mixed（多科目综合，虚拟）/ none */
+  subject_scope?: 'single' | 'mixed' | 'none'
+  /** P-036 D2：成品文件夹（独立 document_folders） */
+  folder_id?: string | null
   created_at: string
   url?: string
+}
+
+/** P-036 D2：导出成品文件夹（与资料库文件夹独立） */
+export interface DocumentFolder {
+  id: string
+  user_id: string
+  parent_id: string | null
+  name: string
+  created_at: string
 }
 
 // 通用信封响应
