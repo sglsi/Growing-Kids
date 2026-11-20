@@ -4029,3 +4029,44 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - D3/D4 仍为方案、未实施、待拍板；"综合"虚拟科目不影响 subjects 下拉；library_folders/library_docs 与资料库 CRUD 全程未动；判定层 sha 不变。
 - 不宣称效果提升（M10/M11）：D1/D2 理由是工程整洁与资料管理便利，不是学习效果。
 
+
+
+## D-110 · 0037 迁移 + D3/D4 实施 + 生产 dist 换版 + 开发版上传（2026-11-20，思傅「进行0037迁移；实施D3、D4；换生产 dist、上传开发版、提审发版」）
+> 性质 **L1**（交互/结构 + 数据维度，不改判定层/间隔表/答案口径）。承接 D-109（D1/D2）。本轮四件事：迁移、D3、D4、发货。
+> 🔴 提审发版**未完成**，原因见 §四（不是漏做，是通道不存在 + 前置未确认）。
+
+### 一、0037 生产迁移（先备份后 apply）
+- 备份：`gk-db-20261120-150909.gkbk`，24 表 / 98643 行，**RC=0 且「读回自检通过」**（红线：只看"已写入"不算成功）。
+- 上传核对：SQL sha256 `f8251ca0cb07…`，本地=远端=安装后三处一致；`--ping` 确认目标 `postgresql://gk_owner@127.0.0.1:5432/gk`（PG 17.11，27 张表）。
+- apply：`新增 2 / 跳过 34`。⚠️ 其中第二个是 `gk-mig-0036.sql`（与 0036 **内容 checksum 完全相同** `86071a48…` 的重复副本，改文件名所以被当新文件跑了一遍；0036 是 `ALTER COLUMN SET DEFAULT` 幂等语句，无副作用）。可择机删除该重复副本以免再被跑。
+- 回读验证：`document_folders` 表存在且 6 列齐（id/user_id/parent_id/name/created_at/deleted_at）；`documents` 新增 `subject_id`/`folder_id`/`subject_scope`（not null default 'none'）；两个 CHECK（三态 + 一致性）在；`documents_user_subject_idx`/`documents_user_folder_idx`/`document_folders_user_parent_idx` 齐。
+- 存量：`documents` 159 行全部 `subject_scope='none'`（默认值回落，未误标）；`users` default=2、分布 5 档 82 人未变（0036 重跑未动存量）。
+
+### 二、D3 导入入口统一（意图前移）
+- 新增 `src/utils/import-intent.ts`：`askImportIntent()` 弹两选项「录入题目（识别后进收件箱）」「存为资料（归档到资料库）」；`routeImportIntent()` 按意图落地——①`recog_mode='doc'` + `navigateTo` 识别页 ②写一次性标记 `lib_import_pending` + **`switchTab`** 资料库（tabBar 页 navigateTo 会被拒）。
+- 首页：原「导入文档」直跳（不问意图）退场 → 「导入」走意图选择；**主操作「拍照 / 相册识别」保持直接入口**——最高频动作不加一步（这是 D3 与 D1 的分界：统一"语义"，不统一"高频一键"）。
+- 复习本空态：「去拍照识别」→「导入 / 录入题目」，同一套意图。
+- 资料库：`useDidShow` 消费一次性标记 → 350ms 后自动展开导入选择（用户意图已在首页选过，不再要求点第二次）；用 `importOpenerRef` 拿最新闭包（tab 页只挂载一次）。
+- 顺手纠错：资料库空态原写「或在识别页导入文档，会自动归档到这里」——**与实现不符**（识别页导入只 `uploadFile` 拿 URL，不写 `library_docs`），改为指路新意图入口。
+
+### 三、D4 详情页复用 OCR 面板
+- `wrongq-ocr-panel` 参数化：新增可选 `onReplaceToEntry` + `replaceLabel`；阅读序拼接抽成 `pickedText()` 一份（原先复制/写入各拼一遍，易漂移）。识别页不传新 prop ⇒ 行为零变化。
+- 详情页：退场自建「整段纯文本弹层 + 追加/替换两颗按钮」（该弹层此前在两个分支各写一份，2026-10-23 还因漏挂出过"图片条目识别后没面板"）；改为 `ocrSegments: PageTextSegment[]` + `renderOcrSheet()` 一份渲染、两分支共用。
+- 防串写：`applyOcrText(text, mode)` 目标恒为**题干 `qDraftRef`**，M80 A6 明文断言函数体内不得出现 `aDraftRef/setAContent`（答案有自己的 AnswerEditor）；写入后清面板状态。
+- 识别失败/空结果改为面板空态展示（带"怎么继续"），不再只弹一句 toast。
+
+### 四、发货与提审
+- **换生产 dist**：本地 build 后逐文件 sha256 比对 → 差异**正好 10 个文件**（新增 `documents/document-folder.{controller,service,types}.js` 3 个 + 改动 `document/{controller,module,service}.js`、`documents/{documents.module,documents.service}.js`、`pdf/{module,service}.js` 7 个），无杂散漂移；备份旧 dist 至 `/opt/gk/backups/dist-D110-20261120_151839`（7 文件）→ 只覆盖点名文件 + `chown gk:gk` + `chmod 644` → **复比 201/201 零差异** → 重启 `gk-api`。
+- 重启后：`systemctl is-active gk-api`=active；`:3000/api/health`=200；`https://deep-root.cn/api/health`=200；`/gongan.png`=200；`/api/document-folders` 与 `POST /api/document/export` 均 401（路由已注册、鉴权生效，非 404）。
+- **开发版上传**：`2026.11.20.1`（AppID `wx48bf5ba9bae0bf39`，956.0 KB / 978,901 Byte，`√ upload` RC=0，IDE 端口 27062）；包内角标 `98b9a4e`=HEAD。
+- 🔴 **提审发版未完成**，两条硬原因：
+  1. **通道不存在**：`/wxa/get_latest_auditstatus`、`/wxa/submit_audit` 一类提审接口仅对第三方平台（服务商）开放，本小程序为个人主体自建 → 实测 `errcode 86000 should be called only from third party`。**只能管理员登录 mp.weixin.qq.com 后台手动提交**。
+  2. **前置未确认**：`docs/reports/mp后台-隐私指引7项与UGC声明-操作指引.md` 记录两项（隐私指引 7 项、UGC 信息安全声明）尚未确认生效；本轮**未开** `GK_PRIVACY_CHECK=1`（发布门要求），因为一旦开启而后台指引未配，所有隐私接口会被基础库挂起——D3/D4 的"选文档/选图片"会直接点不动，反而没法在体验版测功能。
+- 因此本轮上传的是**开发态包**（`__usePrivacyCheck__=false`），供真机测 D1–D4；**待思傅确认 mp 两项已生效**后，再 `GK_PRIVACY_CHECK=1 pnpm build:weapp` 上传提审专用包（版本号顺延 2026.11.20.2），由管理员在后台提交审核 → 发布。
+
+### 五、验证
+- `pnpm tsc` RC=0；`pnpm lint:build` RC=0；`pnpm build:server` RC=0；`pnpm build:weapp` 8.26s RC=0；`check-isolation` 184 处 `.from()` 全过；`method:check` H1(34)/H2(146)/H3(2) 全绿；`release-check --dev` 11 通过 / 2 警告 / 0 阻断（角标 98b9a4e=HEAD）。
+- 全量 verify：669 用例 / 501 通过 / 168 失败，**失败全部是 `fetch failed`（本地 API 未启动，环境性），非 fetch 失败 = 0**。
+- 新增 **M80 7/7**（意图工具两落点 / 首页复习本统一 / 资料库消费标记 / 详情页复用面板 / 面板参数化拼接口径唯一 / 防串写 / 回归护栏）；M79 7/7、M78 5/5、M75 5/5 回归通过。
+- 🔴 未做：未真机验证（D1 四选项导出/PDF、D2 文件夹归类、D3 意图跳转、D4 OCR 追加替换）；未提审；未发版；未 push。
+
