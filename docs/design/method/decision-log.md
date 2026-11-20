@@ -4070,3 +4070,10 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - 新增 **M80 7/7**（意图工具两落点 / 首页复习本统一 / 资料库消费标记 / 详情页复用面板 / 面板参数化拼接口径唯一 / 防串写 / 回归护栏）；M79 7/7、M78 5/5、M75 5/5 回归通过。
 - 🔴 未做：未真机验证（D1 四选项导出/PDF、D2 文件夹归类、D3 意图跳转、D4 OCR 追加替换）；未提审；未发版；未 push。
 
+
+### 六、提审通道实测与提审包（思傅确认 mp 两项已生效后补做）
+- 思傅 2026-11-20 15:4x 确认「用户隐私保护指引（7 项）」与「UGC 信息安全声明」**均已办完生效** ⇒ 按发布门放行隐私校验。
+- 提审专用包：`GK_PRIVACY_CHECK=1 pnpm build:weapp`（包内 `dist/app.json __usePrivacyCheck__=true` 已核）→ `release-check --prepare`（`urlCheck=true, minified=true`，阻断 1→0，通过 12/警告 2/阻断 0）→ 上传 **2026.11.20.2**（956.8 KB / 979,806 Byte，RC=0）→ 立即 `--revert` 回开发态（`project.config.json` 从 `.tmp` 备份还原，工作树干净）。
+- 🔴 **提审仍然只能人工**：实测 `POST /wxa/submit_audit` 返回 `errcode 86000 should be called only from third party`（与 `get_latest_auditstatus` 同因）。**本轮没有提交成功、也没有产生任何副作用**；个人主体自建小程序无 API 提审通道。
+- 已查实的后台配置（只读）：类目已配 **教育服务/教育信息展示（8/1705）** 与 **工具/备忘录（287/296）**，可直接用于提审信息页。
+- 人工提审需注意：`release-check` 的人工警告项——mp 后台域名白名单 **request / uploadFile / downloadFile 三类都要配**（`downloadFile` 漏配会导致导出文件"下载成功但打不开"）。
