@@ -6,6 +6,12 @@ import { code2Session } from './wechat-session'
 import { signAuthToken } from '../shared/auth-token'
 import { schoolYearStart } from '../shared/grade'
 import type { User } from '../users/users.types'
+import {
+  MIGRATION_TABLES,
+  emptyMigrationCounts,
+  isCoreMigrationTable,
+  type MigrationCounts,
+} from './migration-tables'
 
 export type QrTicketStatus = 'pending' | 'authorized' | 'expired'
 
@@ -21,6 +27,19 @@ interface QrTicket {
 /** 票据有效期：5 分钟（与微信 code 有效期对齐，超时重扫即可） */
 const TICKET_TTL_MS = 5 * 60 * 1000
 const TABLE = 'login_tickets'
+
+/** P2-3：错误详情统一格式化。PostgREST 错误不是 Error 实例，只取 .message 会得到空串 */
+function errText(e: unknown): string {
+  if (e == null) return ''
+  if (typeof e === 'string') return e
+  if (e instanceof Error) return e.message || e.name
+  if (typeof e === 'object') {
+    const o = e as Record<string, unknown>
+    const parts = [o.message, o.code, o.details, o.hint].filter((v) => v != null && v !== '').map(String)
+    if (parts.length) return parts.join(' ')
+  }
+  return String(e)
+}
 
 /**
  * 票据存储后端（OPS-18 `R-技术-10` 第 2 项：解除单机假设）。
@@ -88,7 +107,7 @@ export class QrLoginService implements OnModuleDestroy {
   /** DB 写失败 → 降级内存（只告警一次），让扫码登录不至于整体不可用 */
   private degradeToMemory(e: unknown, op: string) {
     const forced = String(process.env.QR_TICKET_STORE || '').toLowerCase() === 'db'
-    const msg = (e as Error)?.message || String(e)
+    const msg = errText(e)
     this.dbUnavailableReason = msg
     if (forced) {
       // 多副本部署强制 db：不能偷偷降级，否则会出现「两个实例票据不互通」的幽灵 bug
@@ -159,7 +178,11 @@ export class QrLoginService implements OnModuleDestroy {
         if (status === 'pending' && new Date(row.expires_at).getTime() < Date.now()) status = 'expired'
         if (status === 'authorized' && row.user_id) {
           const user = await this.usersService.findById(row.user_id)
-          if (user) return { status: 'authorized', user, auth_token: signAuthToken(user.id) }
+          if (user) {
+            // D-152：带库内 token_version 签发，退出后旧令牌失效、重新扫码登录拿新版本
+            const v = await this.usersService.getTokenVersion(user.id)
+            return { status: 'authorized', user, auth_token: signAuthToken(user.id, v) }
+          }
           // 账号被清理：按过期处理，避免 H5 永远等一个不存在的身份
           return { status: 'expired' }
         }
@@ -174,7 +197,10 @@ export class QrLoginService implements OnModuleDestroy {
     if (t.status === 'pending' && Date.now() > t.expiresAt) t.status = 'expired'
     if (t.status === 'authorized' && t.userId) {
       const user = await this.usersService.findById(t.userId)
-      if (user) return { status: 'authorized', user, auth_token: signAuthToken(user.id) }
+      if (user) {
+        const v = await this.usersService.getTokenVersion(user.id)
+        return { status: 'authorized', user, auth_token: signAuthToken(user.id, v) }
+      }
       return { status: 'expired' }
     }
     return { status: t.status }
@@ -194,7 +220,7 @@ export class QrLoginService implements OnModuleDestroy {
     code: string,
     anonymousId?: string,
     deviceId?: string,
-  ): Promise<{ user: User; migrated: { subjects: number; timeline_items: number; library_docs: number; documents: number } }> {
+  ): Promise<{ user: User; migrated: MigrationCounts }> {
     if (!code) throw new BadRequestException('code 不能为空')
 
     // 先占用票据（pending → authorized 的互斥在下面按后端分别保证）
@@ -211,11 +237,17 @@ export class QrLoginService implements OnModuleDestroy {
       throw new BadRequestException(`微信登录失败：${session.errmsg || '未返回 openid'}`)
     }
 
-    const user = await this.usersService.findOrCreateByOpenId(session.openid, deviceId)
+    let user = await this.usersService.findOrCreateByOpenId(session.openid, deviceId)
 
     // 匿名数据迁移：把 H5 端（电脑浏览器）匿名身份 + 授权手机设备名下
     // 历史遗留匿名号的数据，一并改挂到正式账号
     const migrated = await this.migrateAnonymous(user.id, anonymousId, deviceId)
+
+    // D-137：同主登录链路——迁移后补绑并按需自动换绑（旧账号只丢 device_id）
+    if (deviceId && !user.device_id) {
+      const bound = await this.usersService.transferDevice(user.id, deviceId)
+      if (bound) user = bound
+    }
 
     if ((await this.store()) === 'db') {
       try {
@@ -252,8 +284,8 @@ export class QrLoginService implements OnModuleDestroy {
     targetUserId: string,
     anonymousId?: string,
     deviceId?: string,
-  ): Promise<{ subjects: number; timeline_items: number; library_docs: number; documents: number }> {
-    const empty = { subjects: 0, timeline_items: 0, library_docs: 0, documents: 0 }
+  ): Promise<MigrationCounts> {
+    const empty = emptyMigrationCounts()
 
     const anonIds = new Set<string>()
     if (anonymousId) anonIds.add(anonymousId)
@@ -262,30 +294,36 @@ export class QrLoginService implements OnModuleDestroy {
         const devAnons = await this.usersService.listAnonymousByDeviceId(deviceId)
         for (const u of devAnons) anonIds.add(u.id)
       } catch (e) {
-        this.logger.warn(`[qr-login] 查设备匿名号失败（不影响主迁移）: ${(e as Error).message}`)
+        this.logger.warn(`[qr-login] 查设备匿名号失败（不影响主迁移）: ${errText(e)}`)
       }
     }
     anonIds.delete(targetUserId)
     if (!anonIds.size) return empty
 
     const client = getSupabaseClient()
-    const migrated = { ...empty }
+    const migrated: MigrationCounts = { ...empty }
+    // 与 AuthService 同口径（P-059/D-147）：核心表失败必须保留匿名号
+    let coreFailed = false
     for (const anonId of anonIds) {
       const anon = await this.usersService.findById(anonId)
       if (!anon || !anon.is_anonymous) continue
-      for (const table of ['subjects', 'timeline_items', 'library_docs', 'documents'] as const) {
+      for (const table of MIGRATION_TABLES) {
         const { data, error } = await client
           .from(table)
           .update({ user_id: targetUserId })
           .eq('user_id', anonId)
           .select('id')
         if (error) {
-          this.logger.error(`[qr-login] 迁移 ${table}（${anonId}）失败`, error.message)
+          this.logger.error(`[qr-login] 迁移 ${table}（${anonId}）失败：${errText(error)}`)
+          if (isCoreMigrationTable(table)) coreFailed = true
           continue
         }
         migrated[table] += (data || []).length
       }
       await this.adoptGrade(anonId, targetUserId)
+    }
+    if (coreFailed) {
+      throw new BadRequestException('数据迁移未完成，原数据已保留，请稍后重新登录重试')
     }
     await this.usersService.removeByIds([...anonIds])
     return migrated
@@ -305,7 +343,7 @@ export class QrLoginService implements OnModuleDestroy {
       if (anon.grade === null) return
       await this.usersService.setGrade(toId, anon.grade, anon.confirmedYear ?? schoolYearStart())
     } catch (e) {
-      this.logger.warn(`[qr-login] 继承年级失败（不影响主迁移）: ${(e as Error).message}`)
+      this.logger.warn(`[qr-login] 继承年级失败（不影响主迁移）: ${errText(e)}`)
     }
   }
 
@@ -326,9 +364,9 @@ export class QrLoginService implements OnModuleDestroy {
         .delete()
         .lt('expires_at', new Date(now).toISOString())
         .select('token')
-      if (error) this.logger.warn(`[qr-login] 清理过期票据失败: ${error.message}`)
+      if (error) this.logger.warn(`[qr-login] 清理过期票据失败: ${errText(error)}`)
     } catch (e) {
-      this.logger.warn(`[qr-login] 清理过期票据异常: ${(e as Error).message}`)
+      this.logger.warn(`[qr-login] 清理过期票据异常: ${errText(e)}`)
     }
   }
 }

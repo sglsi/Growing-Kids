@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common'
 import { Cron, CronExpression } from '@nestjs/schedule'
+import * as fs from 'fs'
+import * as path from 'path'
 import { getSupabaseClient } from '../storage/database/supabase-client'
 import { UsersService } from '../users/users.service'
 import { StorageService } from '../storage/storage.service'
@@ -11,17 +13,41 @@ const SOFT_DELETE_GRACE_MS = 7 * 24 * 3600 * 1000
 const BLOB_GRACE_MS = 24 * 3600 * 1000
 
 /**
+ * 周级缓存/孤儿 GC 参数（与 answer-search.service.ts / ocr-cache.service.ts 的读取口径一致）。
+ * ⚠️ 这些只影响缓存与派生数据，绝不改「匿名 30 天 / 正式长期存储」的用户留存口径。
+ */
+const posNum = (raw: string | undefined, fallback: number): number => {
+  const n = Number(raw ?? fallback)
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
+const ANSWER_NEG_TTL_HOURS = posNum(process.env.ANSWER_CACHE_NEG_TTL_HOURS, 12)
+/** 0 = 成功结果永久保留（默认），与 answer-search.service.ts 的 CACHE_PERSIST_DAYS 一致 */
+const answerPosDaysRaw = Number(process.env.ANSWER_CACHE_TTL_DAYS ?? 0)
+const ANSWER_POS_TTL_DAYS = Number.isFinite(answerPosDaysRaw) && answerPosDaysRaw >= 0 ? answerPosDaysRaw : 0
+const OCR_CACHE_IDLE_DAYS = posNum(process.env.OCR_CACHE_GC_IDLE_DAYS, 180)
+
+/**
+ * P2-1：周 GC 心跳文件。
+ * 只凭 cron 表达式「配了」不能证明它真的跑成功——进程重启、0040 未应用、
+ * RPC 报错都会让清理静默跳过。这里把最后一次执行结果落到 logs/ 供 health-probe 判活。
+ * 原子 rename，避免巡检读到写了一半的 JSON。
+ */
+const GC_HEARTBEAT_FILE = path.join(process.cwd(), 'logs', 'maintenance-heartbeat.json')
+
+/**
  * 定时维护（复习本与项目设计.md §11.3 策略 5：临时/孤儿文件连带清理）
  *
- * 三类任务：
+ * 四类任务：
  *  1) cleanupExpiredAnonymous —— 过期匿名用户，走**引用计数释放**（不再直接删文件，
- *     避免误删与其他用户共享的 blob）
+ *     避免误删与其他用户共享的 blob）；匿名 30 天，正式用户长期存储
  *  2) releaseSoftDeleted —— 软删超过宽限期的条目，释放其引用的 blob
  *  3) collectOrphanBlobs —— 回收 ref_count=0 且已静止的 blob（真删对象存储 + 清登记）
+ *  4) weeklyCacheAndDerivedGc —— 周级缓存/派生表孤儿 GC + ANALYZE（0040 迁移的 SQL 函数）
  *
- * ⚠️ 安全阀：所有「删文件」动作默认 **dry-run**（只记日志不动手）。
- *    确认日志无误后，设 `STORAGE_GC_DRY_RUN=false` 才真正执行。
- *    默认开启是因为：误删不可逆，宁可让用户多看一轮日志。
+ * ⚠️ 安全阀（2026-11-25 P2-5 调整）：默认 **真回收**（dry-run=false）。
+ *    此前默认 true 导致清理只记日志不删文件，垃圾持续堆积（answer_cache 164MB）。
+ *    需要临时只记账时显式设 `STORAGE_GC_DRY_RUN=true`；排障/演练必须显式打开，
+ *    不允许再靠默认值「以为在清理、其实没删」。
  */
 @Injectable()
 export class MaintenanceService {
@@ -31,15 +57,20 @@ export class MaintenanceService {
     private readonly usersService: UsersService,
     private readonly storageService: StorageService,
     private readonly blobService: BlobService,
-  ) {}
+  ) {
+    this.logger.log(
+      `[maintenance] 文件回收模式：${this.dryRun ? 'dry-run（只记账不删，STORAGE_GC_DRY_RUN=true）' : 'LIVE（真回收）'}`,
+    )
+  }
 
-  /** dry-run 开关：默认 true（只记账不删） */
+  /** dry-run 开关：默认 false（真清理）；仅显式 STORAGE_GC_DRY_RUN=true 才只记账 */
   private get dryRun(): boolean {
-    return String(process.env.STORAGE_GC_DRY_RUN ?? 'true').toLowerCase() !== 'false'
+    return String(process.env.STORAGE_GC_DRY_RUN ?? 'false').toLowerCase() === 'true'
   }
 
   /**
-   * 每小时执行一次；匿名用户保留期为 1 天，故每小时的清理足够及时。
+   * 每小时执行一次；匿名用户保留期为 30 天（ANONYMOUS_TTL_MS，见 users.types.ts），
+   * 故每小时的清理足够及时。⚠️ 旧注释写「1 天」是错的，曾让人误判新号为何 401。
    *
    * 变更（存储优化）：原来「删用户 → 直接用 key 删文件」。在全局去重下这**会误删**
    * 其他用户还在用的共享 blob。现改为走 BlobService.release()：ref_count 归零的
@@ -167,18 +198,90 @@ export class MaintenanceService {
     }
   }
 
+  /** 原子写周 GC 心跳；写失败只记日志，绝不影响清理主流程 */
+  private writeGcHeartbeat(payload: Record<string, unknown>): void {
+    try {
+      fs.mkdirSync(path.dirname(GC_HEARTBEAT_FILE), { recursive: true })
+      const tmp = `${GC_HEARTBEAT_FILE}.tmp`
+      fs.writeFileSync(
+        tmp,
+        `${JSON.stringify({ job: 'weekly-cache-derived-gc', at: new Date().toISOString(), ...payload }, null, 2)}\n`,
+      )
+      fs.renameSync(tmp, GC_HEARTBEAT_FILE)
+    } catch (e) {
+      this.logger.error(`[maintenance][weekly-gc] 写心跳文件失败：${e}`)
+    }
+  }
+
+  /**
+   * 周级缓存 / 派生表孤儿 GC（周日 06:00，排在 03:30 备份、04:30 演练、04:00 blob 回收之后）。
+   *
+   * 0040 迁移提供四个 SQL 函数，全部在数据库侧一次执行完，避免把 65 万行派生表拉到 Node：
+   *   · gk_gc_answer_cache —— 只清 source='none' 的过期失败缓存；成功缓存默认永久保留；
+   *   · gk_gc_ocr_cache    —— 回收长期未命中的共享 OCR 冷行（不按 user_id 删）；
+   *   · gk_gc_orphan_derived —— 按 source_type 反查两张源表，清三张派生表孤儿；
+   *   · gk_weekly_analyze  —— 删除后刷新大表统计信息。
+   *
+   * 🔴 不碰用户留存：匿名 30 天由 cleanupExpiredAnonymous 按 users.expire_at 处理，
+   *    正式用户长期存储；这里删的全是「可重建的缓存/派生行」，误删最多多算一次。
+   *    函数不存在（0040 未应用）时只告警跳过，不影响其它定时任务。
+   */
+  @Cron('0 6 * * 0', { name: 'weekly-cache-derived-gc' })
+  async weeklyCacheAndDerivedGc(): Promise<void> {
+    const client = getSupabaseClient()
+    const failed: string[] = []
+    const call = async <T>(fn: string, args: Record<string, unknown>): Promise<T | null> => {
+      const { data, error } = await client.rpc(fn, args)
+      if (error) {
+        failed.push(fn)
+        this.logger.warn(`[maintenance][weekly-gc] ${fn} 调用失败：${error.message}（0040 迁移未应用？）`)
+        return null
+      }
+      return (data ?? null) as T | null
+    }
+    try {
+      const [answerDeleted, ocrDeleted, orphan] = await Promise.all([
+        call<number>('gk_gc_answer_cache', {
+          p_neg_hours: ANSWER_NEG_TTL_HOURS,
+          p_pos_days: ANSWER_POS_TTL_DAYS,
+        }),
+        call<number>('gk_gc_ocr_cache', { p_idle_days: OCR_CACHE_IDLE_DAYS }),
+        call<Record<string, number>>('gk_gc_orphan_derived', {}),
+      ])
+      this.logger.log(
+        `[maintenance][weekly-gc] answer_cache=${answerDeleted ?? 'skip'} ` +
+          `ocr_results=${ocrDeleted ?? 'skip'} orphan=${orphan ? JSON.stringify(orphan) : 'skip'}`,
+      )
+      // ANALYZE 必须在删除之后，否则统计信息仍反映清理前的分布
+      await call<void>('gk_weekly_analyze', {})
+      this.writeGcHeartbeat({
+        ok: failed.length === 0,
+        failed,
+        answerCacheDeleted: answerDeleted ?? null,
+        ocrResultsDeleted: ocrDeleted ?? null,
+        orphan: orphan ?? null,
+      })
+    } catch (e) {
+      this.logger.error(`[maintenance][weekly-gc] 异常 ${e}`)
+      this.writeGcHeartbeat({ ok: false, failed, error: String((e as Error)?.message ?? e) })
+    }
+  }
+
   /** 批量释放引用（内部吞异常，不阻塞主流程） */
   private async releaseHashes(hashes: string[], tag: string): Promise<void> {
+    // P2：一次批量 CAS 替代逐条 find+update；releaseMany 内部在 RPC 不可用时自动回退
+    const released = await this.blobService.releaseMany(hashes).catch((e) => {
+      this.logger.warn(`[maintenance][${tag}] 批量释放引用失败：${e}`)
+      return {} as Record<string, { shouldDelete: boolean; remaining: number }>
+    })
     for (const h of hashes) {
-      try {
-        const { shouldDelete, remaining } = await this.blobService.release(h)
-        if (shouldDelete) {
-          this.logger.log(`[maintenance][${tag}] ${h.slice(0, 12)}… 引用归零，进入待回收队列`)
-        } else {
-          this.logger.debug(`[maintenance][${tag}] ${h.slice(0, 12)}… 仍有 ${remaining} 处引用，保留文件`)
-        }
-      } catch (e) {
-        this.logger.warn(`[maintenance][${tag}] 释放引用失败 ${h}: ${e}`)
+      const r = released[h]
+      if (!r) {
+        this.logger.warn(`[maintenance][${tag}] 释放引用未生效 ${h.slice(0, 12)}…（保守保留文件）`)
+      } else if (r.shouldDelete) {
+        this.logger.log(`[maintenance][${tag}] ${h.slice(0, 12)}… 引用归零，进入待回收队列`)
+      } else {
+        this.logger.debug(`[maintenance][${tag}] ${h.slice(0, 12)}… 仍有 ${r.remaining} 处引用，保留文件`)
       }
     }
   }
@@ -296,15 +399,17 @@ export class MaintenanceService {
     // 4) 释放 blob 引用（归零的进待回收队列，不在这里删文件）
     let released = 0
     let kept = 0
-    if (!dry) {
+    if (!dry && hashes.length) {
+      // P2：批量 CAS 减引用；未返回的 hash 按「未释放」保守处理（不删文件）
+      const results = await this.blobService.releaseMany(hashes).catch((e) => {
+        this.logger.warn(`[purge] 批量释放引用失败：${e}`)
+        return {} as Record<string, { shouldDelete: boolean; remaining: number }>
+      })
       for (const h of hashes) {
-        try {
-          const { shouldDelete, remaining } = await this.blobService.release(h)
-          if (shouldDelete) released++
-          else if (remaining > 0) kept++
-        } catch (e) {
-          this.logger.warn(`[purge] 释放引用失败 ${h.slice(0, 12)}…: ${e}`)
-        }
+        const r = results[h]
+        if (r?.shouldDelete) released++
+        else if ((r?.remaining || 0) > 0) kept++
+        else this.logger.warn(`[purge] 释放引用未生效 ${h.slice(0, 12)}…（保守保留文件）`)
       }
     }
 
