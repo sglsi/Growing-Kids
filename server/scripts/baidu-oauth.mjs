@@ -97,12 +97,16 @@ async function cmdAuth() {
   console.log('请在浏览器打开下面链接并用你的百度账号授权：\n')
   console.log(url + '\n')
   console.log('授权后页面会给出一个「授权码（code）」（有效期 10 分钟），复制它，然后跑：')
-  console.log('  node server/scripts/baidu-oauth.mjs code <授权码>')
+  console.log('  node scripts/baidu-oauth.mjs code "实际授权码（不要带尖括号）"')
+  console.log('（尖括号只是文档标记；shell 里 < > 是重定向符，原样粘贴会 syntax error）')
 }
 
-async function cmdCode(code) {
+async function cmdCode(rawCode) {
+  // 🔴 从网页复制的 code 常带首尾空格/换行；更早的坑是把文档里的 <CODE> 尖括号一起粘进来。
+  //    统一 trim，缺 code 时也把「不要带尖括号」写进提示，避免再撞 invalid_grant。
+  const code = String(rawCode ?? '').trim()
   if (!code) {
-    console.error('✗ 用法：node server/scripts/baidu-oauth.mjs code <授权码>')
+    console.error('✗ 用法：node server/scripts/baidu-oauth.mjs code <实际授权码>（尖括号只是标记，不要真的输入）')
     process.exit(1)
   }
   const { appKey, secretKey } = creds()
@@ -120,7 +124,11 @@ async function cmdCode(code) {
   const res = await fetch(OAUTH_TOKEN, { method: 'POST', body })
   const json = await res.json().catch(() => ({}))
   if (json.error || !json.access_token) {
-    console.error('✗ 换取 token 失败：', JSON.stringify(json))
+    const hint =
+      json.error === 'invalid_grant'
+        ? '（授权码仅 10 分钟有效且只能用一次；请重新跑 auth 拿新 code，粘贴时不要带尖括号/引号，拿到后立刻执行）'
+        : ''
+    console.error('✗ 换取 token 失败：', JSON.stringify(json), hint)
     process.exit(1)
   }
   writeSecret('BAIDU_ACCESS_TOKEN', json.access_token)
@@ -130,7 +138,7 @@ async function cmdCode(code) {
   console.log(`  BAIDU_REFRESH_TOKEN = ${mask(json.refresh_token)}  (有效期 ≈ 10 年)`)
   console.log('\n下一步：')
   console.log('  1) node server/scripts/baidu-oauth.mjs check   # 验证能读到你网盘的 /学生 目录')
-  console.log('  2) node server/scripts/encrypt-env.mjs         # 部署前加密 .env.secrets')
+  console.log('  2) node server/scripts/encrypt-env.mjs         # 仅重新打包发货时才需要，重授权不用跑')
 }
 
 /** 用 refresh_token 换新的 access_token（access_token 只有 30 天，必须能自动续） */
