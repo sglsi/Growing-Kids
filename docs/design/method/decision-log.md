@@ -4776,3 +4776,26 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
   - **代码救不回已作废的凭据**：需思傅跑 `baidu-oauth.mjs auth` → 浏览器授权 → `code <CODE>` → `check`。在此之前**本地备份正常、异地备份为 0**。
   - 附带收益：这次真实失败让 `OnFailure` 首次实弹触发（`FAILED.log` + journal 双留痕），告警链路得到验证。
 - **诚实边界**：① 派生表**未**进备份，figure 重建耗时未优化，RTO 缺口仍在；② `--skip-rebuild` 使日常演练可在 ~18 分钟内跑完，但**跳过的两表不算验证**；③ 旧备份文件的 `date` 已经是偏移表示（旧版留下的既成事实），用新代码恢复旧备份时该列仍会错，比对也会判不一致——**属预期，不是新代码问题**；④ swap 1987MB 仍 98.7% 满，未扩；⑤ 未 commit / push / 提审 / 发正式版。
+
+### D-154 续（2026-11-25 10:xx）· 避免建议落地：多代次托管、指纹入文件名、月度演练、备份新鲜度
+
+思傅追加指令：**「四、避免建议中的相关内容，当前就开始实施」**。按 `docs/reports/数据库-重复存储与备份密钥隐患-建议-20261125.md` 第四章逐项落地：
+
+- **A5 swap**：新增 `/swap2.img` 2 GB（`fallocate` + `mkswap` + `swapon` + `fstab`），**不 swapoff 现有那块**，总 4035 MB、可用 2029 MB。原 `/etc/fstab` 已备份。
+- **B4 多代次托管**：`backup-format.mjs` 新增 `writeEscrow(passphrase, dir)`，写 `KEY-ESCROW-<12位指纹>.txt`，**只创建不覆盖**；`ensurePassphrase` 与 `recordFingerprint` 都调它。🎯 直接消除 2026-10-27→10-30「单槽位覆盖 ⇒ 2 份备份永久作废」的结构性根因。本地实证两把不同口令各留一份，同钥匙重复调用不改写。
+- **B5 指纹入文件名**：`db-backup` / `files-backup` 产出 `gk-db|gk-files-YYYYMMDD-HHMMSS-<fp>.gkbk`；`db-backup` / `db-restore` / `files-backup` / `backup-format.listPriorBackups` 四处正则同步改为**后缀可选**，历史无后缀文件照认（换锁守卫不受影响）。
+- **B6 演练自动化**：新增 `server/scripts/backup-drill.mjs` + `gk-backup-drill.service` / `.timer`（每月 1 日 04:30，`Persistent=true`，`OnFailure=gk-backup-alert@%n.service`）。取 `/var/lib/gk/backups` 最新备份 → `db-restore --verify --skip-rebuild question_figures,question_inline_figures` → 落 `logs/backup-drill.log`。**专用 `gk_drill` 角色（`createdb=true, super=false`）**，连接串存 `.env.secrets`；不给 `gk_owner` 长期 `CREATEDB`。首跑暴露旧演练库归属 `gk_owner` ⇒ `must be owner of schema public`，删旧壳库后自建成。
+- **4.4 备份新鲜度进巡检**：`health-probe.mjs` 新增 `probeBackup()`，扫 `/var/lib/gk/backups` 最新 `gk-db-*.gkbk`，> 26h 即 WARN + exit 1；目录不存在（本地开发机）只跳过不算故障。**补上「timer LAST 看着正常但一份备份没落盘」的盲区**。
+- **重授权手册**：`docs/百度网盘重授权-操作步骤-20261125.md`（9 步 + 6 条错误对照），明确 `encrypt-env.mjs` 只在本地打包发货时需要、生产直接改 `.env.secrets` 不必跑。
+
+**部署纪律**：六个脚本先备份到 `/opt/gk/server/backups/scripts-pre-d154b-20261125_102141/`，再逐文件精准覆盖；远端与本地 sha256 六项逐字一致，六文件 `node --check` 通过。
+
+### D-154 收尾（2026-11-25 11:42）· 演练跑通与重复备份去重
+
+- **A2 补备份完成**：`gk-files-20261125-102623-04ce97bcb306.gkbk`，3,184.3 MB，读回自检（解密 + tar 169,501 项 + sha256）通过，593s。此前 11-08 之后的对象文件恢复点缺口补上。
+- **B6 首跑三连败后跑通**：① 旧 `gk_rehearsal` 属 `gk_owner` ⇒ drop 壳库；② 61.5 万行 `question_objects` 重建后，核对阶段 `select *` 整表入内存 ⇒ V8 OOM ⇒ 新增 `dbRowsOf()` 按 `ctid` 每批 500 行流式摘要，演练/真恢复两处统一替换；③ 分页首页只传 `$2` 未绑 `$1` ⇒ `could not determine data type of parameter $1`，首页改内联 `limit`，生产只读实测 `CTID_PAGING_OK` 后重跑。
+- **最终结论（生产实证）**：`2026-11-25T03:42:39.533Z [drill] 结束：exit=0`；`逐表内容比对：26/26 表完全一致`；`question_objects=615671 行` 重建成功；迁移账本回填 40/40；结论明确写「⚠️ 演练部分通过……跳过的两张表不能算完整恢复」，耗时 1057.6s。
+- **去重执行**：思傅授权「只保留最新一份」。清单 `DEDUP-MANIFEST-20261125.txt` 留档；KEEP 白名单守卫 + 逐文件校验，每 10 个复核磁盘；删 32 个（13 份旧库自动备份 + 3 份旧对象文件备份 + 15 份旧手工库/UNVERIFIED + 1 份旧 dump）。`/var/lib/gk/backups` 5.3G→3.4G，手工目录 3.4G→422M，盘可用 14G→19G。删后 health-probe 与演练均正常。
+- **临时文件已清**：生产 `/tmp/setup-drill.sh`、`/tmp/check-ctid.mjs`、`/tmp/db-restore-d154{c,d}.mjs`、`/tmp/dedupe-backups.sh`、`/opt/gk/server/.tmp-check-ctid.mjs`；本地三个 `.tmp-*` 脚本。
+
+**仍未解决**：异地备份为 0（待思傅重授权）；派生表 RTO 8h+（演练只「部分通过」）；旧备份 `date` 偏移属既成事实；`recover-export.mjs` 未上生产。

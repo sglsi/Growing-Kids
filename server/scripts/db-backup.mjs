@@ -43,6 +43,7 @@ import {
   createSealedReader,
   createSealedWriter,
   ensurePassphrase,
+  passphraseFingerprint,
   recordFingerprint,
 } from './lib/backup-format.mjs'
 import { Netdisk } from './lib/netdisk.mjs'
@@ -68,7 +69,8 @@ const NEW_PASSPHRASE = flag('new-passphrase')
 const KEEP = Math.max(1, Number(opt('keep', '14')) || 14)
 const OUT_DIR = path.resolve(opt('out', BACKUP_DIR))
 const PAGE_SIZE = 2000
-export const FILE_RE = /^gk-db-(\d{8})-(\d{6})\.gkbk$/
+// B5：文件名自带口令指纹后缀（可选，兼容历史文件）
+export const FILE_RE = /^gk-db-(\d{8})-(\d{6})(?:-[0-9a-f]{12})?\.gkbk$/
 
 const startedAt = Date.now()
 
@@ -243,7 +245,8 @@ async function main() {
     }
 
     fs.mkdirSync(OUT_DIR, { recursive: true })
-    const fileName = `gk-db-${stamp()}.gkbk`
+    // B5：指纹进文件名 —— 台账丢了也能从名字判代次（历史文件无后缀，读端兼容）
+    const fileName = `gk-db-${stamp()}-${passphraseFingerprint(passphrase)}.gkbk`
     const filePath = path.join(OUT_DIR, fileName)
     tmpPath = `${filePath}.tmp`
     // 格式与旧版字节级一致（GKBK v1），只是改成边导出边加密：内存 O(分页)，与库体积无关

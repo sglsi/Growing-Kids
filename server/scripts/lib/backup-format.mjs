@@ -46,7 +46,9 @@ function deriveKey(passphrase, salt) {
   return crypto.scryptSync(passphrase, salt, KEY_LEN, SCRYPT)
 }
 
-const FILE_RE = /^gk-db-\d{8}-\d{6}\.gkbk$/
+// 🔴 B5（D-154）：文件名自带口令指纹，换锁事故时**不依赖外部台账**也能判代次。
+//    后缀是可选兼容：11-25 之前的历史备份没有后缀，仍须能识别（换锁守卫依赖此正则）。
+const FILE_RE = /^gk-db-\d{8}-\d{6}(?:-[0-9a-f]{12})?\.gkbk$/
 
 /** 一批目录里已存在的备份文件名（新→旧），用于阻止"换锁"事故 */
 export function listPriorBackups(dirs = [BACKUP_DIR]) {
@@ -109,15 +111,9 @@ export function ensurePassphrase(allowCreate = true, options = {}) {
     'utf8',
   )
 
-  fs.mkdirSync(BACKUP_DIR, { recursive: true })
-  const escrow =
-    `Growing-Kids 数据库备份口令（托管副本）\n` +
-    `生成时间：${new Date().toISOString()}\n` +
-    `路径：${SECRETS_FILE} 的 BACKUP_PASSPHRASE\n\n` +
-    `${passphrase}\n\n` +
-    `⚠️ 这份文件只在本机。磁盘损坏时**本文件与备份一起丢失**。\n` +
-    `   请立刻把它抄进密码管理器（或打印留存），否则异地备份等于没有。\n`
-  fs.writeFileSync(KEY_ESCROW_FILE, escrow, { encoding: 'utf8', mode: 0o600 })
+  // 🔴 B4（D-154）：不再写单槽位 KEY-ESCROW.txt（换一次锁就覆盖一次，旧代次必丢）。
+  //    改为按口令指纹一份、只创建不覆盖，任何一次换锁都不会抹掉上一代钥匙。
+  writeEscrow(passphrase)
 
   return { passphrase, created: true }
 }
@@ -137,6 +133,33 @@ export function passphraseFingerprint(passphrase) {
   return crypto.createHash('sha256').update(String(passphrase)).digest('hex').slice(0, 12)
 }
 
+/**
+ * 🔴 B4（D-154）：多代次口令托管。
+ * 每把口令写一份 `KEY-ESCROW-<指纹>.txt`，**只创建、绝不覆盖**。
+ * 历史事故（2026-10-27→10-30 换锁 2 次、6 份备份里 2 份永久作废）的结构性根因
+ * 就是单槽位 `KEY-ESCROW.txt` 被就地覆盖，旧代次钥匙当场消失。
+ */
+export function writeEscrow(passphrase, dir = BACKUP_DIR) {
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    const fp = passphraseFingerprint(passphrase)
+    const file = path.join(dir, `KEY-ESCROW-${fp}.txt`)
+    if (fs.existsSync(file)) return file // 幂等：同一代次不重写
+    const escrow =
+      `Growing-Kids 备份口令托管副本（代次 ${fp}）\n` +
+      `生成时间：${new Date().toISOString()}\n` +
+      `路径：${SECRETS_FILE} 的 BACKUP_PASSPHRASE\n\n` +
+      `${passphrase}\n\n` +
+      `⚠️ 本文件只在本机，磁盘损坏时会与备份一起丢失。\n` +
+      `   请立刻抄进项目外的密码管理器；换锁时不要删除本文件。\n`
+    fs.writeFileSync(file, escrow, { encoding: 'utf8', mode: 0o600 })
+    return file
+  } catch (e) {
+    console.error('[backup] 写多代次口令托管失败（不影响备份本身）', e?.message || e)
+    return ''
+  }
+}
+
 const FINGERPRINT_HEADER =
   '# 备份文件\t口令指纹\t写入时间\n' +
   '# 指纹 = sha256(口令) 前 12 位；恢复失败时用它区分「口令代次不对」与「文件真损坏」\n'
@@ -144,6 +167,8 @@ const FINGERPRINT_HEADER =
 /** 把「文件名 → 口令指纹」追加到 dir/KEY-FINGERPRINTS.txt；失败只告警，绝不影响备份 */
 export function recordFingerprint(fileName, passphrase, dir = BACKUP_DIR) {
   try {
+    // 🔴 B4：每次备份都保证「当前代次钥匙」有一份独立托管（幂等，不覆盖旧代次）
+    writeEscrow(passphrase, dir)
     const file = path.join(dir, 'KEY-FINGERPRINTS.txt')
     fs.mkdirSync(dir, { recursive: true })
     if (!fs.existsSync(file)) fs.writeFileSync(file, FINGERPRINT_HEADER, 'utf8')

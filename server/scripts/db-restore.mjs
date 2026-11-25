@@ -67,7 +67,8 @@ const MODE_INSPECT = flag('inspect')
 const MODE_APPLY = flag('apply')
 const FORCE_PROD = flag('force-prod')
 const ASSUME_YES = flag('yes')
-const FILE_RE = /^gk-db-\d{8}-\d{6}\.gkbk$/
+// B5：兼容「文件名自带 12 位口令指纹」的新格式（gk-db-YYYYMMDD-HHMMSS-<fp>.gkbk）
+const FILE_RE = /^gk-db-\d{8}-\d{6}(?:-[0-9a-f]{12})?\.gkbk$/
 
 /**
  * 演练专用：跳过指定派生表的重建。
@@ -265,6 +266,43 @@ async function tableDigestOf(rowIter) {
   let sum = DIGEST_ZERO
   for await (const r of rowIter) sum = (sum + rowHash(r)) % DIGEST_MOD
   return digestHex(sum)
+}
+
+/**
+ * D-154 续（2026-11-25 演练实证）：目标侧核对不能 `select *` 把整表拉进内存。
+ * 首次月度演练在 question_objects 重建出 615671 行后，逐表核对阶段
+ * `client.query('select * from ...')` 直接把 Node 堆撑到 600MB 上限并 OOM，
+ * 演练判红但日志里只留一段 V8 stacktrace——又是一次「备份可用、演练跑不完」。
+ *
+ * 用 ctid 做 keyset 分页：每批默认 500 行，内存与表大小无关。
+ * ctid 只在「无并发写入的恢复库/真恢复目标库」上稳定，符合本脚本的使用前提。
+ */
+async function* dbRowsOf(client, table, batch = 500) {
+  let last = null
+  const rel = `public."${table}"`
+  for (;;) {
+    // 🔴 首页不能只传 $2：pg 会把未绑定的 $1 当成「类型无法确定」而整条失败
+    //    （2026-11-25 演练实证：could not determine data type of parameter $1）
+    const sql = last
+      ? `select ctid, * from ${rel} where ctid > $1::tid order by ctid limit $2`
+      : `select ctid, * from ${rel} order by ctid limit ${batch}`
+    const { rows } = await client.query(sql, last ? [last, batch] : [])
+    if (!rows.length) return
+    for (const { ctid, ...row } of rows) yield row
+    last = rows[rows.length - 1].ctid
+    if (rows.length < batch) return
+  }
+}
+
+/** 流式核对一张表：返回内容摘要 + 实际行数，供演练/真恢复统一使用 */
+async function digestTableFromDb(client, table, batch = 500) {
+  let sum = DIGEST_ZERO
+  let count = 0
+  for await (const row of dbRowsOf(client, table, batch)) {
+    sum = (sum + rowHash(row)) % DIGEST_MOD
+    count += 1
+  }
+  return { digest: digestHex(sum), count }
 }
 
 /**
@@ -626,12 +664,12 @@ async function main() {
         let okCount = 0
         const mismatches = []
         for (const t of store.tables) {
-          const q = await target.query(`select * from public."${t}"`)
-          const gotDigest = await tableDigestOf(q.rows)
+          // 🔴 不能 select * 整表进内存：question_objects 重建后 61.5 万行，实测 OOM
+          const { digest: gotDigest, count: gotCount } = await digestTableFromDb(target, t)
           if (gotDigest === store.digestOf(t)) {
             okCount += 1
           } else {
-            mismatches.push({ table: t, want: store.countOf(t), got: q.rows.length })
+            mismatches.push({ table: t, want: store.countOf(t), got: gotCount })
           }
         }
 
@@ -746,9 +784,10 @@ async function main() {
       await client.query('commit')
       let okCount = 0
       for (const t of store.tables) {
-        const q = await client.query(`select * from public."${t}"`)
-        if ((await tableDigestOf(q.rows)) === store.digestOf(t)) okCount += 1
-        else console.error(`[restore]   ✗ ${t} 比对不一致（备份 ${store.countOf(t)} / 恢复 ${q.rows.length}）`)
+        // 🔴 与演练路径同一规则：目标侧核对必须流式分批，禁止整表 select *
+        const { digest: gotDigest, count: gotCount } = await digestTableFromDb(client, t)
+        if (gotDigest === store.digestOf(t)) okCount += 1
+        else console.error(`[restore]   ✗ ${t} 比对不一致（备份 ${store.countOf(t)} / 恢复 ${gotCount}）`)
       }
       console.log(`[restore] 恢复完成：${okCount}/${store.tables.length} 表内容一致`)
 

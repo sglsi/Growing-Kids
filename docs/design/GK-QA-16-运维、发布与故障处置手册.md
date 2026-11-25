@@ -1236,16 +1236,22 @@ ssh ... "sudo -n cp /opt/gk/ocr-engine/pdf_tool.py /tmp/pdf_tool.py.bak-$(date +
 
 **已落地的规则**（`server/scripts/db-backup.mjs`）：
 
-- `DERIVED_TABLES = ['question_objects']`；导出循环走 `backupTables`，日志显式打印「派生表跳过（可重建）」；
-- manifest 增加 `excludedTables` 与 `rebuild`（重建命令），恢复时一眼能看到该做什么；
+- `DERIVED_TABLES = ['question_objects', 'question_figures', 'question_inline_figures']`（P0-② 修正：旧版只排除 `question_objects`，另两张混进备份导致读回自检 OOM；2026-11-19 已补齐）；导出循环走 `backupTables`，日志显式打印「派生表跳过（可重建）」；
+- manifest 增加 `excludedTables`、`rebuild`（向后兼容的单条命令）与 `rebuildSteps`（结构化三表清单，含 `script` 可移植相对路径 + `command` 生产命令），恢复/演练时一眼能看到该重建什么；
 - 清单里**只许放「可确定性重建」的表**，加新表前必须写出重建命令并实测幂等，否则不许排除。
 
-**恢复流程**（空库 → 灌数据 → 重建）：
+**恢复流程**（空库 → 灌数据 → 重建三张派生表 → 验收）：
 
-1. 空库跑 `migrations/`（含 `0026`，会建出空的 `question_objects`）；
-2. 用 `db-restore` 灌 `.gkbk` 备份（本次 21 表 / 80,684 行，不含派生表）；
-3. `cd /opt/gk/server && sudo -n -u gk node scripts/question-objects-build.mjs --apply` 重建对象；
-4. 验收：`select count(*), count(distinct object_fingerprint) from question_objects` 两数相等，并抽样复算指纹。
+1. 空库跑 `migrations/`（含 `0026`/`0028`/`0029`，会建出三张空的派生表）；
+2. 用 `db-restore` 灌 `.gkbk` 备份（不含三张派生表）；
+3. 重建三张派生表（`cd /opt/gk/server && sudo -n -u gk`）：
+   - `node scripts/question-objects-build.mjs --apply`（`question_objects`）
+   - `node scripts/netdisk-figure-build.mjs --apply`（`question_figures`，题图定位）
+   - `node scripts/netdisk-inline-build.mjs --apply`（`question_inline_figures`，公式/内联图）
+   - 三脚本均读 `process.env.DATABASE_URL`，`db-restore` 的 `--verify`/`--apply` 已自动按目标库覆盖并逐个断言行数 > 0（失败即判红/中止，见下方 P0-②）。
+4. 验收：`select count(*), count(distinct object_fingerprint) from question_objects` 两数相等，并抽样复算指纹；另两张 `question_figures` / `question_inline_figures` 均 `count(*) > 0`。
+
+> 🔴 **P0-②（2026-11-24）**：旧 `db-restore` 演练只灌备份表、不重建派生表，还把迁移新建的派生表当「missing 正常」放过 ⇒ **演练绿 ≠ 真能恢复**（真恢复后 `question_figures`/`question_inline_figures` 永久空表，题目缺图缺公式）。现已修：演练与真恢复都从 `manifest.rebuildSteps` 重建三表并以 `DATABASE_URL` 指向目标库（不碰生产），重建失败或空表即判演练失败 / 中止真恢复；M109 4/4 锁此修复。演练日志 `drill-*.log` 增 `derivedRebuild` 字段留证。
 
 **修复后实测**：日志 `[backup] 派生表跳过（可重建）：question_objects` → 21 表 / 80,684 行 / NDJSON 301704.9 KB → gzip 83745.6 KB → 读回自检通过 / 22.9s，产出 `gk-db-20261107-075239.gkbk`；铺量前备份 `gk-db-20261107-073652.gkbk` 保留。
 
@@ -1626,7 +1632,16 @@ pnpm build:weapp     # ⚠️ 切完必须重建，然后开发者工具「重�
 - 迁移文件**只增不改** ⇒ 已执行的文件内容被 sha256 锁定，改了会被识别并跳过；
 - 需要撤销时**写新的迁移文件**（如 `0017_drop_x.sql`），不回头改旧的；
 - 全部用 `if not exists` 幂等写法 ⇒ 空库可一键重建全部结构（**只含结构，不含数据**）；
-- 🔴 **删表 / 删列的迁移无法恢复数据** ⇒ 执行前必须备份（见 ADD-05 第 12 章）。
+- 🔴 **删表 / 删列的迁移无法恢复数据** ⇒ 执行前必须备份（见 ADD-05 第 12 章）；
+- 🔴 **并发发版（2026-11-24 已修）**：`migrate.mjs` 抢 `pg_try_advisory_lock(7410000000000001)`，抢不到立即退出（退出码 5），不排队、不重复跑 DDL；锁在 `finally` 释放，进程退出连接断开也会自动释放。
+- ⚠️ **历史迁移的回滚 SQL（不回改旧文件，避免破坏 checksum）**：
+  - `0013` 把 `documents` / `library_docs.mime_type` 从 `varchar(64)` 放宽到 `128`。回滚前必须先 `select count(*) ... where length(mime_type) > 64` 两表都为 0，再 `alter column ... type varchar(64)`；
+  - `0038` 政治→道法。回滚必须带 `NOT EXISTS`：`update subjects s set name='政治' where s.name='道法' and not exists (select 1 from subjects t where t.user_id=s.user_id and t.name='政治')`，否则会把用户自建的「政治」撞成重名。详见 `migrations/0040_ops_gc_and_indexes.sql` 第 7 节注释。
+
+**两条待决的迁移加固建议（2026-11-24 提出，本轮未实施，需思傅拍板）**：
+
+1. **checksum 变更只警告不阻断**：`migrate.mjs:267-275` 遇到「已执行但文件 sha256 变了」只打印 `⚠ 跳过`。风险是有人改了旧迁移（比如误改 `0038` 的 WHERE）却以为会重跑，实际生产结构照旧、开发库照新，漂移无声无息。建议加 `--strict-checksum` 开关（生产发版必开）：checksum 不符直接非零退出；开发调试时才允许显式跳过。之所以不默认 fail-closed：历史迁移曾被合理修订过，一刀切会挡住正常发版。
+2. **恢复库不写 `schema_migrations`**：`db-restore.mjs:150-177` 灌数后没有迁移记账行，恢复库下次跑 `migrate.mjs` 会把 40 个迁移全部当"未执行"重跑一遍（虽然幂等，但白跑几十个 DDL、且 `NOTIFY pgrst` 后要等 schema 缓存刷新）。建议恢复完成时用 manifest.migrations 的 filename+sha256 逐条 `insert into schema_migrations ... on conflict do nothing` 回填记账。
 
 **回滚顺序**：先回滚后端（兼容旧数据）→ 再回滚前端 → 数据库结构一般**不回滚**（靠"只增不改"保证新旧代码都能跑）。
 
@@ -1746,7 +1761,40 @@ pnpm --filter server check:isolation
 | 任务名 | 频率 | 命令 | 作用 |
 |---|---|---|---|
 | `GrowingKids-DB-Backup` | 每日 **03:30** | `node scripts/db-backup.mjs --quiet` | 备份 + 上传 + 保留策略 |
-| `GrowingKids-DB-Drill` | 每周日 **04:30** | `node scripts/db-restore.mjs --verify` | 空库恢复演练 + 内容比对 |
+| `GrowingKids-DB-Drill` | 每周日 **04:30** | `node scripts/db-restore.mjs --verify` | 空库恢复演练 + 内容比对（含三张派生表重建 + 非空断言，P0-② 起） |
+
+**恢复目标（RPO / RTO，2026-11-24 定义）**：RPO ≤ 24h（每日 03:30 一次备份）；RTO ≤ 4h（灌数实测约 23s + 派生表重建约 102s + 人工切流）。这是**目标**，真实时长以每周 `drill-*.log` 为准，不冒充已达成的 SLA。
+
+#### 9.5.1b 数据库周级维护与慢查询定位（0040 迁移）
+
+`MaintenanceService.weeklyCacheAndDerivedGc()` 每周日 **06:00**（排在备份/文件备份/演练/blob 回收之后）调用 0040 提供的四个 SQL 函数：
+
+| 函数 | 作用 | 安全边界 |
+|---|---|---|
+| `gk_gc_answer_cache(12, 0)` | 清 `source='none'` 超 12h 的失败缓存 | 成功缓存默认**永久**（第二参数 0）；不碰用户数据 |
+| `gk_gc_ocr_cache(180)` | 清 180 天未命中且 `hit_count<=1` 的 OCR 冷行 | 全局共享缓存，**不按 user_id 删**；引擎版本仍在 key 里 |
+| `gk_gc_orphan_derived()` | 按 `source_type` 反查两张源表，清三张派生表孤儿 | 源行软删（deleted_at 非空）仍算存在，保守保留 |
+| `gk_weekly_analyze()` | 刷新 7 张大表统计信息 | 只更新统计，不改业务行；在删除之后执行 |
+
+🔴 **不改用户留存**：匿名 30 天由 `cleanupExpiredAnonymous` 按 `users.expire_at` 处理，正式用户长期存储；周 GC 只清可重建的缓存/派生行。0040 未应用时函数不存在 → 只告警跳过，不影响其它定时任务。
+
+**自建库（L3）启用慢查询监控**：`pg_stat_statements` 需要预加载，不能只建扩展。
+
+```bash
+# /etc/postgresql/<版本>/main/postgresql.conf
+shared_preload_libraries = 'pg_stat_statements'
+# 改完重启实例，再在库里执行：
+#   create extension if not exists pg_stat_statements;
+```
+
+0040 迁移用 `current_setting('shared_preload_libraries')` 做守卫：未预加载时只打 NOTICE 跳过，**不因监控扩展让迁移失败**。定位慢查询：
+
+```sql
+select query, calls, round(total_exec_time::numeric, 1) as total_ms,
+       round(mean_exec_time::numeric, 2) as avg_ms
+  from pg_stat_statements
+ order by total_exec_time desc limit 20;
+```
 
 注册（**只需一次**，脚本自带 UTF-8 BOM，缺 BOM 时 PS 5.1 会按 GBK 读中文注释并解析崩溃）：
 
@@ -2377,3 +2425,51 @@ sudo -n systemctl restart gk-api
 - 正式版仍需 HTTPS 域名 + mp 后台 `downloadFile` 合法域名（图片走 `http://42.192.36.120/api/storage/files/*`，与现有 API 同源，未引入新的发布障碍，但**发布前必须一起解决**）。
 
 | v1.48 | 2026-11-19 | **P-035 / D-105 默认毕业档 5→2 + 排程显示跟随**：备份 gk-db-20261119-204749.gkbk（读回自检过）→ 0036 迁移改列 default=2（不动存量）→ dist 精准换 2 文件（198/198 零差异）→ gk-api 重启 health 200 → 前端上传开发版 2026.11.19.2。 |
+| v1.49 | 2026-11-24 | 数据库审查整改：§8.1 补并发发版 advisory lock、0013/0038 回滚 SQL 与两条待决迁移加固建议；§9.5 定义 RPO≤24h/RTO≤4h，新增 §9.5.1b 周级缓存/派生表孤儿 GC（0040 四函数）与自建库 `pg_stat_statements` 启用步骤。未改鉴权开关、未实施两条待决建议。 |
+
+---
+
+## 9.5.2 备份链路健康与恢复演练（D-154 / 2026-11-25）
+
+> 为什么单独列一节：`gk-backup-db.timer` 的 `LAST` 只说明「跑过了」，不说明「成功了」。2026-11-23/24/25 连续三天 OOM 被杀、11-08 起对象文件备份 17 天没成功，全靠人工翻目录才发现。以下四条是**并列的健康口径**，缺一不可。
+
+| 口径 | 检查方式 | 判据 |
+|---|---|---|
+| ① 服务在跑 | `systemctl is-active gk-api` | `active` |
+| ② 接口健康 | `curl https://deep-root.cn/api/health` | 200 |
+| ③ **备份新鲜度** | `node scripts/health-probe.mjs`（或看 `logs/health-probe.log`） | 最新 `gk-db-*.gkbk` 距今 ≤ 26h；超时 WARN + exit 1 |
+| ④ **恢复可演练** | `systemctl start gk-backup-drill`（每月 1 日 04:30 自动） | `logs/backup-drill.log` 末行 exit=0；结论须区分「通过」与「部分通过」 |
+
+### 备份目录（别看错）
+
+- 定时备份真目录：`/var/lib/gk/backups`（service 的 `--out` 指向这里）。
+- `/opt/gk/server/backups` 是手工备份 + 脚本/部署回滚点，**不是**定时任务产物。只看后者会误判健康。
+- 失败留痕：`/var/lib/gk/backups/FAILED.log`（由 `gk-backup-alert@.service` 的 `OnFailure=` 写入）+ `journalctl -t gk-backup`。
+
+### 恢复演练怎么读结论
+
+```bash
+sudo -n tail -20 /opt/gk/server/logs/backup-drill.log
+sudo -n journalctl -u gk-backup-drill -n 30 --no-pager
+```
+
+- `✅ 演练通过`：所有未跳过的表内容摘要一致、账本回填完整。
+- `⚠️ 部分通过`：`--skip-rebuild` 跳过了 `question_figures` / `question_inline_figures`（重建要重下网盘 + 抽图，8h+）。**这两张表没被验证，不能当完整恢复凭证。**
+  - 🔴 **`exit=0` 不等于「完整恢复」**：B6 的单元只要结论行写出「部分通过」也会成功退出（2026-11-25 11:42 首跑实证）。判读必须看日志正文的 `逐表内容比对：26/26 表完全一致` **和** `本次跳过派生表重建` 两行，只看退出码会误判。
+- 演练用专用角色 `gk_drill`（仅 `CREATEDB`），连接串在 `.env.secrets` 的 `DRILL_DATABASE_URL`；不要用 `gk_owner` 或 postgres 超级用户跑。
+- 常见失败：`must be owner of schema public`（旧壳库属 `gk_owner`，drop 库让 `gk_drill` 自建）；V8 `heap out of memory`（核对阶段整表 `select *`，已改 `ctid` 分批 500 行流式摘要）；`could not determine data type of parameter $1`（分页首页未绑定 `$1`，已修）。
+- 🔴 演练**单实例**：一次只跑一个。前台命令超时后远端进程可能还在，并发灌同一演练库会互相 `canceling statement due to statement timeout`；先 `pgrep -af db-restore.mjs` 确认无残留再启动。
+
+### 换锁/托管红线（D-154 补）
+
+- 口令托管改为 `KEY-ESCROW-<指纹>.txt` 多代次**只增不覆盖**；旧单槽位 `KEY-ESCROW.txt` 不再写。
+- 新备份文件名自带 12 位口令指纹：`gk-db-YYYYMMDD-HHMMSS-<fp>.gkbk`。恢复失败先看文件名指纹 vs 当前口令指纹，区分「代次不对（可救）」与「真损坏」。
+- 任何 `--new-passphrase` 前必须先归档旧口令 + 记指纹；`ensurePassphrase` 已有历史备份守卫，缺口令时不会静默换锁。
+
+### 网盘异地备份
+
+- 当前状态：**凭据作废、异地备份为 0**（`expired_token refresh token has been used`）。
+- 重授权按 `docs/百度网盘重授权-操作步骤-20261125.md`（9 步），完成后跑一次 `db-backup.mjs` 确认退出码 0、网盘目录有新文件。
+- 代码已修：refresh_token 单次有效，刷新后原子回写 `.env.secrets`（保留 3 份 `.bak-refresh-*`）。
+
+| v1.50 | 2026-11-25 | D-154 备份链路流式改造 + 值保真修复 + 避免建议落地：① 备份峰值 RSS 592MB/55s（旧约 2.3GB 连续 OOM）；② 恢复演练首次跑到逐表比对，揭出 `date` 少一天、`jsonb []→{}` 两个静默损坏，新增 `pg-value-fidelity.mjs` 后 26/26 一致；③ GKBK v1 格式零变化、新旧双向兼容、指纹台账上生产；④ systemd `OnFailure=` 告警两次实弹；⑤ A5 swap→4GB、B4 多代次托管、B5 指纹入文件名、B6 月度演练、4.4 备份新鲜度巡检；⑥ 百度 refresh_token 单次有效缺陷已修但**凭据需重授权，异地备份暂为 0**。未 push、未提审。 |

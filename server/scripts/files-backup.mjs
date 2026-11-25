@@ -36,7 +36,13 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { pipeline } from 'node:stream/promises'
 import { env, SERVER_ROOT } from './lib/gk-env.mjs'
-import { createSealedReader, createSealedWriter, ensurePassphrase, recordFingerprint } from './lib/backup-format.mjs'
+import {
+  createSealedReader,
+  createSealedWriter,
+  ensurePassphrase,
+  passphraseFingerprint,
+  recordFingerprint,
+} from './lib/backup-format.mjs'
 import { Netdisk } from './lib/netdisk.mjs'
 
 const argv = process.argv.slice(2)
@@ -55,7 +61,8 @@ const NEW_PASSPHRASE = flag('new-passphrase')
 const KEEP = Math.max(1, Number(opt('keep', '6')) || 6)
 const OUT_DIR = path.resolve(opt('out', path.join(SERVER_ROOT, 'backups')))
 const SRC_DIR = path.resolve(opt('src', env('STORAGE_LOCAL_DIR', '/var/lib/gk/storage')))
-export const FILE_RE = /^gk-files-(\d{8})-(\d{6})\.gkbk$/
+// B5：文件名自带口令指纹后缀（可选，兼容历史文件）
+export const FILE_RE = /^gk-files-(\d{8})-(\d{6})(?:-[0-9a-f]{12})?\.gkbk$/
 
 const startedAt = Date.now()
 const log = (m) => !QUIET && console.log(m)
@@ -125,7 +132,8 @@ async function main() {
   const { passphrase } = ensurePassphrase(true, { extraDirs: [OUT_DIR], allowReplace: NEW_PASSPHRASE })
 
   fs.mkdirSync(OUT_DIR, { recursive: true })
-  const fileName = `gk-files-${stamp()}.gkbk`
+  // B5：指纹进文件名 —— 异地备份掉台账时仍可判代次
+  const fileName = `gk-files-${stamp()}-${passphraseFingerprint(passphrase)}.gkbk`
   const filePath = path.join(OUT_DIR, fileName)
   const tmpPath = `${filePath}.tmp`
 
