@@ -4808,6 +4808,13 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 
 **D-154 续三（2026-11-25 18:42，思傅四项拍板 + 并发/冗余评估）**：
 - **派生表按需备份转为长期正式策略**（思傅拍板保留），不再是试验；恢复端见 `derivedSnapshot.included=true` 跳过重建不得回退。
-- **备份保留份数评估**：网盘 db 15 份/2.6GB、files 4 份/283MB、空闲 3.58TB ⇒ 网盘 14 份合理；本地 db 4 份/1.1GB、files 1 份/3.2GB、磁盘剩 18G。🔴 **发现容量红线**：files 本地 `--keep 6` 满额 19.2GB > 18GB，几周后必撑爆系统盘（比 OOM 严重）；且本地/网盘共用一个 KEEP。建议拆 `--keep-local`/`--keep-remote`（db 7/14、files 2/6+），**待思傅拍板，代码未改**。
+- **备份保留份数评估**：网盘 db 15 份/2.6GB、files 4 份/283MB、空闲 3.58TB ⇒ 网盘 14 份合理；本地 db 4 份/1.1GB、files 1 份/3.2GB、磁盘剩 18G。🔴 **发现容量红线**：files 本地 `--keep 6` 满额 19.2GB > 18GB，几周后必撑爆系统盘（比 OOM 严重）；且本地/网盘共用一个 KEEP。建议拆 `--keep-local`/`--keep-remote`（db 7/14、files 2/6+）；当时待思傅拍板、代码未改，**已于当日 20:2x 由续四实施**。
 - **并发/冗余评估结论**：维持现状不加码。行锁/分布式锁/MQ/主从/读写分离/多可用区一律不上（单机、家长主用、低并发，唯一约束+upsert+发版 advisory lock+进程闸门已够；OCR 串行是 3.7GB 内存硬约束）。该补的是边界告知：本地 files 容量红线、`jobs` 进程内存重启失效、`dual` 非高可用、RLS 靠应用层隔离。详见 `docs/reports/数据库-重复存储与备份密钥隐患-建议-20261125.md` 第八章。
 - 依思傅明确授权，本次本地 commit 后执行 push。
+
+**D-154 续四（2026-11-25 20:2x，思傅拍板"拆为 --keep-local / --keep-remote"）**：
+- **改动**：`db-backup.mjs` / `files-backup.mjs` 把单个 `KEEP` 拆为 `KEEP_LOCAL` / `KEEP_REMOTE`；`--keep N` 保留为兼容别名（两端同设 N），显式新参数优先。默认 db 7/14、files 2/6；日志与运行 JSON 增加两端份数（`keepLocal`/`keepRemote`）。
+- **定时单元同步**：`gk-backup-db.service` → `--keep-local 7 --keep-remote 14`；`gk-backup-files.service` → `--keep-local 2 --keep-remote 6`；`daemon-reload` 后两个 timer 仍 active。旧单元备份 `units-pre-keep-split-20261125_202256/`。
+- **验证**：离线真源码提取参数段跑 10 组用例全通过（含兼容别名优先级）；生产两脚本 sha256 双向一致 + 远端 `node --check`；`db-backup --no-upload` `exit=0`、26 表/98,859 行/215MB、读回自检通过、日志"本地 7 / 网盘 14"；`files-backup --no-upload` `exit=0`、3,184.3MB/169,501 项自检过、日志"本地 2 / 网盘 6"、本地恰好 2 份、盘剩 15G。
+- **旧物备份**：`scripts-pre-keep-split-20261125_202243/`。本地 files 容量红线由此根治，网盘恢复点不减。
+- 🔴 **交互口径**：本地只留 7 份 db 备份，含派生表快照那份可能在本地轮转出局；`decideDerived` 见状态文件指向文件不在会重新纳入一次——预期保守行为，保证本地始终有完整恢复点，不得当缺陷修掉。

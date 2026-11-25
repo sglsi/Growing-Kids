@@ -1989,7 +1989,8 @@ node scripts/db-restore.mjs --apply --target <url> --yes   # 真恢复（打到�
 | `server/scripts/decrypt-env.mjs` | 容器内还原（startCmd 调） | — |
 | `server/scripts/wake-server.mjs` | 后端保活 | `node scripts/wake-server.mjs [--daemon]` |
 | `server/scripts/health-probe.mjs` | 健康拨测 | `node scripts/health-probe.mjs [--watch N]` |
-| `server/scripts/db-backup.mjs` | **数据库备份**（快照→NDJSON→GCM→本地+网盘→自检） | `node scripts/db-backup.mjs [--no-upload] [--keep N] [--out <path>] [--quiet]` |
+| `server/scripts/db-backup.mjs` | **数据库备份**（快照→NDJSON→GCM→本地+网盘→自检） | `node scripts/db-backup.mjs [--no-upload] [--keep-local 7 --keep-remote 14] [--out <path>] [--quiet]`（`--keep N` 兼容旧写法＝两端同设 N） |
+| `server/scripts/files-backup.mjs` | **对象文件备份**（tar.gz→GCM→本地+网盘→自检） | `node scripts/files-backup.mjs [--no-upload] [--keep-local 2 --keep-remote 6] [--out <path>] [--quiet]` |
 | `server/scripts/db-restore.mjs` | **恢复 / 演练** | `node scripts/db-restore.mjs [--inspect\|--verify\|--apply --target <url> --yes] [--netdisk] [--force-prod]` |
 | `server/scripts/register-backup-task.ps1` | **注册两个备份计划任务**（带 UTF-8 BOM，勿删 BOM） | `powershell -ExecutionPolicy Bypass -File register-backup-task.ps1` |
 | `server/scripts/rotate-wx-secret.mjs` | **WX_SECRET 轮换助手** | `node scripts/rotate-wx-secret.mjs [--check\|--secret <32位>]` |
@@ -2446,12 +2447,13 @@ sudo -n systemctl restart gk-api
 - `/opt/gk/server/backups` 是手工备份 + 脚本/部署回滚点，**不是**定时任务产物。只看后者会误判健康。
 - 失败留痕：`/var/lib/gk/backups/FAILED.log`（由 `gk-backup-alert@.service` 的 `OnFailure=` 写入）+ `journalctl -t gk-backup`。
 
-### 🔴 容量红线：本地文件备份不能按 6 份满额留（2026-11-25 18:42 评估）
+### 🔴 容量红线：本地文件备份不能按 6 份满额留（2026-11-25 18:42 评估，20:2x 已根治）
 
-- 本地对象文件备份每份约 **3.2GB**，`files-backup.mjs` 的 `--keep 6` 是**本地与网盘共用的一个值**：本地满额 6 份 = 19.2GB，而生产磁盘 59G / 已用 39G / **仅剩 18G**——满额即撑爆系统盘，连带拖垮数据库写入、备份与 API，比 OOM 更严重。网盘侧空闲 3.58TB，14 份数据库备份（2.6GB）毫无压力。
-- 当前本地仅 1 份（3.2GB）所以未触发，但每周日 03:47 定时任务会累积。
-- **运维临时处置**（在 `--keep-local`/`--keep-remote` 拆分实施前）：每周确认 `ls -lh /var/lib/gk/backups/gk-files-*.gkbk | wc -l` ≤ 2；超了先确认网盘已有对应份，再手工删本地最旧份（删前留清单）。
-- **根治建议（待思傅拍板，代码未改）**：`--keep` 拆本地/网盘两值，db 本地 7/网盘 14，files **本地 2/网盘 6+**，异地恢复点不减、本地盘不爆。
+- 本地对象文件备份每份约 **3.2GB**，旧实现 `--keep 6` 是**本地与网盘共用的一个值**：本地满额 6 份 = 19.2GB，而生产磁盘 59G / 已用 39G / **仅剩 18G**——满额即撑爆系统盘，连带拖垮数据库写入、备份与 API，比 OOM 更严重。网盘侧空闲 3.58TB，14 份数据库备份（2.6GB）毫无压力。
+- ✅ **已实施拆分**：`db-backup.mjs` 默认本地 7 / 网盘 14；`files-backup.mjs` 默认**本地 2 / 网盘 6**。两个 systemd 单元已同步改为 `--keep-local N --keep-remote N`；`--keep N` 保留为兼容别名（两端同设），显式新参数优先。
+- **日常核对**：每条备份日志开头都会打印"保留策略：本地 X 份 / 网盘 Y 份"，运行日志 JSON 的 result 带 `keepLocal`/`keepRemote`。可用 `ls -1 /var/lib/gk/backups/gk-files-*.gkbk | wc -l` 复核本地份数（应 ≤2）。
+- ⛔ **不得把 `--keep-local` 调大到 6**：本地每份 3.2G，6 份即 19.2G，超出系统盘余量。要延长本地保留必须先扩容磁盘；延长异地恢复点请改 `--keep-remote`（网盘 3.58TB 空闲）。
+- **兜底**：上传失败时既不清理网盘也不删本地，不会弄丢最后一份；手工清理本地旧份前先确认网盘有对应文件并留清单。
 - 新增取数口必须走 `question-object-store.ts` 的唯一 `.eq('user_id')` 入口；除 `ocr_results` 外 RLS 均注释、靠 service_role + 应用层隔离。`dual` 模式是 best-effort 镜像、**不是**高可用。`jobs.service.ts` 任务只在进程内存，重启即失效——属已知边界。
 
 ### 恢复演练怎么读结论

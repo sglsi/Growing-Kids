@@ -22,7 +22,11 @@
  * 用法：
  *   node scripts/files-backup.mjs                   正常备份（本地 + 网盘）
  *   node scripts/files-backup.mjs --no-upload       只备份到本地
- *   node scripts/files-backup.mjs --keep 6          保留 6 份（默认 6）
+ *   node scripts/files-backup.mjs --keep-local 2 --keep-remote 6
+ *                                                  本地 2 份 / 网盘 6 份（默认，推荐）
+ *                                                  🔴 每份约 3.2G，本地份数不可放大
+ *   node scripts/files-backup.mjs --keep 6          兼容旧写法：本地与网盘各 6 份
+ *                                                  显式 --keep-local/--keep-remote 优先
  *   node scripts/files-backup.mjs --out /var/lib/gk/backups
  *   node scripts/files-backup.mjs --quiet           只输出一行 JSON（计划任务用）
  *   node scripts/files-backup.mjs --new-passphrase  已有备份但口令确实丢了、确认弃旧时才用
@@ -58,7 +62,11 @@ const NO_UPLOAD = flag('no-upload')
 const QUIET = flag('quiet')
 // 与 db-backup 对齐：已有备份但口令确实丢了、且确认弃旧时，才允许换锁
 const NEW_PASSPHRASE = flag('new-passphrase')
-const KEEP = Math.max(1, Number(opt('keep', '6')) || 6)
+// 🔴 本地与网盘份数必须分开设：每份 3.2G，本地 KEEP=6 会占 19.2G 撑爆系统盘。
+//    --keep 是兼容别名（同时设两端）；显式 --keep-local / --keep-remote 优先。
+const LEGACY_KEEP = opt('keep', '')
+const KEEP_LOCAL = Math.max(1, Number(opt('keep-local', LEGACY_KEEP || '2')) || 2)
+const KEEP_REMOTE = Math.max(1, Number(opt('keep-remote', LEGACY_KEEP || '6')) || 6)
 const OUT_DIR = path.resolve(opt('out', path.join(SERVER_ROOT, 'backups')))
 const SRC_DIR = path.resolve(opt('src', env('STORAGE_LOCAL_DIR', '/var/lib/gk/storage')))
 // B5：文件名自带口令指纹后缀（可选，兼容历史文件）
@@ -114,6 +122,7 @@ function countFiles(dir) {
 }
 
 async function main() {
+  log(`[files-backup] 保留策略：本地 ${KEEP_LOCAL} 份 / 网盘 ${KEEP_REMOTE} 份${LEGACY_KEEP ? '（--keep 兼容别名）' : ''}`)
   // ① 预检：外部二进制 + 源目录，缺一样就大声失败（不要产出空包）
   const hasTar = spawnSync('tar', ['--version'], { encoding: 'utf8' }).status === 0
   if (!hasTar) {
@@ -211,10 +220,10 @@ async function main() {
   // ⑤ 本地保留策略
   const pruned = pruneList(
     fs.readdirSync(OUT_DIR).filter((f) => FILE_RE.test(f)),
-    KEEP,
+    KEEP_LOCAL,
   )
   for (const f of pruned) fs.rmSync(path.join(OUT_DIR, f), { force: true })
-  if (pruned.length) log(`[files-backup] 本地清理 ${pruned.length} 份旧备份（保留 ${KEEP} 份）`)
+  if (pruned.length) log(`[files-backup] 本地清理 ${pruned.length} 份旧备份（本地保留 ${KEEP_LOCAL} 份）`)
 
   const result = {
     ok: true,
@@ -222,6 +231,8 @@ async function main() {
     bytes: info.bytes,
     fileCount: listedFiles,
     payloadSha256: info.payloadSha256,
+    keepLocal: KEEP_LOCAL,
+    keepRemote: KEEP_REMOTE,
     localPruned: pruned.length,
     uploaded: false,
     uploadPath: '',
@@ -256,10 +267,10 @@ async function upload(filePath, fileName, bytes, result) {
     const remote = (await nd.list(nd.root))
       .filter((f) => FILE_RE.test(String(f.server_filename)) && Number(f.isdir) !== 1)
       .map((f) => String(f.server_filename))
-    const remotePruned = pruneList(remote, KEEP)
+    const remotePruned = pruneList(remote, KEEP_REMOTE)
     for (const f of remotePruned) await nd.remove(`${nd.root}/${f}`)
     result.remotePruned = remotePruned.length
-    if (remotePruned.length) log(`[files-backup] 网盘清理 ${remotePruned.length} 份旧备份（保留 ${KEEP} 份）`)
+    if (remotePruned.length) log(`[files-backup] 网盘清理 ${remotePruned.length} 份旧备份（网盘保留 ${KEEP_REMOTE} 份）`)
   } catch (e) {
     result.uploadError = e?.message || String(e)
     log(`[files-backup] ⚠️ 网盘上传失败：${result.uploadError}（本地副本已成功，可人工补传）`)
