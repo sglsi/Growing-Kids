@@ -380,6 +380,16 @@ async function runMigrations(client, log) {
  *
  * 返回 { ok:boolean, results:[{table, rows}], reason }；非 0 退出码或空表都判失败。
  */
+/**
+ * 派生表是否随备份一起带进来了（2026-11-25 按需备份）。
+ * 新备份 manifest.derivedSnapshot.included=true ⇒ 三张表已在备份里、已随数据灌入，
+ * 此时**绝不能**再跑重建脚本（会重复耗时 8h，且重建产物覆盖备份原值导致比对失败）。
+ * 老备份无该字段 ⇒ 走原重建逻辑，保持向后兼容。
+ */
+function derivedBundled(manifest) {
+  return manifest?.derivedSnapshot?.included === true
+}
+
 async function rebuildDerivedTables(targetUrl, manifest, log, skipSet = new Set()) {
   const DEFAULT_SCRIPTS = {
     question_objects: 'scripts/question-objects-build.mjs',
@@ -651,13 +661,21 @@ async function main() {
         const ledger = await backfillMigrationLedger(target, manifest, log)
 
         // 🔴 P0-②：灌完源数据后重建三张派生表并断言非空——重建失败演练必须判红
+        //    2026-11-25 按需备份：若快照已随本备份带入，则跳过重建（数据已在），
+        //    且这次演练可对三张表做真实内容比对——结论升级为「完整通过」。
         const skipRebuild = parseSkipRebuild()
-        const rebuild = await rebuildDerivedTables(
-          withDatabase(suUrl, dbName),
-          manifest,
-          log,
-          skipRebuild,
-        )
+        let rebuild
+        if (derivedBundled(manifest)) {
+          log('[restore] 派生表已随备份带入（derivedSnapshot.included=true），跳过重建，直接校验内容')
+          rebuild = { ok: true, results: [], skipped: [] }
+        } else {
+          rebuild = await rebuildDerivedTables(
+            withDatabase(suUrl, dbName),
+            manifest,
+            log,
+            skipRebuild,
+          )
+        }
         if (!rebuild.ok) log(`[restore]   ✗ 派生表重建失败：${rebuild.reason}`)
 
         // 逐表比对：内容多重集 sha256
@@ -792,14 +810,19 @@ async function main() {
       console.log(`[restore] 恢复完成：${okCount}/${store.tables.length} 表内容一致`)
 
       // 🔴 P0-②：真恢复同样重建三张派生表；重建失败即抛错，避免交付一个缺图/缺公式的库
+      //    2026-11-25 按需备份：快照已随备份带入则不重建（数据已在，避免 8h 白等）。
       const skipRebuildApply = parseSkipRebuild()
-      if (skipRebuildApply.size) {
+      if (derivedBundled(manifest)) {
+        console.log('[restore] 派生表已随备份带入，跳过重建（数据已在备份中）')
+      } else if (skipRebuildApply.size) {
         console.warn(
           `[restore] ⚠️ --skip-rebuild 生效：${[...skipRebuildApply].join('、')} 不会被重建，` +
             `恢复后这些表是空的（缺图/缺公式），必须择机手动补跑重建脚本`,
         )
       }
-      const rebuild = await rebuildDerivedTables(targetUrl, manifest, console.log, skipRebuildApply)
+      const rebuild = derivedBundled(manifest)
+        ? { ok: true, results: [], skipped: [] }
+        : await rebuildDerivedTables(targetUrl, manifest, console.log, skipRebuildApply)
       if (!rebuild.ok) throw new Error(`派生表重建失败，恢复未完成：${rebuild.reason}`)
       if (rebuild.results.length) {
         console.log(`[restore] 派生表重建完成：${rebuild.results.map((r) => `${r.table}=${r.rows}行`).join('、')}`)

@@ -72,6 +72,86 @@ const PAGE_SIZE = 2000
 // B5：文件名自带口令指纹后缀（可选，兼容历史文件）
 export const FILE_RE = /^gk-db-(\d{8})-(\d{6})(?:-[0-9a-f]{12})?\.gkbk$/
 
+// 🔴 派生表按需备份（2026-11-25，思傅指示）：只备份一次、有更新才再备。
+//    三张派生表是源数据的确定性产物，体积大（question_objects 曾 1250MB）。
+//    策略：无历史状态 / 内容指纹变了 / 指向的那份备份已被清理 ⇒ 纳入本次备份；
+//    否则跳过（沿用上一次已备份的快照）。状态存本地备份目录，随目录一起留存。
+const DERIVED_TABLES = ['question_objects', 'question_figures', 'question_inline_figures']
+const DERIVED_STATE_FILE = 'DERIVED-SNAPSHOT.json'
+const DIGEST_MOD = 1n << 256n
+
+/** 与恢复端同一套加法多重集摘要：与行顺序无关，判「内容是否变了」 */
+function tableFingerprint(rows, digest) {
+  return { rows, digest }
+}
+function sumHex(sum) {
+  return (sum % DIGEST_MOD).toString(16).padStart(64, '0')
+}
+function rowHash(row) {
+  return BigInt('0x' + crypto.createHash('sha256').update(JSON.stringify(row, jsonReplacer)).digest('hex'))
+}
+
+/** 状态文件：记录最近一次「含派生表」备份的指纹与文件名 */
+function readDerivedState(dir) {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(dir, DERIVED_STATE_FILE), 'utf8'))
+    return s && typeof s === 'object' && s.tables ? s : null
+  } catch {
+    return null
+  }
+}
+function writeDerivedState(dir, state) {
+  const file = path.join(dir, DERIVED_STATE_FILE)
+  const tmp = `${file}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8')
+  fs.renameSync(tmp, file)
+}
+
+/**
+ * 决定是否把派生表纳入本次备份。
+ * 返回 { include, reason, fingerprints }：
+ *   include=true  时把三张表并进 backupTables，并把指纹写进 manifest；
+ *   include=false 时跳过，manifest.derivedSnapshot 指向上一次含派生表的备份。
+ * 判据（任一命中即纳入）：从未备份 / 行数或内容摘要变化 / 快照文件已被清理。
+ */
+async function decideDerived(client, dir) {
+  const fingerprints = {}
+  for (const t of DERIVED_TABLES) {
+    let sum = 0n
+    let rows = 0
+    let last = null
+    for (;;) {
+      const sql = last
+        ? `select ctid::text as __ctid, * from public."${t}" where ctid > $1::tid order by ctid limit ${PAGE_SIZE}`
+        : `select ctid::text as __ctid, * from public."${t}" order by ctid limit ${PAGE_SIZE}`
+      const q = await client.query(sql, last ? [last] : [])
+      if (!q.rows.length) break
+      for (const row of q.rows) {
+        last = row.__ctid
+        delete row.__ctid
+        sum = (sum + rowHash(row)) % DIGEST_MOD
+        rows += 1
+      }
+      if (q.rows.length < PAGE_SIZE) break
+    }
+    fingerprints[t] = tableFingerprint(rows, sumHex(sum))
+  }
+
+  const state = readDerivedState(dir)
+  if (!state) return { include: true, reason: '首次备份或状态文件缺失', fingerprints, state }
+  for (const t of DERIVED_TABLES) {
+    const prev = state.tables?.[t]
+    const cur = fingerprints[t]
+    if (!prev || prev.rows !== cur.rows || prev.digest !== cur.digest) {
+      return { include: true, reason: `${t} 内容或行数有更新`, fingerprints, state }
+    }
+  }
+  if (state.backupFile && !fs.existsSync(path.join(dir, state.backupFile))) {
+    return { include: true, reason: '上一次派生表快照文件已被清理', fingerprints, state }
+  }
+  return { include: false, reason: '与上次快照一致且快照仍在', fingerprints, state }
+}
+
 const startedAt = Date.now()
 
 function log(msg) {
@@ -211,21 +291,18 @@ async function main() {
     const tables = tbl.rows.map((r) => r.table_name)
     if (!tables.length) throw new Error('public schema 里没有任何表，疑似连错库')
 
-    // 🔴 派生表不进备份（2026-11-07 踩 question_objects；2026-11-19 再踩另两张）：
-    //    三张都是源表的确定性产物，可由迁移 + 构建脚本 100% 重建：
-    //      question_objects          ← 0026 + question-objects-build.mjs --apply
-    //      question_figures          ← 0028
-    //      question_inline_figures   ← 0029
-    //    2026-11-19 实测：生产 question_objects 已 1250MB、question_inline_figures
-    //    273,037 行 / 178MB。此前只排除 question_objects，另两张仍进 lines[]：
-    //    NDJSON 936MB → gzip 232MB 写出成功，但**读回自检阶段被 OOM killer 杀掉**
-    //    （RC=137，没有「读回自检通过」日志 ⇒ 该备份不可作为恢复依据）。
-    //    🔴 判据：备份成功 = 脚本 RC 0 且日志出现「读回自检通过」，只看「已写入」不算。
-    //    ⚠️ 恢复后必须按 manifest.rebuild 重建三张派生表，见 QA-16 §6.1.2。
-    const DERIVED_TABLES = ['question_objects', 'question_figures', 'question_inline_figures']
-    const excludedTables = tables.filter((t) => DERIVED_TABLES.includes(t))
-    const backupTables = tables.filter((t) => !DERIVED_TABLES.includes(t))
-    if (excludedTables.length) log(`[backup] 派生表跳过（可重建）：${excludedTables.join('、')}`)
+    // 🔴 派生表按需备份（2026-11-25 思傅指示）：只备份一次、有更新才再备。
+    //    历史：三张都是源表的确定性产物，可由迁移 + 构建脚本 100% 重建，且体积大
+    //    （question_objects 曾 1250MB），2026-11-19 因三张全进 lines[] 读回自检 OOM。
+    //    现在 D-154 已全流式、内存与库体积无关，故改为「按需纳入」：
+    //      无快照 / 内容或行数变化 / 快照文件已清理 ⇒ 纳入；否则跳过沿用旧快照。
+    //    判据一致：备份成功 = RC 0 且日志出现「读回自检通过」。
+    //    ⚠️ 恢复端按 manifest.derivedSnapshot.included 决定「直接用快照」还是「重建」。
+    const derived = await decideDerived(client, OUT_DIR)
+    const excludedTables = derived.include ? [] : tables.filter((t) => DERIVED_TABLES.includes(t))
+    const backupTables = derived.include ? tables : tables.filter((t) => !DERIVED_TABLES.includes(t))
+    log(`[backup] 派生表决策：${derived.include ? '纳入' : '跳过'}（${derived.reason}）`)
+    if (excludedTables.length) log(`[backup] 派生表跳过（沿用快照）：${excludedTables.join('、')}`)
 
     // ④ 口令 + 流式写入器（2026-11-25 D-154）
     //    🔴 必须流式：旧实现把整库 NDJSON 攒在 lines[] 里，再整体 gzipSync + seal，
@@ -299,6 +376,13 @@ async function main() {
         tableCount: tableStats.length,
         totalRows,
         excludedTables,
+        // 🔴 派生表按需备份（2026-11-25）：恢复端据此判断「快照已在备份里」还是「需重建」。
+        derivedSnapshot: {
+          included: derived.include,
+          reason: derived.reason,
+          fingerprints: derived.fingerprints,
+          backupFile: derived.include ? fileName : (derived.state?.backupFile || ''),
+        },
         // 🔴 P0-②（2026-11-24）：三张派生表都排除、都必须重建。
         // 旧版 rebuild 单字符串只列 question_objects ⇒ 灾后恢复另两张永久空表
         // （question_figures 缺图、question_inline_figures 缺公式/内联图），且演练照样绿。
@@ -353,6 +437,22 @@ async function main() {
         throw new Error(`读回自检失败：回读 ${verified.rows} 行 ≠ 导出 ${totalRows} 行 + manifest 1 行`)
       }
       log(`[backup] 读回自检通过（解密 + 解压 + sha256 一致 + ${totalRows} 行 + manifest 可解析）`)
+
+      // 派生表状态：只有「本次确实纳入了」才推进快照指针，指向这份已自检通过的文件。
+      // 跳过时保持旧状态不动（它仍指向那份含派生表的备份）。写失败不阻断备份本身。
+      if (derived.include) {
+        try {
+          writeDerivedState(OUT_DIR, {
+            version: 1,
+            updatedAt: new Date().toISOString(),
+            backupFile: fileName,
+            tables: derived.fingerprints,
+          })
+          log(`[backup] 派生表快照状态已更新 → ${fileName}`)
+        } catch (e) {
+          console.error('[backup] 写派生表快照状态失败（下次会重新纳入，不丢数据）', e?.message || e)
+        }
+      }
     } catch (e) {
       await writer.abort()
       throw e
