@@ -2468,8 +2468,9 @@ sudo -n journalctl -u gk-backup-drill -n 30 --no-pager
 
 ### 网盘异地备份
 
-- 当前状态：**凭据作废、异地备份为 0**（`expired_token refresh token has been used`）。
-- 重授权按 `docs/百度网盘重授权-操作步骤-20261125.md`（9 步），完成后跑一次 `db-backup.mjs` 确认退出码 0、网盘目录有新文件。
-- 代码已修：refresh_token 单次有效，刷新后原子回写 `.env.secrets`（保留 3 份 `.bak-refresh-*`）。
+- 当前状态（2026-11-25 12:00）：**✅ 已恢复**。`check` 通过（uid=3473753688），网盘 `/apps/GrowingKids/GrowingKids备份/` 已有 `gk-db-...-<fp>.gkbk`，远端/本地大小一致。此前一度为 0（`expired_token refresh token has been used`）。
+- 重授权按 `docs/百度网盘重授权-操作步骤-20261125.md`。**两个高频坑**：① 文档/脚本里的 `<CODE>` 是占位标记，原样粘贴会被 bash 当输入重定向 → syntax error，务必换成实际 code、不带尖括号；② `read ...; echo` 那串是 bash 语法，必须先 `ssh` 进生产看到 `$` 提示符再执行，直接在 Windows PowerShell 里跑 `echo` 会触发 `Write-Output` 参数提示。
+- 代码已修：refresh_token 单次有效，刷新后原子回写 `.env.secrets`（保留 3 份 `.bak-refresh-*`），后续定时备份无需人工。access_token 30 天、refresh_token 10 年。
+- 上传若遇百度 32MB 分片 HTTP=500，脚本自动降级 4MB 重传（已实弹验证有效），不要误判为上传失败。
 
-| v1.50 | 2026-11-25 | D-154 备份链路流式改造 + 值保真修复 + 避免建议落地：① 备份峰值 RSS 592MB/55s（旧约 2.3GB 连续 OOM）；② 恢复演练首次跑到逐表比对，揭出 `date` 少一天、`jsonb []→{}` 两个静默损坏，新增 `pg-value-fidelity.mjs` 后 26/26 一致；③ GKBK v1 格式零变化、新旧双向兼容、指纹台账上生产；④ systemd `OnFailure=` 告警两次实弹；⑤ A5 swap→4GB、B4 多代次托管、B5 指纹入文件名、B6 月度演练、4.4 备份新鲜度巡检；⑥ 百度 refresh_token 单次有效缺陷已修但**凭据需重授权，异地备份暂为 0**。未 push、未提审。 |
+| v1.50 | 2026-11-25 | D-154 备份链路流式改造 + 值保真修复 + 避免建议落地：① 备份峰值 RSS 592MB/55s（旧约 2.3GB 连续 OOM）；② 恢复演练首次跑到逐表比对，揭出 `date` 少一天、`jsonb []→{}` 两个静默损坏，新增 `pg-value-fidelity.mjs` 后 26/26 一致；③ GKBK v1 格式零变化、新旧双向兼容、指纹台账上生产；④ systemd `OnFailure=` 告警两次实弹；⑤ A5 swap→4GB、B4 多代次托管、B5 指纹入文件名、B6 月度演练、4.4 备份新鲜度巡检；⑥ 百度 refresh_token 单次有效缺陷已修，凭据已重授权、**异地备份已恢复**（12:00 网盘上传成功）。未 push、未提审。 |

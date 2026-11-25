@@ -4769,12 +4769,13 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
   - 旧格式兼容：新 reader `--inspect` 读 11-22 旧备份（25 表 / 98,734 行）清单与 37 条迁移快照完整 ✅。
   - 恢复演练基线（修复前）：**24/26 表一致**，`questions` / `review_events` 不一致，两次可复现。
   - 修复后演练（用修复后代码新出的备份 `gk-db-20261125-093016.gkbk`）：**26/26 表完全一致** ✅（1088→1092s，跳过两个 figure 表；逐字段复验 `questions` 差异数 0）。结论措辞保持「⚠️ 部分通过…… 不能算完整恢复」，无假绿。
-- **🔴 缺陷 D（P0，代码已修，凭据待重授权）：百度网盘 refresh_token 早已失效，异地备份长期为 0**
+- **🔴 缺陷 D（P0，已闭环 ✅ 2026-11-25 12:00）：百度网盘 refresh_token 曾失效，异地备份一度为 0**
   - 触发：正式 `systemctl start gk-backup-db` 实测——本地备份与读回自检全过，网盘报 `expired_token refresh token has been used`，退出码 2。
   - 根因：`netdisk.mjs` 原注释自述「refresh_token 会轮换：只在内存里更新，不写盘」。但百度 refresh_token **单次有效**，刷新后旧值立即作废 ⇒ 第一次刷新成功、进程退出即丢，下次必撞 `expired_token`。当前 `baidu-oauth.mjs check` 直接报「需重新授权」。
   - 修法：刷新成功后**原子回写 `.env.secrets`**（tmp+rename、600、留存最多 3 份 `.bak-refresh-*`），写盘失败只 warn 不阻断本次。
   - **代码救不回已作废的凭据**：需思傅跑 `baidu-oauth.mjs auth` → 浏览器授权 → `code <CODE>` → `check`。在此之前**本地备份正常、异地备份为 0**。
   - 附带收益：这次真实失败让 `OnFailure` 首次实弹触发（`FAILED.log` + journal 双留痕），告警链路得到验证。
+  - **✅ 闭环（2026-11-25 12:00）**：思傅完成 OAuth 重授权（首两次踩 `<CODE>` 尖括号被 bash 当重定向、`echo` 在 PowerShell 是 `Write-Output` 别名两坑，已修文档＋脚本 `trim()`）；`check` 通过（uid=3473753688、资料库 186 项）。重跑 `db-backup.mjs --out /var/lib/gk/backups --keep 14` `exit=0`，26 表/98,859 行/215MB，读回自检通过，网盘 `/apps/GrowingKids/GrowingKids备份/gk-db-20261125-120046-04ce97bcb306.gkbk` 落地、远端与本地大小一致（220,666,604B）。32MB 分片被百度拒 HTTP=500，脚本自动降级 4MB 重传成功。异地备份从 0 恢复为 1，刷新回写已生效，后续定时备份无需人工。
 - **诚实边界**：① 派生表**未**进备份，figure 重建耗时未优化，RTO 缺口仍在；② `--skip-rebuild` 使日常演练可在 ~18 分钟内跑完，但**跳过的两表不算验证**；③ 旧备份文件的 `date` 已经是偏移表示（旧版留下的既成事实），用新代码恢复旧备份时该列仍会错，比对也会判不一致——**属预期，不是新代码问题**；④ swap 1987MB 仍 98.7% 满，未扩；⑤ 未 commit / push / 提审 / 发正式版。
 
 ### D-154 续（2026-11-25 10:xx）· 避免建议落地：多代次托管、指纹入文件名、月度演练、备份新鲜度
@@ -4798,4 +4799,4 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - **去重执行**：思傅授权「只保留最新一份」。清单 `DEDUP-MANIFEST-20261125.txt` 留档；KEEP 白名单守卫 + 逐文件校验，每 10 个复核磁盘；删 32 个（13 份旧库自动备份 + 3 份旧对象文件备份 + 15 份旧手工库/UNVERIFIED + 1 份旧 dump）。`/var/lib/gk/backups` 5.3G→3.4G，手工目录 3.4G→422M，盘可用 14G→19G。删后 health-probe 与演练均正常。
 - **临时文件已清**：生产 `/tmp/setup-drill.sh`、`/tmp/check-ctid.mjs`、`/tmp/db-restore-d154{c,d}.mjs`、`/tmp/dedupe-backups.sh`、`/opt/gk/server/.tmp-check-ctid.mjs`；本地三个 `.tmp-*` 脚本。
 
-**仍未解决**：异地备份为 0（待思傅重授权）；派生表 RTO 8h+（演练只「部分通过」）；旧备份 `date` 偏移属既成事实；`recover-export.mjs` 未上生产。
+**仍未解决**：派生表 RTO 8h+（演练只「部分通过」）；旧备份 `date` 偏移属既成事实；`recover-export.mjs` 未上生产。**异地备份已恢复**（2026-11-25 12:00 重授权 + 网盘上传成功）。
