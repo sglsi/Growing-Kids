@@ -32,10 +32,11 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import crypto from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { pipeline } from 'node:stream/promises'
 import { env, SERVER_ROOT } from './lib/gk-env.mjs'
-import { ensurePassphrase, open, recordFingerprint, seal } from './lib/backup-format.mjs'
+import { createSealedReader, createSealedWriter, ensurePassphrase, recordFingerprint } from './lib/backup-format.mjs'
 import { Netdisk } from './lib/netdisk.mjs'
 
 const argv = process.argv.slice(2)
@@ -105,7 +106,7 @@ function countFiles(dir) {
   return n
 }
 
-function main() {
+async function main() {
   // ① 预检：外部二进制 + 源目录，缺一样就大声失败（不要产出空包）
   const hasTar = spawnSync('tar', ['--version'], { encoding: 'utf8' }).status === 0
   if (!hasTar) {
@@ -120,53 +121,86 @@ function main() {
   if (expectFiles === 0) throw new Error(`源目录没有任何文件，疑似路径配错：${SRC_DIR}`)
   log(`[files-backup] 开始 · 源 ${SRC_DIR}（${expectFiles} 个文件）`)
 
-  // ② 打包（内存内进行：先 tar czf 到 stdout，避免临时文件与两遍 IO）
-  const tar = spawnSync('tar', ['czf', '-', '-C', SRC_DIR, '.'], {
-    encoding: 'buffer',
-    maxBuffer: Math.max(512 * 1024 * 1024, expectFiles * 1024 * 1024),
-  })
-  if (tar.status !== 0 || !tar.stdout?.length) {
-    throw new Error(`tar 打包失败（exit=${tar.status}）：${String(tar.stderr || '').slice(0, 300)}`)
-  }
-  const payload = tar.stdout
-  const payloadSha256 = crypto.createHash('sha256').update(payload).digest('hex')
-  log(`[files-backup] tar.gz 完成 ${(payload.length / 1024 / 1024).toFixed(1)} MB`)
-
-  // ③ 加密（归档含全部用户上传的原始图片/文档，落消费级网盘前必须先加密）
-  // ⚠️ 缺口令且已有历史备份时 ensurePassphrase 会**抛错**（防止静默换锁让旧备份全废），
-  //    确认弃旧才加 --new-passphrase。
+  // ② 口令（缺口令且已有历史备份时 ensurePassphrase 会**抛错**，防静默换锁让旧备份全废）
   const { passphrase } = ensurePassphrase(true, { extraDirs: [OUT_DIR], allowReplace: NEW_PASSPHRASE })
-  const sealed = seal(payload, passphrase)
 
-  // ④ 落盘：先 .tmp 再原子改名
   fs.mkdirSync(OUT_DIR, { recursive: true })
   const fileName = `gk-files-${stamp()}.gkbk`
   const filePath = path.join(OUT_DIR, fileName)
-  let tmpPath = `${filePath}.tmp`
-  fs.writeFileSync(tmpPath, sealed)
+  const tmpPath = `${filePath}.tmp`
+
+  // ③ 流式打包 + 加密（2026-11-25 / D-154）
+  //    🔴 旧实现是 spawnSync('tar') 把整个 tar.gz 读进 stdout Buffer，maxBuffer 甚至按
+  //       「文件数 × 1MB」估算；3.5GB 的 storage 目录必然 OOM —— gk-backup-files
+  //       从 2026-11-08 起就没成功过。现在 tar → 加密 → 落盘全程流式，
+  //       内存只跟管道水位有关，与归档大小无关。
+  //    ⚠️ tar czf 自带 gzip，writer 用 compress:false，避免二次压缩（白烧 CPU）。
+  const writer = createSealedWriter(tmpPath, passphrase, { compress: false })
+  let info
+  try {
+    // 源目录用 cwd 传（不塞进 -C）：Windows 下 `D:\...` 的冒号会被 tar 当成「远程主机:路径」
+    const tar = spawn('tar', ['czf', '-', '-C', '.', '.'], {
+      cwd: SRC_DIR,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let tarErr = ''
+    tar.stderr.setEncoding('utf8')
+    tar.stderr.on('data', (d) => {
+      if (tarErr.length < 8000) tarErr += d
+    })
+    const closed = once(tar, 'close')
+    await pipeline(tar.stdout, writer.input)
+    const [code] = await closed
+    if (code !== 0) throw new Error(`tar 打包失败（exit=${code}）：${tarErr.slice(0, 300)}`)
+    info = await writer.finish()
+  } catch (e) {
+    await writer.abort()
+    throw e
+  }
   fs.renameSync(tmpPath, filePath)
-  tmpPath = ''
-  log(`[files-backup] 已写入 ${filePath}（${(sealed.length / 1024 / 1024).toFixed(1)} MB）`)
+  log(`[files-backup] 已写入 ${filePath}（${(info.bytes / 1024 / 1024).toFixed(1)} MB）`)
   // 口令代次指纹：解密失败时用来区分"旧口令"与"文件损坏"
   recordFingerprint(fileName, passphrase, OUT_DIR)
 
-  // ⑤ 读回自检：解密 → 让 tar 列出清单 → 文件数必须和源目录一致
-  const unsealed = open(fs.readFileSync(filePath), passphrase)
-  const roundSha = crypto.createHash('sha256').update(unsealed).digest('hex')
-  if (roundSha !== payloadSha256) throw new Error('读回自检失败：解密后 sha256 与写入前不一致')
-  const listed = spawnSync('tar', ['-tzf', '-'], { input: unsealed, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-  if (listed.status !== 0) {
-    throw new Error(`读回自检失败：解密后的归档无法用 tar 列出（${String(listed.stderr || '').slice(0, 200)}）`)
+  // ④ 读回自检：解密 → 直接喂给 tar 列出清单 → 文件数必须和源目录一致
+  //    🔴 也走流式：旧实现 readFileSync + open 把整份归档读进内存。
+  const reader = createSealedReader(filePath, passphrase, { compressed: false })
+  let listedFiles = 0
+  let pending = ''
+  let listErr = ''
+  let code2 = -1
+  try {
+    const tz = spawn('tar', ['-tzf', '-'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    tz.stdout.setEncoding('utf8')
+    tz.stdout.on('data', (d) => {
+      const buf = pending + d
+      const lines = buf.split('\n')
+      pending = lines.pop()
+      for (const l of lines) if (l && !l.endsWith('/')) listedFiles += 1
+    })
+    tz.stderr.setEncoding('utf8')
+    tz.stderr.on('data', (d) => {
+      if (listErr.length < 8000) listErr += d
+    })
+    const closed = once(tz, 'close')
+    await pipeline(reader.stream, tz.stdin)
+    ;[code2] = await closed
+  } catch (e) {
+    throw new Error(`读回自检失败：解密/解压链路异常（${e?.message || e}）`)
   }
-  const listedFiles = String(listed.stdout)
-    .split('\n')
-    .filter((l) => l && !l.endsWith('/')).length
+  if (pending && !pending.endsWith('/')) listedFiles += 1
+  if (code2 !== 0) {
+    throw new Error(`读回自检失败：归档无法用 tar 列出（exit=${code2}）${listErr.slice(0, 200)}`)
+  }
+  if (reader.payloadDigest() !== info.payloadSha256) {
+    throw new Error('读回自检失败：解密后 sha256 与写入前不一致')
+  }
   if (listedFiles !== expectFiles) {
     throw new Error(`读回自检失败：归档内文件数 ${listedFiles} ≠ 源目录 ${expectFiles}`)
   }
   log(`[files-backup] 读回自检通过（解密 + tar 清单 ${listedFiles} 项 + sha256 一致）`)
 
-  // ⑥ 本地保留策略
+  // ⑤ 本地保留策略
   const pruned = pruneList(
     fs.readdirSync(OUT_DIR).filter((f) => FILE_RE.test(f)),
     KEEP,
@@ -177,9 +211,9 @@ function main() {
   const result = {
     ok: true,
     file: fileName,
-    bytes: sealed.length,
+    bytes: info.bytes,
     fileCount: listedFiles,
-    payloadSha256,
+    payloadSha256: info.payloadSha256,
     localPruned: pruned.length,
     uploaded: false,
     uploadPath: '',
@@ -187,10 +221,10 @@ function main() {
     ms: 0,
   }
 
-  return { result, sealed, fileName }
+  return { result, filePath, fileName, bytes: info.bytes }
 }
 
-async function upload(sealed, fileName, result) {
+async function upload(filePath, fileName, bytes, result) {
   if (NO_UPLOAD) return result
   const nd = new Netdisk()
   if (!nd.enabled()) {
@@ -199,14 +233,15 @@ async function upload(sealed, fileName, result) {
     return result
   }
   try {
-    result.uploadPath = await nd.upload(fileName, sealed)
+    // 🔴 走文件路径：3GB 级归档不能读进 Buffer（这正是过去 OOM 的来源之一）
+    result.uploadPath = await nd.uploadFile(fileName, filePath)
     result.uploaded = true
     log(`[files-backup] 已上传 ${result.uploadPath}`)
 
     const listed = (await nd.list(nd.root)).find((f) => f.server_filename === fileName)
     if (!listed) throw new Error('上传后目录里找不到该文件')
-    if (Number(listed.size) !== sealed.length) {
-      throw new Error(`上传大小不一致：本地 ${sealed.length}B，网盘 ${listed.size}B`)
+    if (Number(listed.size) !== bytes) {
+      throw new Error(`上传大小不一致：本地 ${bytes}B，网盘 ${listed.size}B`)
     }
     log(`[files-backup] 网盘校验通过（size ${listed.size}B 一致）`)
 
@@ -225,8 +260,8 @@ async function upload(sealed, fileName, result) {
 }
 
 async function run() {
-  const { result, sealed, fileName } = main()
-  await upload(sealed, fileName, result)
+  const { result, filePath, fileName, bytes } = await main()
+  await upload(filePath, fileName, bytes, result)
   result.ms = Date.now() - startedAt
   writeRunLog(result)
   if (QUIET) {

@@ -22,6 +22,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import zlib from 'node:zlib'
+import { PassThrough, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import fsp from 'node:fs/promises'
 import { env, SERVER_ROOT } from './gk-env.mjs'
 
 const MAGIC = Buffer.from('GKBK', 'ascii')
@@ -223,3 +227,183 @@ export function open(fileBuffer, passphrase) {
 }
 
 export const FORMAT_INFO = { MAGIC: 'GKBK', VERSION, HEADER_LEN }
+
+/* ==================================================================
+ * 流式 API（2026-11-25 / D-154）
+ * ------------------------------------------------------------------
+ * 为什么必须流式：旧实现把整库 NDJSON 累积在 `lines[]` 里，再整体
+ * gzipSync + seal（三个完整 Buffer 同时在内存）⇒ 峰值 ≈ 3× 数据量。
+ * 生产 3.7GB 内存 + swap 已满 98%，`gk-backup-db` 2026-11-23/24/25
+ * 连续三天被 OOM killer 杀掉，`gk-backup-files` 自 11-08 起再没成功过。
+ *
+ * 🔴 格式**零变化**：仍是 "GKBK" + 版本 1 + 16B salt + 12B IV + 16B tag
+ *    + 密文。做法是先写 49 字节占位头（tag 位写 0），密文边算边落盘，
+ *    最后用 `writeSync(tag, 0, 16, 33)` 把认证标签**回填到固定偏移**。
+ *    ⇒ 新写出的文件，老的 `open()`（全量读）照样能解；旧备份，新的
+ *      `createSealedReader()` 也能读。没有任何迁移/双格式负担。
+ *
+ * 内存：读写都是 O(chunk)，与备份体积无关。
+ * ================================================================== */
+
+const TAG_OFFSET = MAGIC.length + 1 + SALT_LEN + IV_LEN // 33
+
+/** 在 gzip 之后、加密之前旁路一份 sha256 —— 保持 payloadSha256 语义与旧版一致 */
+function hashTap(hash) {
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      hash.update(chunk)
+      cb(null, chunk)
+    },
+  })
+}
+
+/**
+ * 流式加密写入器。用法：
+ *   const w = createSealedWriter(tmpPath, passphrase)
+ *   await w.write('一行\n')            // 或 w.input 交给 pipeline
+ *   const info = await w.finish()      // { bytes, payloadSha256 }
+ *
+ * @param {string} filePath 目标路径（建议先写 .tmp，成功后 rename）
+ * @param {string} passphrase
+ * @param {{compress?: boolean}} [opts] compress=false 时不做 gzip（files 归档本身已是 tar.gz）
+ */
+export function createSealedWriter(filePath, passphrase, opts = {}) {
+  const compress = opts.compress !== false
+  const salt = crypto.randomBytes(SALT_LEN)
+  const iv = crypto.randomBytes(IV_LEN)
+  const key = deriveKey(passphrase, salt)
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
+  const hash = crypto.createHash('sha256')
+  const input = new PassThrough()
+  const out = fs.createWriteStream(filePath)
+
+  // 先占位写头：tag 此时还不知道，最后回填到偏移 33
+  out.write(Buffer.concat([MAGIC, Buffer.from([VERSION]), salt, iv, Buffer.alloc(TAG_LEN)]))
+
+  const stages = compress
+    ? [input, zlib.createGzip({ level: 9 }), hashTap(hash), cipher, out]
+    : [input, hashTap(hash), cipher, out]
+  const pumping = pipeline(...stages)
+
+  let finished = false
+
+  return {
+    /** 直接写一块（内部处理背压；返回 Promise 而不是布尔） */
+    async write(chunk) {
+      if (!input.write(chunk)) {
+        await new Promise((resolve, reject) => {
+          const onDrain = () => {
+            input.off('error', onErr)
+            resolve()
+          }
+          const onErr = (e) => {
+            input.off('drain', onDrain)
+            reject(e)
+          }
+          input.once('drain', onDrain)
+          input.once('error', onErr)
+        })
+      }
+    },
+    /** 交给 pipeline 用（调用方负责 end 它） */
+    input,
+    /** 收尾：等落盘、回填认证标签，返回体积与 payload sha256 */
+    async finish() {
+      if (finished) throw new Error('finish() 只能调用一次')
+      finished = true
+      // 调用方可能已经用 pipeline 把 input 关掉（tar 归档链路），别二次 end
+      if (!input.writableEnded) input.end()
+      await pumping // out 已 flush
+      const tag = cipher.getAuthTag()
+      const fh = await fsp.open(filePath, 'r+')
+      try {
+        await fh.write(tag, 0, TAG_LEN, TAG_OFFSET)
+        await fh.sync() // 头先落盘，断电也不会留下"tag 为 0"的半成品
+      } finally {
+        await fh.close()
+      }
+      const st = fs.statSync(filePath)
+      return { bytes: st.size, payloadSha256: hash.digest('hex') }
+    },
+    /** 异常路径：中止并尽力删掉半成品 */
+    async abort() {
+      try {
+        await pumping
+      } catch {
+        /* 已经在错误路径上 */
+      }
+      fs.rmSync(filePath, { force: true })
+    },
+  }
+}
+
+/**
+ * 流式解密读取器。返回的 `stream` 是**明文**（compress=true 时已解压）。
+ * 读完整个流后 GCM 标签才校验 —— 中途 destroy 不会触发完整性检查，
+ * 所以「自检」必须把流读到底（见 db-backup 的读回自检）。
+ */
+export function createSealedReader(filePath, passphrase, opts = {}) {
+  const compress = opts.compressed !== false
+  const fd = fs.openSync(filePath, 'r')
+  let head
+  try {
+    const st = fs.fstatSync(fd)
+    if (st.size < HEADER_LEN + 1) throw new Error('文件过短，不是有效的备份文件')
+    head = Buffer.alloc(HEADER_LEN)
+    fs.readSync(fd, head, 0, HEADER_LEN, 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  if (!head.subarray(0, 4).equals(MAGIC)) throw new Error('魔数不匹配：不是 GKBK 备份文件')
+  const version = head[4]
+  if (version !== VERSION) throw new Error(`备份格式版本不支持：${version}（本脚本支持 ${VERSION}）`)
+  let off = 5
+  const salt = head.subarray(off, (off += SALT_LEN))
+  const iv = head.subarray(off, (off += IV_LEN))
+  const tag = head.subarray(off, (off += TAG_LEN))
+
+  const key = deriveKey(passphrase, salt)
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv)
+  decipher.setAuthTag(tag)
+
+  const hash = crypto.createHash('sha256')
+  const src = fs.createReadStream(filePath, { start: HEADER_LEN })
+  const out = new PassThrough()
+  // 错误要逐级转交，否则解密失败会表现为 out 永远不结束（调用方卡死）
+  src.on('error', (e) => decipher.destroy(e))
+  decipher.on('error', (e) => out.destroy(e))
+  const tapped = hashTap(hash)
+  tapped.on('error', (e) => out.destroy(e))
+
+  if (compress) {
+    const gunzip = zlib.createGunzip()
+    gunzip.on('error', (e) => out.destroy(e))
+    tapped.pipe(gunzip).pipe(out)
+  } else {
+    tapped.pipe(out)
+  }
+  src.pipe(decipher).pipe(tapped)
+
+  return {
+    stream: out,
+    /** 读完后取 payload 摘要（未读完前调用会抛错） */
+    payloadDigest() {
+      try {
+        return hash.digest('hex')
+      } catch {
+        throw new Error('payloadDigest() 必须在流读完之后调用')
+      }
+    },
+  }
+}
+
+/**
+ * 一次性小工具：流式解密并返回明文 sha256（不保留明文），用于读回自检。
+ * @returns {Promise<{ payloadSha256: string, plainBytes: number }>}
+ */
+export async function digestSealedFile(filePath, passphrase, opts = {}) {
+  const reader = createSealedReader(filePath, passphrase, opts)
+  let plainBytes = 0
+  for await (const chunk of reader.stream) plainBytes += chunk.length
+  return { payloadSha256: reader.payloadDigest(), plainBytes }
+}

@@ -17,7 +17,10 @@
  *   6. 2026-06-03 后创建的应用只能访问 `/apps/{应用名}/` 下（本项目已按此约束设根目录）。
  */
 import { createHash } from 'node:crypto'
-import { env } from './gk-env.mjs'
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { env, SERVER_ROOT } from './gk-env.mjs'
 
 const OAUTH_TOKEN = 'https://openapi.baidu.com/oauth/2.0/token'
 const PAN_FILE = 'https://pan.baidu.com/rest/2.0/xpan/file'
@@ -26,6 +29,42 @@ const PCS_SUPERFILE = 'https://d.pcs.baidu.com/rest/2.0/pcs/superfile2'
 
 const TOKEN_ERRNOS = new Set([111, -6, 2, 10])
 const REQ_TIMEOUT_MS = Number(env('BAIDU_TIMEOUT_MS', '30000'))
+
+/**
+ * 把轮换后的 refresh_token 原子写回 `.env.secrets`。
+ * 失败**不阻断**上传（本次 token 在内存里仍可用），但会 warn 出来 ——
+ * 因为写盘失败意味着"下次就失效"，属于必须留痕的问题。
+ */
+function persistRefreshToken(next) {
+  try {
+    const file = path.join(SERVER_ROOT, '.env.secrets')
+    const txt = fs.readFileSync(file, 'utf8')
+    const re = /^BAIDU_REFRESH_TOKEN=.*$/m
+    if (!re.test(txt)) {
+      console.warn('[netdisk] .env.secrets 里没有 BAIDU_REFRESH_TOKEN 行，跳过回写（下次仍会用旧值）')
+      return
+    }
+    // 保留上一版，最多 3 份：token 接连作废时能人工回溯
+    const backup = `${file}.bak-refresh-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}`
+    fs.copyFileSync(file, backup)
+    const olds = fs
+      .readdirSync(path.dirname(file))
+      .filter((f) => f.startsWith('.env.secrets.bak-refresh-'))
+      .sort()
+    for (const f of olds.slice(0, Math.max(0, olds.length - 3))) {
+      fs.rmSync(path.join(path.dirname(file), f), { force: true })
+    }
+    const out = txt.replace(re, `BAIDU_REFRESH_TOKEN=${next}`)
+    const tmp = `${file}.tmp-${process.pid}`
+    fs.writeFileSync(tmp, out, { mode: 0o600 })
+    fs.renameSync(tmp, file)
+    console.log('[netdisk] refresh_token 已轮换并写回 .env.secrets（旧版留存 .bak-refresh-*）')
+  } catch (e) {
+    console.warn(
+      `[netdisk] ⚠️ refresh_token 写盘失败（本次仍可用，但下次刷新会失效）：${e?.message || e}`,
+    )
+  }
+}
 // 32MB 单片在窄带宽下可能上到 1~2 分钟，给足 5 分钟；4MB 时根本用不满
 const UPLOAD_TIMEOUT_MS = Number(env('BAIDU_UPLOAD_TIMEOUT_MS', '300000'))
 /**
@@ -92,8 +131,16 @@ export class Netdisk {
     if (!json.access_token) {
       throw new Error(`刷新 access_token 失败：${json.error || ''} ${json.error_description || ''}`.trim())
     }
-    // refresh_token 会轮换：只在内存里更新，不写盘（写盘交给 baidu-oauth.mjs，避免脚本偷偷改密钥文件）
-    if (json.refresh_token) this.refreshToken = String(json.refresh_token)
+    // 🔴 refresh_token 会轮换，而且是**单次有效**：刷新成功后旧值立即作废。
+    //    原实现只在内存里更新、刻意不写盘（怕脚本偷改密钥文件），后果是：
+    //    第一次刷新能成功，进程一退出新值就丢了，下一次必然撞
+    //    `expired_token refresh token has been used` —— 异地备份变成"成功一次就废"。
+    //    2026-11-25 实测生产就是这样：本地备份成功、网盘上传 100% 失败。
+    //    ⇒ 必须原子回写 .env.secrets（保留上一版 .bak-refresh-*），否则永远失效。
+    if (json.refresh_token) {
+      this.refreshToken = String(json.refresh_token)
+      persistRefreshToken(this.refreshToken)
+    }
     this.cachedToken = String(json.access_token)
     return this.cachedToken
   }
@@ -164,10 +211,40 @@ export class Netdisk {
    *     现在把 HTTP 状态码和响应体前 200 字符都带出来。
    */
   async upload(fileName, buffer) {
+    return this._uploadWithFallback(fileName, buffer.length, async (off, len) =>
+      buffer.subarray(off, off + len),
+    )
+  }
+
+  /**
+   * 从文件路径直接上传（2026-11-25 / D-154）。
+   *
+   * 🔴 为什么必须有这个方法：旧 `upload()` 把**所有分片**都攥进 `parts[]`
+   *    （220MB 文件 = 近 220MB 分片 + 220MB 原始 Buffer）。`gk-files-*.gkbk`
+   *    那种 3GB 级归档根本不可能走这条路 —— 这也是 `gk-backup-files`
+   *    自 2026-11-08 起一直 OOM 的原因之一。
+   *    这里内存只留「一页」：先扫一遍算每片 md5，上传时按偏移重新读那一页。
+   */
+  async uploadFile(fileName, filePath) {
+    const size = fs.statSync(filePath).size
+    const fh = await fsp.open(filePath, 'r')
+    try {
+      return await this._uploadWithFallback(fileName, size, async (off, len) => {
+        const buf = Buffer.allocUnsafe(len)
+        const { bytesRead } = await fh.read(buf, 0, len, off)
+        if (bytesRead !== len) throw new Error(`读文件短读：期望 ${len}B 实得 ${bytesRead}B @${off}`)
+        return buf
+      })
+    } finally {
+      await fh.close()
+    }
+  }
+
+  async _uploadWithFallback(fileName, size, readPart) {
     if (!this.enabled()) throw new Error(`百度网盘未启用（缺 ${this.missingKeys().join(' / ')}）`)
     const partSize = configuredPartSize()
     try {
-      return await this.uploadWithPartSize(fileName, buffer, partSize)
+      return await this.uploadWithPartSize(fileName, size, readPart, partSize)
     } catch (e) {
       // 会员降级 / 大分片被拒时的兜底：换最小档重传一整轮，别让备份挂掉
       if (partSize <= FLOOR_PART_SIZE) throw e
@@ -175,14 +252,17 @@ export class Netdisk {
         `[netdisk] ${(partSize / 1048576).toFixed(0)}MB 分片失败，降级 4MB 重传：` +
           String(e?.message || e).slice(0, 160),
       )
-      return await this.uploadWithPartSize(fileName, buffer, FLOOR_PART_SIZE)
+      return await this.uploadWithPartSize(fileName, size, readPart, FLOOR_PART_SIZE)
     }
   }
 
-  async uploadWithPartSize(fileName, buffer, partSize) {
+  /**
+   * @param {number} size 文件总字节数
+   * @param {(off:number, len:number)=>Promise<Buffer>} readPart 按偏移取一页（不许缓存整份）
+   */
+  async uploadWithPartSize(fileName, size, readPart, partSize) {
     await this.ensureDir(this.root)
     const absPath = `${this.root}/${fileName}`
-    const size = buffer.length
     const partCount = Math.ceil(size / partSize)
     if (partCount > MAX_PARTS) {
       throw new Error(
@@ -192,22 +272,26 @@ export class Netdisk {
       )
     }
 
-    const parts = []
-    for (let off = 0; off < size; off += partSize) {
-      const chunk = buffer.subarray(off, Math.min(off + partSize, size))
-      parts.push({ seq: parts.length, md5: createHash('md5').update(chunk).digest('hex'), chunk })
+    // 只记 md5，不留 chunk —— 内存 O(1 page)
+    const blockList = []
+    for (let seq = 0; seq < partCount; seq += 1) {
+      const off = seq * partSize
+      const len = Math.min(partSize, size - off)
+      const chunk = await readPart(off, len)
+      blockList.push(createHash('md5').update(chunk).digest('hex'))
     }
-    const blockList = parts.map((p) => p.md5)
 
     /** 单片上传；失败重试 2 次（拉 CDN 抖动很常见），并把原始响应带出来 */
-    const putPart = async (token, uploadid, part) => {
+    const putPart = async (token, uploadid, seq) => {
+      const off = seq * partSize
+      const len = Math.min(partSize, size - off)
       let lastErr = ''
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         const form = new FormData()
-        form.append('file', new Blob([new Uint8Array(part.chunk)]), fileName)
+        form.append('file', new Blob([new Uint8Array(await readPart(off, len))]), fileName)
         const url =
           `${PCS_SUPERFILE}?method=upload&access_token=${token}&type=tmpfile` +
-          `&path=${encodeURIComponent(absPath)}&uploadid=${encodeURIComponent(uploadid)}&partseq=${part.seq}`
+          `&path=${encodeURIComponent(absPath)}&uploadid=${encodeURIComponent(uploadid)}&partseq=${seq}`
         try {
           const upRes = await fetch(url, {
             method: 'POST',
@@ -224,10 +308,10 @@ export class Netdisk {
           const code = upJson && upJson.error_code !== undefined ? Number(upJson.error_code) : upRes.ok ? 0 : -1
           if (code === 0) return
           lastErr =
-            `partseq=${part.seq} HTTP=${upRes.status} code=${code} ` +
+            `partseq=${seq} HTTP=${upRes.status} code=${code} ` +
             `${upJson?.error_msg || upText.slice(0, 200)}`
         } catch (e) {
-          lastErr = `partseq=${part.seq} 网络异常：${e?.message || e}`
+          lastErr = `partseq=${seq} 网络异常：${e?.message || e}`
         }
         if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt))
       }
@@ -248,10 +332,12 @@ export class Netdisk {
       const missing = Array.isArray(pre.block_list) ? pre.block_list.map(Number) : []
       if (missing.length === 0) return { value: absPath, errno: 0 } // 服务端已有所有分片 ⇒ 秒传
 
+      // ⚠️ 百度接口里的 block_list 返回的可能是"缺失分片的下标"也可能是 md5，
+      //    旧实现按 seq 比对；保持原语义，不在这里扩大改动面。
       const uploadid = String(pre.uploadid || '')
-      for (const part of parts) {
-        if (missing.length && !missing.includes(part.seq)) continue // 服务端已有该片，跳过
-        await putPart(token, uploadid, part)
+      for (let seq = 0; seq < partCount; seq += 1) {
+        if (missing.length && !missing.includes(seq)) continue // 服务端已有该片，跳过
+        await putPart(token, uploadid, seq)
       }
 
       const cr = await this.postForm(`${PAN_FILE}?method=create&access_token=${token}`, {

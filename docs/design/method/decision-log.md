@@ -4077,3 +4077,702 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - 🔴 **提审仍然只能人工**：实测 `POST /wxa/submit_audit` 返回 `errcode 86000 should be called only from third party`（与 `get_latest_auditstatus` 同因）。**本轮没有提交成功、也没有产生任何副作用**；个人主体自建小程序无 API 提审通道。
 - 已查实的后台配置（只读）：类目已配 **教育服务/教育信息展示（8/1705）** 与 **工具/备忘录（287/296）**，可直接用于提审信息页。
 - 人工提审需注意：`release-check` 的人工警告项——mp 后台域名白名单 **request / uploadFile / downloadFile 三类都要配**（`downloadFile` 漏配会导致导出文件"下载成功但打不开"）。
+
+---
+
+## D-111 · 汇总导出筛选口径修正：按「在复习本 / 已出本」分流（2026-11-20 22:0x）
+
+### 一、触发与诊断
+- 思傅报：体验版汇总导出页「包含已掌握题目」开关按了题目无变化，流程卡住。
+- 先排除隐私授权误报（体验版 errno 112 是平台侧隐私指引未随代码提审发布生效，另记）；本问题是独立的前端筛选 bug。
+- 代码级诊断：开关筛的字段是 `mastered`，但该列已在 **D-095（P-033 B）** 降级为详情页「不进入导出」的主观意愿，**不是掌握判定**；真正「已掌握」由系统按档数判定、连续做对毕业自动出本（`in_review_book=false`），毕业时 `mastered` 恒 false ⇒ 开关前后选题一模一样。
+
+### 二、拍板（思傅两轮逐题确认）
+- 第一轮三选：含毕业题 / 两类都算 / 仅手动标记 → 思傅选「两类都算」。
+- 查台账后发现矛盾：D-096 已明确「mastered 主观、不作证据」，把手动标记算成掌握会与既有拍板打架。遂摊开冲突二次确认，思傅改选 **「按在复习本 / 已出本分」**。
+- 最终口径（已落地）：
+  1. 默认（`include_mastered=false`）：只汇总 **仍在复习本**（`in_review_book=true`）的题；
+  2. 开启：把 **已出本**（系统毕业 / 家长暂停移出）的题也纳入；
+  3. 手动标「不进入导出」（`mastered=true`）**恒排除**，不受开关影响；
+  4. ids 白名单（详情页导出打印）不叠加这些筛，点了哪题就导哪题。
+
+### 三、改动清单（L1，交互语义，不动准则/判据/判定层/间隔表）
+- `src/pages/summary/index.tsx`：预览两道筛子（`!mastered` 恒排除 + `!includeMastered` 时 `in_review_book`）；开关文案改「包含已出本题目」；空态提示同步；API 参数名 `include_mastered` 保留兼容外部契约。
+- `server/src/document/document.service.ts` `queryRows`：条件分支加 `q.eq('mastered', false)` 恒排除 + `!include_mastered` 时 `q.eq('in_review_book', true)`；ids 分支不叠加（修一处把筛子放公共链会误伤指定导出的隐患）；PDF/DOCX 两分支共用本法，选题一致。
+- 新增 `server/scripts/verify/modules/81-summary-export-reviewbook-scope.mjs`（4 断言锁前后端口径、ids 分支、文案、回归护栏）。
+- 无 DB 迁移（纯读筛）；判定层 / 复习排程 / 间隔表 / 出本逻辑零改动。
+
+### 四、验证
+- M81 4/4；M73 8/8、M75 5/5、M78 5/5、M79 7/7、M80 7/7 回归，合计 36/36 全绿。
+- `pnpm build:weapp` 14.49s RC=0；`pnpm lint` 0 error；`server pnpm build` RC=0；`pnpm method:check` H1(34)/H2(146)/H3(2) 全绿。
+- `tsc --noEmit` 报 13 条均在 node_modules 第三方 d.ts（Taro/webpack/vite），与本次改动无关；项目门禁以 `build:weapp` 为准。
+
+### 五、诚实边界与待办
+- 本轮**只改本地代码 + 验证模块**，未换生产 dist、未上传开发版、未提审、未发版、未 push。
+- 效果边界：不宣称命中/掌握提升；开关只是把导出筛选口径与产品语义对齐，属采纳层（F-1/F-2）修正，不是 F-3 效果证据。
+- 待办：思傅确认后按顺序 ①换生产 `document.service` dist（精准替换 + sha256 + 备份 + 重启 + 真健康探针）②`build:weapp` 上传新开发版 ③真机验证开关前后选题确实变化 ④提审发布。
+
+---
+
+## D-112 · 汇总开关回归手标掌握 + 精简2次间隔 7/28（2026-11-20 22:4x）
+
+### 一、触发与拍板
+- 思傅体验版反馈后纠偏 D-111：开关筛的应是**家长手标的已掌握**，范围恒在复习本内；毕业就移出复习本、不在本里不算，除非重新移入。并把默认档「快节奏2次」排到标准5次前、间隔由 1/3 天改 7/28 天。
+- AskUser 两问逐题拍板：①详情页开关「不进入导出」→**改回「已掌握」**；②「快节奏2次」→**改名「精简2次」**、间隔 7/28（做错归零仍次日、标准5次不动）。
+- L2 变更，提案 `P-037-汇总开关回归手标掌握与精简2次间隔7-28.md`，OPS-22 六栏评审通过。
+- 🔴 **同日更正（思傅 22:30）**：间隔第二档最初误记 30 天，实为 **28 天**。已同步 review.ts `LEAN_INTERVALS=[7,28]`、M82 断言与提案/台账全部引用，文件名由 7-30 改 7-28；7/28 已重跑 M82 12/12 绿。
+
+### 二、口径（最终）
+**A 汇总开关（筛选口径部分取代 D-111）**
+1. 范围**恒为复习本内**（`in_review_book=true`）——D-111 里唯一保留项，但从"开关条件"降级为"恒定前提"；
+2. 开关筛 `mastered`（家长手标已掌握）：关=排除手标已掌握，开=纳入；
+3. 毕业/暂停移出复习本的题不在汇总范围；重新移入复习本后重新进入——落实"除非又重新移入"；
+4. ids 白名单（详情页指定导出）不叠加任何主观/范围筛选。
+5. `mastered` 语义**恢复为家长手标已掌握**，推翻 D-095/D-096 的「不进入导出」降级；但**不写回系统掌握判定**——出本仍由连续做对走完档数决定，两权分治（一个管导出取题、一个管出本）。
+
+**B 精简2次间隔**
+- 主表 `REVIEW_INTERVALS=[1,3,7,14,28]` 一字不动（M8/H3 镜像保持）；新增 `LEAN_INTERVALS=[7,28]` 仅供 2 档；
+- 按档数取表：`intervalsFor(stages)`；`schedule` 显示与 `advanceReview` 实际等待**同源**（严禁显示 7/28、实际 3 天的静默失败）；
+- 首次入本首档按档数取（精简=7天），`firstReviewAt(now, stages)` 三处调用点传入用户档数；
+- **做错归零固定 1 天**（M15 红线，不随档数变）；
+- 前端档位顺序 `[2,5]`（精简在前），文案「精简 2 次」。
+
+### 三、改动清单
+- `src/pages/summary/index.tsx`、`src/pages/detail/index.tsx`、`server/src/document/document.service.ts`（A 口径）。
+- `server/src/timeline/review.ts`、`timeline.service.ts`（B 排程核心）；`src/pages/subject/index.tsx`、`src/constants/user-agreement.ts`、`src/pages/guide/index.tsx`（B 文案与排序）。
+- M81 改口径 + 新增 M82；M15/M73/M74/M77 行为断言同步（主表真相源断言保留）。
+- 无 DB 迁移；判定层/出本判据/间隔主表零改动。
+
+### 四、验证
+（实施后回填）
+
+### 五、诚实边界与待办
+- 本轮只改本地代码 + 验证模块，未换 dist、未上传、未提审、未发版、未 push。
+- 不宣称命中提升/掌握提升；唯一效果指标仍为 `0021 review_events` 到期首次作答正确率。间隔 7/28 属 C 级工程折中，无证据优于 1/3，falsifier 沿用 D-101（2 档正确率显著低于 5 且 >0.2 SD ⇒ 撤下）。
+- 待办：思傅确认后按红线 ①换生产 dist ②上传开发版 ③真机验证开关与排程 ④提审发布。
+
+---
+
+## D-113 · 标题去学科前缀：日期 第N题（2026-11-20 22:4x）
+
+### 一、触发与诊断
+- 思傅体验版截图：最近题目卡片已有「数学 ›」学科徽章，标题却显示「未分类 2026-11-20 第1题」，红框质疑「已分类为数学为何还有未分类」。
+- 根因＝**标题是入库快照**：`timeline.service.ts::nextTitle()` 旧口径 `${学科名||未分类} 日期 第N题`，入库时学科为空⇒标题定格「未分类 …」。后来改学科为数学只更新 `subject_id`，标题不随学科刷新（前端 updateTimeline 传 subject_id 不传 title、后端不重算）⇒ 同一卡两个口径。**学科归属本身正确**，纯显示不一致。
+
+### 二、拍板（思傅三选一）
+- 选项：①标题去学科前缀（推荐）②改学科时刷新标题 ③保持现状+文案说明 → 思傅选 **①标题去掉学科前缀**。
+
+### 三、口径与改动（L1 显示口径，不动学习行为/判定层/数据归属）
+- **标题新格式**：`YYYY-MM-DD 第N题`，**不含学科名**。学科由卡片「数学 ›」徽章实时表达，标题与学科彻底解耦，改学科不再自相矛盾。
+- **序号口径同步改**：从「用户+学科+东八区日」改为「用户+东八区日」全局递增。理由：标题既不带学科，若仍按学科编号，同一天数学/语文各出「第1题」会撞号、失去指认作用。软删条目仍计数（防删后重存撞号）、批量入库内存分配器保留（防一页卷子全叫第1题）。
+- 改动：`server/src/timeline/timeline.service.ts`（nextTitle/countItemsOn/调用点）、`server/scripts/backfill-titles.mjs`（存量回填同口径）、`docs/design/GK-ADD-05-数据库设计说明书.md`（口径沿革）、新增 M83（5 断言）。
+- 无 DB 迁移；`subject_id` 归属、复习排程、判定层、导出口径零改动。
+
+### 四、验证
+- M83 5/5；M73/M77/M81/M82 相关回归 29/29 全绿。
+- build:weapp 8.47s、server pnpm build、lint 0 error、method:check H1(35)/H2(146)/H3(2) 全绿。
+
+### 五、诚实边界与待办
+- 🔴 本轮**只改本地代码 + 干跑脚本**，**未写生产库**：存量标题清洗须思傅单独授权（先备份 timeline_items → 干跑核对 → `--apply` → 读回自检）。新口径只对授权后新录入的题生效，存量要清洗才统一。
+- 🔴 未换生产 dist、未上传开发版、未提审发版、未 push。
+
+---
+
+## D-114 · D-112/113 发货执行记录：换生产 dist + 上传开发版（2026-11-20 23:0x，思傅授权）
+
+> 记录 D-112（汇总开关+精简2次7/28）与 D-113（标题去学科前缀）的**发货动作**，不改前两节当时状态陈述。
+
+### 一、授权与范围
+- 思傅指示「换生产 dist → 上传开发版」。仅发货，不含：提审 / 发正式版 / push / 写生产库（存量标题清洗未授权）。
+- 后端 3 源文件 → 3 dist：document/document.service.js（D-112 A）、timeline/review.js（D-112 B 精简间隔）、timeline/timeline.service.js（D-112 首档排程 + D-113 标题）。前端改动走上传开发版。
+
+### 二、换 dist（精准替换，全程红线）
+- 编译 server pnpm build RC=0；生成全量 .js sha256 清单（201 文件）本地 vs 生产比对 → **差异正好 3 个**（上述点名文件），无遗漏、无额外漂移。
+- 备份：旧 3 文件 → /opt/gk/backups/dist-D111-D113-20261120_225803/（分 document/timeline 子目录），备份 sha 与旧生产逐字一致。
+- 覆盖：sudo install -o gk -g gk -m 644 只覆盖 3 目标文件；覆盖后生产 sha = 本地新 sha（3/3）；属主 gk:gk、权限 644。
+- 复比：生产重生成 201 清单 vs 本地 → **差异 0，201/201 ZERO-DIFF**。
+- 重启：systemctl restart gk-api → active，ActiveEnterTimestamp 2026-11-20 22:58:25 CST；真健康 :3000/api/health 200、公网 deep-root.cn/api/health 200；dist 特征串命中（LEAN_INTERVALS×3、in_review_book、\${seq} 模板）。
+
+### 三、上传开发版
+- 前置：pnpm build:weapp 8.44s/14 页；特征串进包（精简 2 次→subject 页、包含已掌握→summary 页）；release-check --dev 11 通过/2 警告（隐私校验关闭、备份时效）/0 阻断；角标 cf02918 = HEAD。
+- 当前开发态：urlCheck=false、GK_PRIVACY_CHECK 未设、__usePrivacyCheck__=false（**开发版，非提审包**）。
+- CLI：自带 node.exe（v16.13.1，系统 node v22 不兼容内部模块）+ cli.js；.ide 端口 27062 确认由 wechatdevtools 进程真实 LISTEN（非残留）、islogin:true。
+- 上传：**2026.11.20.3**，AppID wx48bf5ba9bae0bf39，956.2 KB / 979,142 Byte，√ upload RC=0；上传后 cli open 重载 IDE 清假 ENOENT（RC=0）。
+
+### 四、诚实边界与待办
+- ✅ 已完成：生产后端 dist（D-112/113 三文件）、开发版 2026.11.20.3。
+- 🔴 未做：未提审、未发正式版、未设体验版、未 push；**未写生产库**——存量标题仍旧「未分类 … 第N题」，须思傅单独授权跑 backfill-titles.mjs（备份 timeline_items → 干跑 → --apply → 读回自检）才统一；新标题格式只对发货后新录入生效。
+- 🔴 体验版隐私 errno 112（拍照/相册）是 mp 后台隐私指引未随代码提审发布生效导致，与本次发货无关；发布前真机验证请用开发态预览码。
+- 待办（需思傅）：真机验证开关/排程/标题 → 存量标题清洗授权 → mp 后台提交审核发布（个人主体无提审 API，须人工）。
+
+---
+
+## D-115 · UI 字阶收敛（正文严格 14px）+ 大字模式 + 独立 ui:check 门禁（2026-11-20 23:2x）
+
+### 一、触发与拍板
+- 思傅对 UI 审计方案（P0–P3）逐项拍板三项：①正文严格按方案提到 14px；②大字模式要做；③检查做成独立门禁脚本。并授权「实施稿完成后就可以进行实施」。
+- L1 呈现层变更，提案 `P-038-字阶收敛大字模式与ui门禁.md`，OPS-22 六栏评审通过；实施稿 `docs/reports/UI改造实施稿-字阶收敛大字模式ui门禁-20261120.md`。
+
+### 二、口径
+- **字阶三层**：正文/题干/答案/说明 D3=`text-sm`(14px)；D4 控件、D5 角标保留 `text-xs`(12px)（思傅 2026-10-23 下限拍板不动）；区块标题 D2=`text-base`(16px)。判定五问命中即保留 12px，其余阅读正文上提。
+- **实测分布**：412 处 `text-xs` → 保留约 396、上提 16 处正文；任意值字号 44 处按映射清零；硬编码红 1 处改令牌。
+- **大字模式**：编译产物字号走 `var(--text-sm)`（Tailwind v4 CSS 变量，定义在 `page` 层），新增 `.gk-large-text` 覆盖 `--text-*` ×1.15，全站类名零侵入跟随；本地存储 `gk_font_scale`，profile 设置区开关，useDidShow 刷新。不写服务端、不进隐私项、不升政策版本。
+- **ui:check**：独立脚本 `scripts/ui-check.mjs` + `pnpm ui:check`；V1 任意值字号、V2 硬编码红、R5 危险色为 error；V3 `text-xs` 用基线快照（计数增加才报，防回归不卡存量）。不并入 method:check。
+
+### 三、改动清单
+- 正文候选 16 处逐处判定：8 处阅读正文上提 `text-sm`，另 8 处属 D4 控件/D5 题号保留 12px；任意值 44 处 + 硬编码红 1 处清零（见实施稿 §2）。
+- `src/app.css`（大字变量）、`src/services/font-scale.ts`（存储服务）、`src/pages/profile/index.tsx`（开关）、相关页面根 class。
+- `scripts/ui-check.mjs` + `package.json` script + 基线；新增 M84 锁定。
+- 判定层/排程/mastered 口径/数据流/数据库零改动。
+
+### 四、验证
+- 字阶：正文 8 处上提 `text-sm`；任意值字号 44 处清零（`text-[Npx]`=0）；硬编码红 1 处改 `DANGER` 令牌（全仓 tsx 裸红=0）。
+- 大字模式：`app.css` 的 `.gk-large-text` 覆盖 `--text-*`（编译产物确认 `.text-sm` 仍走 `var(--text-sm)`，变量级联生效）；font-scale 服务 + profile 开关 + 11 页根挂 fontClass；构建产物 11 页均含 class、存储键进包。
+- ui:check：独立门禁 0 违规（V1/V2/V3 全绿），负向自测注入违规能被 V1/V2 抓到；基线 43 文件/426 处 `text-xs`。
+- 门禁：`pnpm ui:check` / `lint` / `method:check`（H1 36/H2 147/H3 2）/ `build:weapp` 8.58s 全绿；verify M84 5/5 + M73/M77/M81/M82/M83 回归 34/34 全绿。
+- M84 5/5 锁正文上提、大字变量、门禁脚本、立项同步。
+
+### 五、诚实边界与待办
+- 本轮只改本地代码 + 验证脚本，未换 dist、未上传、未提审发版、未 push。
+- 🔴 真机大字模式效果仍需思傅用开发版预览码截屏确认：开启前后同页字号确实变大、无布局溢出/截断（CSS 变量级联在 WXSS 理论上生效，已确认编译产物路径，但真机视觉须人眼验收）。
+- 大字模式纯本地显示偏好，不宣称可读性以外的效果；不宣称学习提升。
+- P1 反馈三件套、P2 信息架构、P3 触控热区/动效留待后续轮次。
+
+## D-116 · UI 改造发货执行记录：dist 零差异免换 + 上传开发版（2026-11-20 23:4x，思傅「换生产 dist + 上传开发版」）
+- 范围：仅发货，未提审/发版/push/写库。
+- 后端 dist：`build:server` RC=0 → 本地 201 个 .js 全量 sha256 清单 vs 生产 `/opt/gk/server/dist` 同口径清单比对 → **201/201 ZERO-DIFF，差异 0**（D-112/113 后端已于 D-114 发过；D-115 为纯前端 UI 改造、后端零改动）⇒ **本轮无需换 dist、无需重启**（不制造无意义变更）。生产 gk-api active、:3000 与公网 health 200，三特征文件权限 gk:gk 644 未动。
+- 前端上传：`build:weapp` 8.40s/14 页、大字模式特征串（`gk-large-text`/`useFontScaleClass`）进 10 页产物；`release-check --dev` 11 过/2 警/0 阻断、角标 cf02918=HEAD、开发态（urlCheck=false、隐私开关关）；CLI 用自带 node.exe v16.13.1、.ide 端口 27062 islogin:true；上传开发版 **2026.11.20.4**（957.9KB/980,927B、√ upload RC=0），上传后 cli open 重载清假 ENOENT。
+- 🔴 未提审/未发正式版/未设体验版/未 push/未写生产库。真机大字模式需思傅用开发版预览码截屏验收（字号变大、无溢出）。
+
+## D-117 · UI 修改完善建议 P0–P3 全量收敛：反馈层 / 信息架构 / 可访问性（2026-11-21 08:4x~09:1x，思傅拍板「P0-P3 全部实施 + 写回实施稿」）
+- 触发：思傅「检查 UI 界面修改完善建议的完成度，未完成继续完成，完成后写入界面修改完善设计方案」。找回 2026-11-20「从 UI 资深设计师角度」建议原文（P0 令牌/P1 反馈/P2 架构/P3 可访问性，当时只在对话未落盘）；逐题拍板范围＝P0–P3 全做、落点＝写回《UI改造实施稿》。L1 呈现层，提案 P-039 + 本台账，20a 三问判 D 降维（Q1 无学习效应量<0.3；Q3 可用性可测但学习提升不可测⇒只说"更好找/更清楚/更好点"，不宣称学习效果）。
+- 完成度实测（实施前）：P0 三项已由 D-115 完成、尾巴＝门禁未进 CI + text-base 34；P1 全未做（16 组空态/6 页手写骨架/错误态不一致）；P2 全未做；P3 大字模式+色觉已做、裸 Text 已清零、其余未做。
+- 实施：①P0 尾巴——ci.yml 加 ui:check 阻断步；profile/detail 标题上提 D2 +15 处，text-base 34→49。②P1 三件套——新建 feedback/{empty-state,async-boundary} + skeleton-variants；EmptyCard 改走 EmptyState（6 页 props 不变全局升级）；memory 骨架改 SkeletonList。③P2——新建 constants/labels.ts 单一真相源，subject 档数经 stageLabel；summary 四并列导出按钮→用途/格式两段 SegmentedTabs + 1 主 CTA（自研组件真机验证，不用 radix）；已掌握徽章实心绿→淡底 R3。④P3——selection-bar/filter-header 裸文字补边框热区，library「…」p-1→w-8 h-8。
+- 断言同步：M75 B4 从「四颗字面按钮」改锁「两段 options + 主 CTA 传参」；M82 B5 从「subject 字面值」改锁「labels.ts 单一真相源 + subject 引用」——行为契约不降强度。
+- 门禁：ui:check 0 / tsc 0 / lint 0 / method:check H1(37)·H2(151)·H3(2) 全绿 / build:weapp 16.43s；verify M84·M73·M75·M77·M81·M82·M83 全绿。
+- 🔴 诚实未达项（写进实施稿 §C）：text-base 未到 60（49，剩余弹层/卡片小标题上提挤压）；AsyncBoundary 无调用方（memory 已等价手写）；超长页折叠未做（radix sheet 真机被吞、待单独立项）；卡片 8 标记未删（各载功能）；首页/复习本错误态未改（需重写加载流程）；法务文案不动。
+- 🔴 边界：只改本地代码+验证+文档，未换 dist/未上传/未真机/未提审发版/未 push/未写库。真机待验：空态/错误态、导出两段选择、热区、大字模式。
+
+## D-118 · 首页/复习本加载失败显式错误态（P-039 收尾 · 2026-11-21）
+- 触发：思傅「现在修改首页/复习本『失败显示暂无』错误态」。这是 D-117 诚实登记的未达项之一——首页/复习本加载失败时只 toast 后撤骨架，空列表落到「收件箱/复习本还是空的」，失败被伪装成「暂无」，与 D-111 开关困惑同源（用户以为数据丢了）。
+- 归属：P-039 / P1 状态反馈层收尾，L1 呈现层，不改学习行为；20a 三问沿用 D-117 的 D 降维判定（不宣称学习效果）。
+- 修法：两页各加 `loadError` 状态机——新一轮 load 开头清、成功清、仅「无缓存且无列表数据」才置；渲染次序 `loading ? 骨架 : 有列表 ? 列表 : loadError ? 错误态 : 空态`。错误态用 EmptyState 的 `error` 分支（红标题 + CircleAlert 图标 + 「重试」动作），重试回调带当前筛选参数。
+- 🔴 历史权衡不变：**有缓存/旧列表时静默保留**（首页有旧列表仍 toast、复习本 silent 刷新失败保留旧列表）——绝不因一次失败就盖掉用户正在看的列表。首页统计区（overview）不在错误态覆盖范围，仍显示「—」。
+- 验证：新增 M85（5 用例锁组件 error 分支、两页状态机、重试带筛选、错误态不盖旧列表、立项同步）；tsc/lint/ui:check 全绿。
+- 🔴 边界：只改本地代码+验证+台账，未换 dist/未上传/未真机/未提审发版/未 push。真机待验：断网时首页/复习本显式错误态+重试可点、有缓存时旧列表不被盖。
+
+## D-119 · 录入界面图优先重排（P-040 · 2026-11-21 11:5x，思傅四项拍板）
+- 触发：思傅观察「小程序主要靠拍照存题，文字识别/修改非首要场景」，要求把拍照/已输入图片放主位、文字/解答降次要，并指出其它页匹配问题。方案汇报后逐题拍板：**①A** 存图为主按钮/识别文字 outline 次按钮（取代 D-078「等大」，该决策在定位明确前作出）；**②** 分模式差异化（paper 重排/split 只调权重保留题号/doc 不动）；**③A** 文字/解答默认收起；**④** 其它页本轮一起做。
+- 判断依据：P-031 Q2A「只存图片」+ D-078 改名已指向图优先（界面没跟上定位）；代码实测 paper 拍照框仅 h-40、等大连按钮、OCR 200/220px 常驻；行业惯例主路径＝拍照裁剪→归档→复习。边界澄清＝拍照**存题**，非被禁的拍照搜题。
+- 实施（L1 呈现层，判定层/排程/mastered/数据库一行不动）：①paper——拍照区 h-56 + Camera 图标为主视觉、存图实心在前/识别文字 outline 在后、底部补「文字识别可选」说明。②split——题号绿边保留（核心）、题目/解答裁剪图 64→80 + 解答图文字角标（9px→11px）、本题/整页 OCR 面板默认收起可展开（state `expandedOcrEntries`/`pageOcrExpanded`）。③其它——detail 题面图 96→144、review-item-card 图 64→80 + 解答文字角标、library 缩略图 44→64、subject「开始复习」提为 BRAND 实心 h-11 主按钮。
+- 🔴 诚实未做（写进 P-040 ⑤/⑥）：detail 答案区未折叠（采纳搜题结果需立刻可见，折叠断反馈链）；review-item-card 六枚 Badge 未删（各载功能，承 D-117 判定）；summary 未加预览带（已有逐题 ReviewItemCard，加了冗余）。
+- 验证：新增 M86 4/4（图优先契约+判定层未动）；M84/M85/M73/M75/M81/M82 回归 37/37；tsc/lint/ui:check(V3 421处无新增)/method(H1 38)/build:weapp 8.63s 全绿。
+- 立项：P-040 提案（OPS-22 六栏齐）。🔴 边界：只改本地代码+验证+文档，未换 dist/未上传/未真机/未提审发版/未 push。真机待验：paper 主按钮可点、折叠可展开、各页图片放大无溢出。
+
+## D-120 · 多图合成滚动修复 + 加回热区（P-041 · 2026-11-21 12:2x，思傅报障）
+- 触发：思傅实测报障两项——①多图合成上传多图后界面只显示图片、下部「开始合成」不显示且不能上下移动→流程卡死；②移除图片进暂存框后点「＋」加回无反应。附要求：检查其它页同类问题。
+- 根因（工程事实）：①`library/index.tsx:1306` 全屏根容器无明确高度 + `:1365` ScrollView 仅 `flex:1`，flex column 下 `min-height:auto` 被网格撑开→scroll-y 失效并突破 fixed 高度→底部按钮挤出视口；②加回角标仅 18×18（<44px）、位于横向 ScrollView 内点不中，`restoreCompose`+`fromIndex` 逻辑本身正确。
+- 实施（L1 呈现层，合成业务/判定层/排程/数据库一行不动）：①排序页根容器补 `height:'100vh'`、网格 ScrollView 补 `minHeight:0`（沿用 `wrongq-ocr-panel.tsx:134` 已验证范式）；②暂存缩略图 44→56px、整块 View 绑 `restoreCompose`、＋角标 18→22 且 `pointerEvents:'none'` 纯装饰（**防角标+父级双触发把同一张图加回两次**）、文案改「点图片」；③同类隐患：recognize OCR 诊断弹层 ScrollView 补 `flex:1+minHeight:0`、已选图删除角标 18→28px。
+- 🔴 诚实未做：`wrongq-ocr-panel` 14×14 勾选框有同排文本 `toggle` 整行兜底（非死路）、`wrongq-box-editor` 12×12 拖拽手柄非 onClick，本轮保守不动控范围。
+- 验证：新增 M87 5/5（滚动约束/加回热区/同类隐患/边界）；M51 9/9、M84 5/5、M85 5/5、M86 4/4 回归全绿；tsc/lint/ui:check(V3 无新增)/build:weapp 8.85s 全绿。
+- 立项：P-041 提案（OPS-22 六栏齐）。🔴 边界：只改本地代码+验证+文档，未换 dist/未上传/未真机/未提审发版/未 push。真机待验：多图后按钮可见可点、图片可上下滚、点暂存图片加回原位且不重复、OCR 长文本可滚、删除角标点得中。
+
+## D-121 · 发货执行：dist 零差异免换 + 上传开发版 2026.11.21.1（2026-11-21 12:5x，思傅「换生产 dist + 上传开发版」）
+- 后端：`build:server` RC=0 → 本地与生产 `/opt/gk/server/dist` 全量 201 `.js` sha256 规范化比对：**201/201 零差异**（D-120 纯前端，后端 D-114 已发）⇒ 按红线不制造无意义变更，**未覆盖、未重启**。生产只读复核：`gk-api` active、`:3000` 与公网 health 均 200。
+- 前端：`build:weapp` 8.72s/14 页（library/recognize 修复特征串进包）；`release-check --dev` 11过/2警/0阻断、角标 `cf02918`=HEAD、开发态（urlCheck=false、隐私开关关）；微信工具自带 node.exe v16、.ide 端口 27062 islogin:true。上传开发版 **2026.11.21.1**（961.9KB/984,989B、RC=0），上传后 `cli open` 重载清假 ENOENT。
+- 🔴 边界：未提审、未发正式版、未设体验版、未 push、未写生产库。真机待验：多图后「开始合成」可见可点、图片可上下滚、暂存图片点一下加回原位且不重复、OCR 诊断长文本可滚、已选图删除角标点得中。要提审须 mp 后台人工提交（个人主体无 API 通道）。
+
+## D-122 · 资料文件内容编辑：PDF 加/删页 + Word 保真改写（P-042 · 2026-11-21 13:0x~，思傅拍板七项）
+- 触发：思傅要求给资料库文件加增删图片、Word 复制粘贴文字/图片。调研后给出三层可行性判断（PDF 可行/Word 受限/系统剪贴板阻塞），两轮逐题拍板：**PDF+Word OOXML 保真**、**应用内自建剪贴板**、**追加末尾可拖拽调序**、**覆盖原文件**、**段落+图片分栏**、**整段复制+光标处粘贴**、**导出产物 documents 也纳入**。
+- 🔴 平台硬障碍（如实登记）：原选「段落内选区复制」经查证不可行——微信小程序原生 textarea 不暴露 selectionStart/selectionEnd 给 JS（use-caret 只靠文本差值算单一 cursor；ide-caret-test.mjs:26 的 selectionStart 是 IDE Chromium DOM，真机不适用）。降维为整段复制+光标处粘贴，思傅重选确认。
+- 后端（L2 内容写回，判定层/排程/mastered/DB 结构一行不动）：新增 `jszip@3.10.2`；`ooxml-docx-edit.ts` 纯函数（jszip 解包→只改 w:t/w:drawing/rels/Content_Types→打包，不整份重建以保真）；`edit-pdf.ts` 纯函数（PDFDocument.load→addPage 追加图/removePage 删页→save，删空拒绝、上限200页）；`library-file-edit.service.ts`/`library-docx-edit.service.ts` 包装（归属 getForEdit→readObject→改写→uploadBuffer→updateFile）；library+documents 两表各加 getForEdit/updateFile（user_id 隔离+行数校验+旧对象 GC 不即删= fail-closed）；controller 三端点 edit-pdf/docx-structure/edit-docx。
+- 前端：`src/pages/doc-editor/index.tsx` 编辑页（PDF：加图到末尾/勾选删页；Word：段落+图片分栏、ParaRow 每 Textarea 独立 useCaret、整段复制+光标处粘贴、图片增删）；`doc-clipboard.ts` 单槽会话内剪贴板；api.ts 三函数；资料库与 subject 导出产物卡片⋯加「编辑内容」入口；app.config 注册新页。
+- 验证：**运行时实测**——PDF 纯函数 3→4→3 页、删空拒绝；OOXML 四类操作往返（改字不丢图/删图不破坏文字/加图新增 rId/XML 转义）全过。**另用 4 份真实 docx 实测（只读原件、内存内编辑）**：796KB/4154 段/15.4 万字/8 图的大文档改字往返段图数全守恒、删图 8→7 段落全保留；含图短篇 18 段/2 图同样通过；WorkBuddy 生成 346 段长文、项目自产样张亦通过。加段加图为 +2 段属正确设计（`drawingXml()` 自带 `<w:p>`，图独占一段）。静态 M88 5/5；tsc/lint/ui:check(V3 无新增)/method(H1 40)/build:server/build:weapp(10.54s) 全绿；doc-editor 三件套+两入口进包确认。
+- 🔴 诚实未做：未做端到端 HTTP 实测（须真实后端+测试库写回，本地未起、生产库无授权不碰）；真机文字光标/图片显示须思傅验；**复杂样式逐字节保真未验**（批注/页眉页脚/域代码/图文框——真实样本含表格多图解析正常，但极端复杂文件首次编辑前建议先备份，因写回是覆盖式不可回退）；页内图片定点删除（只做页级）、所见即所得富文本、系统剪贴板图文、doc↔pdf 互转均未做。
+- 🔴 边界：只改本地代码+验证+文档+依赖（jszip 进 server/package.json+lock）。未换生产 dist、未上传、未真机、未提审发版、未 push、未写生产库。真机待验：PDF 加删图后打开正常页序对、Word 样式未丢、整段复制+光标处粘贴可用、删图写回正确。
+
+## D-123 · 发货执行：jszip 补依赖 + 8 文件换 dist + 上传开发版 2026.11.21.2（2026-11-21 13:4x，思傅「换 dist、上传、真机验收」）
+- 触发：思傅问「显示重点改完没，为什么真机没看到变化」，并要求完成后换 dist、上传、真机验收。
+- **完成度核实（逐项对代码，不是对计划）**：P-040 四项全部落地——①`recognize/index.tsx:2087-2120` paper 段拍照区 `h-40→h-56` + `Camera size=40` + 「拍照存题」标题，存图为实心主按钮、「识别文字」为 `variant="outline"`；②分模式差异化成立（paper 走单页拍照主视觉，split 仍来源页+逐题裁剪+题号常驻输入，两 tab 结构不同）；③文字/解答默认收起（`expandedOcrEntries`/`pageOcrExpanded` 均初始 `false`，面板标题带「N 段，可选 · 展开」）；④其它页随动（detail 题面图 96→144、review-item-card 64→80+答案角标、library 缩略 44→64、subject「开始复习」BRAND 实心 h-11）。
+- **真机没变化的真因（按可能性排序，均已排除「没上传」）**：上次开发版 **2026.11.21.1（12:5x）确实已包含 P-040/P-041**——D-121 台账记有「library/recognize 修复特征串进包」。因此不是没发，而是：①**手机上的包仍是旧的**：微信开发版必须扫**新码**进入，从「最近使用」列表点开会直接用本地缓存包（最常见）；②看了另一个 tab：P-040 主视觉改的是「拍照识别」(paper)，若在「错题提取」(split) 里看，那边只调了题目/解答图 64→80 与角标，本就属于思傅拍板的「分模式差异化」，不该长得一样；③变化属渐进增强（拍照框高度+图标+按钮主次），一眼扫过易忽略。
+- 后端（**本轮不是零差异**）：`build:server` RC=0 → 本地 vs 生产全量 205 个 `.js/.json` 规范化 sha256 比对，**差异 8 个点名文件**（改 4：library.controller/library.service/library.module/documents.service；新 4：library-file-edit.service/library-docx-edit.service/document-ooxml-docx-edit/pdf-edit-pdf）。另发现 `jszip` 及 5 个子依赖在生产完全缺失、且顶层 `readable-stream` 是 3.6.2 而 jszip 要 `~2.3.6` ⇒ **不动任何既有包**，把 jszip 专属依赖（lie/immediate/pako/readable-stream@2.3.8/isarray/process-nextick-args/string_decoder@1.1.1/setimmediate）**嵌套装进 `node_modules/jszip/node_modules`**，避免版本回退影响其它模块。生产内探针 `GEN_OK 113 / ROUNDTRIP hello`（jszip 3.10.2 / node v20.20.2）。
+- 后端交付红线动作：备份 `/opt/gk/backups/D-123-20261121_134734-dist`（5.4M）→ 覆盖 **24 个文件**（8 主文件 + 同名 `.js.map`/`.d.ts`）→ `chown gk:gk` + `chmod 644` → **24/24 逐字节 sha256 一致** → 全量 **205/205 规范化零差异** → 重启 `gk-api`：`active`、`:3000/api/health` 200、日志 `Nest application successfully started`。三新端点探针均 **401**（路由存在、鉴权生效；404 才是缺失）。
+- 前端：`build:weapp` 8.82s、15 页（新增 doc-editor 12.82KB）；特征串进包实测：`拍照存题`/`文字识别是可选增强`/`以图片形式保存`→ recognize，`保存会直接覆盖原文件`→ doc-editor，`编辑内容`→ library+subject；`release-check --dev` 11 过 / 2 警 / 0 阻断、角标 `cf02918`=HEAD、开发态；上传开发版 **2026.11.21.2**（1.1 MB / **1,118,644 B**、`√ upload` RC=0），并生成真机预览码 `.tmp/qr-20261121-2.png`。
+- 包体说明（不做假解释）：dist 实测 1,007,960 B / 67 文件、**无 `.map`**；上传统计 1,118,644 B 与上次 984,989 B 的 +133.6 KB 来自新增 doc-editor 页 + recognize/library/detail 增长 + 平台注入，主包仍远低于 2 MB 上限，**未触及分包红线**。
+- 回归（诚实口径）：全量 708 用例 → 通过 550 / 失败 158，**失败全部落在需要「建立测试身份」的接口模块**，根因是 `Error: Unregistered API key`——本地 `.env.secrets` 的 Supabase 凭据已失效（`sb_secret_fo…` 41 位、被平台判为未注册），**与本次改动无关**；本次四个门禁模块全绿：M85 5/5、M86 4/4、M87 5/5、M88 5/5，静态/纯函数模块全绿。
+- 同轮修复三处**过时断言**（强度不降，改锁行为契约）：`M49` 原来把 'Switch' 一律禁掉，会连坐合法的「大字模式」开关 ⇒ 改为「全页只准 1 个 Switch 且必须落在『大字模式』卡片内」；`M74` 原断 `/firstReviewAt\(\)/` 无参调用，D-112 已按档数参数化 ⇒ 放宽为 `firstReviewAt\(`；`M79` 原数 `handleExport('pdf',true)` 字面 4 次，P-039 R1 改成两段选择后必然假失败 ⇒ 改锁「用途/格式各自 state + 绑定 + 选项齐全 + 单 CTA 参数取自两 state」。
+- 🔴 诚实暴露（登记待办，本轮未改）：身份引导路由在**数据库异常**时也被吞成 400「缺少 X-Device-Id」——`auth.controller` 只把 `identityRejected`（闸门拒绝）如实回报，DB 抛错走 catch 后 `req.userId` 为空 ⇒ 前端会以为「没传头」。这次正是靠服务端日志才查出真因，建议后续补 `IDENTITY_BACKEND_ERROR` 分支（涉及身份链路，需单独立项）。
+- 🔴 边界：未提审、未发正式版、未设体验版、未 push、未写生产库（本次仅补 `node_modules/jszip*` 与 8 个 dist 文件）。真机验收需思傅扫新码；重点看：①录入页首屏是否是「大拍照框 + 拍照存题 + 实心存图按钮」②识别后文字面板是否默认收起③资料库文件「⋯」里是否有「编辑内容」④首页/复习本断网时是否显示错误态+重试⑤多图合成底部按钮可见、可上下滚、点暂存图能加回⑥PDF 加删页页序、Word 样式未丢、整段复制+光标处粘贴。
+
+
+## D-124 · 详情页图优先补齐：题面图/解答图全宽 + 题干与文字答案默认收起（P-040 §4.4 收尾 · 2026-11-21 14:0x~，思傅真机截图反馈）
+- 触发：思傅真机截图（题目详情页）指出两点——①「题目中的文字框（无内容）还是占据页面的主要位置，而不是下面的图片占据页面的主要位置」；②「题目后面应该紧跟着的是解答内容图片，但在下面又有较大的空间显示了答案与解题过程，这和上面的『答题卡图』两者有什么关系」。
+- **补正 D-123 的推断偏差（诚实记账）**：D-123 把「真机没看到变化」按可能性归因为「扫了旧码／看错 tab／改动太小」。思傅这次给的是**截图**，证明前两条都不是——P-040 在 detail 页本来就只做了半截：`题面图 96→144` 改了尺寸却没改顺序，题干空框（`minHeight:128`）仍占首屏；`P-040 §4.4` 写的「答案编辑区默认收起」在 `§2⑥ 诚实未做` 里被记为不做。**结论：不是用户看错，是我漏做。**
+- **关系澄清（写进代码注释，省得反复解释）**：`content.question_images`＝题目原图；`content.answer_images`＝答题卡/解答裁剪图（P-031 Q2=A「只存图不解文本」）＝**图片形态的答案**；`content.answer`+`content.solution`＝**文字形态的答案**（按「解析：」切分）。二者同源同义、导出 PDF/Word 都会带出，不是两件事。旧界面把它们隔了几十行（中间还夹复习排程），加上一个空文字框，读起来像「还得把图里的答案手抄一遍」。
+- 实施（L1 呈现层；判定层/排程/mastered/数据库/接口一行不动）：
+  - `src/pages/detail/index.tsx` 题目分支顺序重排为：`题目` 标题 → **题目原图（全宽 `mode="widthFix"`，多图纵向排列，每图带 编辑/识别/删除 角标）** → **解答图（答题卡，同全宽 + 删除）** → 旧版 `images[]` 兜底 → **题干文字（默认收起）** → 题干内嵌图区 → 错因/排程/相似题 → **答案与解题过程（默认收起）**。
+  - 收起用**三态** `qTextOpen`/`aTextOpen: boolean | null`：`null`＝跟随内容（空→收起，有字→展开），用户点过即以其为准。**有字必展开**是硬约束——否则老数据/OCR 回填/搜题采纳会变成「存了却看不见」的假丢失。
+  - 回填自动展开：`applyOcrText`（识别追加/替换）、`attachInlineFigure`（插入 [图N]）、`onAdopt`（采纳搜题/AI）三处显式 `setQTextOpen(true)` / `setATextOpen(true)`。这正是 P-040 §2⑥ 当初「答案区不折叠」的顾虑（怕断反馈链），用"自动展开"解掉，不必牺牲默认收起。
+  - `src/components/answer-solution-editor.tsx`：新增可选 `onCollapse`，框内标题右侧出「收起」；不传则不渲染（图片条目分支行为不变）。
+  - 全宽图用 `mode="widthFix"` 而非 `aspectFill`：旧 144px 方框走 `aspectFill` 会**裁掉题面边缘**，家长必须点开大图才能确认"存对了没"。
+- 验证：`tsc --skipLibCheck` 0 错；`eslint`（detail + answer-solution-editor）0 警；`ui:check` V1/V2 0 违规、**V3 text-xs 无文件计数增加（419 处）**；`M84 5/5`、`M85 5/5`、`M86 4/4`（M86 C3 断言同步升级：原来锁 `w-36 h-36` 这一代像素值，改为锁「`题目原图`→`widthFix`」「`解答图（答题卡）`→`widthFix`」「两个收起 state + 有字必展开 + 采纳自动展开」的行为契约）；`build:weapp` 8.89s/15 页；`release-check --dev` 11 过 / 2 警 / 0 阻断（角标 `cf02918`=HEAD）；上传开发版 **2026.11.21.3**（1.1 MB / **1,120,242 B**、`√ upload` RC=0），预览码 `.tmp/qr-20261121-3.png`。
+- 🔴 边界：**纯前端，后端零改动 ⇒ 未换生产 dist、未重启、生产零写入**；未提审、未发正式版、未设体验版、未 push。
+- 真机待验（扫 `qr-20261121-3.png` 新码）：①详情页首屏是题目原图（全宽）而非空文字框；②题目原图下面紧跟解答图（答题卡）；③「＋ 补充题干文字（可选）」点开能输入、有字的老题默认展开；④「答案与解题过程」默认收起为一行，点开可写，采纳搜题后自动展开；⑤长试卷图全宽显示不被裁边、可点开大图。
+- 🔴 已知未做（登记）：`kind='image'` 分支（纯图片条目）仍把题干框放在图下方且不收起——那里图本来就在顶部，优先级低，待思傅看是否需要一并收；详情页「已掌握」开关卡片仍在题目之前，挤压首屏高度，是否下移未定。
+
+## D-125 · 操作草稿续接 + 左边缘手势安全带（P-043 · 2026-11-21 14:24 思傅报障）
+- 触发：思傅报「裁剪时左滑移动裁剪框被系统判成返回、直接退出小程序，再进来之前操作全要重做一遍」，两问：①能不能回来接着做 ②有没有办法不被误判成退出。
+- **平台事实核定（先答"能不能"，再谈"怎么做"）**：①页面配置 `disableSwipeBack` **自微信 7.0.5（2019-05-31 官方公告）起失效**，现在只在「多端应用」有效；②`wx.enableAlertBeforeUnload` **仅 Android 生效**，且只拦「点左上角返回」，iOS 侧滑完全绕过、无回调；③页面事件管不到 WebView 之外的系统手势，`preventDefault` 无效。⇒ **iOS 上没有任何合法手段禁止边缘返回**，只能"不丢数据 + 别在系统手势带里起手"。
+- 实施（L1 前端；`server/` 一行未动，判定层/排程/mastered/入库 payload 不动）：
+  - 新增 `src/lib/op-draft.ts`：`saveDraft/loadDraft/clearDraft/draftAgeText`；版本不符/过期(7天)/超 800KB 一律当作没有，写失败静默返回 false（Storage 满不许把录入搞崩）。
+  - 新增 `src/lib/leave-guard.ts`：包 `wx.enableAlertBeforeUnload`，文件头写明「仅 Android + iOS 无解」，避免后人重查。
+  - `recognize/index.tsx`：进页面**先恢复**草稿（`draftRestoredRef` 只跑一次、`boardIdRef` 推到已恢复最大 id 防撞 key；位置放在「split 补空题」effect 之前，否则多一条空题）→ **防抖 400ms 自动存**（mode/paperImage/drafts/docName/docUrl/boardPages/board/activePage）→ 顶部「已恢复上次未完成的录入 · N 项 · X 前」+「丢弃」→ **三处保存成功必清草稿**（存入收件箱/识别结果入库/图片直存），否则下次会"恢复"出已入库的题 → 再点一次就是重复入库。配套 `savedDraftsRef` 钉住保存前快照，state 清空后「另存 Word」仍可用。
+  - `image-editor.tsx`：`EDGE_GUARD_PX=22` —— 屏幕最左 22px 内起手**不接管**裁剪拖拽 + 8s 节流提示「贴屏幕最左边拖动会被系统当成返回，抓框线里侧一点更稳」。不硬抢（抢不过，硬接会变成"框动一半又被弹走"的双重错乱）。
+- 关键取舍：草稿只存**云端已有落点**的中间态（生产 local 驱动 `getPublicUrl` 返回 `/api/storage/files/<key>`，不带签名不会过期 ⇒ 跨会话不裂图）；**多图合成的 `composeItems` 是本机 `wxfile://tmp_*`，跨进程大概率失效 ⇒ 明确不做**，存了只会恢复出一堆裂图（假恢复）。
+- 验证：`tsc` 0 错；`eslint`（4 文件）0 警；`ui:check` V1/V2 0 违规、V3 text-xs 无新增（419）；`method:check` H1/H2/H3 全过；新增 **M89 4/4**，M84 5/5、M85 5/5、M86 4/4 回归全绿；`build:weapp` 全绿（recognize 84.00KB，边缘提示串在 `dist/common.js`）；`release-check --dev` 11 过 / 2 警 / 0 阻断；上传开发版 **2026.11.21.4**（1,124,690 B，RC=0），预览码 `.tmp/qr-20261121-4.png`。
+- 🔴 诚实未做：①iOS 边缘返回手势**拦不住**，只靠草稿兜底，不对用户过度承诺；②资料库「多图合成」跨会话恢复未做（需先改"选中即上传 temp 存 key"，要思傅拍板是否接受额外上传流量）；③详情页/文档编辑页的未保存编辑未纳入草稿（各自有 dirty 逻辑），本轮只覆盖重做代价最高的录入页；④离开确认是系统样式，文案按钮不可定制。
+- 🔴 边界：纯前端 ⇒ 未换 dist、未重启、生产零写入；未提审、未发正式版、未 push。
+- 真机待验（扫 `qr-20261121-4.png`）：①裁好 1–2 题后退出小程序，重进录入页看是否有「已恢复上次未完成的录入」且题还在；②点「丢弃」能清空；③把题存入收件箱后再进页面**不应**再恢复出这批题；④贴着屏幕最左缘拖裁剪框时不移动框、并弹一次提示；⑤Android 有未存内容时点左上返回有确认框（iOS 没有，属平台限制）。
+
+## D-126 · 裁剪画布左右安全带 + 左右对称边缘守卫（P-043 补强 · 2026-11-21 14:40 思傅两问）
+- 触发：思傅两条——①「用安卓测试，还没用 iOS；iOS 手机测验证时显示**没有体验权限**，这个该如何解决」；②「如果屏幕最左约 20~30px 的带子为系统使用，那可以将裁剪框左右各缩小一定的距离，使用户起手的时候不从最左侧或最右侧起手就可以了」。
+- **① 权限问题的定性**：不是代码缺陷，是**成员授权**问题，且要分两种码（查证后写清，避免下次再绕）：
+  - `cli preview` 生成的**预览码**：只对**项目成员（勾了开发权限）**开放；**体验成员扫预览码是无效的**（官方成员体系里两套列表不通）。
+  - 上传后的**开发版二维码**：同样只对项目成员开放。
+  - 要给别人（含自己的第二个微信号）看，两条路：**(A)** 后台「管理 → 成员管理 → 项目成员」加该微信号并勾开发者权限（扫预览码/开发版用这条）；**(B)** 「版本管理 → 开发版本 → 选为体验版本」+「成员管理 → 体验成员」加微信号（扫体验版码，最接近真实用户态，推荐 iOS 长期测）。
+  - 🔴 我无后台权限，只能给路径；且**上一轮我说「开发版只有你自己能打开」不准确**，应为「项目成员」，一并纠正。
+- **② 采纳思傅的方向，但不照字面缩 crop**：直接缩裁剪框会让 `DEFAULT_CROP={0,0,1,1}` 变成带内缩的框 ⇒ **用户没碰框直接保存也会被裁掉左右一圈**，这正是 D-084 明令改回的回归。改为把留白加在**画布**上，效果等价（框线所在的屏幕位置离开手势带）且**可裁范围一寸不少**。
+- 实施（L1 呈现层；`server/` 一行未动，判定层/排程/mastered/入库口径不动）：
+  - `image-editor.tsx`：`EDGE_GUARD_PX` **22 → 30**（主流安卓边缘手势带 20~30px 的上沿）；判定改**左右对称** `t.clientX <= 30 || t.clientX >= winW - 30`（安卓全面屏两侧都能返回，只守左边不够）；新增 `windowWidth()` 缓存，避免 touchstart 里反复 `getSystemInfoSync`；提示文案改「贴屏幕左右边缘拖会被系统当成返回，抓框线里侧一点更稳」。
+  - 新增 `EDGE_SAFE_PADDING = 34`：`#imgEditorPreview` 去掉 `px-4`，改显式 `paddingLeft/Right = 34`；`resetBox` 的 `availW` 与错误兜底尺寸同步改 `windowWidth - EDGE_SAFE_PADDING * 2`（不扣会算宽、溢出容器）。
+  - 34 与 30 的配合：框线落在屏幕 34px 处、守卫只拦 <30px ⇒ **抓框线不会被自己的守卫挡掉**（旧 22px 版本恰恰相反：框线在 16px 处，落在守卫带内，表现为「点框线没反应 + 弹提示」）；触摸层向外扩 24px ⇒ 左界 10px，10~30px 那段图片外黑边被守卫吃掉，30~34px 起手也已在手势带外。
+- 验证：`tsc --skipLibCheck` 0 错；`eslint` 0 警；`ui:check` V1/V2 0 违规、V3 text-xs 无新增（419）；**M89 4/4**（C3 断言从锁字面值 `EDGE_GUARD_PX = 22` + 只判左侧，改为锁「阈值 ≥28」「左右对称」「留白 > 阈值」「availW 扣两倍留白」「画布真应用留白」「`DEFAULT_CROP` 仍为全图」）；回归 M84 5/5、M85 5/5、M86 4/4；`build:weapp` 8.91s；特征串进包实测（`dist/common.js` 含提示语、`Yt=34`、`Os=30`、`paddingLeft:Yt`）；`release-check --dev` 11 过 / 2 警 / 0 阻断（角标 `cf02918`=HEAD）；上传开发版 **2026.11.21.5**（1,124,856 B，`√ upload` RC=0），预览码 `.tmp/qr-20261121-5.png`（47,196 B）。
+- 🔴 边界：**纯前端 ⇒ 未换生产 dist、未重启、生产零写入**；未提审、未发正式版、未 push、未 commit。
+- 真机待验（安卓，扫 `qr-20261121-5.png`）：①裁剪页图片左右各内缩约 34px（黑边），框线可正常抓住拖动；②左右两侧贴边起手只弹一次提示、框不动、**不再退出小程序**；③四角透视模式拖四角同样不误退；④**默认不碰框直接保存，导出图左右不缺内容**（这条是本次改动的关键回归点，必须核）。
+- 🔴 已知未做：iOS 端侧滑仍拦截不了（平台限制，靠 D-125 草稿兜底）；留白让图片显示宽度减少约 9%（导出用归一化坐标，**清晰度不受影响**）；资料库多图合成的跨会话草稿仍待思傅拍板。
+
+## D-127 · 首页入口收敛（删题答分传/导入/资料库）+ 术语统一（快速录入/题答分传）+ 换 dist 与上传 2026.11.21.6（P-044 · 2026-11-21 15:3x 思傅拍板）
+- 触发（原文）：「去掉当前在首页中显示『题答分传』『导入』『资料库』三个功能键；『导入』『资料库』在本页中感觉易引起混淆，而且『题答分传』进入的是『错题提取』功能，系统中的『错题提取』功能未实现；可将『错题提取』统一为『题答分传』；将『识别导入』页面中的『拍照识别』更改为『快速录入』；完成后换生产 dist + 上传开发版。」
+- **裁决依据（写死，防后人加回）**：①首页「导入」走 import-intent → 识别页 → 写 `timeline`（收件箱），资料库「导入」→ 写 `library_docs` —— 同词两落点，用户在点之前无法判断文件会去哪，属**入口歧义**；②「资料库」已是底部 tab（且 tab 叫「资料」，首页叫「资料库」，同地两名）；③首页「题答分传」= `setStorageSync('recog_mode','split')` + 进识别页，与页内同名 tab 完全重复；④系统里**没有**叫「错题提取」的独立功能（后端是 `POST /api/image/extract-wrong`，页面是 split 模式）⇒ 术语统一为**题答分传**；⑤「拍照识别」改**快速录入**——主路径是拍一张就存图（P-040/D-119），叫「识别」会让人以为必须识别。
+- 实施：
+  - `src/pages/index/index.tsx`：删三个次操作键 + `goSplit`/`handleImportIntent`/`goLibrary` 三个函数 + 未用图标 import（FileText/Images）+ `utils/import-intent` 引用；主操作卡片去 `mb-3`；副标题「拍照 / 导入…」→「拍照 / 相册录入…」；空态 hint 去「或导入资料开始整理吧」、`actionLabel` 改「去快速录入」。
+  - `src/pages/recognize/index.tsx`：SegmentedTabs → `快速录入` / `题答分传` / `导入文档`（第三段不动：落点唯一、无歧义）。
+  - `src/services/api.ts`：文档识别空结果提示「扫描件PDF请用拍照识别」→「请用『快速录入』」。
+  - `server/src/image/extract-wrong-quota.ts`：两条**会弹给用户**的配额提示改「题答分传」（逻辑零改动，仅文案）。
+- 验证：`tsc` 0 错、`eslint` 0 警、`ui:check` V1/V2 0 违规 + V3 text-xs 无新增（419）、`method:check` H1/H2/H3 全过；新增 **M90 4/4**，**M80 7/7**（A2 原断言「首页须走统一意图」随入口删除而失效 → 反转为「入口不许回流 + 主操作 `goRecognize` 仍在」），M53 16/16、M60 4/4、M62 4/4、M84 5/5、M85 5/5、M86 4/4、M89 4/4 全绿。
+- 特征串进包实测：`dist/pages/index/index.js` 中「题答分传/资料库/导入」各 **0** 次；`dist/pages/recognize/index.js` 中「快速录入」1、「题答分传」1、「拍照识别」**0**。
+- **后端发货（红线流程）**：`pnpm --filter server build` → 本地 vs 生产全量 sha256（去 `\r`）比对 ⇒ **仅 `image/extract-wrong-quota.js` 一处内容不同**（其余 204 个完全一致，说明 server/src 无其它未发改动）→ 备份 `/opt/gk/backups/D-127-20261121_153707-dist`（5.5M）→ scp 到 `/tmp/gkdist/` → `sudo cp` 覆盖 **3 个**文件（`extract-wrong-quota.js` / `.js.map` / `.d.ts`），`chown gk:gk`、`chmod 644` → **`APPLIED=3`**，三文件 sha256 与本地逐一相等（`4f07f36e…` / `c27db0e4…` / `fe2386ba…`）→ **全量规范化复比 205/205 零差异** → `gk-api active`、`/api/health` 200（`2026-11-21T07:37:34Z`）、日志 `Nest application successfully started` → 端点 `/api/image/extract-wrong`、`/api/image/extract-wrong/boxes`、`/api/ocr/pages` 均 **401**（路由在、鉴权生效）。
+- 前端：`build:weapp` 14.44s / 15 页；`release-check --dev` 11 过 / 2 警 / 0 阻断（角标 `cf02918`=HEAD）；上传开发版 **2026.11.21.6**（**1,122,790 B**，比上版少 2,066 B，即删掉的三个键与相关代码），`√ upload` RC=0；预览码 `.tmp/qr-20261121-6.png`（47,640 B）。
+- 🔴 边界：未提审、未发正式版、未设体验版、未 push、未 commit。
+- 🔴 诚实未做：①首页主键仍叫「拍照 / 相册识别」（只按点名范围改，未擅自统一为「快速录入」）；②识别页导航标题仍是「识别导入」；③资料库页自己的「导入」未动（落点唯一）；④`pages/guide` 未纳入术语扫描。
+
+## D-128 · 去手写入口彻底下线 + 「高清扩展必失败」真因定位（2026-11-21 16:0x，思傅报障两件）
+- 触发（原文）：「识别导入界面中还存在『去手写』按键，此功能不完善，当时已经让去掉了，同时检查其他界面中是否还有该按键；当前高清扩展功能测试了几次，都没有成功，之前这个功能是好的，不知道当前是什么原因。」
+- **一、去手写：确实是漏网的第 4 处，是我上一轮没收干净**
+  - D-054 当时收起了三处（首页 `IMAGE_ACTIONS`、复习本 `IMAGE_ACTIONS`、编辑器 `AI_ACTIONS`），M48 C1 只锁了这三种「对象字面量」形态。识别页那行是 `<ImgActionBtn icon={Eraser} label="去手写" />` 的实心按钮，**断言匹配不到 ⇒ 一直没被发现**。
+  - 本轮删除 `src/pages/recognize/index.tsx:2279` 的去手写按钮 + 同步删掉已无用的 `Eraser` 图标 import；图片操作行由 4 键回到 3 键（编辑裁剪 / 自动调正 / 智能高清），`flex-1` 均分不影响布局。
+  - 连带收掉一个「点了不知会怎样」的死开关：`image-editor.tsx` 的「红/蓝笔卷模式（保印刷）」原来只要 `!cropOnly` 就渲染，而它只对去手写有意义 ⇒ 条件收紧为 `!cropOnly && (eraseMode || eraseStack.length > 0)`。**实现全部保留**（erase_v2 框选补擦 / 对比 / 撤销 / 后端 `manual_regions`），只是不给入口，待成熟后再开。
+  - M48 C1 断言收紧为「四处（首页/复习本/编辑器/识别页）一律不得出现 `label="去手写"` / `label: '去手写'`」，并新增「红蓝笔开关须挂在做了去手写的条件下」；M48 **15/15 全过**。
+  - 全仓复核结论：首页与复习本已无入口（仅注释），`detail`/`library` 只有注释、无按钮，编辑器内部调用链（toast/对比层）仍保留但不可达。**用户可见入口 0 处**。
+- **二、高清扩展「失败」：不是高清算法坏了，是 OCR 侧车进入坏态后把结果拦掉了**
+  - 现象与用户感受的落差：**SR 放大每次都算成功了**（日志 `[image] 智能高清(SR) 完成：960x1280 → 1920x2560`），但随后 `verifyOcrConsistency`（`IMG_OCR_VERIFY` 默认 on，阈值 `IMG_OCR_MIN_SCORE` 默认 0.75，D-054 fail-closed）判不合格 ⇒ **回退原图** ⇒ 弹「高清处理未通过内容校验，已保留原图」。用户看到的就是「没成功 / 没变化」。
+  - 生产日志证据（`gk-api`，全期仅今天 4 次，**0 次接受、4 次回退**）：
+    - `15:17:33 score=0.738 (overlap=0.662 count=0.880 length=0.746) 阈值 0.75 → 回退原图`
+    - `16:04:09 score=0.696 (overlap=0.725 count=0.524 length=0.808) → 回退原图`（count 0.524 ⇒ 处理图识别到的块数少了一半，属 OCR 丢块）
+    - `16:05:36 OCR 一致性校验超时(45000ms) → 回退原图`
+  - 侧车日志证据：`16:04:03 blocks=6 200 OK` → `16:04:09 blocks=5 200 OK` → **`16:04:52 起 `POST /ppsv3` 连续 500 `Internal Server Error`**（`detail: PP-StructureV3 推理失败: std::exception`），而同刻 `/healthz` 一直 200、`/ppsv3/rectify` 正常 ⇒ 典型「进程活着、推理会话坏了」的半死状态。
+  - **为什么会半死**：`gk-ppsv3.service` 设 `MemoryHigh=2200M / MemoryMax=2400M`，而大图推理峰值实测 `MemoryPeak=2.15G`（本次重启后 systemd 实测 2308775936 B），长期贴顶 + swap 已用 656~1311 MB（机器总内存仅 3.7G）⇒ Paddle 分配失败抛 `std::exception`，且**不会自愈**。
+  - **为什么不会自愈**：`SidecarSupervisor.isHealthy()` 只探 `/healthz`（`sidecar.supervisor.ts:435-447`），探不到「/ppsv3 全 500」，所以 `selfCheck` 的连续不健康计数永远不涨、`runUnit('restart')` 永不触发。红线里写的「`/healthz` 200 ≠ 能用」在代码里正是这个缺口。
+  - **手工重启侧车后立即恢复**（`systemctl restart gk-ppsv3`，healthz 200 用时约 10s、管线初始化 7.9s）。恢复后跑了两张真实样图的对照实验（探针脚本用同一套 `compareRecognized` 口径，原图先按前端 `compressImage` 归一化到长边 1280，再 lanczos3 放大 2x）：
+    | 样图 | 自比基线（同图两次） | 放大 2x 后 | 结论 |
+    |---|---|---|---|
+    | 1804×2538 照片 | score **1.000** | score **0.926**（overlap 0.929 / count 1.000 / length 0.847；块 33→33，字 1048→1237） | 双双过阈值 |
+    | 1786×2526 试卷页 | score **1.000** | score **1.000**（块 33→33，字 1283→1283） | 双双过阈值 |
+    ⇒ **校验指标本身没坏、高清算法也没坏**；0.70/0.74 那些分数来自坏态侧车（丢块/错行），不是放大导致的劣化。
+  - 时间线自洽解释「之前是好的」：侧车空闲 15min 由 supervisor 回收，下次调用重新拉起（干净实例）⇒ 冷启后头几次能用；**跑久了内存贴顶转坏**，之后就一路回退。今天 16:00:42 刚重启过，16:04:52 就坏了，符合「大图 + 内存贴顶」的触发条件。
+- 本轮处置：①`systemctl restart gk-ppsv3` 已恢复（当前 healthz 200、/ppsv3 正常，内存 current 1.73G / peak 2.15G）；②前端去手写下线并上传开发版 **2026.11.21.7**（**1,122,308 B**，比上版少 482 B，即删掉的按钮与 import）；③临时探针脚本已从生产 `/opt/gk/server/` 与本仓 `server/scripts/` 全部删除。
+- 验证：`tsc --skipLibCheck` 0 错；`eslint`（recognize + image-editor）0 警；`ui:check` V1/V2 0 违规 + V3 text-xs 无新增（419）；`M48 15/15`；`build:weapp` 44.41s / 15 页（recognize 83.91 kB）；包内实测 `dist/pages/recognize/index.js`「去手写」**0** 次、`dist/common.js` 7 次（实现保留未删）；`release-check --dev` 11 过 / 2 警 / 0 阻断（角标 `cf02918`=HEAD）；预览码 `.tmp/qr-20261121-7.png`（46,351 B）。
+- 🔴 **边界**：本轮**纯前端 + 一次侧车重启**（运维动作），后端 dist 零改动、未重新发货、生产库零写入；未提审、未发正式版、未设体验版、未 push、未 commit。
+- 🔴 **待思傅拍板（治本，不擅自做）**：
+  1. **侧车自愈**（推荐）：把「连续 N 次 `/ppsv3` 5xx」并入 `isHealthy()` 判定，触发 `runUnit('restart')`。需要改 `server/src/ocr/sidecar.supervisor.ts` + `ppsv3.client.ts`（后者已记 `lastParseError`，可直接喂给 supervisor），属后端改动需换 dist。
+  2. **校验口径**：校验时把「原图/处理图」都归一到同一长边（如 1280）再 OCR —— 既消掉放大带来的尺度漂移，也把大图推理峰值降下来（2560 图是当前峰值主因）。不违反 fail-closed，仍拦真丢字。
+  3. **资源**：`MemoryHigh/Max` 是否上调（当前 2200/2400M，峰值 2.15G），或换更大内存的机器；上调有 OOM 风险（11-19 有过 node 被 OOM 杀 3.4G 的记录），不建议盲调。
+  4. **超时**：`IMG_OCR_TIMEOUT_MS=45000` 对「冷启 24s + 处理图 10s」余量偏薄，建议 60000（需改 .env 并重启 gk-api）。
+- 🔴 **本轮未做**：上述 1~4 全部未动。当前「高清扩展能用」依赖的是刚重启出来的干净侧车实例，**它仍可能再坏**，坏之前不会自愈。
+
+## D-129 · 侧车推理自愈 + 高清校验同尺度（P-045 治本 1+2）+ 换 dist（2026-11-21 16:3x~16:5x，思傅「先进行治本方案中1和2的实施」）
+- 触发：思傅四问（①高清后再做「内容校验」有什么用 ②高清也要用侧车吗、系统里一共几个侧车 ③先实施治本 1+2 ④后续不用再给二维码）。
+- **① 内容校验的作用（回答，不改代码）**：SR 是像素重采样+锐化，理论只该提质不该劣化；没有人工标注真值时，用「同一份内容、处理前后各 OCR 一次、两次结果是否一致」作代理指标。分数低于阈值 ⇒ **回退原图**（D-054 fail-closed：宁可不增强，也不交付识别不出来的图）。缺了它会怎样：过锐化振铃/色度分离/放大把细笔画糊掉这类劣化**没有任何兜底**，用户拿到一张"看起来清楚、但 OCR 认不出"的图，且无从发现。
+- **② 高清本身不用侧车，校验才用**（澄清）：`enhanceImage` 是本地 sharp 流水线（lanczos3 放大 + 增强/黑白 + 锐化），**不调侧车**；侧车只在**一致性校验**那一步被调两次（原图 + 处理图）。系统里一共**两个**侧车进程：`:9300` legacy（常驻，`main.py --mode paddle`）与 `:9301` `gk-ppsv3`（PP-StructureV3，按需启停）。生产主路径走 9301。
+- **③ 治本 1：推理自愈**（`sidecar.supervisor.ts` + `ppsv3.client.ts`）
+  - `parse()` 在 **HTTP ≥500 / 超时中断 / 响应缺 blocks** 时调 `onInferenceFailure`；4xx 与 ECONNREFUSED 不报（前者是请求问题，后者 `/healthz` 已能发现，报了会和启动流程打架）。
+  - supervisor 新增 `inferFailStreak` / `reportInferenceFailure` / `reportInferenceSuccess` / `inferenceStalled` / `inferenceSnapshot` / `healStalledInference`；阈值 `PPSV3_INFER_FAIL_RESTART` 默认 **2**；达阈值**立即**重启（不等 15s tick），单元模式 `systemctl restart`、spawn 模式杀子进程。
+  - `selfCheck` 从「只探 /healthz」改为 `httpOk && !inferenceStalled()`；`stop()` 与重启后清零 streak，避免回收后第一请求被旧计数连坐。
+  - 客户端只在 `sup.baseUrl === this.baseUrl` 时回报（本地/测试指向别处不会误触发生产重启）。
+- **④ 治本 2：校验同尺度**（`image.service.ts`）
+  - `verifyOcrConsistency(srcUrl, srcBuffer, processedBuffer, ...)`：两张图先 `normalizeEdge` 归一到长边 `IMG_OCR_VERIFY_EDGE`（默认 1280，`fit:'inside'` 等比 + lanczos3），再落存储、再 OCR；原图未超限时直接复用 `srcUrl`（省一次上传）。日志新增 `[image] OCR 一致性校验输入归一：长边 1280；原图 … / 处理图 …`。
+  - 收益：消掉尺度漂移（差异只剩增强本身）+ 把侧车推理峰值从 2560 图拉回 1280 水平（峰值正是半死态成因）。校验异常仍 fail-closed。
+- 验证：`tsc` 0 错；`eslint`（supervisor/client/image.service）0 警；**M91 4/4**（新增，A1 自愈 / A2 同尺度）；回归 M60 4/4、M62 4/4、M84 5/5、M85 5/5、M86 4/4、M89 4/4、M90 4/4 全绿。**功能探针**（本地编译产物）：1 次失败不重启 / 2 次触发 `restart:fake-sidecar` / 重启后 streak=0 / 失败-成功-失败不累计且不连环重启 / `baseUrl` getter 正确 —— 5 项全 PASS；sharp 归一测试 2000×1000→1280×640、800×600 不动 —— 2 项 PASS。探针文件跑完即删。
+- **发货（红线流程）**：`pnpm --filter server build` → 本地 vs 生产全量 sha256（去 `\r`）比对 ⇒ **仅 5 个文件内容不同**（`image/image.service.js`、`ocr/ppsv3.client.js`、`ocr/sidecar.supervisor.js`、`shared/curriculum-topics.js`、`subjects/subjects.types.js`）→ 备份 `/opt/gk/backups/D-129-20261121_165137-dist`（5.5M）→ 覆盖 **15 个**文件（5 源码 × js/js.map/d.ts），`APPLIED=15`、5 份 js 的 sha256 与本地逐一相等 → **全量规范化复比 205/205 零差异** → `gk-api active`、`/api/health` 200（`2026-11-21T08:52:10Z`）、日志 `Nest application successfully started`；端点 `/api/image/enhance`、`/api/subjects` 均 **401**（路由在、鉴权生效）、`/api/image/ocr-diagnose` GET 200。
+- 生产 dist 实测含新代码：`sidecar.supervisor.js` 命中 `reportInferenceFailure`/`healStalledInference`/「推理自愈」；`image.service.js` 命中 `IMG_OCR_VERIFY_EDGE`/`normalizeEdge`/「OCR 一致性校验输入归一」。
+- 🔴 边界：未提审、未发正式版、未设体验版、未 push、未 commit。**自愈只在「推理坏掉」时动作**，不会代替人工判断「高清效果好不好」。
+
+## D-130 · 题号提取并卡 + 详情页资料入口合并 + 学科「政治→道法」（P-045 界面/数据侧 · 2026-11-21 16:4x，思傅同批四问）
+- 触发：①「识别导入页有两个『题号提取』，有什么区别，一样就去掉最上面的」②「将科目中的政治修改为道法」③「详情页同时有『资料』『资料库』『裁剪资料库』『从资料库搜题』四个键，功能分别是什么、有什么区别、为什么要三个、能不能精简」④「后续不用再给出二维码」。
+- **① 两个「题号提取」= 同一件事的两张脸**：上面那张是真输入框（`id="seq-top-input"`，D-081 为"打字时能看原图"放到页顶），下面「按题号提取」卡片里那行是**假输入**——点它 `kb.scrollTo(0)` 跳回页顶。两张同名卡片并排，用户无从判断区别。**处置：删上面那张，把真 `<Input>` 移进「题号提取」卡片**（原假输入位置），卡片标题统一为「题号提取」；卡内「定位」「逐题裁剪」「加入题目」与输入框现在同屏，少一次跳转。卡片仍在来源页**下方** ⇒ 打字时原图在上方可见，D-081 的诉求没有丢。
+- **② 政治 → 道法**：`subjects` 存的是行（id/name），`timeline_items`/`documents`/`library_docs` 全部按 `subject_id` 关联 ⇒ **只改 name 一列，归属零影响**。
+  - `subjects.types.ts` 默认学科改「道法」（新用户）；`curriculum-topics.ts` 的 `projectName` 同步（须与 DEFAULT_SUBJECTS 逐字一致）；`api.ts` 别名表 canon 改「道法」、把「政治」留作别名（该函数 `matchSubject` 当前**无调用点**、已被 tree-shaking，改它是口径一致性而非行为变更——如实记录）。
+  - 存量数据：新增 `migrations/0038_rename_subject_politics_to_daofa.sql`（`where name='政治'` 幂等 + `not exists` 防 `unique(user_id,name)` 撞车）。生产执行前备份 `subjects` 数据到 `/opt/gk/backups/subjects-20261121_165231.sql`（731 行），用 `migrate.mjs --only 0038_…` 记录 `schema_migrations`；结果 **政治 68 行 → 道法 68 行**、无残留、无冲突。
+- **③ 详情页四个键：两个来源 × 两种处理，被错误地摊成了三个按钮 + 一个检索**
+  | 键 | 真实功能 | 结论 |
+  |---|---|---|
+  | 资料 | `chooseMessageFile`——从**微信聊天**选 Word/PDF/图片当附件 | 与「资料库」**来源不同**，保留（改叫「文件」，避免与「资料库」混淆） |
+  | 资料库 | 打开 MaterialPicker（云端资料库），选完**整份**加入答案 | 与「裁剪资料库」同源 |
+  | 裁剪资料库 | **同一个** MaterialPicker，选完走「选页/选图 → 裁剪 → 答案图」 | ⇒ 与上一行合并 |
+  | 资料库搜题 | 纯检索运营者公共资料库里**这道题的解析**（不生成、不喂 AI，D-055 按 B 保留） | 功能不同，保留 |
+  - 为什么原来错：差别只在**选完之后做什么**，却提前成两个并列按钮 ⇒ 用户在**还没看到文件**时就得决定处理方式，而「裁剪」只对图片/PDF 有页/图可裁，Word/TXT 根本无从裁起。
+  - 处置：`handlePickLibraryUnified` —— 一个「资料库」入口选完再给动作：图片/PDF 弹 `showActionSheet`「整份加入答案（原件）/ 裁剪成答案图（选页/选图）」；其它格式直接整份加入（不问）。删除 `pickerCrop` 状态与两条分流逻辑。**四键 → 文件 / 资料库 / 资料库搜题**。
+- 验证：`tsc` 0 错；`eslint`（recognize/answer-editor/api）0 警；`ui:check` V1/V2 0 违规、V3 text-xs **416**（较上次 419 减少，无新增）；`method:check` H1/H2/H3 全过；**M91 4/4**（A3 更名 / A4 入口合并）、**M60 4/4**（A1 断言重写为「只有一处原生输入 + 不回跳页顶 + 卡片在来源页之后」）、**M62 4/4**（断言从「须有独立裁剪资料库入口」反转为「独立按钮已下线、统一入口在」）；M84/M85/M86/M89/M90 全绿。
+- 前端：`build:weapp` 9.03s / 15 页（recognize 83.01 kB）；包内实测 `题号提取 · 在这里输入题号` **0**、`输入题号：如 3,5,8-12` 1、`裁剪资料库` **0**、`资料库搜题` 5；`release-check --dev` 11 过 / 2 警 / 0 阻断（角标 `cf02918`=HEAD）；上传开发版 **2026.11.21.8**（**1,121,610 B**，较上版少 698 B）。
+- **④ 交付方式变更（记下，防下次又贴）**：思傅 2026-11-21 明确「后续不用再给出二维码」。往后只报版本号 + 包内特征串 + 待验清单，**不再生成/展示预览码**（`cli preview` 也不必跑）。
+- 🔴 边界：未提审、未发正式版、未设体验版、未 push、未 commit。学科更名只动 `subjects.name` 一列，**未触碰任何 timeline/document/library 行**。
+
+## D-131 · 回退提示改说人话 + 「高清后 OCR 变小」查因（2026-11-21 23:1x~23:3x，思傅追问）
+- 触发：思傅「内容校验不通过时可提醒用户当前对图片的处理已经影响到 OCR 识别率，不建议采用，所以回退到原图；当前提示阈值，用户都看不懂；为什么进行高清后 OCR 识别会变小，正常高清后识别率应该更高才对，请检查并说明原因」。
+- **① 先纠正一个口径：提示里的数字不是「识别率」。** `compareRecognized`（`image-quality.ts`）算的是**处理前后两次 OCR 结果的一致性代理分**：`score = 0.5×字符集Jaccard + 0.25×文本区域数比 + 0.25×总字数比`，阈值 0.75（D-054 fail-closed 未动）。它没有标注真值，无法测「认对多少」；旧文案把 `score=0.66 / 阈值 0.75` 直接弹给家长 ⇒ 被读成「识别率只有 66%」，正是本次反馈。
+- **② 「高清后识别变小」拆成三件事查（`server/scripts/verify` 之外的一次性生产探针，跑完即删）**：
+  - 实验条件：生产 `:9301` 侧车（真图先探 HTTP 200 / 3.8s / score 0.95x，确认非半死态）；真实试卷照片 `/tmp/original.jpg` 1200×1600，原图与处理图**都归一到长边 1280**（D-129 口径）后各跑一次 `/ppsv3`，用`compareRecognized` 原函数计分。
+  - 结果（preset/强度/倍率 → score · 字符Jaccard · 区域数比 · 字数比 · 区域数 · 字数）：
+    | 配置 | score | Jaccard | 区域比 | 字数比 | 区域数 | 字数 |
+    |---|---|---|---|---|---|---|
+    | enhance / weak / x2 | 0.878 | .849 | .849 | .962 | 53→45 | 637→662 |
+    | enhance / medium / x2 | 0.846 | .810 | .792 | .971 | 53→42 | 637→656 |
+    | enhance / strong / x2 | 0.862 | .814 | .849 | .971 | 53→45 | 637→656 |
+    | enhance / medium / x1 | 0.880 | .848 | .849 | .975 | 53→45 | 637→653 |
+    | bw / medium / x2 | 0.912 | .848 | .962 | .989 | 53→51 | 637→630 |
+    | bw / weak / x2 | 0.921 | .859 | .981 | .986 | 53→52 | 637→628 |
+    另测干净样张 `test-wrongq-sample.png`：enhance 0.956 / bw 0.917（字符仅多出一个 `-` 或 `/`）。
+  - **归因 a（主因）：区域数比拉低总分，不是丢了题。** `recognizeRawItems` 把每个 `text_regions` 变成一条 `RecognizedItem`，所以 `image-quality.ts` 注释写的「题数一致度」实际是**文本区域/行块数**。高清作了背景归一化 + 局部对比 + 锐化（+ bw 的 Otsu 硬二值化），把原图里被拆碎的行、图注、噪点区域合并重排：53→42（medium x2），该项从 1.0 掉到 0.792，**单项就拉低总分约 0.05**，而题目正文逐字仍在。
+  - **归因 b：字符集 Jaccard 无方向，把「多认出来」也算成不一致。** 它是去重字符集的 Jaccard，高清新读出的真实文字（`满足什么理由` 等）只进并集不进交集；原图把噪声误读成的 `²{z小内Il:级…` 消失也计为差异。实测字数 **637→656（多了 19 字）**，不是「识别变少」。
+  - **归因 c（真实劣化存在，所以 fail-closed 不能撤）：** bw 硬二值化后来把 `AB=CD` 读成 `B、F`、字数 637→630；这类才是应回退的情形。`IMG_OCR_MIN_SCORE=0.75`、阈值比较、fail-closed 一律未动。
+  - 历史两次失败日志（15:17 `score=0.738`、16:04 `score=0.696` + 45s 超时）落在侧车半死态窗口，与「坏侧车 + 2560 尺度漂移」解释一致；那两张原图未留存，无法逐图复现，不作已证结论。D-129 修好后，本次 6 组配置 + 干净样张全部 ≥0.846 通过。
+- **③ 处置（只改面向用户的文案，算法与阈值零改动）**：`image.service.ts` 的 `debug.notice` 中「`识别一致性为 0.66，低于阈值 0.75`」改为——标题「这次处理不适合这张图片，已保留原图」；正文「刚才的处理让图片里的文字变得不容易识别了。为了避免影响后面的搜题和整理，这次没有采用处理后的图片，已经保留原来的图片。可以换个更轻的处理方式再试一次：降低处理强度，或者用更小的放大倍数。」诊断分数/原因**仍在** `debug.ocrScore` / `debug.ocrReason`，只是不再弹给人看。M91 新增 A5 反向锁「用户文案不许出现阈值/一致性/识别率/OCR/分数」，并锁 debug 字段仍保留。
+- 验证：`tsc` 0 错；`method:check` H1/H2/H3 全过；**M91 5/5**（A5 新增一次因正则把 `ocrFallback` 自身算进「OCR」而误报，收紧后过）；全量 verify 中本轮相关 M60/M62/M84/M85/M86/M89/M90 全绿（M26/27/28 需本地 API、M43/M64 为历史遗留，与本轮无关）。
+- 发货：`pnpm --filter server build` → 本地 vs 生产按路径精确比对 ⇒ **行为文件仅 `image/image.service.js` 不同** → 备份 `/opt/gk/backups/D-131-20261121_232907-dist` → 只覆盖 3 文件（js/js.map/d.ts），`chown gk:gk` + `chmod 644`，js sha256 本地/生产一致（`9bdf640e…`）→ **205/205 按路径零差异** → `sudo systemctl restart gk-api`、`active`、`/api/health` 200（`2026-11-21T15:29:37Z`）、`Nest application successfully started`、生产 dist 命中新文案。
+- 🔴 边界：未动前端（文案来自后端 debug.notice）、未动算法/阈值/生产数据；未提审、未发版、未 push、未 commit。
+
+## D-132 · 题号输入框被键盘盖住回归（根因+修复）+ 图片资料「搜不到」的边界与选项（2026-11-21 23:4x，思傅三问）
+- 触发：思傅①「识别导入中的题号提取，输入时又把输入页面和背景重叠，之前修好了现在复现，什么原因」②「输入的是图片，或资料库中存的文件为图片格式，是不是这道题永远不可能搜索成功，有没有好办法」③「需不需要对用户输入的图片及文件都做 OCR 识别并存储，检索时从识别的文字中检索」。
+
+### ① 键盘遮挡回归：不是老 bug 复活，是 D-130 搬位置时漏搬了避让
+- **D-081 当年之所以「修好了」，靠的是位置而非代码**：真输入框放在页面**最顶部**，`adjustPosition={false}` 关掉原生上推也没关系——键盘从底部升起，盖不到顶部输入框。它不是接了 `kb.reveal()`（全页 grep：页顶卡从未调用过 reveal）。
+- **D-130 把真输入框搬进了「题号提取」卡**（来源页图之后、OCR 面板之前的靠下位置），却原样保留了 `adjustPosition={false}`，也没接 `kb.reveal()`。而识别页的滚动容器是 `<ScrollView style="height:100vh">`，页面本身不滚动 ⇒ 原生 `adjustPosition` 即使打开也推不动它 ⇒ 键盘一起来就把输入框整片盖住。**同一份「关上推」代码，在页顶没问题、在卡片里就成了 bug。**
+- 对照证据：同页另外三处 OCR 输入框（`ocr-entry-*`、`ocr-q-*`、`ocr-a-*`）早就接了 `onFocus={() => kb.reveal(...)}`，只有题号输入那两处没有。
+- **修复**：给两处包裹容器加稳定 id（`seq-inline-input` / `seq-quick-input`），`onFocus` 与受控 `focus` 的 `onClick` 都调 `kb.reveal('#…')`（hook 量**容器**而非原生 input，和既有三处一致）。M60 A1 加 4 条断言：容器 id、focus reveal、click reveal、序号快选也接 reveal——把 D-130 那类「搬位置漏搬避让」锁死。
+- 🔴 静态断言不等于真机已过；真机需确认键盘弹起后输入框完整可见。
+
+### ② 图片资料的内容确实进不了检索，但不是「任何情况下都搜不到」
+- 检索只走两条通道：`name.ilike` / `path.ilike`（文件名、路径）与 `text_content.ilike`（**入库时抽好的文字层正文**）。
+- 私有资料库 `library.service.ts` 入库抽取明确 `textOnly: true`，注释写「扫描页不渲染——那是 OCR 的活，26s/页 不适合放在入库路径」。生产只读统计：`library_docs` 157 份中 **图片 105 份**（104 `pending` + 1 `skipped`），**text_content 命中 0 份**；非图片 52 份中 18 `ok`、31 `pending`、3 `none`。
+- 公共网盘库 `netdisk_files`：`ok 20,578 / pending 56,928 / none 828 / review 66`。服务头注释亦列明「扫描版 PDF（无文字层）抽不到正文 ⇒ 只能靠文件名/路径命中」。
+- 结论要说准：**图片本身永远贡献不了正文召回**，只能靠文件名/路径碰运气；`answer-search` 的 exact 还要过 P0 六条硬闸 + question_objects，所以靠一张图片资料给出这道题答案，现实中基本不可能。但「永远搜不到」过强——同用户题库里做过的同一道题（第①顺位）、或文件名里恰有判别词，仍可能命中。
+
+### ③ 要不要给图片/文件做 OCR 建索引：分清两条完全不同的路
+- ⛔ **不能做**：把「用户拍的题目图片」OCR 后拿识别文字去搜答案 —— 这是项目明令禁止的**拍照搜题**，不因「技术上能 OCR」而解禁。
+- 🟡 **可以做但需拍板**：给**资料入库**（用户自己上传的图片/扫描件、以及运营者公共库的扫描件）做**离线异步 OCR 补索引**，目的只是让资料内容可检索。代价：① PP-StructureV3 ~19–26s/页、单实例内存 1.8G，105 张图顺序跑约 45 分钟且会挤占生产主 OCR ⇒ 必须独立侧车实例 + 低峰队列；② `POST /api/library/index-text` 现只补文字层，OCR 需新产物（>60s 走 `POST /api/jobs` + 轮询）；③ 写 `text_content`（或新列 `ocr_text`）后须重建 `text_flat`/`question_objects` 并 bump `CACHE_VERSION`，否则老缓存原样吐旧结果；④ 用户文件 OCR 文本是新写入的个人数据，须确认隐私同意链路覆盖；⑤ 判定层一行不动，OCR 错字只能让 exact 更少，不能因此放宽硬闸。
+- 🟢 **零风险先做**：在资料库列表/搜不到时如实告诉家长「这份资料是图片或扫描件，内容没有文字，暂时无法按内容匹配」，避免「明明传了资料却搜不到」的误解；不动任何索引与判定。
+- 本轮**只做①的修复与②③的查因/摆选项**，未动 OCR 索引、未动判定层、未动生产数据。选项 A（明示状态）/ B（离线 OCR 补索引）/ C（拍照搜题，禁止）待思傅逐题拍板。
+
+## D-133 · 资料内容索引明示状态（已实施）+ 自有资料离线 OCR 检索层（P-046 待拍板）（2026-11-22 20:3x~21:0x，思傅四问）
+- 触发：思傅「先进行明示状态的实施；离线 OCR 补索引当前只补自己上传的图片/扫描件，公共库中的内容不进行处理，后续再有图片上传了也按此处理，因补的 OCR 未经过用户校对，会存在错误，故不在前端进行展示，只用于搜索匹配，用户在进行 OCR 识别功能时，可提供给用户进行校对存储并对用户展示；而且这不是搜答案，这是用户自己存储的题目及答案，项目是提供检索功能，这个要分清；adobe Acrobat DC 作为行业的老大，其是如何处理扫描件、图片格式的 pdf 文字索引的，请结合 adobe Acrobat DC 的经验给出建议」。
+- **L0 定性**：A 段＝L1 呈现层（只说清事实），B 段＝L2 检索输入层（新增自有资料的隐藏检索文本），L3 学习判据零变更。
+- **① A 段已实施（明示状态）**：
+  - `src/types/index.ts`：`LibraryDoc.text_status?`（后端 `select('*')` 已含该列 ⇒ **零后端改动**）。
+  - `src/pages/library/index.tsx`：新增纯函数 `contentIndexHint(d)` —— `ok` 不挂提示；图片→「图片内容没有文字，暂不能按内容搜索」；`none/skipped/too_big`→「扫描件内容没有文字，暂不能按内容搜索」；其余→「内容还没有文字索引，暂不能按内容搜索」。**不承诺「处理中」**（当前确无后台任务）。列表逐条渲染；关键词搜索空结果走专门空态「没有匹配的资料」+ `SEARCH_NO_RESULT_HINT` + 「清空搜索」，真空态文案保留。
+  - `src/components/answer-editor.tsx`：`!hasRefs` 时在 note 之后、事先声明之前补「检索只按名称和已抽取的文字匹配；图片、扫描件的内容没有文字，暂时无法按内容匹配」，且不吞已有结果/声明。
+  - `server/scripts/verify/modules/92-d133-explicit-content-index-status.mjs`（新增 **3/3**）：锁类型、逐条提示、无结果专门空态、不承诺处理中、详情页文案顺序与入口保留。
+- **② B 段边界（思傅已定，写入 P-046）**：仅补**用户自有上传**的图片/扫描件；公共库 `netdisk_files` **不读不写**；后续新上传同规则入队；机器 OCR 文本**只用于搜索匹配、前端不展示**；用户在识别功能里校对并接受后的文本才展示并回写；**定性为自有内容检索，不是搜答案、不是拍照搜题**——不得因此放开任何判定闸门、不得自动采纳答案、不得外发/调用 AI。
+- **③ Adobe Acrobat DC 官方做法（2026-11-22 查证，helpx.adobe.com）**：扫描成 PDF 只有图像数据，OCR「在 PDF 中创建一个可搜索的文本图层」；不确定词标记「可疑项」，「以可视方式显示原始图像，但在其后面置入可搜索文本」，用户逐词「识别为→更正→接受」；扫描设置含 Deskew/Descreen/Background Removal/Text Sharpening；支持页范围/语言/批量输出到目标目录；官方要求「运行 OCR 后请检查文本准确完整，必要时人工更正或调设置重跑」。⇒ 五条映射：原图不动、隐藏文本层、置信分层与人工校对升级、轻处理副本、可重跑状态机。本项目差别：文本层放服务端自有列，便于按 `user_id` 隔离。
+- **④ P-046（新建，OPS-22 六栏齐全）待思傅逐题拍板**：Q1 新列 `ocr_text` 只进资料库检索（建议①） vs 写 `text_content` 进所有链路；Q2 政策 r11 是否覆盖新用途，不覆盖须升 r12 全员重同意；Q3 首批只跑自有 105 图片 vs 全部 157；Q4 校对入口复用识别功能（建议①） vs 资料库新按钮（会展示机器 OCR，与边界冲突）；Q5 独立侧车/并发1/低峰/60s/100页每小时（建议①） vs 复用 `:9301`。**B 段未获实施授权，一行未动。**
+- 🔴 本轮未动判定层/排程/阈值/生产数据/OCR 索引；未提审、未发版、未 push、未 commit、未出二维码。
+- **A 段验证与发货（2026-11-22）**：新增 **M92 3/3**（首跑 2 条断言因正则写错——`: keyword` 误写 `\? keyword`、文件头注释里的「事先声明」抢先命中——收紧后全过）；M60/M62/M84/M85/M86/M89/M90/M91 全绿；`tsc` 0 错、`eslint` 0 警（仅 browserslist 提示）、`ui:check` 0 违规（`text-xs` 417，新增的逐条提示改用 `text-sm` 才过 V3）、`method:check` H1/H2/H3 全过（P-046 首跑缺「关联缺口」且状态不在枚举内，已修）。`build:weapp` 11.44s / 15 页（library 39.28 kB）；包内实测「没有匹配的资料」1、「图片内容没有文字，暂不能按内容搜索」1、「扫描件内容没有文字，暂不能按内容搜索」1、禁止承诺「正在处理/即将完成」0、真空态文案保留 1；`release-check --dev` 11 过 2 警 0 阻断（角标 `cf02918`=HEAD）。上传开发版 **2026.11.22.1**（1,122,818 B，CLI 端口 27062，√ upload RC=0）。**未生成二维码**。
+
+## D-134 · 自有资料隐藏 OCR 检索层落地（P-046 Q1①/Q2升r12/Q3①/Q4①/Q5①）（2026-11-22 21:0x~21:2x，思傅拍板）
+- 触发：思傅「Q1选择1；Q2按建议；Q3选择1；Q4选择1；Q5选择1；」。
+- **L0**：B 段＝L2 检索输入层（新增自有资料的隐藏检索文本），L3 学习判据零变更；政策 r12 属合规必要同步。
+- **① 实施**：`0039` 加 `ocr_text/ocr_status/ocr_source/ocr_updated_at` + `library_ocr_jobs` 队列表；`library-ocr-index.service.ts` worker（独立侧车 :9302、并发 1、22–6 点、100 页/小时、单份≤20 页、60s、失败 2 次即停、空闲 10min 回收侧车）；`library.service.ts` 资料库搜索 `or()` 增加 `ocr_text.ilike`（env 开关）、入库入队、`markOcrReviewed`、`withUrls` 剥 `ocr_text`；`recognize` 页保留来源 `library_docs.id`，校对保存后回写；政策 r12 代码+镜像同版。
+- **② 实测才暴露的两个坑（已修并锁断言）**：`gk-api` 的 `PrivateTmp=yes` ⇒ 侧车看不到 `/tmp` 的图，改共享目录 `LIBRARY_OCR_TMP_DIR=/opt/gk/server/.tmp-libocr`；存量 `ocr_source IS NULL` 使 `.neq('reviewed')` 更新 0 行却记 done，改 `.or('ocr_source.is.null,ocr_source.neq.reviewed')`。M93 两条断言分别锁死。
+- **③ 发货与验证**：备份 `library_docs`（856 KB）→ 0039 迁移新增 1 → 后端 4 个行为 js 不同，备份 `/opt/gk/backups/D-133-20261122_211318-dist`、覆盖 15 个 library 产物、**206/206 js 按路径零差异** → `gk-libocr.service` + polkit 规则 → 重启 health 200。存量入队 **139/139**（图片 105 + 无文字层 PDF 34）。临时放窗端到端：侧车自动启停、OCR 完成回写，SQL 验证 `ocr_text ilike '%完形%'` 命中 1 而 `text_content` 为空，`withUrls` 生产实测 `STRIPPED_OK`；失败样本是 228 字节无文字小图（侧车 HTTP 200 / `text_regions=0`），非链路故障。测试配置已恢复、侧车已停、临时图已清。
+- **④ 门禁**：M93 5/5 + M92 3/3；M28(版本断言)/M33/M50 已同步 r12 全绿；tsc 0 错、eslint 0 error（1 处既有 warning 在未改的 library-folder.service）、ui:check 0 违规、method:check 三门外。前端开发版 **2026.11.22.2**（1,124,567 B）已上传，未出二维码。
+- 🔴 未动判定层/排程/阈值/`CACHE_VERSION`(v17)/公共库；未提审、未发正式版、未 push、未 commit。mp 后台隐私指引用途需思傅按 r12 人工核对。
+
+## D-135 · iOS「登录失败 / 图片上传失败 / 导入文档失败」根因与鉴权自愈（P-047 · 2026-11-22 21:4x~22:0x，思傅三问）
+- 触发（原文）：「用iOS进行用户测试时，显示登录失败，请检查并修复，需避免后续再一次出现类型问题；在iOS系统进行题答分传时，显示图片上传失败；导入文档也失败，是因为未登录吗，但该项目允许用户在未登录的情况下使用项目中的所有功能，请检查」。
+- **L0 定性**：L2（身份引导/鉴权链路）故障修复；L1 学习行为与 L3 判据零变更。P-047 六栏已补，M94 4 条回归锁。
+- **① 不是「未登录不能用」。** 项目从设计上允许匿名使用：冷启动 `ensureAuthToken()` 用 `X-Device-Id` 打 `/api/auth/anonymous` 换 HMAC 令牌；业务请求带 `X-Auth-Token`。用户感知的「未登录」只是没有绑定微信 openid，**不代表没有身份**。`/api/upload` 不在 `PUBLIC_ROUTES`、`requireUserId` 仍在，这条不放宽。
+- **② 根因一：失效令牌把「换身份的门」也锁了。** `user-context.ts` 对 `X-Auth-Token` 验签失败在**所有路由**直接 401 `TOKEN_INVALID`，而 `/api/auth/login` 与 `/api/auth/anonymous` 正是为「没有有效令牌」而设的引导路由。iOS 残留旧令牌（换机/清缓存/旧签名）时点登录，微信 code 还没到 controller 就被 401 顶回，前端弹「微信登录失败」。**修**：仅 bootstrap 三路由忽略失效令牌（留 warn 日志），随后仍按 code / `X-Device-Id` 重建身份；业务路由 fail-closed 原样保留。
+- **③ 根因二：只有 request 会 401 自愈，上传/下载不会。** `Network.request` 有换牌重放，`Network.uploadFile` / `Network.downloadFile` 只补域名前缀 ⇒ 冷启动后第一个动作就是上传（题答分传/导入文档）或令牌过期时，几 MB 文件直接吃 401 失败；同页其它请求却能恢复，正是「只有上传/导入不行」的来源。旧代码注释已记过 `downloadFile` 同类坑（net.ts 的 `openStorageFile` 手工补头），但没推广到 upload。**修**：`network.ts` 抽 `withAuthRetry()`，出手前先 `ensureAuthToken()`，401 时区分 `TOKEN_INVALID` 清牌、换牌后重放一次，回调只在最终结果触发；`api.ts` 上传前再显式备牌，避免首传白吃 401。
+- **④ 生产探针（非真机）**：带伪造令牌打 `/api/auth/login` ⇒ **400 `微信登录失败：invalid code`**（修复前会 401），证明 AppID/Secret/IP 白名单正常；同令牌打 `/api/auth/anonymous` ⇒ **200 换到令牌**；无令牌打 `/api/upload` ⇒ **401 `NEED_AUTH_TOKEN`**，带伪造令牌 ⇒ **401 `TOKEN_INVALID`**（鉴权面未放宽）；用有效令牌上传 1×1 PNG ⇒ **200** 返回 key/url。
+- **⑤ 门禁与发货**：M94 4/4（引导容错 / 三路同口径 / 上传前备牌 / 公开路由不放宽）；M18 11/11、M92 3/3、M93 5/5；`tsc` 0 错、`lint:build` 0 警、`ui:check` 0 违规、`method:check` H1/H2/H3 全过；`build:weapp` 8.84s/15 页、包内 `重放上传/下载请求` 命中、`release-check --dev` 11 过 2 警 0 阻断。后端本地 vs 生产 **206 文件仅 `shared/user-context.js` 不同**，备份 `/opt/gk/backups/D-135-20261122_215819` → 只覆盖 3 个 `user-context.*`、`chown gk:gk` + `644` → sha256 一致 → **206/206 零差异** → 重启 `gk-api` active、health 200。前端开发版 **2026.11.22.4**（1,125,883 B，CLI 27062，√ upload RC=0，未出二维码；.3 为回调收口前的内测包，最终以 .4 为准）。`release-check --prepare/--revert` 后人工复核 `project.config.json` 的 `urlCheck` 仍是 `true`（回退未生效），已手改回 `false` 再 `--dev` 复检 11 过 2 警 0 阻断。
+- 🔴 边界与待验：**未在 iOS 真机复现**，以上为源码归因 + 服务端实跑探针；请思傅在新开发版上复测登录/题答分传/导入文档，若仍失败请给弹窗原文或实时日志（429 / `uploadFile:fail url not in domain list` / 60s 超时属另因，另立条目，不靠放宽鉴权解决）。若「登录失败」实际是扫预览码提示「没有体验权限」，那是 D-126 的成员授权问题（开发版码要项目成员并勾开发权限；长期 iOS 测走体验版码 + 体验成员），与本修复无关。未动判定层/排程/阈值/政策版本/公共库；未提审、未发正式版、未 push、未 commit。
+
+## D-136 · 识别成功结果可见 + 真机调试浮窗的平台边界（P-048 · 2026-11-22 22:2x~22:4x，思傅两问）
+- 触发（原文）：「在iOS系统进行真机测试时，浮在界面上方的『已连接 展开』的调试窗口一直固定在界面的右上角，不能移动，其覆盖住了下方界面内的功能按键，安卓手机真机调试也有这个悬浮界面，但能够进行移动，所以不影响各功能按键的使用，请解决；当前用户点击识别文字并进行识别后，默认未展开文字显示，用户会不知道是否已经完成识别，如果用户启用起功能，并正确完成识别，应正常展示相关内容，供用户调用修改；」
+- **L0 定性**：前者＝微信客户端调试会话 UI，项目不可控（非代码缺陷，只能改测试方式）；后者＝L1 反馈链缺陷，修。L2/L3 零变更，P-048 六栏齐全。
+- **① 浮窗查证**：全仓 `src/`+`dist/` 搜 `已连接` / `vconsole` 均零命中；唯一调试代码 `src/presets/dev-debug.ts` 调用 `Taro.setEnableDebug(true)` 开的是右下角绿色 vConsole 按钮，非右上角浮层。微信开放文档《真机调试》只描述扫码启动与「结束调试」，无位置/隐藏配置；开放社区置顶帖明确「iOS 不能移动、会挡按钮，Android 可移动」，另一帖官方称可拖动但用户反馈 iOS 依机型/需长按。⇒ **不在项目内写遮挡/自绘 hack**；验收改用「预览/体验版不做远程调试」或 PC 端结束调试，必要时长按/性能面板切换/分屏规避。思傅 22:4x 复测确认：**长按即可拖动**，该规避在本机有效，无需改代码。
+- **② 识别结果不可见的根因**：`runEntryOcr` / `runPageOcr` 成功只写 `segments` + `ocr:'done'`，两个展开 state 初值是 `{}` / `false`，仅 header 点击翻转 ⇒ 结果写进收起的面板；paper/doc 成功只有 toast，结果卡片在长 `ScrollView` 底部。与 D-124 详情页「回填即展开」是同型反馈链断裂。
+- **③ 修法**：识别页加 `revealRecognitionResult()`（SelectorQuery 量 `#recognize-scroll` 的 `scrollOffset` + 目标容器偏移 → `kb.scrollTo`，延迟 80ms 等 DOM），本题/整页成功即 `setExpandedOcrEntries(..., true)` / `setPageOcrExpanded(true)` 并滚到结果；paper/doc 成功滚到结果卡；标题加常驻「已识别 · 」；三处锚点 id + ScrollView id。题号定位内部自动 OCR 用 `suppressOcrRevealRef` 抑制，保持 M53 A12 的视口行为。
+- **④ 门禁与发货**：新增 **M95 4/4**；M86 4/4、M53 16/16、M60 4/4、M80 7/7；`tsc` 0 错、`lint:build` 0 警、`ui:check` 0 违规、`method:check` H1/H2/H3 全过。`build:weapp` 9.06s/15 页、结果锚点与「已识别 · 」在包内命中、`release-check --dev` 11 过 2 警 0 阻断（角标 `cf02918`=HEAD）。前端开发版 **2026.11.22.5**（1,126,816 B，CLI 27062，√ upload RC=0，未出二维码）。
+- 🔴 边界：未动判定层/排程/阈值/政策版本/匿名鉴权/资料库隐藏 OCR；真机 UI 结果由思傅复现确认，未得反馈前不宣称 iOS 已通过。
+
+## D-137 · 首次微信登录撞 `users_device_id_key`（P-049 · 2026-11-22 22:4x~23:0x，思傅真机报错）
+- 触发（原文）：「点击登录后显示：微信登录失败 duplicate key value violates unique constraint "users_device_id_key"」。
+- **L0/L2**：身份建号链路故障修复；L1 学习行为与 L3 判定层零变更。P-049 六栏齐全，M96 4 条回归锁。
+- **① 根因**：冷启动 `/api/auth/anonymous` 已用 `X-Device-Id` 建 `(is_anonymous=true, open_id=NULL, device_id=D)`；`findOrCreateByOpenId()` 按新 openid 查不到后裸 insert 带同一 `device_id`，撞 `migrations/0011_user_device_id.sql` 的部分唯一索引（不区分匿名/正式）。PG 原文经 `all-exceptions.filter` 与前端 `promptLogin()` 原样进弹窗。D-135 只是把此前被 401 挡住的 insert 放到了执行点，不是根因。
+- **② 修法**：`users.service.ts` 增设备占用解析——匿名空壳（`is_anonymous=true AND open_id IS NULL`）用双条件 update **原地升级**为正式用户（user_id 不变、数据天然不丢）；正式账号占用则按思傅拍板**自动换绑**：只条件清旧账号 `device_id`，openid/user_id/业务数据全部保留，绝无账号接管；insert 的 23505 按 open_id 重查或再解析一次设备，错误统一中文。`auth.service.login()` / `qr-login.service.ts` 在匿名迁移后用 `transferDevice()` 补绑/换绑，避免老账号下次冷启动又建匿名壳。0011 唯一索引未动。
+- **③ 证据**：临时内存模拟 6/6——匿名号→首次登录升级同一行、重复登录不建行、换微信号自动换绑（旧 openid 未改、旧 device_id 清空、新号接管）、匿名壳设备换绑成功。`pnpm build:server` 0 错，M96 4/4。
+- **④ 发货（2026-11-22 22:5x → 23:4x）**：后端本地 vs 生产 **206 个 js 仅 3 个不同**（`users/auth/qr-login.service.js`）。先上拒绝版（备份 `D-137-20261122_225529`）；思傅拍板自动换绑后重新构建并再换一次，最终备份 **`/opt/gk/backups/D-137b-20261123_074819`**，只覆盖 3 组 js/map/d.ts 共 9 个产物、`chown gk:gk` + `644`，复比 **206/206 零差异**才重启；`gk-api` active，本地与公网 health 200；生产探针：无效 code 登录 **400 中文**（无 PG 串）、匿名引导 **200 换牌**。前端开发版 **2026.11.22.6**（1,127,667 B，CLI 27062，√ upload；前端源码在拍板前后未再改动）。
+- 🔴 边界：**未在 iOS 真机复现**，需思傅用新版本复测。思傅 22:5x 拍板 Q「同设备换微信账号」＝**支持自动换绑**：旧账号丢设备锚点（失去本机静默找回，仍可按 openid 跨设备登录），数据不动；新账号接管。已按此实施并锁 M96 C2/C4。未动判定层/排程/阈值/政策/数据迁移范围；未提审、未发版、未 push、未 commit。
+
+## D-138 · 记忆页图片上传不可用（P-050 · 2026-11-22 22:4x~23:0x，思傅真机反馈）
+- 触发（原文）：「记忆页面中的图片上传功能不可用，是什么原因」。
+- **L0/L2**：写链路与错误传播修复，L1 提示可读性；P-050 六栏齐全，M97 4 条回归锁。
+- **① 不是没登录、也不是绕过 D-135**：`memory/edit.tsx` 明确 `import { uploadFile } from '@/services/api'`，上传前有 `ensureAuthToken`、头有 `authHeaders`，`network.ts` 三路 401 自愈与回调收口都在；D-135 的回调语义没有改变 `api.ts` 的取值方式。
+- **② 三处确定性问题**：(a) `services/memory.ts` 的 `addMemoryMedia` / `deleteMemoryMedia`（连带 delete/batchDelete）既不 header 也不 `unwrap`，而 `Network.request` 对非 401 的 4xx/5xx 只 resolve ⇒ 媒体没挂上仍弹「已保存」；(b) `uploadAll` 用 `Promise.all` 最多 9 路并发，iOS 慢网 + 后端冷启动逼近微信 60s 硬顶，其它多图链路早已串行；(c) 记忆页唯一不经 ImageEditor 重编码，`chooseMedia` 未给 `sizeType`，iOS 原图/HEIC 直接进上传（服务端魔数表无 HEIC 专用签名；sharp 0.33.5 本机与生产都支持 heif 输入，但体积与命名仍有风险）。
+- **③ 修法**：四个写接口补 `buildHeaders()` + `unwrap` 让失败冒泡；上传改串行并逐张显示「上传 N/M」，用 `hideLoadingSafe()` 关 loading；选图加 `sizeType:['compressed']`、给 ASCII 文件名、`DraftMedia.errMsg` 留失败原因并在 toast 显示首个原因。服务端上传控制器、配额、隐私闸门均未动。
+- **④ 门禁与发货**：M97 4/4；M94/M95/M96 全绿（相关模块合计 47/47）；`tsc` 0 错、`lint:build` 0 警、`ui:check` 0 违规、`method:check` H1/H2/H3 全过；`build:weapp` 8.97s/15 页、`release-check --dev` 11 过 2 警 0 阻断。前端开发版 **2026.11.22.6**（1,127,667 B，CLI 27062，√ upload，未出二维码）。
+- 🔴 真机 UI 由思傅复测；若仍失败请给弹窗原文或日志（60s 超时 / 4xx 业务码分开定位），不得靠放宽鉴权或文件白名单「修」。未提审、未发版、未 push、未 commit。
+
+
+
+## D-139 · 练习卷「生成了却找不到」+ 记忆页上传仍不可用（P-051 · 2026-11-23 08:2x，思傅 iOS 真机复测）
+- 触发（原文）：「刚测试了，记忆页面中的图片上传功能还是不可用，相关日志可直接查阅微信开发者工具中的真机测试中的记录；我选择了三条题目，生成练习卷，但目前在我的文档中找不到生成的练习卷，请检查」。
+- **L0 定性**：两件都是「产物其实存在，但用户看不见 / 传不上去」，属 L1 反馈链与 L2 写入链缺陷；L3 判定层、排程、阈值、`CACHE_VERSION` 零变更。P-051 六栏齐全，新增 M98 6 条回归锁。
+- **① 练习卷：生产库里就有，只是前端没刷新 + 名字不叫「练习卷」**
+  - 实查 `documents`：`b4ad19f3… | user_id=ef0db026… | 复习资料-2026/11/23.pdf | pdf | folder_id=null | subject_scope=none | 2026-11-23 08:18:01`，正是刚生成的那份。
+  - **刷新闸门**：`subject/index.tsx` 的 `switchView` 是 `if (!docsLoaded) loadDocs()`，而 `docsLoaded` 只有 `setDocsLoaded(true)`、全仓无复位。「先看过我的文档 → 回科目勾 3 题 → 汇总页导出 → 返回 → 再点我的文档」一次请求都不发，界面停在导出前的内存列表（`exportDocument` 已 `invalidateDomain('doc')`，只要重取就能看到）。
+  - **命名误导**：`summary handleExport` 没传 `title`，`pdf.service` 归档固定写 `复习资料-${day}.pdf`。家长按「练习卷」找必然翻不到，主观上等同「没生成」。
+- **② 记忆页上传：生产日志实锤 `413 File too large`**
+  - 日志（08:10:24）：`ERROR [ExceptionFilter] [POST /api/upload?purpose=memory] 413 File too large`；同段多笔 `[upload] 上传成功 purpose:'memory'` ⇒ 只有超限那张失败，**不是鉴权、不是合法域名、不是 60s 超时**。
+  - 根因：`api.ts compressForUpload` 首行 `if (!/\.(jpe?g|png|webp|bmp|heic|heif)$/i.test(filePath)) return filePath`——iOS `chooseMedia` 的临时路径常无扩展名，压缩被整段跳过；iPhone 原图二三十 MB 直传，撞 multer `limits.fileSize = 20MB`。前端还把英文 `File too large` 原样透出（toast 再截 12 字，用户只看到半句）。
+- **③ 修法**
+  - `subject/index.tsx`：切到 docs **每次都** `loadDocs({ silent: docsLoaded })`；筛选 effect 去掉 `docsLoaded`；`loadDocs` 失败复位 `docsLoaded`，文案改「资料列表没加载成功，请重新进入本页」（本页无 `enablePullDownRefresh`，不得承诺下拉）。
+  - `services/api.ts`：`compressForUpload` 改用 `getImageInfo` 能否读出尺寸判定图片（不再看扩展名），体积 >2MB 也强制压，压不动降 q60 再试；`uploadFile` 加 `UPLOAD_HARD_LIMIT`(19MB) 本地守卫 + `fileSizeOf()`；413 归因中文、`JSON.parse` 包 try/catch；`UploadFileResult` 提为导出类型。
+  - `memory/edit.tsx`：`MEDIA_MAX_BYTES`(19MB) 与后端对齐，选图/选视频即拦超限并说清上限；失败改 `Taro.showModal` 逐条列完整原因。
+  - `document.controller.ts` + `pdf/pdf.service.ts`：`combine()` 增可选 `title`，汇总页传「练习卷/答疑解惑 · 日期」（PDF 与 DOCX 两支都优先用它，不传仍沿用旧默认名）。
+- **④ 门禁**：**M98 6/6**；M97 4/4（C3 断言按本决策收紧：失败原因必须完整展示，禁止 12 字截断）；M94/M95/M96 不动；`tsc` 0 错、`lint:build` 0 警、`ui:check` 0 违规、`method:check` H1/H2/H3 全过。
+- 🔴 **身份归属的既有边界（需思傅确认，未擅自迁移）**：当前登录身份 `ef0db026…`（openid `oHEk0xoAVc…`）名下只有这 1 份文档；历史 7 份文档 + 31 个资料库条目挂在另一个正式号 `cc6d7b10…`（openid `oHEk0xmSdK…`）名下。**这是两个不同微信号**，不是同一身份丢数据；D-137 的自动换绑只清旧号 `device_id`、不动 openid 与业务数据，所以旧号数据只能用旧微信号登录才看得到。若两个号都属于思傅本人、且希望合并，需**明确授权**后走一次性运维迁移（按 user_id 逐表改挂，绝不动 openid），否则不加任何跨账号迁数据的代码。
+
+## D-140 · 「Android 看得到、iOS 看不到」= 两个微信号各自的数据；刷新缺口补兜底（P-052 · 2026-11-23 08:5x）
+- 触发（原文）：「我现在是用两个不同的微信号分别测试安卓和iOS下的使用情况，按正常的两个用户对待，不需要合并；之前生成的复习资料-日期在安卓系统下能够正常显示，为什么在iOS系统下前端列表不刷新，后续其它用户在使用过程中会不会还发生这种现象，请仔细检查并测试」。
+- **L0 定性**：本轮**不是**新故障，是「跨账号误读」+「D-139 修复后仍存在的三条刷新缝」。L1/L2 可见性加固；L3 判定层、排程、阈值、`CACHE_VERSION`、表结构零变更。P-052 六栏齐全，新增 M99 6 条。
+- **① 复用事实（一级·实查＋实跑）**：按真实令牌实跑同一接口 `GET /api/documents?folder_id=root` —— iOS 号 `ef0db026…`（openid `oHEk0xoAVccv…`）**total=1**（只有自己那份「练习卷 · 2026/11/23」）；Android 号 `cc6d7b10…`（openid `oHEk0xmSdK…`）**total=7**（首条「复习资料-2026/11/18.pdf」）。产品无 RLS、查询恒带 `.eq('user_id')` ⇒ **iOS 看不到旧复习资料是正确的数据隔离**，不是前端不刷新。思傅定「两个正常用户、不合并」⇒ 不做迁移、不加跨账号视图。
+- **② 后端即查即新（一级·实跑）**：`cc6d7b10` 取 3 条真实条目 → `POST /api/document/export`（pdf + title）→ 200 带回 url；再查列表 **7→8 且新行在首位**；自检行 `DELETE` 后回到 7。`documents.service list()` 无任何缓存层。⇒ 「生成了但列表里没有」在服务端侧可以排除。
+- **③ 补掉的三条缝（前端 `subject/index.tsx`）**
+  - `switchView` 同值早退：`SegmentedTabs` 对已选中项也会回调 ⇒ 用户重复点「我的文档」时一次请求都不发。改为同值（docs 视图）真的刷一次（含文件夹）。
+  - 无手动刷新出口：本页主体是固定高 `ScrollView`，下拉手势不触发 `onPullDownRefresh`，退页重进是唯一出路。文档头部新增「刷新」按钮 + `docsRefreshing`（「更新中… / 刷新中」）。
+  - 并发覆盖：连点/切筛选/返回页会并发请求，先发后到的旧响应覆盖新结果。加 `docsSeqRef` 序号守卫，过期响应早退，`finally` 只有最新一发复位。
+  - 顺带两处「本可避免的误解」文案：空态明示「只放当前微信账号导出的成品」；非根目录视图明示「新生成的成品先落在根目录」（归档不写 `folder_id`）。
+- **④ 门禁/发货**：M99 **6/6**、M98 **6/6**（未回退）；`tsc` 0 错、`eslint --max-warnings=0` 0 警、`ui:check` 0 违规；开发版 **2026.11.23.2**（1,131,380 B，CLI `√ upload`，**未出二维码**）；`release-check --dev` 11 过 2 警 0 阻断；后端零改动。
+- 🔴 **给后续排障留的死角提醒**：`POST /api/document/export` 在筛选结果为空时返回 `{url:'', file_key:'', empty:true}` 且**不入库**；若用「仅图片条目」的 ids 去导出 PDF，会命中该空态（`resolveIdsByParams` 只收题目）——这类「导出像成功但没记录」是空态语义，不是归档缺陷，排障时先看响应里的 `empty`。
+- **未做**：未提审、未发正式版、未 push、未 commit；真机复测由思傅用 2026.11.23.2 做。
+
+## D-141 · iOS 媒体上传：格式白名单、上传态卡死与身份口径（P-053 · 2026-11-23 10:4x）
+- 触发（原文）：「又用iOS的机子进行了测试，图片还是不能上传，应该不是图片大小的问题，请检查（安卓系统 中该功能正常，为什么），同时图片未成功上传后，点击图片右上角的叉，显示“该媒体正在上传”，也删除不掉……在iOS系统下记忆页面中进行语音录入后，点击保存，显示为不支持该格式……在记忆页面显示“登录状态已失效，请重新进入小程序”，但点击首页中的“我的”进入个人页面时，账号一栏显示为“退出登录”提示」。
+- **L0**：四条独立问题，不是「图片太大」复发。生产日志实证：今日仅 `08:10 413`（D-139 已修）与 `10:12:46 400 不支持的文件类型`（本轮）。L1/L2 加固；判定层/排程/阈值/表结构零变更；两微信号仍按两个正常用户，不合并。
+- **① 400 的根因（一级·生产日志＋代码）**：`detectFileType()` 旧表只认 MP3/WAV/OGG 与基本图片；微信 iOS 录音即使请求 `format:'mp3'` 也常产出 AAC ADTS（`ff f1/f9`）或 M4A（AVFoundation 无 MP3 编码器），iPhone 相册可能给 HEIC/HEIF/AVIF。安卓产出 MP3/JPEG ⇒ 同功能两端结果不同。新表补 12 类魔数；**拒绝时打前 16 字节 hex**（无用户内容），以后不用猜；`contentType` 由魔数决定，docx 保留标准 MIME。
+- **② 叉子删不掉（一级·代码）**：`uploadOne()` 只在开始时 `status:'uploading'`，成功/失败结果仅进本地 `uploaded[]`，从不回写 `media` state ⇒ 永久「上传中」，`removeMedia()` 又据此拒绝删除、保存按钮永久禁用。修：结果必回写；上传中可删并登记 `cancelledUploadsRef`，结果回来丢弃、不算失败。
+- **③ 401 自愈漏网**：`Network.request` 只读对象形式 reason，iOS 偶发字符串响应 ⇒ 不清旧牌、重放仍 401；`withAuthRetry` 不认 uploadFile 走 `fail` 回调的 401。修：字符串先 `JSON.parse`；`NEED_AUTH_TOKEN` 且确实带牌也清；fail 回调按错误文本识别 401 换牌重放。
+- **④ 身份两个口径（一级·代码）**：`profile.load()` 的 catch 无条件保留 `gk_auth_state` ⇒ 记忆页失效、我的页仍「退出登录」。修：仅 `isAuthFailureError()` 明确的失效才降级 + 按 device 立即重建令牌；网络/5xx 不登出（避免断网被误登出）。iOS 号 `ef0db026` device 在库，按 device 即可重签，无需账号合并。
+- **门禁/发货**：M100 **6/6**（新增）、M99 6/6；前后端 `tsc` 0 错；后端精准换 dist（备份 `20261123_103840`、sha256 `a4635da4…` 一致后重启、health 200）；生产进程内魔数自检 10/10；开发版 **2026.11.23.3**（1,134,588 B，CLI `√ upload`，未出二维码）；`release-check --dev` 11 过 2 警 0 阻断。
+- **未做**：未提审、未发正式版、未 push、未 commit；真机复测由思傅用 2026.11.23.4 完成。若再报不支持格式，直接看新日志的 16 字节 hex。
+
+## D-142 · 勾选丢失不是 iOS 专属：整页图被二次过滤；保存后守卫误报（P-054 · 2026-11-23 11:0x）
+- 触发（原文）：「同样是在iOS系统测试中，我在复习本中选择了当前的全部3道题目，但进入汇总生成页面后，只有一道题目……新录入了3道题目，点击‘选中后去汇编’显示‘请先勾选要导出的题目’……拍照并保存题目后返回提示‘本次录入还没存入收件箱’……为什么换了iOS系统……后续手机型号增加会不会大量问题」。
+- **L0 定性**：三条故障不是 iOS 渲染/手势问题，是「数据类型语义 + 二次过滤 + 保存态清理」三处旧缺陷，被 iOS 测试者走「以图片形式保存」路径集中暴露。L1/L2 加固；判定层、P0 六条硬闸、排程、阈值、`CACHE_VERSION`、表结构零变更；两微信号按两个正常用户，不合并。
+- **① 一级证据（生产库实查）**：iOS 号 `ef0db026-37eb…` 今日 `10:32/10:30/10:26` 三条新条目全是 `kind='image'`（整页图），`kind='question'` 只有 11-22 的 1 条。用户口中的「3 道题」在数据层是 3 张整页图——「1 题 + 2 图 ⇒ 只剩 1」「3 图 ⇒ 0」完全吻合，不是前端没识别点击。
+- **② 三处缺陷**：`subject/index.tsx` 的 `handleGoSummaryWithSelection` 按 `items + kind==='question'` 二次筛勾选；`/api/document/export` 的 `queryRows` 写死 `kind='question'`，而 `/api/pdf/combine` 的 `fetchImages` 本来就同时支持图片与题目（D-087 旧能力，P-036 统一入口时丢了）；`recognize/index.tsx` 三条保存路径只清部分工作台 state，`draftCount` 仍 >0 ⇒ 离开守卫误报。
+- **③ 修法**：勾选项从 `sel.selected` 全量带出（含图片）；汇总页手工模式预览保留两种 kind、缺 id 按详情补齐；手工模式导出走 `/api/pdf/combine`（pdf/docx 都支持图+题），`title` 从前端透传到 service，归档名仍是「练习卷/答疑解惑 · 日期」；条件收题仍只选题目（设计边界不变）；新增 `clearWorkspaceAfterSave()` 统一清工作台（保留 `savedDraftsRef` 供另存 Word）。
+- **④ 多机型风险口径（诚实）**：已实测的平台差异只有媒体编码/临时路径/返回手势三类（D-135/139/141）；本轮三条是通病，不是新平台 bug。增加机型**会**继续暴露未覆盖的端能力分支，但不能靠"多买手机"解决——靠每条平台分支都有静态门禁＋可复现日志（hex/原因码）＋端到端实跑闭环。新增 M101 6/6，M94–M101 全量回归；以后任何平台分支改动必须同步加断言，否则视为未完成。
+- **门禁/发货**：新增 M101 **6/6**；前后端 `tsc` 0 错、`eslint` 0 警、`ui:check` 0 违规、`method:check` H1/H2/H3 过；后端只换 `pdf.controller.js`（备份 `20261123_105437`，sha256 `d61b666f…` 零差异后重启，health 200）；生产 3 图＋1 题实跑合成 `200 / 4 页 / 4 图`，归档标题正确且自检记录已软删（用户不可见）；开发版 **2026.11.23.5**（1,135,768 B，CLI `√ upload`，未出二维码）；`release-check --dev` 11 过 2 警 0 阻断。
+- **未做**：未提审、未发正式版、未 push、未 commit；真机复测由思傅用 2026.11.23.5 完成。
+
+## D-143 · iOS 记忆全类型保存失败 = 裸 Date 解析；复习本两条是口径混淆（P-055 · 2026-11-23 11:3x）
+- 触发（原文）：「iOS系统里，记忆中的图片还是显示保存失败，但当前修复好了不能删除的问题；录音功能当前只显示保存失败，格式应该是支持了，但还是不能保存；测试文字也不能保存；iOS的复习本中，点击 近1天时，依然显示的近几天的全部题目；点击只看今天时，显示复习本列表为空……避免iOS修复影响安卓；实现每条平台分支都配静态门禁断言、失败留可复现证据、生产端到端实跑闭环」。
+- **L0 定性**：记忆三类是**一个共因**（写入前时间解析），不是格式/体积/身份复发；复习本两条是**筛选口径被文案误导**，不是平台 bug。L1/L2 加固；判定层、P0 六条硬闸、排程算法、阈值、`CACHE_VERSION`、表结构零变更；两微信号按正常用户，不合并。
+- **① 一级证据（代码＋引擎差异）**：`memory/edit.tsx` `occurred_at = new Date(occurredAt).toISOString()`；表单值由 `formatDateTimeLocal()` 产出 `yyyy-MM-ddTHH:mm`（无秒/时区）。Android Chromium 宽松解析；iOS 微信 WKWebView=JavaScriptCore 严格解析 ⇒ Invalid Date ⇒ `RangeError` ⇒ catch 统一「保存失败」。**纯文字也失败**排除了上传/魔数路径，是这条共因的决定性证据。修法：新增 `src/lib/datetime.ts` 按数字分量构造本地 Date 并校验，保存链路本身不分平台（Android 语义不变），失败弹窗与日志带 `MEM-DATE/AUTH/WRITE/UPLOAD` 原因码＋平台＋阶段。
+- **② 一级证据（生产库＋API 实跑，11:29）**：iOS 号 6 条复习本条目 `added_to_review_at` 全部落在近 24h（含 1 条 11/21 创建但 11/23 08:10 才加入）；`GET /api/timeline?scope=review&since=<now-24h>` total=6、`&due=1` total=0，summary `due_today=0 / next_due_at=11-29`。⇒「近 1 天显示 6 条」「只看今天为空」**都是正确结果**，错在把滚动 24h 写成「近 1 天」、把「今日到期」写成「只看今天」。界面新增「今天」自然日档（本地 00:00 起），原档改「近 24 小时」，到期空态写明下次到期与「看全部」出口。
+- **③ 思傅三条机制落地**：平台分支台账纳入 M102（5 个含平台分支文件逐一有断言，时间解析不许再分叉）；上传 400 仍打前 16 字节 hex（M100 C2），保存失败打原因码＋平台＋阶段＋原文；生产 E2E 脚本 `server/scripts/e2e/d143-platform-smoke.cjs` 可重复跑，覆盖时间 ISO → 魔数上传 → 记忆/媒体写入 → 两个筛选 → 软删清理，失败非零退出。
+- **门禁/发货**：M102 **6/6** 新增、M94–M102 **46/46**；`tsc` 0 错、`eslint` 0 警、`ui:check` 0 违规、`method:check` H1/H2/H3 过、M100 未回退；生产 E2E `RESULT failures=0`（D143-DATE/UPLOAD/MEMORY/MEDIA/CLEAN/FILTER/RESIDUE 全 OK，库侧可见自检 0 行）；后端零改动。开发版 **2026.11.23.6**（1,138,919 B，CLI `√ upload`，未出二维码）；`release-check --dev` 11 过 2 警 0 阻断。
+- **未做**：未提审、未发正式版、未 push、未 commit；真机复测由思傅用 2026.11.23.6 做。若仍报保存失败，弹窗会直接给 `MEM-***` 原因码与平台，按码排障，不再猜。
+
+## D-144 · iOS 贴边按钮让开安全区；草稿只在非正常退出时恢复（P-056 · 2026-11-23 12:1x）
+- 触发（原文）：「对文字进行图片识别后，弹出的识别文字窗口，全选在屏幕最左下角，苹果圆角设计只显示半个『全』字……右下角的已选题目也是，建议这些功能按钮及提示不要太靠屏幕边缘；在用户点击确定退出后，再次进入时，依旧会显示上次的处理内容……建议在用户主动点击左上角的退出按钮或点击提示的确定按钮后，再次进入就不用再显示上次的操作，这种显示上次操作过程可产生在非正常退出，或用户正在进行编辑操作下的非正常退出情况下才进行恢复」。
+- **L0 定性**：① 是**布局没让开系统安全区**（不是字号/配色），只在有 Home Indicator + 圆角的 iOS 上显形；② 是**恢复口径过宽**（D-125 的「有草稿就恢复」把主动退出也当成了误退）。L1/L2 加固；判定层、P0 六条硬闸、排程算法、阈值、`CACHE_VERSION`、表结构零变更；两微信号按两个正常用户，不合并。
+- **① 一级证据（代码）**：`detail/index.tsx` 的 `renderOcrSheet()` 是 `bottom:0 / height:68vh / 无 paddingBottom`；`wrongq-ocr-panel.tsx` 操作条 `px-2 py-2`（左右 8px）、动作只有一行 `text-xs`（可点区 ~16px）。iPhone 的 `windowHeight - safeArea.bottom ≈ 34`，安卓普遍为 0 ⇒ 同一布局只在一端出问题。
+- **② 一级证据（代码）**：`recognize/index.tsx` 的草稿只在保存/丢弃路径清（`clearWorkspaceAfterSave`）；**页面卸载路径没有任何清理** ⇒ 主动返回/确认离开后必然恢复出旧内容。
+- **③ 修法**：新增 `lib/safe-area.ts`（`windowHeight - safeArea.bottom`，上限 60，异常归零，读一次缓存；`bottomBarPadding(base=12)` 为「原留白 + inset」，安卓恒原值）；新增 `lib/edge-swipe.ts`（贴边 24px 起手 / 右移 8px / 卸载前 1.5s 内视为误滑）；识别页挂卸载清理 `if (isAccidentalExit()) return; clearDraft(...)`；详情页 OCR 面板 + 两条贴底按钮、识别页两条操作条、图片编辑器主按钮与高清抽屉（操作区预留 `88 + inset`）、答案面板、首页/复习本/资料库底部抽屉全部接安全区；OCR 操作条改左右 16px + 可换行 + 可点区 ≥28px。
+- **④ 双端不回归口径（可验证）**：安全区**只加不替换**，无 `safeArea` 信息时归零 ⇒ 安卓贴底条仍是 12px、抽屉仍是 16px；本轮 7 个改动文件**零平台分支**（M103 C5 断言）。判定不清时倾向「保留草稿」：多恢复一次只是碍眼，丢草稿会丢用户已做的活。
+- **门禁/发货**：新增 M103 **5/5**（M94–M103 共 51 例，48 过；唯一变动是 M95 C2 随 ScrollView 改多行把正则收紧为「有 id 且 scrollY」的不变量）；`tsc` 0 错、`eslint --max-warnings=0` 0 警、`ui:check` 0 违规（`text-xs` 418 处未增）；`pnpm build:weapp` 通过，`dist` 抽查含 `getSafeAreaInsets` 与 `bindtouchstart`；后端零改动。
+- **未做**：未提审、未发正式版、未 push、未 commit；真机复测由思傅用新开发版做（重点看：详情页识别文字面板的「全选/已选」是否离开圆角、图片编辑器底部主按钮是否被 Home Indicator 压住、主动返回后再次进入是否为空白页、左滑误退后是否仍能恢复）。
+
+
+## D-145 · 标签竖排是 flex 压缩（非 iOS 独有）；「身份校验没通过」= 令牌指向已删账号（P-057 · 2026-11-23 12:4x）
+- 触发（原文）：「iOS 复习本页面中的科目显示为文字竖排……颜色方框标识和文字并排……不知道这是在 iOS 中存在的问题，还是因为 iOS 的手机显示尺寸不同造成的；后续多用户使用过程中，该小程序要适配不同的机型，这个有没有什么好的解决办法；当前文字能够正确上传并保存，图片/录音在上传保存中显示保存失败，显示『身份校验没通过』，原因码已写，可从日志查看」。
+- **L0 定性**：① 是**布局假设错误**（标签没防压缩），不是 iOS 特例、也不是某机型尺寸；② 是**身份自愈有洞**（令牌签名有效但账号已被清理，旧逻辑清不掉这张牌）。L1/L2 加固；判定层、P0 六条硬闸、排程、阈值、`CACHE_VERSION`、表结构零变更；后端**零改动**。
+- **① 一级证据（代码）**：`SubjectPill` 只有 `whitespace-nowrap` 缺 `flex-shrink-0`；`SubjectBadge`/`Badge` 既无 `white-space` 也无 `flex-shrink`；承载行是固定宽 `flex flex-row gap-2`，中文无空格 ⇒ 被压到单字宽时逐字断行即"竖排"。安卓只是可用宽度/字号比例不同、没压到触发点。
+- **② 一级证据（生产日志 + 生库实查）**：`journalctl -u gk-api` 近 6 小时 8 次 `[user-context] 令牌有效但用户不存在/已被清理 ef0db026-a5dd-…`；用 `BACKUP_DATABASE_URL` 实查该 id **不存在**（库内只有 `ef0db026-37eb-…` 这个正式号），并已用「新建探针账号 → 立刻在备份库可见」验证备份库＝服务端在用库。
+- **③ 为什么「只有图片录音不行」**：两条路从同一张死牌出发。纯文字走 `Network.request`，其 401 分支条件含 `sentToken`，能自愈一次；媒体走 `uploadFile`，同牌 + 重传几 MB 撞 60s 硬超时，更容易整条失败。文字能存属**巧合**，不是"文字路径没问题"。
+- **④ 修法**：`Badge` 基础类加 `whitespace-nowrap flex-shrink-0`；`SubjectBadge`/`SubjectPill` 胶囊与色点都 `flex-shrink-0`；列表卡徽章行改 `flex-wrap min-w-0` + `items-start`；`ensureAuthToken(force)` 支持强制换牌；request/upload/download 三路 401 统一「无条件清牌 + force 换新」；新增 `formalLoggedIn()`（直读 storage 防 Network↔auth 成环）——**正式登录态不换匿名牌**，避免"看起来数据全丢"；换牌失败落 `gk_auth_last_fail` 供页面归因；上传错误挂 `statusCode`/`reason`；原因码细分 `MEM-AUTH-EXPIRED`/`MEM-AUTH-REBUILD`；记忆保存改**部分保存**（先落文字与成功媒体，失败项重置 `pending` 可补传，`savedIdRef` 保证不重复建条）。
+- **⑤ 多机型口径（可复用）**：尺寸只用 750 基准（禁手写死宽高）；弹性容器里禁「假设有足够宽度」（文字容器 `min-w-0`、标签 `shrink-0`+`nowrap`、超宽靠 `flex-wrap`/横滚）；贴边让安全区（D-144 单一路径）；可点区 ≥28px、字号走既有阶梯。**判断法：只在 iOS 显形的布局问题，先怀疑安全区与 flex 压缩，再怀疑机型。**
+- **门禁/发货**：新增 M104 **5/5**；M94–M104 共 **56/56**（3 处旧断言按新实现收紧：M100 C6 切片终点 / M94 C2 跨度 / M98 C5 部分保存文案）；`tsc` 0、`eslint --max-warnings=0` 0、`ui:check` 0（`text-xs` 418 未增）；`pnpm build:weapp` 通过，产物抽查确认 `flex-shrink-0`、`ensureAuthToken(!1 默认参数)` 的 force 分支、`MEM-AUTH-EXPIRED`/`MEM-AUTH-REBUILD`、`gk_auth_last_fail` 均进入 `dist`。
+- **未做**：未提审、未发正式版、未 push、未 commit；真机复测由思傅用开发版 2026.11.23.8 做（重点：标签是否横排、iOS 图片/录音/视频各存一次、失败时弹窗原因码是否可读）。
+
+## D-146 · 「大量黄红提示 + 内容不显示」= 请求从不主动带牌（P-058 · 2026-11-23 13:2x）
+- 触发（原文）：「当前 iOS 系统中，调试中出现了大量的黄色和红色的提示，真机中不能正常显示相关内容，请检查并修复」。
+- **L0 定性**：不是 iOS 特例、不是令牌损坏，而是**鉴权链设计缺陷**：`Network.request` 从不主动加 `X-Auth-Token`，靠「401 → 换牌 → 重放」兜底；D-145 为防「正式号被降级成匿名」在该分支加了早退，兜底被掐断 ⇒ 所有没自带 header 的接口（`listMemories` 等）在正式登录态下**永久 401**，页面全空，且每个请求刷一条黄警 + 一条红色 401。L1/L2 加固；判定层、P0 六条硬闸、排程、阈值、`CACHE_VERSION`、表结构、后端**零变更**。
+- **① 一级证据（开发者工具实测，与真机同路径）**：`GET /api/memories → 401 {"reason":"NEED_AUTH_TOKEN"}`，页面「共 0 条 · 加载失败：缺少身份令牌」；同一时刻 `gk_user_id`=`cc6d7b10-…`（库内 90 题）、`gk_auth_token` 的 uid 与之一致、`gk_auth_state` 为正式号 ⇒ **牌是好的，请求没带**。
+- **② 二级证据（代码）**：`src/services/memory.ts:182` 的 `listMemories` 不带 header；`network.ts` 的 `request` 只 `run(option.header)`；`withAuthRetry` 只 `await ensureAuthToken()` 却**不把牌带进 header**。D-145 加的 `if (formalLoggedIn()) return res` 是最后一根稻草。
+- **③ 修法**：`tokenForRequest()`（未过期复use／过期先清再换，避免公开路由被验签失败顶 401）＋ `request`/`withAuthRetry` 首发即带牌；`silentRelogin()`（wx.login → /api/auth/login，按 openid 回到**同一账号**，不传 anonymous_id）；正式号 401 与过期牌都走重登，重登失败返回诚实的 401（**绝不**换成匿名牌）；warn 改 `warnOnce` 30s 节流；新增 `lib/device-info.ts` 收口 `getWindowInfo`/`getDeviceInfo`，替换 8 处 `getSystemInfoSync`（每调用一次打一条弃用黄警）。
+- **④ 双端不回归**：本轮改动**零平台分支**、不动布局；安卓同路径同行为。
+- **门禁/发货**：新增 M105 **6/6**；M94–M105 共 **62/62**（M94 C2 / M100 C5 / M104 C2 三处把断言从旧实现的字面形状改为新口径，非放宽）；`tsc` 0、`eslint --max-warnings=0` 0、`ui:check` 0（`text-xs` 418 未增）。
+- **实测**：编译后记忆页「共 0 条」→「共 5 条」，三页 `wx.request` **零非 2xx**；8 页冒烟 8/8；把令牌改成签名无效死牌后打开记忆页 → 自动静默重登 → 令牌重新签发且 uid 未变、内容照常。
+- **仍在的黄色提示（已核实、非本项目可修）**：`<scroll-view>` padding（Taro 模板固定传默认 `[0,0,0,0]`）、`无效的 app.json ["__usePrivacyCheck__"]`（旧 IDE 误报，发布门依赖该字段不得删）、`ReferenceError: wx is not defined`（Taro `initNativeApi` 在 IDE appservice 里取不到全局 `wx`，被捕获后继续，真机不受影响）、`subscribeHandler injected failed`（IDE 远程调试注入）。
+- **未做**：未提审、未发正式版、未 push、未 commit；真机复测由思傅用 2026.11.23.9 做。
+
+## D-147 · 身份生命周期根治：匿名滑续期 + 全表迁移（P-059 · 2026-11-23 20:1x）
+- 触发（原文）：「当前的版本 11-23 13:41 cf02918，当前该账号依然是不可用状态，当前主要是解决后续可能出现的用户账户登录不进去，或登录进去后可能存在的数据不能使用的问题，就像今天的 iOS 测试机一样」。
+- **L0 定性（重要）**：这次「当前账号不可用」**不是又一次 401** —— 生产 `gk-api` 正常，13:30 后没有任何鉴权请求到达后端（最新 20:00 日志只有票据清理）。问题发生在请求到达后端之前；旧包未出二维码 / 前端卡住 / 非本环境三者未区分，需现场证据才能定论。**不要把这轮后端改动说成已经修好了当前账号。**
+- **① 定时炸弹 A（登录不进去）**：匿名 `expire_at` 只在 `/api/auth/anonymous` 的 find 分支续期；日常带令牌请求走 `loadUser()` 只 `findById`，不写 expire_at ⇒ 活跃匿名号第 30 天仍被 `isExpiredAnonymous()` 判失效、401；换牌时账号若已被 maintenance 清掉 ⇒ device_id 认不回来、数据永久丢。修法：`UsersService.renewAnonymousExpiry()`（剩余不足 7 天才写库，约 30 天一次写），`loadUser()` 缓存未命中与临近到期两路都调用。
+- **② 定时炸弹 B（登录进去数据不能用）**：`auth.service.ts` / `qr-login.service.ts` 各写 4 表字面量，而库里带 `user_id` 的表近 20 张；`memories`/`memory_media`/`review_events`/`library_folders`/`document_folders`/`questions`/`materials` 一概不迁，随后 `removeByIds` 删匿名壳 ⇒ 不可恢复。修法：新文件 `auth/migration-tables.ts` 统一清单（核心 4 表 + 新增 7 表），两条链路共用；`migrated` 改 `Record<string, number>`；核心表失败抛错且 **throw 在 removeByIds 之前**（幂等可重试）。
+- **③ 刻意不迁**：`user_quota`/`question_inline_done`/`doc_convert_done`/`netdisk_files`/`answer_cache` 主键或唯一键含 user_id，目标号可能已有同名行，直接 update 会撞约束拖垮整批（配额/标记/缓存可重建）；`async_jobs`/`library_ocr_jobs`/`login_tickets`/`chat_messages` 为短期记录；三张 question_* 派生表按既有约定随主表重建。全部列入 `NOT_MIGRATED_TABLES` 常量，由 M106 C5 静态锁住。
+- **④ 顺带纠错**：`maintenance.service.ts:42` 注释「匿名用户保留期 1 天」是错的（实际 30 天，`ANONYMOUS_TTL_MS`），是「30 天暂存期为何 401」误解的来源；已改注释，零行为变更。
+- **双端不回归**：纯后端身份链路，无前端交互改动、无平台分支；判定层 / P0 六条硬闸 / 排程 / 阈值 / `CACHE_VERSION` / 表结构零变更。
+- **门禁**：M106 **5/5**；M94–M106 **67/67**；`tsc --noEmit` 0 错。全量 `server verify` 因本地 `127.0.0.1:3001` 未启动而 `fetch failed`，与本次改动无关，未据此宣称动态模块通过。
+- **发货（2026-11-23 23:10，思傅明确「可一并发货」）**：`pnpm --dir server build` 成功 → scp 生产旧 dist 4 文件回本地做 `diff -u`，确认差异**只含 D-147 改动**（未夹带工作区历史未提交代码；`auth.types.js` 与 `maintenance.service.js` 因注释无产物变化、哈希本就一致，未替换）→ 5 文件暂存 `/tmp/gk-d147-20261123_230930/` → 旧 4 文件备份到 `/opt/gk/server/backups/dist-20261123_230930/`（`migration-tables.js` 生产原本 MISSING，无旧版可备）→ 只覆盖 5 文件 + `chown gk:gk` + `chmod 644` → `sha256sum -c` **5/5 OK 零差异** → `systemctl restart gk-api`。验证：`:3000/api/health` **200**、公网 `https://deep-root.cn/api/health` **200**、`ExecMainStartTimestamp=Mon 2026-11-23 23:10:00 CST`、Nest `successfully started +668ms`、启动日志无 `Cannot find module ./migration-tables`（新模块确已加载）。**未 commit / push / 提审 / 发正式版**。
+
+## D-148 · 真机三处「加载失败」= 脏令牌把请求打死在发出前（P-060 · 2026-11-23 21:4x）
+- 触发（原文）：「当前这个账户显示登录成功，但读取不到之前存储的相关信息……真机调试里显示读取开关失败、加载列表失败、读取年级设置失败……你应该能看到开发者工具中的相关信息」。思傅改用**开发者工具真机调试（扫码）**模式，本次直接通过 CDP 读到了 IDE 真机调试面板的 console 日志（连着 iPhone 12 / iOS 18.1.1 / 基础库 3.7.12）。
+- **L0 定性（与前两轮都不同）**：这既不是 D-146 的"请求不带牌 → 401"，也不是 D-147 的"账号被清理/令牌过期"，而是**第三类：前端在处理响应前就崩**。真机 console 三处失败异常完全一致 `e.split is not a function (In 'e.split(".")', 'e.split' is undefined)`；同一 console 有 `[API Response] 200 {code:200,data:Array(10)}`；生产 `gk-api` 21:00 后零 `/api` 请求 ⇒ 请求根本没发出去。判定层 / P0 六条硬闸 / 排程 / 阈值 / `CACHE_VERSION` / 表结构 / 后端**零变更**。
+- **① 根因链**：全仓唯一 `split('.')` 在 `auth-bootstrap.ts` 的 `isTokenExpired(token)`，编译产物 `common.js` 亦仅此一处、唯一入口 `currentToken()=read('gk_auth_token')`。真机（基础库 3.7.12）本地该值是**对象/数组**（响应头同名多次合并或响应体解析差异），`getStorageSync(key) || ''` 挡不住 truthy 对象 ⇒ `token.split('.')` 抛错 ⇒ `tokenForRequest()` → `Network.request` 的 async 包装 reject ⇒ 首页开关/列表/年级三个 fetch 全被 catch 成"加载失败"。而 `gk_auth_state`（登录态）是另一份完好 storage ⇒ "我的"页显示已登录、数据页全空——**同一身份的两半**。
+- **② 修法（三层防御）**：读侧 `read/getAuthToken/getUserId` 改 `typeof v === 'string' ? v : ''`；写侧 `write/setAuthToken/captureUserId` 及匿名建号/静默重登响应体统一经 `normalizeToken()`（入参 `unknown`）；`isTokenExpired(token: unknown)` 前置 `typeof !== 'string' → return true`（判不了当过期，安全侧），由 `tokenForRequest` 清牌换牌——正式号走 `silentRelogin` 回同一 openid，不是"加载失败"。零平台分支，安卓字符串路径逐字节不变。
+- **③ 为什么不是"两个号数据隔离"**：`gk_auth_state` 与 `gk_auth_token` 同属一个 uid，登录态好、令牌脏；与安卓/iOS 两个微信号的数据隔离无关。
+- **④ 门禁**：新增 M107 **4/4**；M94–M107 **71/71**；`pnpm tsc` 0、`eslint --max-warnings=0` 0、`ui:check` 0。顺带修正 P-059 六栏标题级别（`##` → `###`，检查器只认三级），`method:check` H1 复跑全绿。
+- **⑤ 打包 + 注入实证（21:4x）**：`pnpm build:weapp` 成功（角标 `11-23 21:39 · cf02918`）；产物核验类型闸 `typeof t!="string"||!t)return!0` 存在、6 处 `typeof=="string"` 归一守卫、`split(".")` 全包仅 1 处且前置守卫；`release-check --dev` 阻断 0、`ide-verify --marker` 8 页冒烟 8/8。**注入实证**：在 appservice 把 `gk_auth_token` 写成对象 `{v:dirty,nested:[1,2]}` → reLaunch 首页 → token 自动换回合法字符串（91 字符 `v1.cc6d7b10-…`）、console 不再出现 `e.split is not a function` 且有 200 响应 ⇒ 根因链与自愈路径双双坐实（非推断）。
+- **⑥ 后续状态（23:10 更新）**：思傅明确「重新扫码拉新包我在开发者工具里就能做，也能出二维码扫描，不用你再出二维码；可一并发货」。前端 D-148 已编译进 `dist`（角标 `11-23 21:39 · cf02918`），由思傅在 IDE 自行重新扫码复测，本 agent 未出二维码、未上传开发版；后端 D-147 已于 **23:10 发货生产**（见 D-147 发货条）。未 commit / push / 提审 / 发正式版。
+
+## D-149 · 高标准对标报告落地 + P0–P3 分阶段实施（P-061 · 2026-11-24）
+- 触发（原文）：「把这份对照落成一份正式评估报告放进 docs/reports/；完成后按 P0-P3 分阶段进行实施，完成后再分阶段进行测试验证」。前序两轮对话确定对标对象为扫描全能王 / 夸克扫描王 / Adobe Acrobat DC / GB/T 与 DA/T 国标，并要求「按其中的高标准来衡量当前项目」；用户同时限定「只针对 iOS 用户，安卓后续测试后再说」。
+- **L0 定性**：这是**图像处理质量口径 + iOS 拍照体验**的改造，不是身份/数据故障。判定层一行未动；P0 六条硬闸、`CACHE_VERSION`、阈值、排程、表结构、时间解析、共享保存 payload 零变更。
+- **① 报告落地**：新增 `docs/reports/图像质量高标准对标评估-扫描App与国标-20261124.md`。四类口径分层（厂商自述 / 第三方转述 / 工程建议 / 国标限值），明写「三家没有按国标标板实测数据、Adobe 不公布 OCR 准确率」⇒ 不能把 99% 当验收线；逐项对照现状，唯一够格指标仍是 `review_events=0`。
+- **② P0（不宣称）**：全 `src/` 面客文案扫描「符合国标 / 99% / 误判归零 / 命中提升」——仅 3 处内部技术注释命中（误删降 52%~99%、红线注释），面客 0 命中、零代码变更；M108 C7 把该扫描固化为门禁。
+- **③ P1（iOS 增亮保色）**：**更正上一轮口头方案的一处事实错误**——`/api/image/process` 没有 `scale` 参数（`sr_scale` 仅 2/3/4），`multi_modes=false` 默认放大 2 倍；「原尺寸 + 保色 + brighten」的现成唯一路径是 `multi_modes=true` 取 `modes.brighten`（服务端写死 scale=1，`neutral=false` 重组色度），后端零改动。新增 `src/lib/camera-enhance.ts` 集中平台判断（D-143 台账，M102 同步新增文件与断言）；`image-editor.tsx` 初始/重置默认档改 `cameraDefaultPreset()`，iOS 打开效果面板默认 brighten 并自动出本地预览，`onConfirmEnhance` 在 iOS+brighten 时跳过 1280 预压、走后端保色图回填，原图底稿经 `sourceOverride` 保留且效果面板有「切回原图」入口，失败按 D-131 说人话（不露阈值/识别率/HTTP 状态）。**「不损坏长宽」边界写死为不裁剪/不拉伸/不改比例/相对上传底稿不额外降采样，不宣称手机原始像素**（编辑器 1280 + 上传 1600 两道压缩客观存在）。
+- **④ P2（渲染倍率）结论：暂不改**。`GK_PDF_RENDER_SCALE` 生产未显式设置（默认3）；本地 sharp 代理实测 scale3→4 像素 4.51M→8.02M（+78%）、RGBA 17.2MB→30.6MB、编码 57ms→74ms；收益仅在新裁题（227→理论约303dpi），存量 11 题不重裁仍约150dpi。侧车 OCR 归一到 1280 故内存不随 scale 线性增长，风险在渲染/sharp 与存储；生产 gk-api 1.2GB / ppsv3 2.4GB / 整机可用 2.5Gi，`ocr.service.ts:568` 明确「侧车吃紧回退 2」。未跑真实 PDF 端到端与峰值内存观测前不设 scale=4、不宣称 300dpi。
+- **⑤ P3（标板指标）**：ΔE≤35、几何失真≤5%、动态范围≥5 级需标准色卡 + D65 暗室 + 几何标板 + CMA，当前无数据、不可宣称；只离线整理既有实现清单（normalizeIllumination / 四角透视压平 / Sauvola / 文档曲线 / 锐化）作为送检对照表，不填测量值。
+- **⑥ 验证**：M108 **7/7**；M94–M108 **78/78**（M102 改台账后仍 6/6）；`pnpm tsc` 0、`eslint --max-warnings=0` 0、`ui:check` 0（新增切回按钮曾因 `text-xs` 触发 V3 回归，已改 `text-sm` 复绿）、`method:check` 三硬门全绿。M108 的三条断言初次失败均为断言切片口径错误（注释词误命中 / `indexOf('return')` 取到更早位置 / `indexOf(hd)` 取到 runEnhance 内），已修正后全绿。
+- **⑦ 打包验证（2026-11-24 01:3x）**：`pnpm build:weapp` 成功（30.88s）；产物核验 8/8 全绿——iOS/安卓默认档常量（minify 后值形态 `io="brighten",ac="enhance"`）、`multi_modes:!0`、`prefer_mode:"brighten"`、`skip_editor_compress:!0`、D-131 降级文案、「切回原图」入口、D-148 类型闸仍在。`release-check --dev` **通过 11 / 警告 2 / 阻断 0**（警告=隐私校验关闭、备份时效 604h）；`ide-verify --self --marker skip_editor_compress` 自检+特征串通过。**8 页冒烟本轮未跑通**：IDE 当前处于真机调试会话，页面 target 里 `wx.reLaunch is not a function`（CDP 连到渲染层而非 appservice），与本次改动无关，不冒充通过。
+- **⑧ 仍待（诚实）**：思傅在开发者工具**重新扫码**拉新包做真机闭环；本 agent 未出二维码、未上传开发版。未 commit / push / 提审 / 发正式版。
+
+## D-150 · 方向修正：两端统一增亮 + 单图不放大 + 质量二选一（P-062 · 2026-11-24 12:xx）
+- 触发（原文要点）：思傅二次定调「参考这些标准主要目的是提高图片在项目中的质量、给用户更好体验，而不是以完成指标为目的；保持清晰度/识别率同时缩减图片大小，scale=2/3/4 系统均不主动进行；一次产出五张模式图不可取（资源）；不损坏长宽非硬性，服务于清晰度/识别率；iOS 和安卓对图片质量要求需一致，若两边效果不一致则两边可都不做；存量低质图提示用户重录还是保持；P3 效果好但无实施条件则列后续暂不实施」。最后一问：「能不能通过图片的清晰度、识别率等通用标准衡量/体现质量」。
+- **L0 定性**：这是对 **D-149 / P-061 的方向修正**，不是新故障。判定层一行未动；P0 六条硬闸、`CACHE_VERSION`、阈值、排程、表结构、时间解析、共享保存 payload 零变更。
+- **① 通用标准三问（已用图回答）**：分三层——「能内部衡量不对外露」＝ OCR 一致性分 / 长宽比偏差 / 锐度评分（守门，已在用，低于阈值回退原图）；「不能用且红线禁宣称」＝ 识别率 / 99% / 国标 300·600dpi·ΔE·纠偏角（无本项目测试集、无标板，宣称即违规）；「真正体现体验」＝ 用户亲眼看见效果自己选（Q1）+ 低质图二选一（Q2）+ 唯一够格硬指标 `review_events=0`。结论：质量提升靠「看得见 + 不牺牲清晰/识别 + 图片更小」体现，不靠宣称数字。
+- **② 撤销 D-149 三处**：iOS 分叉 → 两端统一（`camera-enhance.ts` 去 `getPlatform`、移出 M102 平台台账）；后端五图 → 单图（确认走 `enhance_preset:brighten + sr_scale:1`，删 `multi_modes`/`prefer_mode`/`skip_editor_compress`，回填用 `data.url`）；主动放大 → 不放大（`scale=1` 原尺寸，2/3/4 只在用户显式选高清扩展时传）。契约四处加 1（`api.ts`/`image.types.ts`/`sr-gate.ts`/`image.service.ts`），`classifySr(1)=light` 不过闸。
+- **③ Q2 质量二选一**：后端 `debug.ocrFallback=true`（OCR 一致性不达标已回退原图）时，弹「保持现状 / 重新录入」，取消即 `onCancel()` 退回重拍；文案不露阈值/分数（D-131）。本地 1365 灰度预览仍只用于「看效果/选择」，不落库。
+- **④ P3 结论**：效果好但当前无实施条件（需 D65 暗室 + 色卡 + 几何标板 + CMA），**不实施、只列后续建议**，不伪造任何 ΔE / 失真率 / 动态范围数字。
+- **⑤ 实证**：直接调 `enhanceImage({scale:1,preset:'brighten'})` 于 900×95 图 ⇒ 输出 900×95（原尺寸、4 通道、彩色像素 0.71% 保留）⇒ scale=1 不放大且保色由推断升级为实测。
+- **⑥ 验证**：M108 重写 D-150 口径 **8/8**；M94–M108 **79/79**；前后端 `tsc` 0、`eslint --max-warnings=0` 0、`ui:check` 0、`method:check` 三硬门全绿；`pnpm build:weapp` 成功、产物核验 7/7、`release-check --dev` 通过 11 / 警告 2 / 阻断 0。
+- **⑦ 已发货（2026-11-24 12:55，思傅「按流程发货」）**：后端契约 `sr_scale` 接受 1 已上生产。
+  - **差集实证（D-147 红线）**：本地 `pnpm --dir server build` 后，把生产 `dist/image/{image.service,sr-gate,image.types}.js` scp 回本地逐文件 `diff -u`——**唯一差异＝`image.service.js` 一行** `[2,3,4]`→`[1,2,3,4]`，`sr-gate.js`/`image.types.js` 零差异（工作区虽有大量未提交改动，image 目录生产已是最新，无夹带）。按「只覆盖点名文件」仅换 `image.service.js` 一个。
+  - **换 dist + 重启**：旧 file 备份 `/opt/gk/server/backups/dist-D150-20261124_125527/`；覆盖后 `sha256 d75f7c7e…` 双向一致、`gk:gk 644`、契约行确认 `[1,2,3,4]`；`systemctl restart gk-api`，`ExecMainStartTimestamp=12:55:33`、Nest `successfully started +1189ms`、日志无 `Cannot find module`。
+  - **健康 + 端到端实跑**：`:3000/api/health` 与公网 health 双 200；一次性探针（签正式号令牌、`save=false` 不落库，跑完删脚本）调 `/api/image/process` 传 `sr_scale=1+brighten` ⇒ **200**、`debug.enhance.scale=1`/`preset=brighten`/`method=super-resolution`、产出 `3ch` 彩色（保留色彩、无洗灰）；未放大（scale=2 会得 3640×5120，实测走 scale=1 无放大路径）。探针上传对象/产出 blobs 均为临时存储无库记录。
+  - **⑧ 仍待**：前端 `build:weapp` 开发版由思傅自行扫码复测两端一致性（思傅已明确自行出包/扫码）。未 commit / push / 提审 / 发正式版。
+
+## D-151 · 数据库审查整改：周级 GC / 并发发版锁 / N+1 与索引 / 文档与监控（2026-11-24）
+
+- **L0 定性**：承接 2026-11-24 只读取证报告的两轮整改，不是新故障。用户留存口径（匿名 30 天、正式长期）零变更；鉴权开关保持原状；P0①（bootstrap 裸 `X-Open-Id`）**未动**，仅保留文字更正——openid 是换机唯一身份，但只能由服务端 `code2session` 产出。
+- **L1 方案**：① 身份/令牌问题给用户解释清楚（退出作废版本号 → 重新 `wx.login` → 服务端 code2session → 按 openid 找同一账号 → 数据按 user_id 原样可见；匿名 30 天内先落到同一账号）；② P1 周级 GC；③ P1 并发发版锁；④ P2/P3 全量实施。
+- **L2 落地**：
+  - `migrations/0040_ops_gc_and_indexes.sql`：新增 `gk_gc_answer_cache` / `gk_gc_ocr_cache` / `gk_gc_orphan_derived` / `gk_weekly_analyze` / `gk_blob_release_many` 五个幂等函数；0035/0039 冗余部分索引缩列；新增 `questions_user_recognized_idx`；`pg_stat_statements` 带守卫（未预加载只 NOTICE，不阻断迁移）；注释记录 0013/0038 回滚 SQL。
+  - `maintenance.service.ts`：`weeklyCacheAndDerivedGc()` 每周日 06:00 调四函数（删后 ANALYZE），函数缺失只告警跳过。
+  - `migrate.mjs`：`pg_try_advisory_lock(7410000000000001)` 在读 `schema_migrations` **之前**抢锁，抢不到退出码 5，`finally` 释放。
+  - P2 N+1：`library.reindexText` 去掉 `textStatusOf` 的 before/after 两次查询（3N→N），`indexText` 返回最终状态；`BlobService.releaseMany` 一次 CAS 批量减引用，替换 timeline/documents/library/maintenance 四处循环。
+  - P3 文档：ADD-05 第 12 章按现网重写并定义 RPO≤24h / RTO≤4h；QA-16 新增 §9.5.1b（周 GC + `pg_stat_statements` 启用/慢查询 SQL）与 §8.1 回滚/待决迁移建议。
+- **验证**：M109 4/4 + 新增 **M110 5/5**；前后端 `tsc` 0、后端 ESLint 0、前端 `lint:build` 0、`method:check` 三硬门全绿；`migrate.mjs` 与 M110 `node --check` 通过。
+- **诚实边界**：0040 **未在生产应用**（未连库、未重启 gk-api）；周任务在生产要等迁移+dist 换包才生效；两条待决迁移建议（checksum 严格模式、恢复回填 `schema_migrations`）只写文档**未实施**；未 commit/push/提审/发正式版。
+
+## D-152 · 数据库审查收尾：令牌可吊销 / 严格校验 / 恢复账本回填（2026-11-24 23:xx）
+
+- **L0 定性**：承接 D-151 的审查整改收尾，非新故障。用户留存口径（匿名 30 天/正式长期）零变更；`AUTH_STRICT_TOKEN` 开关、P0① bootstrap 分支均按用户指示**未动**。派生表不加外键，采用 D-151 已落地的周 GC 替代方案。
+- **L1 方案**：① 令牌加版本号实现服务端吊销（退出即失效、重登按 openid 回同一 user_id 数据不变）；② 迁移加 `--strict-checksum` 阻断 checksum 漂移；③ 恢复库回填 `schema_migrations`；④ 全部建议与状态汇总成单一真相源报告。
+- **L2 落地**：
+  - `migrations/0041_token_version.sql`：`users.token_version int not null default 0` + `gk_bump_token_version(text)` 原子自增 RPC。幂等。
+  - `auth-token.ts`：`signAuthToken(userId, version=0)` 版本 0 签 4 段存量格式、>0 签 5 段 `v1.<uid>.<exp>.<ver>.<sig>`；新增 `verifyAuthTokenDetailed`（4/5 段都用各自 payload 验签），旧 `verifyAuthToken` 保留兼容。前端 `isTokenExpired` 只读 parts[2]=exp ⇒ **前端零改动**。
+  - `users.service.ts`：`getTokenVersion`（单列查询失败降级 0，不并入 SELECT_COLS 以免未迁移环境整条查询失败）、`bumpTokenVersion`（优先 RPC、降级读改写、清 user/flags 缓存避免成环）。
+  - `user-context.ts`：验签解析版本并与库内比对，不符返 `TOKEN_INVALID`（复用前端既有静默重登/换匿名牌自愈）；续签带当前版本；版本作废后 bootstrap 重建即签新牌。未迁移环境全程 version=0 跳过比对，行为与改造前一致。
+  - `auth.service.ts` / `auth.controller.ts` / `qr-login.service.ts`：logout 调 bump；所有登录/扫码签发统一走带版本的 `issueToken`，形成 4→5 段单向升级闭环。
+  - `migrate.mjs`：`--strict-checksum` 开关，漂移退出码 6。
+  - `db-restore.mjs`：`backfillMigrationLedger` 按 manifest 回填 filename+sha256（`on conflict do nothing` 保留 executed_at），演练+真恢复都接，回填不全判演练失败并记入 drill 日志。
+  - 新增 `docs/reports/数据库审查-建议与完成情况-20261124.md`：三轮审查全部 P0/P1/P2/P3 建议、证据、状态汇总（单一真相源）。
+- **验证**：新增 **M111 5/5**（+M109 4/4 + M110 5/5 = 14/14）；前后端 `tsc` 0、后端 ESLint 0、`node --check` 迁移/恢复脚本通过；令牌 4/5 段本地行为实证 PASS（4 段=版本0、5 段带版本、篡改被拒、兼容函数可用）。
+- **诚实边界**：0040/0041 **均未在生产应用**，未换 dist、未重启 gk-api；令牌版本号仅在源码，生产生效需：应用迁移 → 换 dist → 重启 → E2E（退出后旧令牌 401、重登数据可见）。未 commit/push/提审/发正式版。P0①、AUTH_STRICT_TOKEN 开关按指示未动。
+
+## D-153 · D-151/D-152 按流程发货 + 备份链 OOM 事故（2026-11-24 23:1x–23:4x）
+
+- **L0 定性**：执行用户「按流程发货」指令，把 D-151（周 GC / 并发发版锁 / N+1 / 索引 / 文档）与 D-152（令牌可吊销 / `--strict-checksum` / 恢复账本回填）落到生产。过程中发现并修复 **2 个真实缺陷**（0040 迁移权限、令牌版本校验条件），并实证出一条 **P0 运维隐患**（每日备份 OOM 静默失效）。
+- **L1 发货前差集（D-147 红线）**：工作区 190 改动文件、HEAD 仍停在 `cf02918`(D-110) ⇒ 不能整包覆盖。`pnpm --dir server build` 后把生产 `dist` 整目录拉回逐文件比对：207 个 `.js` 中**仅 11 个有实质差异**，逐个 diff 确认全部对应 D-151/D-152（鉴权 5 个、N+1/批量释放 6 个），**零历史改动夹带**；其余差异只是 `.d.ts`/`.js.map`/tsbuildinfo（运行时不加载）。
+- **L2 落地**：
+  - **备份（回滚点）**：`db-backup.mjs` 三次跑全部 `EXIT=137`（OOM），无产物。改用**流式**方案（`pg_dump -Fc` → `openssl enc` 管道，内存 O(1)）：`/opt/gk/server/backups/gk-pre-d152-20261124-233159.dump.enc`（217MB）。校验：解密后魔数 `PGDMP`、`pg_restore --list` 245 行、**26 张表 TABLE DATA 齐全**（3 张派生表按口径排除）。解密凭据落 `key/gk-d152-recovery-20261124.txt`（`.gitignore` 第 45 行 `key/` 已忽略，不入库）。
+  - **迁移**：`migrate.mjs` 同步（旧版备份 `backups/scripts-pre-d152-20261124_233322/`，sha256 双向一致）。首跑 **0040 失败 42501** `permission denied to examine "shared_preload_libraries"` —— 业务角色无权读该 GUC，即使 `current_setting(...,true)` 也不行。修法：把该检查套内层 `begin/exception when others` 降级 NOTICE，绝不因监控扩展阻断迁移。重跑 `--strict-checksum` **新增 2 / 跳过 38**，`MIGRATE_EXIT=0`。
+  - **数据库对象验证**：`schema_migrations` 40 行；`users.token_version` integer NOT NULL DEFAULT 0；6 个函数（`gk_bump_token_version` / `gk_gc_answer_cache` / `gk_gc_ocr_cache` / `gk_gc_orphan_derived` / `gk_weekly_analyze` / `gk_blob_release_many`）全部存在；`questions_user_recognized_idx` 等索引就位；80 个用户 `token_version` 全 0（存量零影响）。
+  - **换 dist**：11 个 `.js` 只覆盖点名文件，旧文件备份 `backups/dist-D152-20261124_233430/`，`gk:gk 644`，**sha256 11/11 一致**；重启 `gk-api` → `Nest application successfully started`。
+  - **E2E 揭出并修复缺陷（关键）**：首轮生产 E2E 第 3 步「退出后用旧令牌再访问」返回 **200 而非 401** ⇒ 退出吊销对 4 段存量令牌形同虚设。根因：校验条件写成 `claims.version > 0`，把「无版本信息」和「版本 0」混为一谈。修法：判据改为 **`current > 0`（库内版本）** —— 只要该用户曾退出过，任何与 current 不等的令牌（含 version=0）一律失效；未迁移环境 / 从未退出的用户 current=0 跳过比对，行为与改造前一致。只替换 `shared/user-context.js` 并重启。
+  - **E2E 复跑 PASS**：A1 版本0令牌 200 → A2 logout(bump 0→1) → **A3 旧 4 段令牌 401**；B1 版本1令牌 200 → B2 logout(bump 1→2) → **B3 旧 5 段令牌 401**；C1 当前版本令牌 200。测试号 `token_version` 已全部复位为 0（`after_gt0=0`）。
+  - **最终状态**：`gk-api active`，`:3000/api/health` 与公网 `https://deep-root.cn/api/health` 双 200，近 3 分钟无 ERROR；生产临时文件已清理。
+- **P0 隐患（实证，未修）**：**每日数据库备份已连续 2 次被 OOM killer 杀**——`journalctl -u gk-backup-db`：`11-23 03:27:33 killed by the OOM killer`、`11-24 03:18:11 code=killed status=9/KILL`；最后一次成功是 `11-22 03:19`（98,734 行）。文件备份 `11-22 04:02` 同样 OOM。根因：`db-backup.mjs` 把全部行累积进 `lines[]` 再 `join`+整体 gzip+整体加密（峰值≈3 倍数据量），`netdisk_files` 单表 1162MB ⇒ 峰值 >3GB；且 service **无 `OnFailure=` 告警**、`--quiet` 且日志不留存 ⇒ **静默失效无人知**。swap 已 1987MB 全满。
+- **验证**：迁移/对象验证脚本、令牌 E2E（PASS）、sha256 双向比对、health 双 200。
+- **诚实边界**：① 备份 OOM **未修**（本次用 pg_dump 流式仅解决发货回滚点，`gk-backup-db.timer` 明天 03:17 仍会失败）；② 未 commit / push / 提审 / 发正式版；③ P0① bootstrap 裸 `X-Open-Id`、`AUTH_STRICT_TOKEN` 开关按指示未动；④ 前端包未变（前端零改动），思傅可自行扫码复测。
+
+
+## D-154 · 备份链路流式改造 + 指纹台账上生产，揭出 2 个数据损坏 bug 与派生表重建 RTO 隐患（2026-11-25 08:00–10:xx）
+
+- **L0 定性**：执行思傅指令「**直接上流式改造；指纹台账本次一起发**」。目标是终结 D-153 实证的 P0 隐患——`gk-backup-db` 连续 3 天（11-23/24/25）被 OOM killer 杀掉、`gk-backup-files` 自 11-08 起 17 天无成功备份，且完全静默。改造本身成功（峰值 RSS 592MB，旧实现约 2.3GB），但**生产恢复演练第一次真正跑到「逐表内容比对」这一层，同时暴露 3 个此前从未被发现的缺陷**，其中 2 个会静默损坏恢复数据。
+- **L1 方案**：① `db-backup` / `files-backup` 由「全量 `lines[]` 累积 + 整体 gzip + 整体加密」改为**全流式**（GKBK v1 格式零变化，先写 49B 占位头、密文边算边落盘、最后回填 GCM tag 16B）；② `db-restore` / `files-restore` 同步改流式（按表落临时 NDJSON、`rowsOf()` 变异步生成器、`insertRows` 接 async iterable）；③ 表摘要改**加法多重集** `Σ sha256(行) mod 2^256`（与行序无关，替代"排序后 join 再 sha256"）；④ 网盘分片上传按偏移读片，内存 O(1 page)；⑤ 指纹台账 `recordFingerprint` 随本次一起上生产。
+- **L2 落地**：
+  - `server/scripts/lib/backup-format.mjs`：新增 `createSealedWriter`（`pipeline` + `PassThrough` 背压 + `hashTap` 旁路 sha256）、`createSealedReader`、`digestSealedFile`；`TAG_OFFSET=33`；`finish()` 防二次 end。**新旧双向兼容**（旧 `open()` 读新文件 ✅、新 reader 读旧文件 ✅、篡改/错口令被拦 ✅）。
+  - `server/scripts/db-backup.mjs`：逐表分页 → `writer.write()` → manifest 行 → `commit` → `finish()` → `renameSync` → `recordFingerprint` → `verifySealed()` 读回自检（sha256 + 行数 + manifest）。
+  - `server/scripts/files-backup.mjs`：`spawn('tar',['czf','-','-C','.','.'],{cwd:SRC_DIR})` + `pipeline` → 流式加密；读回用 `tar -tzf -` 数文件。（Windows 下 `-C D:/...` 冒号会被 tar 当远处主机 ⇒ 改 `cwd`）
+  - `server/scripts/db-restore.mjs` / `files-restore.mjs`：全流式；新增 `--skip-rebuild <表[,表]|all>`（演练跳过慢派生表，**跳过的表不算通过**，结论标「部分通过」）；派生表重建 `spawnSync` 超时 30 分钟 → **12 小时**（原值必然杀掉 figure 重建）；`resolveSource` 返 `{filePath,label}`。
+  - `server/scripts/lib/netdisk.mjs`：`uploadFile(fileName,filePath)` + `readPart(off,len)` 分片按需读取，只保留 md5 列表。
+  - **`server/scripts/lib/pg-value-fidelity.mjs`（新增）**：值保真规则单一真相源，见下「缺陷 A/B」。
+  - `migrations` 无变更（本次不动库）。
+- **🔴 缺陷 A（P0，已修）：`date` 列每备份→恢复一次整体少一天**
+  - 证据（演练逐字段对比，`review_events`）：备份 `due_on="2026-11-18T16:00:00.000Z"` → 恢复 `"2026-11-17T16:00:00.000Z"`。
+  - 机制：node-pg 默认把 `date`(OID 1082) 解析成 **JS Date**（本地时区 00:00）；TZ=+08 ⇒ `2026-11-19` 变 `2026-11-18T16:00Z` 写进文件；灌回时 PG 按 `TimeZone=Asia/Shanghai` 把该 **UTC 时刻**截日期 ⇒ `2026-11-18`。文件表示本身能还原正确日期，是灌回那步丢了信息。
+  - 修法：两端装 `pg.types.setTypeParser(1082, v=>v)` 保留 PG 文本。新备份实测已写成 `"due_on":"2026-11-19"`。
+- **🔴 缺陷 B（P0，已修）：`jsonb` 顶层数组静默变形**
+  - 证据（`questions`）：`question_image_keys` / `answer_image_keys` 由 `[]` 变 **`{}`**，行数不变、不报错、「恢复完成」照常打印。
+  - 机制：node-pg `prepareValue` 把 **JS Array** 当 **PG 数组字面量** 编码。`[]`→`{}` 静默变空对象；`["a"]`→`{"a"}` 报 `22P02`；`[{"k":1}]` 同样报错；普通对象正常。`questions` 两列默认值正是 `'[]'::jsonb` ⇒ 45 行全中。若非空数组则**整个恢复直接中断**。
+  - 修法：灌入按 `information_schema.columns.data_type` 分流——`jsonb/json` 列显式 `JSON.stringify`；**PG 原生数组列（`text[]`，`data_type='ARRAY'`）反而必须原样交给 pg**。
+  - 踩坑：第一次图省事「所有数组都 JSON 化」，`knowledge_articles.tags`(text[]) 立刻报 `malformed array literal: "["错题","拍照","复习本"]"`。**jsonb 数组与 PG 数组的传参方式正好相反。**
+- **🔴 缺陷 C（P0，待决策）：派生表重建 8h+，RTO≤4h 口径不成立**
+  - 实测：`question_objects` 615,671 行 **约 1.5 分钟**（纯本地计算）✅；`question_figures` 31,685 行 **约 1 条/秒 ⇒ 8–9 小时** 🔴（逐份从百度网盘下载源文件 + Python 抽图）；`question_inline_figures` 273,037 行量级更大。
+  - 且 `spawnSync` 原超时 30 分钟 ⇒ 真恢复**必然**在 figures 被 SIGTERM 杀掉判失败。**该路径此前从未在生产真跑过，所以一直没暴露。**
+  - 待决策：派生表是否进备份（见 `docs/reports/数据库-备份值保真与派生表重建-RTO-20261125.md` §5，建议进备份，把 8h 恢复到分钟级）。
+- **🟡 附带修复（P1）：systemd 不再静默**
+  - 新增 `/etc/systemd/system/gk-backup-alert@.service`（写 `/var/lib/gk/backups/FAILED.log` + `logger -p user.err`），两个备份 unit 加 `OnFailure=gk-backup-alert@%n.service`。链路已手动触发验证：`FAILED.log` 有行、journal 有 err。
+  - 两个 unit 去掉 `--quiet`（静默本身就是故障）；`gk-backup-db` 新增 `MemoryMax=1500M`（实测 592MB，留 2.5 倍余量——超限由 systemd 杀并记 failed ⇒ 能触发 OnFailure；交给内核 OOM killer 则只留一条 killed、告警链断）；`gk-backup-files` `MemoryMax` 1200M→1000M。原 unit 备份于 `/opt/gk/server/backups/systemd-pre-d154/`。
+  - 说明：脚本本身的 `logs/backup-YYYY-MM-DD.log` **是正常工作的**，但 **OOM 被杀时进程没机会执行 `writeRunLog`** ⇒ 这才是「连续 3 天完全无记录」的原因，故必须 systemd 层兜底。
+- **验证（生产实测）**：
+  - 流式互解 3/3；本地 400MB 压测峰值增量 12MB；文件备份→恢复 `diff -r` 逐字节一致。
+  - 生产备份：26 表 / 98,878 行 / NDJSON 767MB → 加密 215MB，**峰值 RSS 592MB、55.28s**，读回自检通过；`KEY-FINGERPRINTS.txt` 首次落生产，指纹 `04ce97bcb306` 与 2026-10-30 同代（佐证口令未变）。
+  - 旧格式兼容：新 reader `--inspect` 读 11-22 旧备份（25 表 / 98,734 行）清单与 37 条迁移快照完整 ✅。
+  - 恢复演练基线（修复前）：**24/26 表一致**，`questions` / `review_events` 不一致，两次可复现。
+  - 修复后演练（用修复后代码新出的备份 `gk-db-20261125-093016.gkbk`）：**26/26 表完全一致** ✅（1088→1092s，跳过两个 figure 表；逐字段复验 `questions` 差异数 0）。结论措辞保持「⚠️ 部分通过…… 不能算完整恢复」，无假绿。
+- **🔴 缺陷 D（P0，代码已修，凭据待重授权）：百度网盘 refresh_token 早已失效，异地备份长期为 0**
+  - 触发：正式 `systemctl start gk-backup-db` 实测——本地备份与读回自检全过，网盘报 `expired_token refresh token has been used`，退出码 2。
+  - 根因：`netdisk.mjs` 原注释自述「refresh_token 会轮换：只在内存里更新，不写盘」。但百度 refresh_token **单次有效**，刷新后旧值立即作废 ⇒ 第一次刷新成功、进程退出即丢，下次必撞 `expired_token`。当前 `baidu-oauth.mjs check` 直接报「需重新授权」。
+  - 修法：刷新成功后**原子回写 `.env.secrets`**（tmp+rename、600、留存最多 3 份 `.bak-refresh-*`），写盘失败只 warn 不阻断本次。
+  - **代码救不回已作废的凭据**：需思傅跑 `baidu-oauth.mjs auth` → 浏览器授权 → `code <CODE>` → `check`。在此之前**本地备份正常、异地备份为 0**。
+  - 附带收益：这次真实失败让 `OnFailure` 首次实弹触发（`FAILED.log` + journal 双留痕），告警链路得到验证。
+- **诚实边界**：① 派生表**未**进备份，figure 重建耗时未优化，RTO 缺口仍在；② `--skip-rebuild` 使日常演练可在 ~18 分钟内跑完，但**跳过的两表不算验证**；③ 旧备份文件的 `date` 已经是偏移表示（旧版留下的既成事实），用新代码恢复旧备份时该列仍会错，比对也会判不一致——**属预期，不是新代码问题**；④ swap 1987MB 仍 98.7% 满，未扩；⑤ 未 commit / push / 提审 / 发正式版。

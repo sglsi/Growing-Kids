@@ -8,10 +8,10 @@
  *   这些**只有真的灌进一个空库才会暴露**。
  *
  * 演练怎么做到不碰生产数据：
- *   用 postgres 超级用户（有 CREATEDB）建一个临时库 `gk_rehearsal_<时间戳>`
+ *   用 postgres 超级用户（有 CREATEDB）建一个临时库 `gk_rehearsal`
  *   → 在这个空库里原样跑一遍 migrations/
  *   → 灌入备份数据 → 逐表按"行内容多重集 sha256"比对
- *   → 删库。全程 public schema 一条语句都没碰。
+ *   → 清空 public schema（库本身保留复用）。全程生产库一条语句都没碰。
  *   （migrator 角色没有 CREATE 权限，所以只能用超级用户串，见 .env.migrate.bak-postgres）
  *
  * 用法：
@@ -21,12 +21,19 @@
  *   node scripts/db-restore.mjs --inspect --file x.gkbk        只读清单，不连库、不建库
  *   node scripts/db-restore.mjs --apply --target <url> --yes   真恢复（会 TRUNCATE，慎用）
  *
+ *   --skip-rebuild <表[,表]>   跳过指定派生表重建（演练常用：figure 要重下网盘 + 抽图，
+ *                              实测 ~1 条/秒、3.1 万条 8h 以上，日常演练跑不完）。
+ *                              `all` = 三张全跳。跳过的表**不算通过**，结论会标「部分通过」。
+ *
  * 退出码：0 成功 ｜ 1 失败
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import zlib from 'node:zlib'
+import os from 'node:os'
+import readline from 'node:readline'
 import crypto from 'node:crypto'
+import { once } from 'node:events'
+import { spawnSync } from 'node:child_process'
 import pg from 'pg'
 import {
   databaseUrl,
@@ -37,8 +44,12 @@ import {
   superUserUrl,
   withDatabase,
 } from './lib/gk-env.mjs'
-import { BACKUP_DIR, diagnoseDecryptFailure, ensurePassphrase, open } from './lib/backup-format.mjs'
+import { BACKUP_DIR, createSealedReader, diagnoseDecryptFailure, ensurePassphrase } from './lib/backup-format.mjs'
 import { Netdisk } from './lib/netdisk.mjs'
+import { installBackupTypeParsers, pgValue } from './lib/pg-value-fidelity.mjs'
+
+// 🔴 值保真：备份端与恢复端必须用同一套类型解析，否则摘要比对本身就会失真
+installBackupTypeParsers()
 
 const SERVER_ROOT_FOR_LOG = SERVER_ROOT
 
@@ -57,6 +68,26 @@ const MODE_APPLY = flag('apply')
 const FORCE_PROD = flag('force-prod')
 const ASSUME_YES = flag('yes')
 const FILE_RE = /^gk-db-\d{8}-\d{6}\.gkbk$/
+
+/**
+ * 演练专用：跳过指定派生表的重建。
+ *   --skip-rebuild question_figures,question_inline_figures
+ *   --skip-rebuild all
+ * 🔴 跳过的表**不计入「完整恢复」验证**，末尾会单独标注；不要拿它当通过凭证。
+ */
+function parseSkipRebuild() {
+  const raw = opt('skip-rebuild')
+  if (!raw) return new Set()
+  const parts = String(raw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (parts.includes('all')) {
+    return new Set(['question_objects', 'question_figures', 'question_inline_figures'])
+  }
+  return new Set(parts)
+}
+
 
 /** 与 db-backup.mjs 完全一致的序列化规则（比对能成立的前提） */
 function jsonReplacer(_k, v) {
@@ -81,13 +112,13 @@ function latestLocal() {
   return path.join(BACKUP_DIR, files[0])
 }
 
-/** 取备份文件 Buffer：--file > --netdisk > 本地最新 */
-async function resolveSource() {
+/** 取备份文件路径：--file > --netdisk > 本地最新（流式要求落成文件，不再传 Buffer） */
+async function resolveSource(tmpDir) {
   const file = opt('file')
   if (file) {
     const p = path.resolve(file)
     if (!fs.existsSync(p)) fail(`文件不存在：${p}`)
-    return { buf: fs.readFileSync(p), label: p }
+    return { filePath: p, label: p }
   }
   const remoteName = opt('netdisk')
   if (remoteName) {
@@ -95,20 +126,92 @@ async function resolveSource() {
     if (!nd.enabled()) fail(`网盘未启用（缺 ${nd.missingKeys().join(' / ')}）`)
     const buf = await nd.download(`${nd.root}/${remoteName}`)
     if (!buf) fail(`从网盘下载失败：${remoteName}`)
+    fs.mkdirSync(tmpDir, { recursive: true })
+    const p = path.join(tmpDir, `download-${remoteName}`)
+    fs.writeFileSync(p, buf)
     console.log(`[restore] 已从网盘下载 ${remoteName}（${(buf.length / 1024).toFixed(1)} KB）`)
-    return { buf, label: `netdisk:${remoteName}` }
+    return { filePath: p, label: `netdisk:${remoteName}` }
   }
   const p = latestLocal()
-  return { buf: fs.readFileSync(p), label: p }
+  return { filePath: p, label: p }
 }
 
-/** 解密 + 解压 + 解析成 { manifest, rows: Map<table, object[]> } */
-function parseDump(buf, passphrase, label = '') {
-  let plainGz
+/* ==================================================================
+ * 流式解析（2026-11-25 / D-154）
+ * ------------------------------------------------------------------
+ * 🔴 旧实现 readFileSync → open → gunzipSync → toString → split('\n')，
+ *    220MB 备份在 3.7G 内存的机器上要吃掉 3~4GB：2026-11-19 那次「写盘成功、
+ *    读回自检被 OOM 杀掉」就是这么来的。恢复端若继续全量读，
+ *    「能备份、不能恢复」＝假备份。
+ *
+ * 做法：扫一遍流，把每张表的数据行**按表落到临时 NDJSON 文件**（用磁盘换内存），
+ *      顺带算好行数与内容摘要；之后按外键拓扑序逐表流式读回、分批 INSERT。
+ *      内存 ≈ 一个 INSERT 批次，与库体积无关。临时目录在退出时清掉。
+ * ================================================================== */
+
+const DIGEST_MOD = 1n << 256n
+const DIGEST_ZERO = 0n
+
+/** 单行基数：sha256(规范化 JSON)，与 db-backup 的序列化规则逐字一致 */
+function rowHash(row) {
+  return BigInt('0x' + crypto.createHash('sha256').update(JSON.stringify(row, jsonReplacer)).digest('hex'))
+}
+/** 表摘要 = Σ 行基数 mod 2^256：与行顺序无关 ⇒ 等价"内容多重集"比对 */
+function digestHex(sum) {
+  return (sum % DIGEST_MOD).toString(16).padStart(64, '0')
+}
+
+/** 解密 → 解压 → 解析成 { manifest, store }；失败时把「代次不对」与「真损坏」分开说 */
+async function openDump(filePath, passphrase, label, tmpDir) {
+  fs.mkdirSync(tmpDir, { recursive: true })
+  const counts = new Map()
+  const sums = new Map()
+  const streams = new Map()
+  const streamErrs = []
+  let manifest = null
+  let carry = ''
+  const tmpOf = (t) => path.join(tmpDir, `${Buffer.from(t, 'utf8').toString('hex')}.ndjson`)
+
+  const ensureStream = (t) => {
+    let ws = streams.get(t)
+    if (!ws) {
+      ws = fs.createWriteStream(tmpOf(t))
+      ws.on('error', (e) => streamErrs.push(e))
+      streams.set(t, ws)
+    }
+    return ws
+  }
+
+  const onLine = async (line) => {
+    if (!line.trim()) return
+    const obj = JSON.parse(line, jsonReviver)
+    if (obj.__manifest) {
+      manifest = obj.__manifest
+      return
+    }
+    if (!obj.t) return
+    counts.set(obj.t, (counts.get(obj.t) || 0) + 1)
+    sums.set(obj.t, ((sums.get(obj.t) || DIGEST_ZERO) + rowHash(obj.r)) % DIGEST_MOD)
+    const ws = ensureStream(obj.t)
+    if (!ws.write(line + '\n')) await once(ws, 'drain')
+  }
+
   try {
-    plainGz = open(buf, passphrase)
+    const reader = createSealedReader(filePath, passphrase)
+    reader.stream.setEncoding('utf8')
+    for await (const text of reader.stream) {
+      const buf = carry + text
+      let idx = 0
+      let nl
+      while ((nl = buf.indexOf('\n', idx)) >= 0) {
+        await onLine(buf.slice(idx, nl))
+        idx = nl + 1
+      }
+      carry = buf.slice(idx)
+    }
+    if (carry.trim()) await onLine(carry)
   } catch (e) {
-    // ⚠️ 「口令代次不对」与「文件损坏」的报错完全相同（都是 GCM 失败），必须补一句区分，
+    // ⚠️ 「口令代次不对」与「文件损坏」的报错可能一模一样（GCM / 解压失败），必须补一句区分，
     //    否则会重演 2026-10-31：把旧口令加密的可用备份误判成损坏而丢弃。
     const isNetdisk = String(label).startsWith('netdisk:')
     const name = isNetdisk ? String(label).slice(8) : label ? path.basename(String(label)) : ''
@@ -123,28 +226,77 @@ function parseDump(buf, passphrase, label = '') {
     }
     throw new Error(`${e.message}${hint ? `\n  ${hint}` : ''}`)
   }
-  const ndjson = zlib.gunzipSync(plainGz).toString('utf8')
-  const rows = new Map()
-  let manifest = null
-  for (const line of ndjson.split('\n')) {
-    if (!line.trim()) continue
-    const obj = JSON.parse(line, jsonReviver)
-    if (obj.__manifest) {
-      manifest = obj.__manifest
-      continue
-    }
-    if (!obj.t) continue
-    if (!rows.has(obj.t)) rows.set(obj.t, [])
-    rows.get(obj.t).push(obj.r)
+
+  for (const ws of streams.values()) {
+    const closed = once(ws, 'close').catch(() => {})
+    ws.end()
+    await closed // 必须等真正 flush，否则随后读临时文件可能是空的
   }
+  if (streamErrs.length) throw streamErrs[0]
   if (!manifest) throw new Error('备份文件缺少 manifest（最后一行），文件可能被截断')
-  return { manifest, rows, ndjson }
+
+  const tables = manifest.tables.map((t) => t.name)
+  return {
+    manifest,
+    store: {
+      tables,
+      has: (t) => tables.includes(t),
+      countOf: (t) => counts.get(t) || 0,
+      digestOf: (t) => digestHex(sums.get(t) || DIGEST_ZERO),
+      /** 逐行异步迭代（内部按行读临时文件，不会把整表读进内存） */
+      rowsOf: async function* (t) {
+        const p = tmpOf(t)
+        if (!fs.existsSync(p)) return
+        const rl = readline.createInterface({ input: fs.createReadStream(p, 'utf8'), crlfDelay: Infinity })
+        for await (const line of rl) {
+          if (!line.trim()) continue
+          // ⚠️ 临时文件里存的是完整行 `{"t":表,"r":行}`，这里必须取 .r：
+          //    忘了取就会把 t / r 当成列名（实测报 column "t" of relation ... does not exist）
+          const obj = JSON.parse(line, jsonReviver)
+          if (obj?.r !== undefined) yield obj.r
+        }
+      },
+    },
+  }
 }
 
-/** 每张表的行内容多重集 sha256：与行顺序、插入顺序无关，只比"内容是否一模一样" */
-function tableDigest(rows) {
-  const lines = rows.map((r) => JSON.stringify(r, jsonReplacer)).sort()
-  return crypto.createHash('sha256').update(lines.join('\n')).digest('hex')
+/** 目标侧表摘要：对任意行集合算同样的加法摘要 */
+async function tableDigestOf(rowIter) {
+  let sum = DIGEST_ZERO
+  for await (const r of rowIter) sum = (sum + rowHash(r)) % DIGEST_MOD
+  return digestHex(sum)
+}
+
+/**
+ * D-152：恢复后回填迁移账本 schema_migrations。
+ *
+ * 问题：db-restore 灌完数据后，恢复库里 schema_migrations 是空的（演练库由
+ * runMigrations 建表但没记账；真恢复的 --apply 根本不跑 runMigrations）。下次
+ * 对这个库跑 migrate.mjs 会把全部 40+ 迁移当「未执行」重跑一遍。
+ *
+ * 做法：按备份 manifest.migrations 里记录的 filename + sha256 回填。sha256 是
+ * 备份那一刻的迁移内容摘要，与 migrate.mjs 的记账口径逐字一致。用 upsert，
+ * 已存在的行不覆盖（演练库里 runMigrations 可能已建过同文件，保留其 executed_at）。
+ */
+async function backfillMigrationLedger(client, manifest, log) {
+  const list = Array.isArray(manifest?.migrations) ? manifest.migrations : []
+  if (!list.length || !Array.isArray(manifest?.migrations)) {
+    log('[restore]   ⚠ 备份无 migrations 清单，跳过账本回填（老版本备份）')
+    return { filled: 0 }
+  }
+  let filled = 0
+  for (const m of list) {
+    if (!m?.file || !m?.sha256) continue
+    const esc = (s) => `'${String(s).replace(/'/g, "''")}'`
+    await client.query(
+      `insert into schema_migrations (filename, checksum)
+       values (${esc(m.file)}, ${esc(m.sha256)})
+       on conflict (filename) do nothing`,
+    )
+    filled++
+  }
+  log(`[restore]   迁移账本回填 ${filled}/${list.length} 条（恢复库下次 migrate 不会重跑）`)
+  return { filled }
 }
 
 async function runMigrations(client, log) {
@@ -176,6 +328,80 @@ async function runMigrations(client, log) {
     }
   }
   return files
+}
+
+/**
+ * 🔴 P0-②（2026-11-24）：重建三张派生表并断言行数。
+ * 派生表不进备份，恢复/演练灌完源数据后必须重建，否则 question_figures /
+ * question_inline_figures 永久空表（题目缺图/公式），而旧演练却照样报绿。
+ *
+ * 关键点：重建脚本读 process.env.DATABASE_URL（question-objects-build.mjs:309-317 /
+ * netdisk-figure-build.mjs:120 / netdisk-inline-build.mjs:65），因此这里用 targetUrl
+ * 显式覆盖，确保脚本指向演练库/恢复目标库，绝不写到生产库。脚本路径取 manifest.rebuildSteps
+ * 的 script（相对 server/），老的 .gkbk 没有该字段时回退到三张表的默认脚本。
+ *
+ * 返回 { ok:boolean, results:[{table, rows}], reason }；非 0 退出码或空表都判失败。
+ */
+async function rebuildDerivedTables(targetUrl, manifest, log, skipSet = new Set()) {
+  const DEFAULT_SCRIPTS = {
+    question_objects: 'scripts/question-objects-build.mjs',
+    question_figures: 'scripts/netdisk-figure-build.mjs',
+    question_inline_figures: 'scripts/netdisk-inline-build.mjs',
+  }
+  const steps = Array.isArray(manifest?.rebuildSteps) && manifest.rebuildSteps.length
+    ? manifest.rebuildSteps
+    : Object.entries(DEFAULT_SCRIPTS).map(([table, script]) => ({ table, script }))
+
+  const results = []
+  const skipped = []
+  for (const step of steps) {
+    if (skipSet.has(step.table)) {
+      // 🔴 演练专用：figure 重建要重新从网盘下载全部源文件再抽图，实测约 1 条/秒
+      //    （3.1 万条 ⇒ 8h 以上），演练里跑不完。跳过时**不算通过**，只在末尾
+      //    明确标注「本次未验证该派生表」，避免又一次假绿。
+      skipped.push(step.table)
+      log(`[restore]   skip ${step.table}（--skip-rebuild 指定，未重建、未验证）`)
+      continue
+    }
+    const script = step.script || DEFAULT_SCRIPTS[step.table]
+    if (!script) {
+      return { ok: false, results, skipped, reason: `派生表 ${step.table} 无重建脚本配置` }
+    }
+    const scriptPath = path.join(SERVER_ROOT, script)
+    if (!fs.existsSync(scriptPath)) {
+      return { ok: false, results, skipped, reason: `重建脚本不存在：${scriptPath}` }
+    }
+    log(`[restore]   rebuild ${step.table} ← ${script}`)
+    const r = spawnSync(process.execPath, [scriptPath, '--apply', '--force'], {
+      cwd: SERVER_ROOT,
+      env: { ...process.env, DATABASE_URL: targetUrl },
+      encoding: 'utf8',
+      // 🔴 原来是 30 分钟：figure/inline 重建要逐份从网盘下载 + Python 抽图，
+      //    30 分钟内必然被 SIGTERM 杀掉 ⇒ 真恢复一定失败。放宽到 12h（仍是上限，
+      //    不是预期耗时），同时保留 --skip-rebuild 供演练绕开。
+      timeout: 12 * 60 * 60 * 1000,
+    })
+    if (r.error) return { ok: false, results, reason: `重建 ${step.table} 启动失败：${r.error.message}` }
+    if (r.status !== 0) {
+      return {
+        ok: false, results,
+        reason: `重建 ${step.table} 退出码 ${r.status}：${String(r.stderr || r.stdout || '').slice(-500)}`,
+      }
+    }
+    const check = new pg.Client(pgConfig(targetUrl))
+    await check.connect()
+    let rows = -1
+    try {
+      const q = await check.query(`select count(*)::int as n from public."${step.table}"`)
+      rows = q.rows[0]?.n ?? -1
+    } finally {
+      await check.end().catch(() => {})
+    }
+    results.push({ table: step.table, rows })
+    log(`[restore]   rebuild ${step.table} → ${rows} 行`)
+    if (rows <= 0) return { ok: false, results, skipped, reason: `重建后 ${step.table} 仍为空（0 行）` }
+  }
+  return { ok: true, results, skipped }
 }
 
 /** 按外键依赖拓扑排序（父表先插入）；自引用边忽略 */
@@ -210,27 +436,57 @@ async function topoOrder(client, tables) {
   return out
 }
 
-async function insertRows(client, table, rows, log) {
-  if (!rows.length) return
-  const cols = Object.keys(rows[0])
-  const colList = cols.map((c) => `"${c}"`).join(', ')
-  const BATCH = Math.max(1, Math.min(200, Math.floor(60000 / Math.max(1, cols.length))))
-  for (let i = 0; i < rows.length; i += BATCH) {
-    const slice = rows.slice(i, i + BATCH)
+/**
+ * 分批 INSERT。rowIter 可以是数组，也可以是异步迭代器 —— 后者是流式恢复的关键：
+ * 按批次推进，内存只有一个批次，不会把整张表（更不会整库）读进内存。
+ */
+async function insertRows(client, table, rowIter, log) {
+  let cols = null
+  let colList = ''
+  let limit = 200
+  let batch = []
+  let total = 0
+  /** 列名 → data_type：jsonb 与原生数组列的传参方式相反，必须按真实类型分流 */
+  let colTypes = new Map()
+
+  const flush = async () => {
+    if (!batch.length) return
     const values = []
     const params = []
     let n = 0
-    for (const row of slice) {
+    for (const row of batch) {
       const ph = cols.map((c) => {
-        params.push(row[c] === undefined ? null : row[c])
+        // 🔴 必须过 pgValue 且带上列类型：jsonb 直传 JS 数组会被当成 PG 数组字面量
+        //    （`[]` → `{}` 静默变形），而 text[] 等原生数组列反而必须原样交给 pg。
+        params.push(row[c] === undefined ? null : pgValue(row[c], colTypes.get(c)))
         n += 1
         return `$${n}`
       })
       values.push(`(${ph.join(', ')})`)
     }
     await client.query(`insert into public."${table}" (${colList}) values ${values.join(', ')}`, params)
+    total += batch.length
+    batch = []
   }
-  log(`[restore]   ${table.padEnd(20)} 灌入 ${rows.length} 行`)
+
+  for await (const row of rowIter) {
+    if (!cols) {
+      cols = Object.keys(row)
+      colList = cols.map((c) => `"${c}"`).join(', ')
+      const meta = await client.query(
+        `select column_name, data_type from information_schema.columns
+          where table_schema = 'public' and table_name = $1`,
+        [table],
+      )
+      colTypes = new Map(meta.rows.map((r) => [r.column_name, r.data_type]))
+      // 单条 SQL 的参数上限 65535，按列数算批次
+      limit = Math.max(1, Math.min(200, Math.floor(60000 / Math.max(1, cols.length))))
+    }
+    batch.push(row)
+    if (batch.length >= limit) await flush()
+  }
+  await flush()
+  if (total) log(`[restore]   ${table.padEnd(20)} 灌入 ${total} 行`)
 }
 
 async function resetSequences(client) {
@@ -270,20 +526,28 @@ async function resetSchema(client) {
 
 async function main() {
   const passphrase = ensurePassphrase(false).passphrase
-  const { buf, label } = await resolveSource()
+  // 流式解析的临时落盘目录（按表拆分），退出时一定清掉
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-restore-'))
+  process.on('exit', () => {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      /* 退出阶段尽力而为 */
+    }
+  })
+
+  const { filePath, label } = await resolveSource(tmpDir)
   const t0 = Date.now()
 
   let parsed
   try {
-    parsed = parseDump(buf, passphrase, label)
+    parsed = await openDump(filePath, passphrase, label, tmpDir)
   } catch (e) {
     fail(`解析备份失败：${e.message}`)
   }
-  const { manifest, rows } = parsed
-  // 0 行的表在 NDJSON 里没有任何行 ⇒ 解析后不在 map 里。显式补空数组，
-  // 否则「空表在恢复后变成不存在」这类问题会被比对漏掉。
-  for (const t of manifest.tables) if (!rows.has(t.name)) rows.set(t.name, [])
-  const srcDigests = new Map([...rows.entries()].map(([t, r]) => [t, tableDigest(r)]))
+  const { manifest, store } = parsed
+  // 0 行的表在 NDJSON 里没有任何行 ⇒ 不会产生临时文件。store.digestOf 对空表返回零摘要，
+  // 这样「空表在恢复后变成不存在」这类问题仍能被比对抓到。
 
   console.log(`[restore] 来源 ${label}`)
   console.log(
@@ -329,26 +593,45 @@ async function main() {
         const migFiles = await runMigrations(target, log)
         log(`[restore] 迁移链 ${migFiles.length} 个文件全部执行成功`)
 
-        const order = await topoOrder(target, [...rows.keys()])
+        const order = await topoOrder(target, store.tables)
         log(`[restore] 按外键依赖排序：${order.join(' → ')}`)
 
         await target.query('begin')
-        for (const t of order) await insertRows(target, t, rows.get(t) || [], log)
+        // 🔴 runMigrations 已经往 schema_migrations 写了记录，而备份里同样有这张表
+        //    ⇒ 必须先清空再按备份原样灌入，否则 id 主键必冲突。
+        //    （D-152 遗留缺口：这套演练此前没有真正在生产跑过，第一次跑就撞
+        //      `duplicate key value violates unique constraint "schema_migrations_pkey"`）
+        if (order.includes('schema_migrations')) {
+          await target.query('truncate table public.schema_migrations restart identity')
+        }
+        for (const t of order) await insertRows(target, t, store.rowsOf(t), log)
         await resetSequences(target)
         await target.query('commit')
         log('[restore] 数据灌入完成，序列已重置')
 
+        // D-152：回填迁移账本 —— 放在灌数据之后（备份里若缺某条则补齐，已有则 do nothing）
+        const ledger = await backfillMigrationLedger(target, manifest, log)
+
+        // 🔴 P0-②：灌完源数据后重建三张派生表并断言非空——重建失败演练必须判红
+        const skipRebuild = parseSkipRebuild()
+        const rebuild = await rebuildDerivedTables(
+          withDatabase(suUrl, dbName),
+          manifest,
+          log,
+          skipRebuild,
+        )
+        if (!rebuild.ok) log(`[restore]   ✗ 派生表重建失败：${rebuild.reason}`)
+
         // 逐表比对：内容多重集 sha256
         let okCount = 0
         const mismatches = []
-        for (const [t, srcRows] of rows.entries()) {
+        for (const t of store.tables) {
           const q = await target.query(`select * from public."${t}"`)
-          const gotDigest = tableDigest(q.rows)
-          const wantDigest = srcDigests.get(t)
-          if (gotDigest === wantDigest) {
+          const gotDigest = await tableDigestOf(q.rows)
+          if (gotDigest === store.digestOf(t)) {
             okCount += 1
           } else {
-            mismatches.push({ table: t, want: srcRows.length, got: q.rows.length })
+            mismatches.push({ table: t, want: store.countOf(t), got: q.rows.length })
           }
         }
 
@@ -357,23 +640,42 @@ async function main() {
             `select table_name from information_schema.tables where table_schema='public' and table_type='BASE TABLE'`,
           )
         ).rows.map((r) => r.table_name)
-        const missing = gotTables.filter((t) => !rows.has(t))
-        const extra = [...rows.keys()].filter((t) => !gotTables.includes(t))
+        const missing = gotTables.filter((t) => !store.has(t))
+        const extra = store.tables.filter((t) => !gotTables.includes(t))
 
         console.log('')
         console.log(`[restore] ===== 演练结果 =====`)
-        console.log(`[restore] 逐表内容比对：${okCount}/${rows.size} 表完全一致`)
+        console.log(`[restore] 逐表内容比对：${okCount}/${store.tables.length} 表完全一致`)
         if (mismatches.length) {
           for (const m of mismatches) console.log(`[restore]   ✗ ${m.table}：备份 ${m.want} 行 / 恢复后 ${m.got} 行`)
         }
-        if (missing.length) console.log(`[restore]   ⚠️ 迁移新建但备份中没有的表（正常）：${missing.join(', ')}`)
+        if (missing.length) console.log(`[restore]   ⚠️ 迁移新建但备份中没有的表（正常，须经 rebuild 重建）：${missing.join(', ')}`)
         if (extra.length) console.log(`[restore]   ⚠️ 备份有但迁移后不存在（schema 漂移）：${extra.join(', ')}`)
+        if (rebuild.results.length) {
+          console.log(`[restore] 派生表重建：${rebuild.results.map((r) => `${r.table}=${r.rows}行`).join('、')}`)
+        }
+        const skippedRebuild = Array.isArray(rebuild.skipped) ? rebuild.skipped : []
+        if (skippedRebuild.length) {
+          console.log(
+            `[restore]   ⚠️ 本次跳过派生表重建：${skippedRebuild.join('、')}` +
+              `（--skip-rebuild 指定 ⇒ 这几张表未被验证，不能算「完整恢复」）`,
+          )
+        }
 
-        const pass = !mismatches.length && !extra.length
-        console.log(
-          `[restore] ${pass ? '✅ 演练通过：这份备份可以在空库上完整恢复' : '❌ 演练未通过：见上面差异'}` +
-            `（用时 ${((Date.now() - t0) / 1000).toFixed(1)}s）`,
-        )
+        // 🔴 D-152：账本未回填也算演练失败——否则恢复库下次 migrate 会重跑全部迁移
+        const listLen = Array.isArray(manifest.migrations) ? manifest.migrations.length : 0
+        const ledgerOk = listLen === 0 || ledger.filled === listLen
+        if (!ledgerOk) log(`[restore]   ✗ 迁移账本回填不全：${ledger.filled}/${listLen}`)
+
+        // 🔴 重建失败也算演练失败：否则「✅ 完整恢复」是假绿，派生表仍空
+        const pass = !mismatches.length && !extra.length && rebuild.ok && ledgerOk
+        const partial = pass && skippedRebuild.length > 0
+        const verdict = partial
+          ? `⚠️ 演练部分通过：源数据可完整恢复，但跳过了 ${skippedRebuild.join('、')} 的重建验证`
+          : pass
+            ? '✅ 演练通过：这份备份可以在空库上完整恢复'
+            : '❌ 演练未通过：见上面差异'
+        console.log(`[restore] ${verdict}（用时 ${((Date.now() - t0) / 1000).toFixed(1)}s）`)
         if (!pass) process.exitCode = 1
 
         // 演练留证据：计划任务跑的时候控制台输出会被任务计划程序丢掉，
@@ -388,11 +690,13 @@ async function main() {
               ok: pass,
               source: label,
               backupCreatedAt: manifest.createdAt,
-              tables: rows.size,
+              tables: store.tables.length,
               rows: manifest.totalRows,
               matched: okCount,
               mismatch: mismatches,
               driftTables: extra,
+              derivedRebuild: { ok: rebuild.ok, results: rebuild.results, reason: rebuild.reason || '' },
+              migrationLedger: { ok: ledgerOk, filled: ledger.filled, expected: listLen },
               ms: Date.now() - t0,
             }) + '\n'
           fs.appendFileSync(
@@ -407,6 +711,9 @@ async function main() {
     } finally {
       // 演练数据是用户数据的副本 ⇒ 结束必须擦掉，实例上不留第二份（隐私）
       if (target) {
+        // 失败路径上事务可能已 abort，不先回滚的话 resetSchema 第一条语句就报
+        // "current transaction is aborted"（实测踩过），演练库会残留一份用户数据副本
+        await target.query('rollback').catch(() => {})
         await resetSchema(target).catch((e) => {
           console.error(`[restore] ⚠️ 清空演练数据失败（请手工 drop schema public cascade）：${e.message}`)
         })
@@ -430,20 +737,40 @@ async function main() {
     const client = new pg.Client(pgConfig(targetUrl))
     await client.connect()
     try {
-      const order = await topoOrder(client, [...rows.keys()])
+      const order = await topoOrder(client, store.tables)
       const all = order.map((t) => `public."${t}"`).join(', ')
       await client.query('begin')
       await client.query(`truncate table ${all} restart identity cascade`)
-      for (const t of order) await insertRows(client, t, rows.get(t) || [], console.log)
+      for (const t of order) await insertRows(client, t, store.rowsOf(t), console.log)
       await resetSequences(client)
       await client.query('commit')
       let okCount = 0
-      for (const [t, srcRows] of rows.entries()) {
+      for (const t of store.tables) {
         const q = await client.query(`select * from public."${t}"`)
-        if (tableDigest(q.rows) === srcDigests.get(t)) okCount += 1
-        else console.error(`[restore]   ✗ ${t} 比对不一致（备份 ${srcRows.length} / 恢复 ${q.rows.length}）`)
+        if ((await tableDigestOf(q.rows)) === store.digestOf(t)) okCount += 1
+        else console.error(`[restore]   ✗ ${t} 比对不一致（备份 ${store.countOf(t)} / 恢复 ${q.rows.length}）`)
       }
-      console.log(`[restore] 恢复完成：${okCount}/${rows.size} 表内容一致`)
+      console.log(`[restore] 恢复完成：${okCount}/${store.tables.length} 表内容一致`)
+
+      // 🔴 P0-②：真恢复同样重建三张派生表；重建失败即抛错，避免交付一个缺图/缺公式的库
+      const skipRebuildApply = parseSkipRebuild()
+      if (skipRebuildApply.size) {
+        console.warn(
+          `[restore] ⚠️ --skip-rebuild 生效：${[...skipRebuildApply].join('、')} 不会被重建，` +
+            `恢复后这些表是空的（缺图/缺公式），必须择机手动补跑重建脚本`,
+        )
+      }
+      const rebuild = await rebuildDerivedTables(targetUrl, manifest, console.log, skipRebuildApply)
+      if (!rebuild.ok) throw new Error(`派生表重建失败，恢复未完成：${rebuild.reason}`)
+      if (rebuild.results.length) {
+        console.log(`[restore] 派生表重建完成：${rebuild.results.map((r) => `${r.table}=${r.rows}行`).join('、')}`)
+      }
+      if (rebuild.skipped?.length) {
+        console.log(`[restore] 派生表跳过：${rebuild.skipped.join('、')}（需手动补跑）`)
+      }
+
+      // 🔴 D-152：回填迁移账本，真恢复库下次 migrate 不会把全部迁移重跑
+      await backfillMigrationLedger(client, manifest, console.log)
     } finally {
       await client.end().catch(() => {})
     }

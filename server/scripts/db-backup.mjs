@@ -35,12 +35,21 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import zlib from 'node:zlib'
 import crypto from 'node:crypto'
 import pg from 'pg'
 import { backupDatabaseUrl, env, maskUrl, pgConfig, PROJECT_ROOT, SERVER_ROOT } from './lib/gk-env.mjs'
-import { BACKUP_DIR, ensurePassphrase, open, recordFingerprint, seal } from './lib/backup-format.mjs'
+import {
+  BACKUP_DIR,
+  createSealedReader,
+  createSealedWriter,
+  ensurePassphrase,
+  recordFingerprint,
+} from './lib/backup-format.mjs'
 import { Netdisk } from './lib/netdisk.mjs'
+import { installBackupTypeParsers } from './lib/pg-value-fidelity.mjs'
+
+// 🔴 值保真：date 必须保留 PG 文本，否则备份文件里的日期就已经偏了一天
+installBackupTypeParsers()
 
 // ---------------- 参数 ----------------
 const argv = process.argv.slice(2)
@@ -105,6 +114,50 @@ function readMigrations() {
       const body = fs.readFileSync(path.join(dir, f))
       return { file: f, bytes: body.length, sha256: crypto.createHash('sha256').update(body).digest('hex') }
     })
+}
+
+/**
+ * 流式读回自检：解密 → 解压 → 统计行数 + 解析末行 manifest + 复算 payload sha256。
+ *
+ * 🔴 必须流式：旧实现是 `readFileSync` + `open` + `gunzipSync` + `split('\n')`，
+ *    220MB 备份在 3.7G 内存的机器上吃 ~2GB —— 2026-11-19 那次「写盘成功但读回自检
+ *    被 OOM 杀掉」就是这么来的。现在回读只保留一个 chunk + 末行。
+ */
+async function verifySealed(filePath, passphrase) {
+  const reader = createSealedReader(filePath, passphrase)
+  reader.stream.setEncoding('utf8') // 内部用 StringDecoder，中文不会在 chunk 边界被劈开
+  let lines = 0
+  let tail = ''
+  let carry = ''
+  for await (const text of reader.stream) {
+    const buf = carry + text
+    let idx = 0
+    let nl
+    while ((nl = buf.indexOf('\n', idx)) >= 0) {
+      const line = buf.slice(idx, nl)
+      if (line.trim()) {
+        lines += 1
+        tail = line
+      }
+      idx = nl + 1
+    }
+    carry = buf.slice(idx)
+    // 单行不可能这么大；出现就是文件被截断/损坏，别继续吃内存
+    if (carry.length > 8 * 1024 * 1024) throw new Error('读回自检失败：单行超过 8MB，文件可能已损坏')
+  }
+  if (carry.trim()) {
+    lines += 1
+    tail = carry
+  }
+
+  let manifestOk = false
+  try {
+    const obj = JSON.parse(tail)
+    manifestOk = Array.isArray(obj?.__manifest?.tables)
+  } catch {
+    manifestOk = false
+  }
+  return { payloadSha256: reader.payloadDigest(), rows: lines, manifestOk }
 }
 
 async function main() {
@@ -172,65 +225,10 @@ async function main() {
     const backupTables = tables.filter((t) => !DERIVED_TABLES.includes(t))
     if (excludedTables.length) log(`[backup] 派生表跳过（可重建）：${excludedTables.join('、')}`)
 
-    // ② 逐表分页导出（ctid 键集分页：比 OFFSET 快，大表也不会一次性吃满内存）
-    const lines = []
-    const tableStats = []
-    let totalRows = 0
-
-    for (const name of backupTables) {
-      let lastCtid = null
-      let rows = 0
-      for (;;) {
-        const sql = lastCtid
-          ? `select ctid::text as __ctid, * from public."${name}" where ctid > $1::tid order by ctid limit ${PAGE_SIZE}`
-          : `select ctid::text as __ctid, * from public."${name}" order by ctid limit ${PAGE_SIZE}`
-        const q = await client.query(sql, lastCtid ? [lastCtid] : [])
-        if (!q.rows.length) break
-        for (const row of q.rows) {
-          lastCtid = row.__ctid
-          delete row.__ctid
-          lines.push(JSON.stringify({ t: name, r: row }, jsonReplacer))
-          rows += 1
-        }
-        if (q.rows.length < PAGE_SIZE) break
-      }
-      tableStats.push({ name, rows })
-      totalRows += rows
-      log(`[backup]   ${name.padEnd(20)} ${String(rows).padStart(6)} 行`)
-    }
-
-    // ③ 清单放最后一行：写数据时还不知道最终行数
-    const manifest = {
-      format: 'gkbk',
-      formatVersion: 1,
-      createdAt: new Date().toISOString(),
-      source: maskUrl(url),
-      pgVersion: String(ver.rows[0].v).split(',')[0],
-      databaseBytes: Number(sizeRow.rows[0].bytes),
-      databasePretty: sizeRow.rows[0].pretty,
-      tables: tableStats,
-      tableCount: tableStats.length,
-      totalRows,
-      excludedTables,
-      rebuild: excludedTables.includes('question_objects')
-        ? 'cd /opt/gk/server && sudo -n -u gk node scripts/question-objects-build.mjs --apply'
-        : '',
-      migrations: readMigrations(),
-      tool: 'server/scripts/db-backup.mjs',
-      node: process.version,
-    }
-    lines.push(JSON.stringify({ __manifest: manifest }))
-    await client.query('commit')
-
-    const ndjson = lines.join('\n') + '\n'
-    const plainGz = zlib.gzipSync(Buffer.from(ndjson, 'utf8'), { level: 9 })
-    const payloadSha256 = crypto.createHash('sha256').update(plainGz).digest('hex')
-    log(
-      `[backup] 快照完成：${tableStats.length} 表 / ${totalRows} 行 / ` +
-        `NDJSON ${(Buffer.byteLength(ndjson) / 1024).toFixed(1)} KB → gzip ${(plainGz.length / 1024).toFixed(1)} KB`,
-    )
-
-    // ④ 加密（导出含全体用户数据，落消费级网盘前必须先加密）
+    // ④ 口令 + 流式写入器（2026-11-25 D-154）
+    //    🔴 必须流式：旧实现把整库 NDJSON 攒在 lines[] 里，再整体 gzipSync + seal，
+    //       峰值≈3× 数据量。生产 3.7G 内存 + swap 已满 98% ⇒ 11-23/24/25 连续三天
+    //       被 OOM killer 杀掉（EXIT=137），而 service 无 OnFailure=，完全静默。
     const { passphrase, created } = ensurePassphrase(true, {
       // 服务器上用 --out 指向独立目录，历史备份不在默认 BACKUP_DIR，也要纳入"换锁"检查
       extraDirs: [OUT_DIR],
@@ -243,26 +241,119 @@ async function main() {
       log('  ⚠️  口令丢失 = 所有备份永久无法恢复，没有后门。')
       log('')
     }
-    const sealed = seal(plainGz, passphrase)
 
-    // ⑤ 落本地（先写 .tmp 再原子改名：计划任务被中途杀掉不会留下半个文件）
     fs.mkdirSync(OUT_DIR, { recursive: true })
     const fileName = `gk-db-${stamp()}.gkbk`
     const filePath = path.join(OUT_DIR, fileName)
     tmpPath = `${filePath}.tmp`
-    fs.writeFileSync(tmpPath, sealed)
-    fs.renameSync(tmpPath, filePath)
-    tmpPath = ''
-    log(`[backup] 已写入 ${filePath}（${(sealed.length / 1024).toFixed(1)} KB）`)
-    // 记下这份备份用的口令代次指纹：以后解密失败时能分清"口令不对"与"文件真坏了"
-    recordFingerprint(fileName, passphrase, OUT_DIR)
+    // 格式与旧版字节级一致（GKBK v1），只是改成边导出边加密：内存 O(分页)，与库体积无关
+    const writer = createSealedWriter(tmpPath, passphrase)
 
-    // ⑥ 读回自检：解密 → 解压 → 比对 sha256。"有大小"不等于"能恢复"
-    const unsealed = open(fs.readFileSync(filePath), passphrase)
-    const roundSha = crypto.createHash('sha256').update(unsealed).digest('hex')
-    if (roundSha !== payloadSha256) throw new Error('读回自检失败：解密后 sha256 与写入前不一致')
-    zlib.gunzipSync(unsealed) // 再验一次 gzip 完整性
-    log('[backup] 读回自检通过（解密 + 解压 + sha256 一致）')
+    // 这些统计量在上传/日志阶段还要用，必须在 try 外声明
+    const tableStats = []
+    let totalRows = 0
+    let ndjsonBytes = 0
+    let payloadSha256 = ''
+    let sealedBytes = 0
+
+    // ② 逐表分页导出（ctid 键集分页：比 OFFSET 快，大表也不会一次性吃满内存）
+    try {
+      for (const name of backupTables) {
+        let lastCtid = null
+        let rows = 0
+        for (;;) {
+          const sql = lastCtid
+            ? `select ctid::text as __ctid, * from public."${name}" where ctid > $1::tid order by ctid limit ${PAGE_SIZE}`
+            : `select ctid::text as __ctid, * from public."${name}" order by ctid limit ${PAGE_SIZE}`
+          const q = await client.query(sql, lastCtid ? [lastCtid] : [])
+          if (!q.rows.length) break
+          let buf = ''
+          for (const row of q.rows) {
+            lastCtid = row.__ctid
+            delete row.__ctid
+            buf += JSON.stringify({ t: name, r: row }, jsonReplacer) + '\n'
+            rows += 1
+          }
+          ndjsonBytes += Buffer.byteLength(buf)
+          await writer.write(buf)
+          if (q.rows.length < PAGE_SIZE) break
+        }
+        tableStats.push({ name, rows })
+        totalRows += rows
+        log(`[backup]   ${name.padEnd(20)} ${String(rows).padStart(6)} 行`)
+      }
+
+      // ③ 清单放最后一行：写数据时还不知道最终行数
+      const manifest = {
+        format: 'gkbk',
+        formatVersion: 1,
+        createdAt: new Date().toISOString(),
+        source: maskUrl(url),
+        pgVersion: String(ver.rows[0].v).split(',')[0],
+        databaseBytes: Number(sizeRow.rows[0].bytes),
+        databasePretty: sizeRow.rows[0].pretty,
+        tables: tableStats,
+        tableCount: tableStats.length,
+        totalRows,
+        excludedTables,
+        // 🔴 P0-②（2026-11-24）：三张派生表都排除、都必须重建。
+        // 旧版 rebuild 单字符串只列 question_objects ⇒ 灾后恢复另两张永久空表
+        // （question_figures 缺图、question_inline_figures 缺公式/内联图），且演练照样绿。
+        // rebuildSteps 为结构化清单：script 是相对 server/ 的可移植路径（演练库 / 恢复库
+        // 都用本地脚本 + DATABASE_URL 覆盖连接串），command 是生产人工恢复命令，供人照抄。
+        rebuildSteps: DERIVED_TABLES.map((table) => ({
+          table,
+          script: {
+            question_objects: 'scripts/question-objects-build.mjs',
+            question_figures: 'scripts/netdisk-figure-build.mjs',
+            question_inline_figures: 'scripts/netdisk-inline-build.mjs',
+          }[table],
+          command: {
+            question_objects: 'cd /opt/gk/server && sudo -n -u gk node scripts/question-objects-build.mjs --apply',
+            question_figures: 'cd /opt/gk/server && sudo -n -u gk node scripts/netdisk-figure-build.mjs --apply',
+            question_inline_figures: 'cd /opt/gk/server && sudo -n -u gk node scripts/netdisk-inline-build.mjs --apply',
+          }[table],
+        })),
+        // rebuild 保留作向后兼容（老备份解析不崩）；新流程一律读 rebuildSteps。
+        rebuild: excludedTables.includes('question_objects')
+          ? 'cd /opt/gk/server && sudo -n -u gk node scripts/question-objects-build.mjs --apply'
+          : '',
+        migrations: readMigrations(),
+        tool: 'server/scripts/db-backup.mjs',
+        node: process.version,
+      }
+      await writer.write(JSON.stringify({ __manifest: manifest }) + '\n')
+      await client.query('commit')
+
+      // ⑤ 收尾：回填 GCM 认证标签、拿到体积与 payload 摘要
+      const sealedInfo = await writer.finish()
+      payloadSha256 = sealedInfo.payloadSha256
+      sealedBytes = sealedInfo.bytes
+      fs.renameSync(tmpPath, filePath)
+      tmpPath = ''
+      log(
+        `[backup] 快照完成：${tableStats.length} 表 / ${totalRows} 行 / ` +
+          `NDJSON ${(ndjsonBytes / 1024).toFixed(1)} KB → 加密 ${(sealedBytes / 1024).toFixed(1)} KB`,
+      )
+      log(`[backup] 已写入 ${filePath}（${(sealedBytes / 1024).toFixed(1)} KB）`)
+      // 记下这份备份用的口令代次指纹：以后解密失败时能分清"口令不对"与"文件真坏了"
+      recordFingerprint(fileName, passphrase, OUT_DIR)
+
+      // ⑥ 读回自检：解密 → 解压 → 比对 payload sha256 + 末行 manifest。
+      //    🔴 流式做，否则 220MB 备份读回又要 ~2GB 内存，等于把 OOM 从写挪到读。
+      const verified = await verifySealed(filePath, passphrase)
+      if (verified.payloadSha256 !== payloadSha256) {
+        throw new Error('读回自检失败：解密后 sha256 与写入前不一致')
+      }
+      if (!verified.manifestOk) throw new Error('读回自检失败：末行 manifest 缺失或无法解析（文件可能被截断）')
+      if (verified.rows !== totalRows + 1) {
+        throw new Error(`读回自检失败：回读 ${verified.rows} 行 ≠ 导出 ${totalRows} 行 + manifest 1 行`)
+      }
+      log(`[backup] 读回自检通过（解密 + 解压 + sha256 一致 + ${totalRows} 行 + manifest 可解析）`)
+    } catch (e) {
+      await writer.abort()
+      throw e
+    }
 
     // ⑦ 本地保留策略
     const localPruned = pruneList(
@@ -282,7 +373,7 @@ async function main() {
     const result = {
       ok: true,
       file: fileName,
-      bytes: sealed.length,
+      bytes: sealedBytes,
       payloadSha256,
       tableCount: tableStats.length,
       totalRows,
@@ -300,15 +391,16 @@ async function main() {
         log(`[backup] ⚠️ ${result.uploadError}`)
       } else {
         try {
-          result.uploadPath = await nd.upload(fileName, sealed)
+          // 🔴 走文件路径而不是把整个文件读进 Buffer：220MB 备份不解，3.5GB 文件归档必炸
+          result.uploadPath = await nd.uploadFile(fileName, filePath)
           result.uploaded = true
           log(`[backup] 已上传 ${result.uploadPath}`)
 
           // 上传后核对大小：网盘"返回成功但文件不完整"是真实存在过的失败模式
           const listed = (await nd.list(nd.root)).find((f) => f.server_filename === fileName)
           if (!listed) throw new Error('上传后目录里找不到该文件')
-          if (Number(listed.size) !== sealed.length) {
-            throw new Error(`上传大小不一致：本地 ${sealed.length}B，网盘 ${listed.size}B`)
+          if (Number(listed.size) !== sealedBytes) {
+            throw new Error(`上传大小不一致：本地 ${sealedBytes}B，网盘 ${listed.size}B`)
           }
           log(`[backup] 网盘校验通过（size ${listed.size}B 一致）`)
 
