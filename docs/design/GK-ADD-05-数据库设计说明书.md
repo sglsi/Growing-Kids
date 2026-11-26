@@ -566,7 +566,7 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 
 ## 10. 迁移演进史
 
-### 10.1 迁移清单（0002 → 0025 逐条 + 0026–0043 节选 + 0044 起恢复登记）
+### 10.1 迁移清单（0002 → 0025 逐条 + 0026–0045 节选 + 0044 起恢复登记）
 
 | 文件 | 作用 | 备注 |
 |---|---|---|
@@ -598,6 +598,7 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 > ⚠️ 0026–0043 的行**本文未逐条补**（涉及 folders / OCR 索引 / 0040 周 GC 四函数 / 0041 令牌版本 / 0043 收权等，明细见各迁移文件头部注释与 `decision-log.md`）。本节从 0044 起恢复逐条登记。
 
 | `0044_purge_soft_deleted.sql` | 建 `gk_purge_soft_deleted(p_grace_days, p_dry_run)`：宽限期内软删行先 `gk_blob_release_many` 释放引用、再物理删六张业务表；宽限期外只删行（引用早被旧任务重复减过）；表不存在自动跳过 | **D-156**。三个调用方共用：gk-api 每日 03:00、`db-backup` 快照前、`purge-soft-deleted.mjs` CLI。⚠️ 纯函数，不改表结构 |
+| `0045_purge_security_definer.sql` | 把 `gk_purge_soft_deleted` 改为 `security definer`（owner `gk_owner`）并锁 `search_path`；`revoke ... from public`，只授权 `gk_owner` / `gk_backup` / `service_role`（带角色存在性守卫） | **D-156 补丁**。生产实测 `gk_backup` 有 EXECUTE 但六张表 `DELETE=false`，`db-backup` 又是用备份角色连库 ⇒ 不解决就是「清理每天静默跳过、日志看着正常」。只授函数、不给表的 DELETE，权限更窄 |
 
 ### 10.2 迁移纪律（写死）
 

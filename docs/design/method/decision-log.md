@@ -4860,6 +4860,17 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - 0044 在开发库以「事务内建函数 → dry-run → apply → rollback」实测：建函数成功、dry-run 报 `timeline_items 98 / library_docs 33 / documents 24 / memories 48`、`hashesToRelease 0`（证明宽限期外不释放）、apply 删 203 行后事务内软删行清零、回滚后开发库未污染。
 - **生产只读核查**（未写入）：软删行 184（timeline 99 / library 26 / documents 23 / memories 34 / folder 2）。
 
-### 6. 待思傅拍板才动生产的部分
+### 6. 生产执行（2026-11-26 21:25 思傅批准「按①②③④⑤⑥执行」，已全部完成）
 
-① 在生产应用 0044 迁移；② 修正上面那个 `ref_count` 归零的 hash（只升不降：`update … where live_count > ref_count`，避免碰到 memory 媒体那类「有 acquire 但业务表无 hash」的 blob）；③ 执行清理（185 行）；④ 换 `server/dist` 重启 `gk-api`（不换 dist 则应用层仍是软删，只能靠每日清理兜底）。
+| 步 | 动作 | 结果 |
+|---|---|---|
+| ① | 备份改前快照（`--no-purge`） | `gk-db-20261126-212842-04ce97bcb306.gkbk`，220,667,757 B，`payloadSha256=d0df1b50…`，网盘已落地（683 秒） |
+| ② | 应用 0044 | 账本新增 1 个，`gk_purge_soft_deleted` 就位 |
+| ③ | 修欠计数 | 只有 1 个 hash 欠计数：`b0fed58d0b01…` ref_count `0 → 1`（即「9上英语考练一.pdf」，文件一直在盘上，靠旧任务每晚刷新 `last_ref_at` 才没被 04:00 回收） |
+| ④ | dry-run | 待删 184 行（timeline 99 / library 26 / documents 23 / memories 34 / library_folders 2），`hashesToRelease=1` |
+| ⑤ | apply | 删 184 行、释放 1 个引用，`skippedTables=[]` |
+| ⑥ | 验证 + 换 dist | 活行数与清理前完全一致（timeline 560 / library 158 / documents 136 / memories 144 / folders 5）、软删残留 0、`review_events` 4、`questions` 45 均未变；dist 比对 14 个文件（12 改 2 新增）、旧件备份到 `dist.bak-d156-20261126`、覆盖后按路径复比 0 差异 0 缺失、属主与权限 `gk:gk 644`、`gk-api` 重启后 `:3000/api/health` 正常 |
+
+**执行中发现并当场修掉的一个问题（0045）**：`db-backup.mjs` 用 `gk_backup` 角色连库（选它是为了 `BYPASSRLS` 能导出全量），但生产实测 `gk_backup` 对六张表 `DELETE=false`，而「备份前清理」那段是 try/catch 只告警 ⇒ **清理会每天静默跳过、日志看着还正常**（与 D-154 踩的「看着跑了其实没跑」同型）。处理：新增 `0045_purge_security_definer.sql`，函数改 `security definer`（owner `gk_owner`）并锁 `search_path`，`revoke … from public` 后只授权 `gk_owner` / `gk_backup` / `service_role`，带角色存在性守卫。选这条路而不是给 `gk_backup` 六张表的 DELETE：备份角色只拿到「通过这条固定语句删 `deleted_at` 行」的能力，权限更窄。已以 `set role gk_backup` 实测 dry-run 与 apply 都通过。
+
+顺带确认：`service_role`（gk-api 经 PostgREST 实际使用的角色）对六张业务表 `DELETE=true`，应用层真删不会因权限失败。

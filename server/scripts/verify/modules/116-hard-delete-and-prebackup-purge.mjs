@@ -189,4 +189,29 @@ m.test('C8 回收站概念已清除（无 restore、无命中软删就恢复）'
   c.ok(up.includes('restored: false'), '上传接口的 restored 字段应恒为 false（D-156）')
 })
 
+m.test('C9 0045 把清理函数改成 security definer（备份角色无 DELETE 权限）', async (c) => {
+  const p = path.join(ROOT, 'migrations/0045_purge_security_definer.sql')
+  c.ok(fs.existsSync(p), '缺迁移 0045_purge_security_definer.sql')
+  const s = fs.readFileSync(p, 'utf8')
+  // 生产实测 gk_backup: EXECUTE=true 但 timeline_items/memories 的 DELETE=false。
+  // 不解决它，db-backup 里那段 try/catch 会把「清理静默跳过」伪装成正常。
+  c.ok(/security definer/i.test(s), '0045 没把函数改成 security definer')
+  c.ok(/set search_path\s*=\s*public,\s*pg_temp/i.test(s), 'security definer 必须锁 search_path（否则可被同名表劫持）')
+  c.ok(/revoke all on function[\s\S]{0,80}?from public/i.test(s), 'definer 函数必须 revoke 掉 PUBLIC 的默认执行权')
+  for (const role of ['gk_owner', 'gk_backup', 'service_role']) {
+    c.ok(s.includes(`'${role}'`), `0045 授权清单漏了 ${role}`)
+  }
+  c.ok(/pg_roles where rolname/.test(s), '0045 缺角色存在性守卫（开发库没有这批自建角色会整支失败）')
+})
+
+m.test('C10 备份脚本的清理不能静默降级成「看着跑了其实没跑」', async (c) => {
+  const s = read('scripts/db-backup.mjs')
+  const seg = s.slice(s.indexOf('gk_purge_soft_deleted'), s.indexOf("begin isolation level repeatable read read only"))
+  // 失败必须留下可辨认的告警行（含「跳过」字样），否则权限不足会以"日志正常"的形态潜伏
+  c.ok(/⚠️[\s\S]{0,80}跳过/.test(seg), '清理失败时的告警文案丢了对「跳过」的明示')
+  // 成功的三种结果都要有日志：dry-run / 有残留 / 无残留
+  c.ok(seg.includes('dry-run 未执行'), '没覆盖 --purge-dry-run 的日志分支')
+  c.ok(seg.includes('无残留'), '没覆盖「无残留」的日志分支')
+})
+
 export default m
