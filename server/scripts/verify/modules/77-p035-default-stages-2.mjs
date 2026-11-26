@@ -49,8 +49,12 @@ m.test('A2 后端默认档 2（回退 / 参数 / catch 三处一致）', async (
 
 m.test('A3 显示跟随：schedule 按 stages 截取，间隔表常量未动', async (c) => {
   const rev = read(REVIEW)
-  c.ok(/REVIEW_INTERVALS\.slice\(0,\s*stages\)\.map\(/.test(rev),
+  // D-112：schedule 改走 intervalsFor(stages)（精简=[7,28]/标准=主表），
+  // 但"按 stages 截取前 N 档"的形状不变——原来直接在主表上 slice，现在在按档数取的表上 slice。
+  c.ok(/const schedule[^=]*=\s*intervals\.slice\(0, stages\)\.map\(/.test(rev),
     'schedule 须按 stages 截取（选 2 只画 2 圈）——用户真机 bug 的直接修复')
+  c.ok(/const intervals = intervalsFor\(stages\)/.test(rev),
+    'D-112：schedule 的表须来自 intervalsFor(stages)（精简 7/28）')
   c.ok(!/const schedule[^=]*=\s*REVIEW_INTERVALS\.map\(/.test(rev),
     'schedule 不得再无条件画全部 5 档')
   c.ok(/REVIEW_INTERVALS\s*=\s*\[1,\s*3,\s*7,\s*14,\s*28\]\s*as const/.test(rev),

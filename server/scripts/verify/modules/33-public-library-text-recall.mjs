@@ -193,11 +193,11 @@ m.test('🔴 A7 CACHE_VERSION = v17 且参与 qHash（P-017：result 增 figureU
   c.ok(/双通道检索/.test(nd), '双通道没有体现在 note 里（改了文案就必须 bump）')
 })
 
-m.test('🔴 A8 隐私政策 r11、两处口径一致、面客不再说「你自己的网盘」', (c) => {
+m.test('🔴 A8 隐私政策 r12、两处口径一致、面客不再说「你自己的网盘」', (c) => {
   const pp = read(PP)
   const doc = read(PPDOC)
-  c.ok(/PRIVACY_POLICY_VERSION = '2026-11-14-r11'/.test(pp), '应用内政策没升 r11')
-  c.ok(doc.includes('2026-11-14-r11'), 'docs/legal 镜像没升 r11')
+  c.ok(/PRIVACY_POLICY_VERSION = '2026-11-22-r12'/.test(pp), '应用内政策没升 r12（含 r11 口径）')
+  c.ok(doc.includes('2026-11-22-r12'), 'docs/legal 镜像没升 r12（含 r11 口径）')
   c.ok(/运营者提供的公共资料库/.test(pp) && /运营者提供的公共资料库/.test(doc), '两处都没写公共资料库')
   c.ok(/不含任何用户的个人信息/.test(pp) && /不带用户属性|不含任何用户的个人信息/.test(doc),
     '没写「公共题库不带用户信息」')
@@ -244,16 +244,16 @@ m.test('🔴 A9 隐私政策正文不含已删 AI 开关，且如实披露内容
 
 // D-060：生产早已迁至腾讯云境内自建库（L3）；外部知识库因访问限制整体移除。
 // 单独立一条，避免与 A8 的 P-011 时期既有失败（profile 面客文案）混在一起。
-m.test('🔴 A10 r11 正文无已删第三方，且后端不再引用该 provider（D-060）', (c) => {
+m.test('🔴 A10 r12 正文无已删第三方，且后端不再引用该 provider（D-060）', (c) => {
   const pp = read(PP)
   const doc = read(PPDOC)
   const ppBody = pp.slice(pp.indexOf('export const PRIVACY_POLICY_SECTIONS'), pp.indexOf('export const POLICY_CONSENT_TEXT'))
   const docBody = doc.slice(doc.indexOf('## 一、'), doc.indexOf('## 附：'))
   // ⚠️ 「不涉及数据出境」是正确表述，不能列为禁词；只禁已删除的实体名与旧失实表述。
   const banned = /Supabase|腾讯 ima|境外区域|（新加坡）|可能涉及数据出境/
-  c.ok(!banned.test(ppBody) && !banned.test(docBody), 'r11 正文仍残留已删除的第三方 / 数据出境表述')
+  c.ok(!banned.test(ppBody) && !banned.test(docBody), 'r12 正文仍残留已删除的第三方 / 数据出境表述')
   c.ok(/中国大陆境内/.test(ppBody) && /中国大陆境内/.test(docBody), '两处未写明数据存放于境内')
-  c.ok(/PRIVACY_POLICY_VERSION = '2026-11-14-r11'/.test(pp), '应用内政策没升 r11')
+  c.ok(/PRIVACY_POLICY_VERSION = '2026-11-22-r12'/.test(pp), '应用内政策没升 r12（含 r11 口径）')
   const svc = read('server/src/answer-search/answer-search.service.ts')
   c.ok(!/ImaKnowledgeProvider|ima-provider|IMA_/.test(svc), '后端仍引用已移除的外部知识库 provider')
   c.ok(/const CACHE_VERSION = 'v17'/.test(svc), '删源后未 bump CACHE_VERSION，旧缓存会吐已删数据源的答案')

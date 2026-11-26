@@ -116,13 +116,21 @@ m.test('B5 高清结果不覆盖原图', (c) => {
 })
 
 // ---------- C 入口收起 ----------
-m.test('C1 去手写入口三处收起（实现保留）', (c) => {
-  for (const [name, f] of [['首页', INDEX], ['复习本', SUBJECT], ['图片编辑器', EDITOR]]) {
+m.test('C1 去手写入口四处收起（实现保留）', (c) => {
+  // 断言口径（D-128 收紧）：只看「入口按钮」，不看内部调用。
+  // image-editor 内部仍保留 handleAi('erase_v2', '去手写', …) 与框选补擦 UI（实现保留待开放），
+  // 所以只能用 label 形态精确匹配入口；早先只查 `{ action: 'erase_v2', label: '去手写'`
+  // 这一种对象字面量写法，漏掉了识别页 <ImgActionBtn label="去手写" /> 的实心按钮。
+  for (const [name, f] of [['首页', INDEX], ['复习本', SUBJECT], ['图片编辑器', EDITOR], ['识别/录入页', RECOGNIZE]]) {
     const s = read(f)
-    c.ok(!s.includes("{ action: 'erase', label: '去手写'") && !s.includes("{ action: 'erase_v2', label: '去手写'"),
-      `${name}：不得渲染去手写按钮`)
+    c.ok(!s.includes(`label="去手写"`) && !s.includes(`label: '去手写'`) && !s.includes(`label: "去手写"`),
+      `${name}：不得渲染去手写入口（label 形态一律禁）`)
   }
   c.ok(read(IMG_CTRL).includes('erase_v2: false'), 'capabilities 不得再声明去手写可用')
+  // 去手写的「红/蓝笔卷模式」开关是它的附属交互：没有入口时不该单独露出
+  const ed = read(EDITOR)
+  c.ok(!/\{!cropOnly && \(\s*<View className="flex flex-row items-center justify-center mb-4" onClick=\{\(\) => setColorPenMode/.test(ed),
+    '红/蓝笔卷开关须挂在「真做过去手写」条件下，否则是无意义的死开关')
 })
 
 m.test('C2 资料库搜题按 B 保留：入口在 + 常驻声明', (c) => {

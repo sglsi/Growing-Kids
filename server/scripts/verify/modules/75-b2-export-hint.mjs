@@ -79,12 +79,15 @@ m.test('B4 练习卷零答案；答疑卷恒详解、不做成四档', async (c)
   const pdfHintBody = pdf.slice(pdfHintAt, pdfAnswersAt)
   c.ok(!/answer_image_urls|#t-answer|#t-solution|c\.answer|c\.solution/.test(pdfHintBody), '练习卷 hint 分支不得夹带答案图/答案文本')
   c.ok(/if \(includeAnswers\) \{/.test(pdf), '答疑卷合成分支仍在（两档不变）')
-  // P-036 D1：导出按钮从两颗扩为四颗（PDF/Word × 不含/含答案），但「答案档」仍是两种，
+  // P-036 D1：四种导出组合（PDF/Word × 不含/含答案）可达，但「答案档」仍是两种，
   // 不得做成 B2 的「纯题/提示/详解/答疑」四档提示。
+  // P-039/D-117：UI 从四颗并列按钮收敛为「用途/格式两段选择 + 1 主 CTA」，
+  // 断言随之从「四颗字面按钮」改为「两段 options 覆盖 + 主 CTA 传参」——行为契约不变。
   const s = read(SUMMARY)
-  const answerFlags = [...s.matchAll(/handleExport\('(?:pdf|docx)',\s*(true|false)\)/g)].map((x) => x[1])
-  c.ok(answerFlags.length === 4 && answerFlags.filter((x) => x === 'false').length === 2 && answerFlags.filter((x) => x === 'true').length === 2,
-    '导出按钮须为四颗（PDF/Word × 不含/含答案），答案档仍只有 true/false 两种')
+  const formatOptions = /value:\s*'pdf',\s*label:\s*'PDF'/.test(s) && /value:\s*'docx',\s*label:\s*'Word'/.test(s)
+  const purposeOptions = /value:\s*'practice',\s*label:\s*'练习卷'/.test(s) && /value:\s*'answer',\s*label:\s*'答疑解惑'/.test(s)
+  c.ok(formatOptions && purposeOptions, '须提供 PDF/Word × 练习卷/答疑解惑 两段选择（四种组合可达）')
+  c.ok(/handleExport\(exportFormat,\s*exportPurpose === 'answer'\)/.test(s), '主 CTA 须按两段选择传 format/withAnswers（答案仍两档）')
   c.ok(!/纯题|提示档|详解档/.test(s), '导出按钮不得做成 B2 的「纯题/提示/详解/答疑」四档')
 })
 

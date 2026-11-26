@@ -48,8 +48,31 @@ m.test('A2 汇总页四选项 + format 参数透传', async (c) => {
   const s = read(SUMMARY)
   c.ok(/cacheGet<string\[\]>\('summary:pendingIds'\)/.test(s), '汇总页须接住 pendingIds')
   c.ok(/cacheDel\('summary:pendingIds'\)/.test(s), 'pendingIds 须一次性消费')
-  const flags = [...s.matchAll(/handleExport\('(pdf|docx)',\s*(true|false)\)/g)]
-  c.ok(flags.length === 4, `须有四颗导出按钮（实得 ${flags.length}）`)
+  /**
+   * P-039 R1（2026-11-20 思傅拍板）：4 颗并列按钮层级打架 ⇒ 改成「用途 × 格式」两段选择
+   * + 1 个主 CTA。原断言数的是 `handleExport('pdf', true)` 这类**字面调用次数**，
+   * 形状一变就假失败。改为锁**行为契约**（强度不降）：
+   *   ① 两个维度各有独立 state 且绑定到各自 SegmentedTabs（不是一处 state 复用）；
+   *   ② 选项齐全（练习卷/答疑解惑 × PDF/Word）；
+   *   ③ 唯一调用点仍在，参数确实取自这两个 state，format 与答案开关都不丢。
+   * 任何人把四颗按钮塞回来、或让某个维度失效，都会在这几条里掉下来。
+   */
+  c.ok((s.match(/<SegmentedTabs/g) || []).length >= 2, '须有「用途」「格式」两段选择')
+  c.ok(/useState<'practice' \| 'answer'>/.test(s), '用途须有独立 state')
+  c.ok(/useState<'pdf' \| 'docx'>/.test(s), '格式须有独立 state')
+  c.ok(/value=\{exportPurpose\}/.test(s) && /value=\{exportFormat\}/.test(s), '两段选择须各自绑定 state')
+  c.ok(
+    /value: 'practice',\s*label: '练习卷'/.test(s) && /value: 'answer',\s*label: '答疑解惑'/.test(s),
+    '用途须含练习卷/答疑解惑两项',
+  )
+  c.ok(
+    /value: 'pdf',\s*label: 'PDF'/.test(s) && /value: 'docx',\s*label: 'Word'/.test(s),
+    '格式须含 PDF/Word 两项',
+  )
+  c.ok(
+    /handleExport\(exportFormat,\s*exportPurpose === 'answer'\)/.test(s),
+    '主 CTA 须把 format 与用途同时传给 handleExport',
+  )
   c.ok(/format,/.test(s) && /format: 'pdf' \| 'docx'/.test(s), 'handleExport 须透传 format')
   const api = read(API)
   c.ok(/format\?: 'pdf' \| 'docx'/.test(api), 'ExportParams 须有 format 字段')

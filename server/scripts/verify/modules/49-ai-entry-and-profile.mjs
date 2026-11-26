@@ -51,11 +51,22 @@ m.test('A1 「我的」页不再有 AI 开关、智能客服卡片与相关描�
     'handleToggleAi',
     'aiEnabled',
     'AI_PUBLIC_ENTRY',
-    'Switch',
     'Bot',
   ]) {
     c.ok(!p.includes(banned), `「我的」页仍出现 ${banned}`)
   }
+  /**
+   * ⚠️ 'Switch' 不再是绝对禁令（2026-11-20 起）：
+   * D-115 / P-038「大字模式」是思傅拍板的**纯本地显示偏好**开关（只改 --text-* 字号变量、
+   * 不写服务端、不进隐私收集项、不升政策版本），与 AI 入口无关。
+   * 放行的前提必须锁死：全页**只准出现这一个 Switch**，且它必须落在「大字模式」卡片里；
+   * 任何人想再塞回一个 AI 开关，都会被下面两条拦住（数量 >1 或上下文不含「大字模式」）。
+   */
+  const switchCtx = [...p.matchAll(/<Switch\b/g)].map((x) =>
+    p.slice(Math.max(0, x.index - 600), x.index + 200),
+  )
+  c.ok(switchCtx.length === 1, `「我的」页只允许「大字模式」这一个 Switch（实得 ${switchCtx.length}）`)
+  c.ok(switchCtx.every((w) => w.includes('大字模式')), '唯一的 Switch 必须属于「大字模式」卡片')
   c.ok(p.includes('数据在哪处理'), '中性数据处理说明须保留（隐私告知，不含 AI 字样）')
 })
 

@@ -15,27 +15,40 @@ const REC = 'src/pages/recognize/index.tsx'
 const PICKER = 'src/components/material-picker.tsx'
 
 // ⚠️ D-081（同日）撤销了 D-080 的弹层方案：弹层里打字看不到内容，且用户要边看原图边输入。
-//    这里改为守「当前页顶部常驻输入框」的新契约，A3/A4 仍然有效。
-m.test('A1 题号输入：常驻当前页顶部，不弹层', (c) => {
+// ⚠️ D-130（2026-11-21 思傅）：页顶那张「题号提取 · 在这里输入题号」卡片与「按题号提取」卡片
+//    是同一个功能的两张脸（一个真输入、一个假输入点了跳回顶部）⇒ 只保留一张，
+//    输入框并入「题号提取」卡片本体。这里改为守「只有一个题号输入」的新契约。
+m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c) => {
   const s = read(REC)
-  c.ok(/id="seq-top-input"/.test(s), '须有页顶常驻输入框')
+  c.ok(!/id="seq-top-input"/.test(s), 'D-130：页顶重复的「题号提取」卡片须已删除')
+  c.ok(!/题号提取 · 在这里输入题号<\/Text>/.test(s), 'D-130：旧卡片标题不得回流（同名两张卡=用户无法分辨）')
   c.ok(!/SeqSpecInputSheet/.test(s), 'D-080 的弹层组件必须撤销（打字时看不到已输入内容）')
   c.ok(!/fixed inset-0/.test(s), '不许再盖一层全屏弹层')
-  c.ok(/打字时可往下看原图/.test(s), '须明示「不遮原图」的使用方式')
+  // 页内另有一处「序号快选」（识别结果勾选导出用）也绑同一 state，属**另一个功能**，
+  // 不在本断言范围；这里只锁「题号提取卡片内只有一个原生输入」。
   c.ok(/当前题号：\{seqInput\}/.test(s), '须有回显，已输入内容看得见')
-  const topAt = s.indexOf('id="seq-top-input"')
-  const scrollAt = s.indexOf('<ScrollView scrollY')
-  const tabsAt = s.indexOf('<SegmentedTabs<Mode>')
-  c.ok(topAt > scrollAt && topAt > tabsAt, '输入框须在当前页内容区顶部（模式切换之后、来源图之前）')
   c.ok(/adjustPosition=\{false\}/.test(s), '不许微信再上推页面')
   c.ok(/cursorSpacing=\{24\}/.test(s), '光标与键盘之间须留空隙')
 
   const cardStart = s.indexOf('P-031：按题号提取 ——')
   const cardEnd = s.indexOf('题目清单：每题', cardStart)
   const card = s.slice(cardStart, cardEnd)
-  c.ok(!/<Input[\s\S]{0,300}value=\{seqInput\}/.test(card), '下方卡片里不许再有第二个原生 Input')
-  c.ok(/scrollTo\(0\); setSeqTopFocus\(true\)/.test(card), '卡片那行改为回到页顶并聚焦')
+  c.ok(/<Input[\s\S]{0,400}value=\{seqInput\}/.test(card), '原生输入须在「题号提取」卡片内（唯一打字处）')
+  c.ok(/placeholder="输入题号/.test(card), '输入框须自带占位说明')
+  c.ok(!/scrollTo\(0\)/.test(card), 'D-130：不再「跳回页顶再输入」，输入框就在本卡')
+  // D-132：搬进靠下的卡片后必须补键盘避让——adjustPosition=false 关掉了原生上推，
+  // ScrollView 又不会随页面上推，少了 reveal 就会重现「输入框被键盘盖住」。
+  c.ok(/id="seq-inline-input"/.test(card), '须有稳定的容器 id 供键盘避让测量（量容器不量原生 input）')
+  c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
+    '聚焦时须调 kb.reveal，把输入框滚到键盘上方')
+  c.ok(/onClick=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
+    '点外层容器聚焦时同样要 reveal（focus 受控走这条路径）')
+  c.ok(/id="seq-quick-input"/.test(s) && /onFocus=\{\(\) => kb\.reveal\('#seq-quick-input'\)\}/.test(s),
+    '序号快选同在 ScrollView 下方，也须接同一套键盘避让')
   c.ok(!/defaultValue\s*=/.test(s), '不许下发 defaultValue 属性（会覆盖原生当前文本、光标甩末尾）')
+  // 卡片仍在来源页图下方 ⇒ 打字时图片在上方可看（D-081 的诉求没丢）
+  const pagesAt = s.indexOf('>来源页<')
+  c.ok(pagesAt > 0 && cardStart > pagesAt, '「题号提取」卡片须在来源页之后（打字时原图仍在上方可见）')
 })
 
 m.test('A2 输入光标纪律：同步上抛 + flushSync + 丢非字符串回抛', (c) => {

@@ -45,12 +45,21 @@ m.test('A1 意图工具：两个意图两条落点，资料库只能 switchTab',
   c.ok(/'.*录入题目.*'/.test(u) && /'.*存为资料.*'/.test(u), '两个选项文案须写明"会落到哪里"')
 })
 
-m.test('A2 首页与复习本都走统一意图，旧「导入文档」直跳退场', async (c) => {
+m.test('A2 首页不放导入入口（D-127）+ 复习本走统一意图', async (c) => {
   const home = read(HOME)
-  c.ok(/askImportIntent/.test(home) && /routeImportIntent/.test(home), '首页须走统一意图')
-  c.ok(/const handleImportIntent/.test(home), '首页须有 handleImportIntent')
+  /**
+   * D-127（思傅 2026-11-21 拍板）：首页「题答分传 / 导入 / 资料库」三个次操作键删除。
+   * 理由：两个「导入」落点不同（收件箱 vs library_docs）造成入口歧义；「资料库」已是底部 tab；
+   * 「题答分传」与识别页内同名 tab 重复。
+   * ⇒ 原断言「首页须走统一意图」随之失效，改为**反向锁**：这些入口不许回流，
+   *    同时守住「主操作仍一步直达」这条不能被误删的东西。
+   */
+  c.ok(!/askImportIntent/.test(home) && !/routeImportIntent/.test(home), '首页不得再挂导入入口（入口歧义，D-127）')
+  c.ok(!/const handleImportIntent/.test(home), '首页 handleImportIntent 须已退场')
   c.ok(!/goDocImport/.test(home), '旧的 goDocImport 直跳须退场（否则又变成"不问意图"）')
-  c.ok(!/导入文档<\/Text>/.test(home), '首页按钮文案须是「导入」而不是「导入文档」')
+  c.ok(!/onClick=\{goSplit\}/.test(home), '首页不得再放「题答分传」键（识别页内已有同名 tab）')
+  c.ok(!/>导入<\/Text>/.test(home), '首页不得再出现「导入」按钮')
+  c.ok(!/>资料库<\/Text>/.test(home), '首页不得再出现「资料库」键（底部 tab「资料」即它）')
   // 主操作「拍照 / 相册识别」保留直接入口：最高频动作不加一步
   c.ok(/goRecognize/.test(home), '拍照识别主操作须保留直接入口（不能也被塞进意图选择）')
 

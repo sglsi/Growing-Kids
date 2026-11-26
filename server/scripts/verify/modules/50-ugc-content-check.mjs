@@ -9,7 +9,7 @@
 //  ② 五条用户可达的文本写入口都接了闸门，五个 module 都引入了 SecurityModule
 //  ③ 只送用户可编辑文本，不送 OCR 全文 / 图片 key / URL
 //  ④ 底层 msgSecCheck 封装与 best-effort 取舍保留，不被误删
-//  ⑤ 隐私政策已升 r11（D-060 订正第三方清单），仍如实披露「内容安全检测」
+//  ⑤ 隐私政策已升 r12（D-060 订正第三方清单），仍如实披露「内容安全检测」
 //  ⑥ mp 后台指引已切到 method=1 + A 版文案
 //
 // 🔴 只守静态契约，不连微信、不碰判定层、不宣称「覆盖全部 UGC」。
@@ -102,11 +102,11 @@ m.test('C1 msgSecCheck 封装保留、两次外网请求带超时、best-effort 
 })
 
 // ---------- D 法律文本与后台声明 ----------
-m.test('D1 隐私政策已升 r11 且仍如实披露内容安全检测', (c) => {
+m.test('D1 隐私政策已升 r12 且仍如实披露内容安全检测', (c) => {
   const pp = read(PP)
   const doc = read(PPDOC)
-  c.ok(/PRIVACY_POLICY_VERSION = '2026-11-14-r11'/.test(pp), '应用内政策没升 r11')
-  c.ok(doc.includes('2026-11-14-r11'), 'docs/legal 镜像没升 r11')
+  c.ok(/PRIVACY_POLICY_VERSION = '2026-11-22-r12'/.test(pp), '应用内政策没升 r12（含 r11 口径）')
+  c.ok(doc.includes('2026-11-22-r12'), 'docs/legal 镜像没升 r12（含 r11 口径）')
   for (const kw of ['内容安全检测', 'msgSecCheck', '拒绝保存']) {
     c.ok(pp.includes(kw), `应用内政策缺少「${kw}」披露`)
     c.ok(doc.includes(kw), `docs/legal 镜像缺少「${kw}」披露`)

@@ -70,6 +70,11 @@ jobs:
       - name: 构建小程序产物（taro build:weapp）
         run: pnpm build:weapp
 
+      # UI 令牌回归门禁（P-038 / D-115）：任意值字号、硬编码红、text-xs 基线快照。
+      # 独立脚本，不并入 method:check；CI 里作为阻断项跑，回归即红。
+      - name: UI 令牌门禁（ui:check）
+        run: pnpm ui:check
+
       # M12 = 前端纯函数（latex / answer-merge，单编后直跑）
       # M13 = 隔离扫描 / 前后端 tsc / eslint / U+FFFD / 文档表格列数 / 产物存在性
       # M16 = 方法论三条硬门（GK-OPS-22 §4）：提案单六栏 + 引用可解析 / 用户可见面

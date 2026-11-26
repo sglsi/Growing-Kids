@@ -53,7 +53,9 @@ m.test('A2 后端端点齐全 + 暂停不写 review_events', async (c) => {
   c.ok(!/review_events/.test(pauseBody), '暂停路径不得写 review_events（不是作答，不进正确率分母）')
   const restoreBody = svc.slice(svc.indexOf('async restorePaused('), svc.indexOf('async restorePaused(') + 2200)
   c.ok(/review_paused:\s*false/.test(restoreBody), '恢复须清暂停标记')
-  c.ok(/firstReviewAt\(\)/.test(restoreBody), '恢复滞留过期的题须重排（与入本错峰同理）')
+  // D-112 起 firstReviewAt 按用户档数取首档（精简 7 天 / 标准 1 天）⇒ 调用带参，
+  // 断言只锁「恢复路径确实调用了首档重排」，不锁参数形态（参数由 graduateStages 决定）。
+  c.ok(/firstReviewAt\(/.test(restoreBody), '恢复滞留过期的题须重排（与入本错峰同理）')
   // 已暂停列表必须带 user 隔离
   const listBody = svc.slice(svc.indexOf('async listPaused('), svc.indexOf('async listPaused(') + 900)
   c.ok(/\.eq\('user_id',\s*userId\)/.test(listBody), '已暂停列表须带 user_id 隔离（无 RLS）')
