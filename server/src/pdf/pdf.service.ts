@@ -16,6 +16,7 @@ import { practiceSpacePoints } from './question-space'
 import { A4_PT, PAGE_MARGIN } from './one-image-per-page'
 import { normalizeImageSource } from './image-normalize'
 import { splitQuestionRuns, hasInlineFigure } from '../shared/inline-figure-runs'
+import { resolveFigureMode } from '../shared/question-figure-mode'
 import { reviewHintFor } from '../shared/review-hint'
 // D-089：库存的是 LaTeX 源码（前端 view 态转可读显示），PDF 文本块也必须先转可读，
 // 否则 \sqrt{3}/\frac{1}{2} 会被原样画成「代码符号」。复用前端同一份零依赖转换器。
@@ -294,8 +295,22 @@ export class PdfService {
    * `includeAnswers`（思傅 2026-10-26）：默认 false——合成的是纯题目卷（只有题面图）；
    * 为 true 时本题的 答案/解析/错误作答 以文本块形式跟在题面图后一并合成。
    */
-  async combine(userId: string, ids: string[], format: CombineFormat = 'pdf', includeAnswers = false): Promise<CombineResult> {
-    return format === 'docx' ? this.combineIntoDocx(userId, ids, includeAnswers) : this.combineIntoPdf(userId, ids, includeAnswers)
+  async combine(
+    userId: string,
+    ids: string[],
+    format: CombineFormat = 'pdf',
+    includeAnswers = false,
+    /**
+     * D-139：归档标题。不传沿用 `复习资料[-含答案]-日期`。
+     * 为什么需要：家长在「我的文档」里按「练习卷」找刚生成的文件，
+     * 而归档标题写的是「复习资料-2026/11/23.pdf」——搜/翻都找不到，
+     * 看起来像「生成了但没保存」（2026-11-23 iOS 实测即此）。
+     */
+    title?: string,
+  ): Promise<CombineResult> {
+    return format === 'docx'
+      ? this.combineIntoDocx(userId, ids, includeAnswers, title)
+      : this.combineIntoPdf(userId, ids, includeAnswers, title)
   }
 
   /**
@@ -391,7 +406,7 @@ export class PdfService {
    * BSSF 虽省纸，但会打乱题图顺序，导致「题和图不知道哪个是哪个」——已弃用。
    * 结果转存 TOS 并归档进 documents（文档页）。
    */
-  async combineIntoPdf(userId: string, ids: string[], includeAnswers = false): Promise<CombineResult> {
+  async combineIntoPdf(userId: string, ids: string[], includeAnswers = false, titleOverride?: string): Promise<CombineResult> {
     const fetched = await this.fetchImages(userId, ids, includeAnswers)
     if (!fetched.length) throw new BadRequestException('所选素材中没有可合成的图片')
 
@@ -524,7 +539,10 @@ export class PdfService {
     if (!pages) throw new BadRequestException('所选素材中没有可合成的图片')
 
     const pdfBuffer = Buffer.from(await pdf.save())
-    const title = includeAnswers ? `复习资料（含答案）-${day}.pdf` : `复习资料-${day}.pdf`
+    // D-139：调用方显式给了标题就用它（例如「练习卷 · 2026/11/23」），否则沿用旧默认名。
+    // 用 ?? 而不是 ||：空串也当「没给」，避免前端手抖传 '' 变成无名文档。
+    const title = (titleOverride && titleOverride.trim())
+      || (includeAnswers ? `复习资料（含答案）-${day}.pdf` : `复习资料-${day}.pdf`)
     // ⚠️ 对象存储的 key 只接受 ASCII（Supabase 会拒「Invalid key」），中文只能出现在
     //    documents.title（展示名）里——此前用中文 key 上传，切到 supabase 驱动后必然失败。
     const key = await this.storageService.uploadBuffer(pdfBuffer, `review-pack-${Date.now()}.pdf`, 'application/pdf')
@@ -555,7 +573,7 @@ export class PdfService {
    *   · 原图小于可用宽时不放大（避免插值糊图）；
    *   · 标题 + 生成信息置顶，图片居中顺排。
    */
-  async combineIntoDocx(userId: string, ids: string[], includeAnswers = false): Promise<CombineResult> {
+  async combineIntoDocx(userId: string, ids: string[], includeAnswers = false, titleOverride?: string): Promise<CombineResult> {
     const fetched = await this.fetchImages(userId, ids, includeAnswers)
     if (!fetched.length) throw new BadRequestException('所选素材中没有可合成的图片')
 
@@ -648,7 +666,9 @@ export class PdfService {
     })
 
     const docxBuffer = Buffer.from(await Packer.toBuffer(doc))
-    const title = includeAnswers ? `复习资料（含答案）-${day}.docx` : `复习资料-${day}.docx`
+    // D-139：与 PDF 分支同口径——显式标题优先
+    const title = (titleOverride && titleOverride.trim())
+      || (includeAnswers ? `复习资料（含答案）-${day}.docx` : `复习资料-${day}.docx`)
     const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     const key = await this.storageService.uploadBuffer(docxBuffer, `review-pack-${Date.now()}.docx`, mime)
     const url = await this.storageService.getPublicUrl(key)

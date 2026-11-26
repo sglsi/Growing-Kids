@@ -212,7 +212,17 @@ export class DocumentService {
     return out
   }
 
-  /** 数据源：timeline_items 中 kind=question 的条目（content jsonb） */
+  /**
+   * 数据源：timeline_items 中 kind=question 的条目（content jsonb）
+   *
+   * 🔴 D-112 筛选口径（与前端 summary/index.tsx preview 必须逐字一致）：
+   *   · 范围**恒为复习本内**（in_review_book=true）——毕业/暂停移出的题不进汇总，
+   *     除非重新移入复习本（届时 in_review_book 回到 true 自然进范围）；
+   *   · `mastered` 恢复为详情页「已掌握」的家长手标语义；`include_mastered`
+   *     （参数名保留兼容）筛的正是它：默认排除手标已掌握，开启才纳入。
+   *   · ids 白名单（详情页指定导出）不叠加任何主观/范围筛选。
+   * D-111 的「按在复习本/已出本分流」已被本口径取代。
+   */
   private async queryRows(userId: string, params: ExportParams): Promise<RawRow[]> {
     const client = getSupabaseClient()
     let q = client
@@ -232,6 +242,9 @@ export class DocumentService {
       // 指定 id 白名单：精确导出这几条（详情页「导出打印」），不再叠加学科/时间/掌握筛选
       q = q.in('id', ids)
     } else {
+      // ids 白名单（详情页导出打印）不叠加任何主观/范围筛选：用户明确点了哪题就导哪题。
+      // D-112：范围恒为复习本内（毕业/暂停移出不算，除非重新移入）；开关筛家长手标已掌握。
+      q = q.eq('in_review_book', true)
       if (subjectId) q = q.eq('subject_id', subjectId)
       if (startDate) q = q.gte('created_at', startDate)
       if (endDate) q = q.lte('created_at', endDate)

@@ -65,6 +65,12 @@ export interface Ppsv3ClientOptions {
   autoProbe?: boolean
   probeIntervalMs?: number
   probeFailThreshold?: number
+  /**
+   * D-129：推理失败/成功回调。默认接到 `getPpsv3Supervisor()`（仅当本客户端指向同一 baseUrl），
+   * 让 supervisor 能识别「/healthz 通但 /ppsv3 全 500」的半死态并自愈。
+   */
+  onInferenceFailure?: (reason: string) => void
+  onInferenceSuccess?: () => void
 }
 
 /** 3.x 引擎 python：优先项目内持久化 venv（.venv-py，沙箱重置不丢）→ 旧 /opt venv → 系统 python3。
@@ -124,12 +130,22 @@ export class Ppsv3Client {
   private readonly probe: OcrHealthProbe | null
   /** 最近一次 parse 失败原因（成功时清空）——上层区分「侧车故障」与「图中无文字」用 */
   private lastParseError: string | null = null
+  /** D-129：推理失败/成功回调（见类注释「半死态自愈」） */
+  private readonly onInferenceFailure?: (reason: string) => void
+  private readonly onInferenceSuccess?: () => void
 
   constructor(opts: Ppsv3ClientOptions = {}) {
     this.baseUrl = opts.baseUrl ?? process.env.PPSV3_URL ?? 'http://127.0.0.1:9301'
     this.timeoutMs = opts.timeoutMs ?? Number(process.env.PPSV3_TIMEOUT_MS ?? 180_000)
     this.telemetry = opts.telemetry ?? getOcrTelemetry()
     this.alertSink = opts.alertSink ?? getOcrAlertSink()
+    // D-129：只有「指向本进程守护的那个侧车」时才回报，避免本地开发/测试里指向别处的客户端
+    // 去触发生产 supervisor 的重启；调用方可显式传入覆盖。
+    const sup = getPpsv3Supervisor()
+    const wired = sup.baseUrl === this.baseUrl
+    this.onInferenceFailure =
+      opts.onInferenceFailure ?? (wired ? (reason: string) => sup.reportInferenceFailure(reason) : undefined)
+    this.onInferenceSuccess = opts.onInferenceSuccess ?? (wired ? () => sup.reportInferenceSuccess() : undefined)
     const autoProbe = opts.autoProbe ?? (process.env.PPSV3_AUTO_PROBE ?? 'false') !== 'false'
     if (autoProbe) {
       this.probe = new OcrHealthProbe({
@@ -171,20 +187,32 @@ export class Ppsv3Client {
       if (!res.ok) {
         const body = (await res.text().catch(() => '')).slice(0, 200)
         this.lastParseError = `侧车 /ppsv3 返回 HTTP ${res.status}${body ? `：${body}` : ''}`
+        // D-129：5xx 是「推理会话坏了」的强信号（生产实测 std::exception ⇒ 500）；
+        // 4xx 是请求本身的问题（图格式/参数），重启侧车无意义，不计数。
+        if (res.status >= 500) this.onInferenceFailure?.(this.lastParseError)
         return null
       }
       const data = (await res.json()) as Ppsv3Result
       if (!data || !Array.isArray(data.blocks)) {
         this.lastParseError = '侧车 /ppsv3 响应缺少 blocks 字段（版本不匹配或进程异常）'
+        this.onInferenceFailure?.(this.lastParseError)
         return null
       }
       this.lastParseError = null
+      this.onInferenceSuccess?.()
       return data
     } catch (e) {
       // 侧车不可达/超时：静默返回 null 是降级链的设计，但必须留痕——
       // 否则"侧车挂了、OCR 全空"在日志里与"正常识别无文字"完全同形（#150 用户报障根因即此）。
       this.lastParseError = `侧车请求失败：${String((e as Error)?.message ?? e)}`
       this.telemetry.markDegrade('unreachable')
+      // D-129：超时/中断要计入推理失败——推理卡死时表现为请求永不返回（Paddle 线程死锁），
+      // 此时 /healthz 仍然 200。**连接被拒**（ECONNREFUSED）不计：那是进程没起，
+      // /healthz 探活已经能发现，报给推理自愈只会和启动流程互相打架。
+      const name = (e as { name?: string })?.name || ''
+      const msg = String((e as Error)?.message ?? '')
+      const timedOut = name === 'TimeoutError' || name === 'AbortError' || /timeout|aborted/i.test(msg)
+      if (timedOut) this.onInferenceFailure?.(this.lastParseError)
       throttledAlert(this.alertSink, 'sidecar-unreachable', {
         baseUrl: this.baseUrl,
         error: String((e as Error)?.message ?? e),

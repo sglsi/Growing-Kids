@@ -3,8 +3,11 @@ import {
 } from '@nestjs/common'
 import { LibraryService } from './library.service'
 import { LibraryImageCombineService } from './library-image-combine.service'
+import { LibraryFileEditService } from './library-file-edit.service'
+import { LibraryDocxEditService } from './library-docx-edit.service'
 import { requireUserId, type RequestWithUser } from '../shared/user-context'
 import type { CreateLibraryDocDto } from './library.types'
+import type { DocEditOp } from '../document/ooxml-docx-edit'
 
 interface IdsBody { ids?: string[] }
 
@@ -13,6 +16,8 @@ export class LibraryController {
   constructor(
     private readonly libraryService: LibraryService,
     private readonly imageCombineService: LibraryImageCombineService,
+    private readonly fileEditService: LibraryFileEditService,
+    private readonly docxEditService: LibraryDocxEditService,
   ) {}
 
   @Get()
@@ -67,6 +72,50 @@ export class LibraryController {
     return { code: 200, msg: 'success', data }
   }
 
+  /**
+   * P-042：PDF 内容编辑（追加图片页 / 删页）。source=library|document，覆盖原文件写回。
+   */
+  @Post('edit-pdf')
+  @HttpCode(200)
+  async editPdf(
+    @Req() req: RequestWithUser,
+    @Body() body: { source?: 'library' | 'document'; doc_id?: string; op?: string; keys?: string[]; page_indexes?: number[] },
+  ) {
+    const userId = requireUserId(req)
+    const data = await this.fileEditService.editPdf(userId, body)
+    return { code: 200, msg: 'success', data }
+  }
+
+  /**
+   * P-042：Word(docx) 保真编辑——只读解析段落与图片结构。
+   */
+  @Post('docx-structure')
+  @HttpCode(200)
+  async docxStructure(
+    @Req() req: RequestWithUser,
+    @Body() body: { source?: 'library' | 'document'; doc_id?: string },
+  ) {
+    const userId = requireUserId(req)
+    if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
+    const source = body.source === 'document' ? 'document' : 'library'
+    const data = await this.docxEditService.structure(userId, source, body.doc_id)
+    return { code: 200, msg: 'success', data }
+  }
+
+  /**
+   * P-042：Word(docx) 保真改写（增删文字/图片）并覆盖原文件写回。
+   */
+  @Post('edit-docx')
+  @HttpCode(200)
+  async editDocx(
+    @Req() req: RequestWithUser,
+    @Body() body: { source?: 'library' | 'document'; doc_id?: string; ops?: DocEditOp[] },
+  ) {
+    const userId = requireUserId(req)
+    const data = await this.docxEditService.edit(userId, body)
+    return { code: 200, msg: 'success', data }
+  }
+
   @Post('index-text')
   @HttpCode(200)
   async indexText(
@@ -79,6 +128,22 @@ export class LibraryController {
       limit: Math.min(200, Number(body?.limit) || 50),
     })
     return { code: 200, msg: 'success', data }
+  }
+
+  /**
+   * D-133 / P-046 Q4①：识别功能里用户校对接受后回写隐藏检索层。
+   * 只写用户自己的 library_docs；传的是**用户校对后的文本**，不是机器 OCR。
+   */
+  @Post(':id/ocr-reviewed')
+  @HttpCode(200)
+  async markOcrReviewed(
+    @Req() req: RequestWithUser,
+    @Param('id') id: string,
+    @Body() body: { text?: string },
+  ) {
+    const userId = requireUserId(req)
+    await this.libraryService.markOcrReviewed(userId, id, body?.text ?? '')
+    return { code: 200, msg: 'success', data: { id } }
   }
 
   @Patch(':id')

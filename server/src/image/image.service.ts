@@ -256,35 +256,66 @@ export class ImageService {
   /**
    * 【Phase 3 · 交付 3】处理前后 OCR 一致性校验。
    *
-   * 对「原图」与「处理后的图」各跑一次 VLM 识别，用字符集 Jaccard + 题数比 + 字数比
+   * 对「原图」与「处理后的图」各跑一次 OCR，用字符集 Jaccard + 题数比 + 字数比
    * 计算一致性分数。分数低于阈值 → 判定处理劣化了可识别内容 → 返回 `accept=false`，
    * 调用方据此**回退原图**（宁可不增强，也不交付识别不出来的图）。
    *
    * 关键约束（方案 §4）：
-   *  - **整体 try/catch**：OCR 任一步失败（网络/配额/超时）都**默认接受处理图**
-   *    （`verified:false, accept:true`），绝不因校验环节本身的问题阻塞主流程。
-   *  - 有超时保护，避免 VLM 抖动把整条 enhance 链路拖死。
+   *  - **整体 try/catch**：校验本身失败（网络/超时/侧车坏）一律 `accept=false`（D-054 改的
+   *    fail-closed：旧实现默认放行，等于校验挂了就把「未经验证的处理图」交给用户）。
+   *  - 有超时保护，避免侧车抖动把整条 enhance 链路拖死。
    *  - 关闭开关：`IMG_OCR_VERIFY=off` 或 dto.verify_ocr=false（在 enhance 里判断）。
+   *
+   * D-129（治本 2）：两张图先归一到**同一长边**（`IMG_OCR_VERIFY_EDGE`，默认 1280）再 OCR。
+   *   旧实现拿「原图 1280」比「处理图 2x=2560」，尺度不同本身就会造成版面切分/字符集漂移，
+   *   分数里混着尺度差；而且 2560 图正是侧车内存峰值主因（生产 MemoryPeak 2.15G / Max 2.4G，
+   *   贴顶后 Paddle 抛 std::exception 进入半死态）。归一后差异只剩增强本身，峰值也回落到 1280 水平。
    */
   private async verifyOcrConsistency(
     srcUrl: string,
+    srcBuffer: Buffer,
     processedBuffer: Buffer,
     forwardHeaders: Record<string, string>,
   ): Promise<{ accept: boolean; verified: boolean; consistency?: OcrConsistency; procUrl?: string; reason?: string }> {
     const timeoutMs = Number(process.env.IMG_OCR_TIMEOUT_MS || 45000)
     let timer: NodeJS.Timeout | undefined
     try {
-      // ① 处理图先落存储拿公网 URL（VLM 需要可访问 URL，无法直接吃 Buffer）
-      const procIng = await this.ingestService.ingest(processedBuffer, 'image/png')
-      const procUrl = await this.storageService.getPublicUrl(procIng.key)
+      // ① 同尺度归一：长边超过上限的缩到上限（不放大），保证两张图「排版尺寸」一致
+      const verifyEdge = Number(process.env.IMG_OCR_VERIFY_EDGE || 1280)
+      const normalizeEdge = async (buf: Buffer): Promise<{ buf: Buffer; from: number; resized: boolean }> => {
+        const meta = await sharp(buf).metadata()
+        const longEdge = Math.max(meta.width || 0, meta.height || 0)
+        if (!longEdge || longEdge <= verifyEdge) return { buf, from: longEdge, resized: false }
+        const out = await sharp(buf)
+          .resize({ width: verifyEdge, height: verifyEdge, fit: 'inside', kernel: 'lanczos3' })
+          .png()
+          .toBuffer()
+        return { buf: out, from: longEdge, resized: true }
+      }
+      const [srcN, procN] = await Promise.all([normalizeEdge(srcBuffer), normalizeEdge(processedBuffer)])
 
-      // ② 原图与处理图并行识别：优先本地 OCR 原始文字（稳定可比对），VLM 仅兜底
+      // ② 落存储拿公网 URL（OCR 侧车的 URL 通道需要可访问地址）。
+      //    原图未超限时直接复用调用方给的 srcUrl，省一次上传（前端压缩后通常就是 1280）。
+      let srcRefUrl = srcUrl
+      if (srcN.resized) {
+        const srcIng = await this.ingestService.ingest(srcN.buf, 'image/png')
+        srcRefUrl = await this.storageService.getPublicUrl(srcIng.key)
+      }
+      const procIng = await this.ingestService.ingest(procN.buf, 'image/png')
+      const procUrl = await this.storageService.getPublicUrl(procIng.key)
+      console.log(
+        `[image] OCR 一致性校验输入归一：长边 ${verifyEdge}；` +
+          `原图 ${srcN.from}${srcN.resized ? '→' + verifyEdge : '（未超限）'} / ` +
+          `处理图 ${procN.from}${procN.resized ? '→' + verifyEdge : '（未超限）'}`,
+      )
+
+      // ③ 原图与处理图并行识别：优先本地 OCR 原始文字（稳定可比对），VLM 仅兜底
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`OCR 一致性校验超时(${timeoutMs}ms)`)), timeoutMs)
       })
       const [srcItems, procItems] = await Promise.race([
         Promise.all([
-          this.ocrService.recognizeRawItems([srcUrl]),
+          this.ocrService.recognizeRawItems([srcRefUrl]),
           this.ocrService.recognizeRawItems([procUrl]),
         ]),
         timeout,
@@ -1592,7 +1623,9 @@ export class ImageService {
       dto.sr_mode === 'espcn' || (process.env.SR_MODE || 'classical').toLowerCase() === 'espcn'
         ? 'espcn'
         : 'classical'
-    const scale = dto.sr_scale && [2, 3, 4].includes(dto.sr_scale) ? dto.sr_scale : 2
+    // D-150：scale=1 = 不放大（原尺寸只做增亮/增强），两端拍照默认档走这条；
+    // 系统不主动放大，2/3/4 只在用户显式选高清扩展时由前端传入。
+    const scale = dto.sr_scale && [1, 2, 3, 4].includes(dto.sr_scale) ? dto.sr_scale : 2
     // —— P1 多模式 / 强度档位（方案 §P1）——
     // ⭐ 智能默认档（P1 后续）：调用方**未显式指定** preset 时，用单色源检测自动选：
     //    纯黑白打印件 → 默认「黑白」（方案 §P1 实测：黑白源走彩色模式会带色偏格子 28.2%）；
@@ -1725,7 +1758,9 @@ export class ImageService {
     let verifyInfo: { verified: boolean; consistency?: OcrConsistency; reason?: string } | undefined
     let outputBuffer = result.buffer
     if (ocrVerifyEnabled) {
-      const v = await this.verifyOcrConsistency(dto.image_url, result.buffer, forwardHeaders)
+      // D-129：把原图 buffer 一并传入——校验需要把两张图归一到同一长边，
+      // 不重新下载（srcBuffer 就是本次 enhance 的输入）。
+      const v = await this.verifyOcrConsistency(dto.image_url, srcBuffer, result.buffer, forwardHeaders)
       verifyInfo = { verified: v.verified, consistency: v.consistency, reason: v.reason }
       if (!v.accept) {
         // 回退原图：清晰度未提升，但保证内容可识别（绝不交付劣化图）
@@ -1768,16 +1803,17 @@ export class ImageService {
         ocrFallback,
         ocrScore: verifyInfo?.consistency?.score,
         ocrReason: verifyInfo?.reason,
-        // ⭐ OCR 一致性不达标已回退原图：必须告知，否则用户只看到「点了没反应」
+        // ⭐ OCR 一致性不达标已回退原图：必须告知，否则用户只看到「点了没反应」。
+        // D-131：面向家长的说法，不露阈值/一致性分数/算法名词（用户看不懂）。
+        // 分数与原因仍留在 debug.ocrScore / debug.ocrReason 供排查，只是不弹给人看。
         notice: ocrFallback
           ? {
               level: 'warn',
-              title: '高清处理未通过内容校验，已保留原图',
+              title: '这次处理不适合这张图片，已保留原图',
               message:
-                `处理前后的文字识别一致性为 ${(verifyInfo?.consistency?.score ?? 0).toFixed(2)}，` +
-                `低于阈值 ${Number(process.env.IMG_OCR_MIN_SCORE || 0.75)}。\n` +
-                '为避免交付一张「看着更清楚但识别更差」的图，已回退到原图。\n\n' +
-                '可以试试：改用 x2 快速模式重新处理（改动更温和，更容易通过校验）。',
+                '刚才的处理让图片里的文字变得不容易识别了。\n' +
+                '为了避免影响后面的搜题和整理，这次没有采用处理后的图片，已经保留原来的图片。\n\n' +
+                '可以换个更轻的处理方式再试一次：降低处理强度，或者用更小的放大倍数。',
             }
           : undefined,
         // 限流诊断：heavy 任务过闸，light 任务不过闸

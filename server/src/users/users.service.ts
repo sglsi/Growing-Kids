@@ -7,7 +7,7 @@
 //    `anon-bootstrap-guard.ts`；find 分支（已存在的 device_id）零改动，
 //    保证现有用户零影响（P-007 ④②）。
 // ============================================================
-import { Injectable } from '@nestjs/common'
+import { BadRequestException, Injectable } from '@nestjs/common'
 import { getSupabaseClient } from '../storage/database/supabase-client'
 import { normalizeGrade } from '../shared/grade'
 import {
@@ -16,9 +16,17 @@ import {
   type GateDecision,
 } from '../shared/anon-bootstrap-guard'
 import { ANONYMOUS_TTL_MS, type User } from './users.types'
+import { cacheDel } from '../shared/mem-cache'
 
 const TABLE = 'users'
 const SELECT_COLS = 'id, open_id, device_id, nickname, avatar_url, is_anonymous, expire_at, created_at'
+
+/** PG 23505 = unique_violation；只看约束名，避免把原始错误文案透给用户 */
+function isUniqueViolation(error: unknown, constraint: string): boolean {
+  const e = error as { code?: string; message?: string } | null
+  if (!e) return false
+  return e.code === '23505' && (e.message || '').includes(constraint)
+}
 
 @Injectable()
 export class UsersService {
@@ -35,42 +43,262 @@ export class UsersService {
   }
 
   /**
+   * 读用户令牌版本号（0041）。**不并入 SELECT_COLS**：未应用 0041 的环境里
+   * 该列不存在，并进去会让所有 findById 整条查询失败（连带登录全挂）。
+   * 这里单独查、失败按 0 降级——等价于「尚未启用版本号」，存量令牌照旧。
+   */
+  async getTokenVersion(id: string): Promise<number> {
+    if (!id) return 0
+    try {
+      const { data, error } = await getSupabaseClient()
+        .from(TABLE)
+        .select('token_version')
+        .eq('id', id)
+        .maybeSingle()
+      if (error) return 0
+      const v = Number((data as { token_version?: number } | null)?.token_version ?? 0)
+      return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0
+    } catch {
+      return 0
+    }
+  }
+
+  /**
+   * 退出登录：原子自增令牌版本号，使旧令牌立即失效（D-152）。
+   * 优先调 0041 的 gk_bump_token_version RPC（并发安全）；迁移未应用时
+   * 降级为读-改-写（单用户退出并发极低，可接受）。两种路径都清内存缓存，
+   * 保证下一个请求 loadUser 拿到新版本——即使另一台设备还在用旧令牌。
+   * @returns 新版本号（失败回退 0，不阻断退出）
+   */
+  async bumpTokenVersion(id: string): Promise<number> {
+    if (!id) return 0
+    const client = getSupabaseClient()
+    let next = 0
+    try {
+      const { data, error } = await client.rpc('gk_bump_token_version', { p_user_id: id })
+      if (!error && data !== null && data !== undefined) {
+        next = Number(data)
+      }
+    } catch {
+      /* RPC 不存在（迁移未应用）→ 走降级 */
+    }
+    if (!Number.isFinite(next) || next <= 0) {
+      try {
+        const cur = await this.getTokenVersion(id)
+        next = cur + 1
+        const { error } = await client.from(TABLE).update({ token_version: next }).eq('id', id)
+        if (error) return 0
+      } catch {
+        return 0
+      }
+    }
+    // 直接清缓存键，不 import user-context 的 invalidateUserFlags（那边 import 了本文件，会成环）
+    await cacheDel(`user:${id}`)
+    await cacheDel(`flags:${id}`)
+    return next
+  }
+
+  /**
    * 用 openid 找用户；不存在则创建（已注册用户）。
-   * deviceId 传入时：新账号直接绑定该设备；老账号若未绑设备则补绑
-   * （0011 唯一索引保证一个设备只绑一个正式号）——「设备找回微信账号」
-   * 的关键：本地 gk_user_id 丢失后，凭 X-Device-Id 也能回到同一账号，
-   * 不再掉回匿名身份造成数据分家。
+   *
+   * D-137：同设备首次微信登录不能再裸 insert 带 device_id。
+   * 冷启动已经用 X-Device-Id 建了一行 `(is_anonymous=true, open_id=NULL, device_id=D)`，
+   * 0011 的部分唯一索引 `users_device_id_key` 不区分匿名/正式 ⇒ 新 openid insert 必撞。
+   * 现在先按 device_id 找占用者：
+   *   - 匿名空壳（open_id 为空）⇒ **原地升级**为正式用户，user_id 不变、数据天然不丢；
+   *   - 正式账号（已有 open_id）⇒ 拒绝并给中文提示，绝不改绑别人的 openid（防串号）。
+   * 裸 insert 仍保留，但冲突时按 open_id 重查或做一次设备解析，且对外不露 PG 原文。
    */
   async findOrCreateByOpenId(openId: string, deviceId?: string): Promise<User> {
     const client = getSupabaseClient()
-    const { data: existing, error: findErr } = await client
-      .from(TABLE)
-      .select(SELECT_COLS)
-      .eq('open_id', openId)
-      .maybeSingle()
-    if (findErr) throw new Error(findErr.message)
+    const existing = await this.findByOpenId(openId)
     if (existing) {
-      const u = existing as unknown as User
-      if (deviceId && !u.device_id) {
-        const { data: bound, error: bindErr } = await client
-          .from(TABLE)
-          .update({ device_id: deviceId })
-          .eq('id', u.id)
-          .is('device_id', null)
-          .select(SELECT_COLS)
-          .maybeSingle()
-        if (!bindErr && bound) return bound as unknown as User
-      }
-      return u
+      // 老账号：能补绑就补绑（占用者是匿名壳时等迁移删壳后由 auth.service 再补）
+      if (deviceId && !existing.device_id) await this.bindDevice(existing.id, deviceId)
+      return existing
     }
+
+    // 设备已被占用：匿名壳原地升级 / 正式号拒绝改绑
+    const fromDevice = deviceId ? await this.resolveLoginByDevice(openId, deviceId) : null
+    if (fromDevice) return fromDevice
 
     const { data, error } = await client
       .from(TABLE)
       .insert({ open_id: openId, is_anonymous: false, device_id: deviceId ?? null })
       .select(SELECT_COLS)
       .single()
-    if (error) throw new Error(error.message)
+    if (error) {
+      if (isUniqueViolation(error, 'users_open_id_key')) {
+        const raced = await this.findByOpenId(openId)
+        if (raced) return raced
+      }
+      if (deviceId && isUniqueViolation(error, 'users_device_id_key')) {
+        const raced = await this.resolveLoginByDevice(openId, deviceId)
+        if (raced) return raced
+      }
+      console.error('[users] 微信登录建号失败', (error as { code?: string })?.code, (error as { message?: string })?.message)
+      // 🔴 不把 PG 唯一约束原文透给用户（旧版弹窗直接显示 duplicate key...）
+      throw new BadRequestException('微信登录失败：暂时无法创建账号，请稍后重试')
+    }
     return data as unknown as User
+  }
+
+  private async findByOpenId(openId: string): Promise<User | null> {
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from(TABLE)
+      .select(SELECT_COLS)
+      .eq('open_id', openId)
+      .maybeSingle()
+    if (error) {
+      console.error('[users] 按 open_id 查用户失败', error.message)
+      throw new BadRequestException('微信登录失败：账号查询失败，请稍后重试')
+    }
+    return (data as unknown as User) || null
+  }
+
+  private async findByDeviceId(deviceId: string): Promise<User | null> {
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from(TABLE)
+      .select(SELECT_COLS)
+      .eq('device_id', deviceId)
+      .maybeSingle()
+    if (error) {
+      console.error('[users] 按 device_id 查用户失败', error.message)
+      throw new BadRequestException('微信登录失败：设备身份查询失败，请稍后重试')
+    }
+    return (data as unknown as User) || null
+  }
+
+  /**
+   * 同设备首次登录的「匿名号原地升级」。
+   * 条件更新带 is_anonymous + open_id IS NULL 双闸：并发时最多一个请求成功，
+   * 另一个重查 openid 拿同一行，不会把两张表的数据挂到不同用户上。
+   */
+  private async resolveLoginByDevice(openId: string, deviceId: string): Promise<User | null> {
+    const client = getSupabaseClient()
+    const holder = await this.findByDeviceId(deviceId)
+    if (!holder) return null
+    if (!holder.is_anonymous || holder.open_id) {
+      // 思傅 2026-11-22 拍板「支持自动换绑」：只清旧账号的 device_id，
+      // 绝不覆盖它的 openid / 用户 id / 任何业务数据（A 仍可按 openid 找回）。
+      const { error: unbindErr } = await client
+        .from(TABLE)
+        .update({ device_id: null })
+        .eq('id', holder.id)
+        .eq('device_id', deviceId)
+      if (unbindErr) {
+        console.error('[users] 设备换绑：解绑旧账号失败', unbindErr.message)
+        throw new BadRequestException('微信登录失败：设备换绑失败，请稍后重试')
+      }
+      console.log('[users] 设备换绑：旧账号已解绑 device_id（openid/数据不动）', holder.id)
+      // 设备已空出来 ⇒ 主流程继续 insert 新 openid 并绑定该设备
+      return null
+    }
+    const { data, error } = await client
+      .from(TABLE)
+      .update({ open_id: openId, is_anonymous: false, expire_at: null })
+      .eq('id', holder.id)
+      .eq('is_anonymous', true)
+      .is('open_id', null)
+      .select(SELECT_COLS)
+      .maybeSingle()
+    if (!error && data) return data as unknown as User
+    // 并发：另一个请求先把壳升级了 ⇒ 按 openid 重查，拿同一行
+    const raced = await this.findByOpenId(openId)
+    if (raced) return raced
+    console.error('[users] 匿名号原地升级失败', error?.message)
+    throw new BadRequestException('微信登录失败：账号正在创建，请稍后重试')
+  }
+
+  /**
+   * 匿名壳迁移/删除后，把设备补绑到目标用户。
+   * 占用者是别人时返回 null（不抢设备、不改绑 openid），调用方继续用原用户。
+   */
+  async bindDevice(userId: string, deviceId?: string): Promise<User | null> {
+    if (!deviceId) return null
+    const client = getSupabaseClient()
+    const holder = await this.findByDeviceId(deviceId)
+    if (holder && holder.id !== userId) return null
+    const { data, error } = await client
+      .from(TABLE)
+      .update({ device_id: deviceId })
+      .eq('id', userId)
+      .is('device_id', null)
+      .select(SELECT_COLS)
+      .maybeSingle()
+    if (error) {
+      console.warn('[users] 补绑设备失败（不影响登录）', error.message)
+      return null
+    }
+    return (data as unknown as User) || null
+  }
+
+  /**
+   * 设备换绑（思傅 2026-11-22 拍板）：旧账号只丢 device_id 锚点，openid 与数据保留；
+   * 目标账号随后接管设备。用于「同一设备换微信账号登录」。
+   * 条件更新 `.eq('device_id', deviceId)` 保证并发下不会误清别人刚绑的设备。
+   */
+  async transferDevice(userId: string, deviceId?: string): Promise<User | null> {
+    if (!deviceId) return null
+    const client = getSupabaseClient()
+    const holder = await this.findByDeviceId(deviceId)
+    if (holder && holder.id !== userId) {
+      const { error } = await client
+        .from(TABLE)
+        .update({ device_id: null })
+        .eq('id', holder.id)
+        .eq('device_id', deviceId)
+      if (error) {
+        console.warn('[users] 设备换绑：解绑旧账号失败（保留现状）', error.message)
+        return null
+      }
+      console.log('[users] 设备换绑：旧账号已解绑（openid/数据不动）', holder.id)
+    }
+    return this.bindDevice(userId, deviceId)
+  }
+
+  /**
+   * 业务请求路径上的匿名身份滑续期（P-059 / D-147）。
+   *
+   * 🔴 为什么必须有这个方法：过去只有 `/api/auth/anonymous` 的 find 分支续期，
+   * 而日常请求都带有效令牌，走的是 `UserContextMiddleware.loadUser()` —— 那里
+   * 只 findById、不写 expire_at。于是「天天在用」的匿名号到了第 30 天照样被
+   * `isExpiredAnonymous()` 判失效 → 401 → 前端换牌时账号可能已被 maintenance
+   * 清掉 ⇒ 数据永久丢失。这正是「新号用两三天还好、后来突然不可用」的根因。
+   *
+   * 只在剩余不足 7 天（或已过期但尚未被清理）时才写库：正常用户约 30 天写一次，
+   * 不会给每次请求增加数据库写压力。失败只记日志、不阻断本次请求。
+   */
+  async renewAnonymousExpiry(userId: string, thresholdMs = 7 * 24 * 3600_000): Promise<User | null> {
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from(TABLE)
+      .select(SELECT_COLS)
+      .eq('id', userId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) return null
+    const u = data as unknown as User
+    if (!u.is_anonymous || !u.expire_at) return u
+
+    const exp = new Date(u.expire_at).getTime()
+    if (!Number.isFinite(exp) || exp > Date.now() + thresholdMs) return u
+
+    const next = new Date(Date.now() + ANONYMOUS_TTL_MS).toISOString()
+    const { data: renewed, error: upErr } = await client
+      .from(TABLE)
+      .update({ expire_at: next })
+      .eq('id', userId)
+      .eq('is_anonymous', true)
+      .select(SELECT_COLS)
+      .maybeSingle()
+    if (upErr || !renewed) {
+      console.warn('[users] 匿名滑续期失败（保留原值，不阻断请求）', upErr?.message)
+      return u
+    }
+    return renewed as unknown as User
   }
 
   /**

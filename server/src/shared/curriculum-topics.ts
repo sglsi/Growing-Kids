@@ -46,8 +46,10 @@ export interface SubjectStandard {
  *   - 科学 / 信息科技 / 体育与健康 / 艺术 / 劳动 / 日语 / 俄语
  *     （教材〔2025〕1号文件中的科目，与本项目库科目无关，思傅明确不引入）。
  *
- * ⚠️ 学科名归一（生物→生物学、政治→道德与法治/思想政治）只用于**课标对齐**，
- *    不改动 `subjects` 表的用户数据、不改前端学科选择器。
+ * ⚠️ 学科名归一（生物→生物学、道法→道德与法治/思想政治）只用于**课标对齐**，
+ *    不改动 `subjects` 表其它字段、不改前端学科选择器。
+ *    D-130（思傅 2026-11-21）：项目库学科名由「政治」改为「道法」，此处 `projectName` 同步，
+ *    否则与 `DEFAULT_SUBJECTS` 失配（本表只做课标口径映射，改的是显示名不是教学内容）。
  */
 export const SUBJECT_STANDARD_MAP: Readonly<Record<string, SubjectStandard>> = Object.freeze({
   chinese:   { projectName: '语文', standardCee: '语文',       standardHigh: '语文',     ceeHas2025Revision: true },
@@ -58,7 +60,7 @@ export const SUBJECT_STANDARD_MAP: Readonly<Record<string, SubjectStandard>> = O
   biology:   { projectName: '生物', standardCee: '生物学',     standardHigh: '生物学',   ceeHas2025Revision: false },
   history:   { projectName: '历史', standardCee: '历史',       standardHigh: '历史',     ceeHas2025Revision: true },
   geography: { projectName: '地理', standardCee: '地理',       standardHigh: '地理',     ceeHas2025Revision: true },
-  politics:  { projectName: '政治', standardCee: '道德与法治', standardHigh: '思想政治', ceeHas2025Revision: true },
+  politics:  { projectName: '道法', standardCee: '道德与法治', standardHigh: '思想政治', ceeHas2025Revision: true },
 })
 
 /** `curriculum_topics` 一行的只读视图（列名与 migration 逐字对应） */

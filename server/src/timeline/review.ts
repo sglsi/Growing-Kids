@@ -37,8 +37,33 @@
  * 旧实现是点一下按钮就 +1，与证据无关（做对做错一个样）。
  */
 
-/** 间隔档位（天）—— 见文件头表格 */
+/** 间隔档位（天）—— 见文件头表格。🔴 M8/H3 真相源：标准 5 档，一字不动 */
 export const REVIEW_INTERVALS = [1, 3, 7, 14, 28] as const
+
+/**
+ * D-112（L2，P-037 评审通过）：精简 2 次专用间隔表 = 7 天 / 28 天。
+ *
+ * 为什么不改主表：REVIEW_INTERVALS 是 M8 真相源，被 method-gates H3（20a/20b/M15/本文件
+ * 四处镜像）硬锁；改它会让标准 5 档一起漂移。这里另立一张表，只给 2 档用户用，
+ * 标准 5 档仍走主表，两边各自同源、互不污染。
+ *
+ * 命名：原「快节奏 2 次」前两档是 1/3 天；改成 7/28 后比标准前两档更长，
+ * 故改名「精简 2 次」（思傅 2026-11-20 拍板），避免名实不符。
+ *
+ * 宣称边界（D 降维）：这是「想记多久」的目标锚点（C 级工程折中），不是效果优化；
+ * 无证据说 7/28 优于 1/3（Latimier 2021 精确零）。falsifier 沿用 D-101：
+ * 精简 2 档「到期首次作答正确率」显著低于标准 5 档且 > 0.2 SD ⇒ 撤下。
+ */
+export const LEAN_INTERVALS = [7, 28] as const
+
+/**
+ * 按家长的毕业档数取对应间隔表（D-112）：2 → 精简 [7,28]；5 → 标准 [1,3,7,14,28]。
+ * 🔴 `schedule` 显示与 `advanceReview` 实际等待必须都经此函数，严禁一边按表显示、
+ *    另一边仍用主表计算——那会造成「显示 7/28、实际 3 天」的静默失败。
+ */
+export function intervalsFor(stages: GraduateStages): readonly number[] {
+  return normalizeGraduateStages(stages) === 2 ? LEAN_INTERVALS : REVIEW_INTERVALS
+}
 
 /** 默认总档数（走完即毕业）= 标准档。M8/M15 的口径基准，不得改数值 */
 export const REVIEW_STAGES = REVIEW_INTERVALS.length
@@ -64,7 +89,19 @@ export function normalizeGraduateStages(n: unknown): GraduateStages {
   return n === 5 ? 5 : 2
 }
 
-/** 首次进入复习本后的第一次复习延迟（天）= 第一档 */
+/**
+ * 做错归零后的重排延迟（天）= 固定 1 天。
+ *
+ * 🔴 D-112：这一项**不随档数变**——做错归零次日再来是 M8/M15 硬红线，思傅本次也明确
+ *    "做错归零仍次日再来"。它与「首档间隔」在 D-112 前共用 REVIEW_INTERVALS[0]，
+ *    现拆开：首档按档数取 intervalsFor(stages)[0]（精简=7），归零永远 1 天。
+ */
+export const WRONG_RESET_DAYS = 1
+
+/**
+ * 首次进入复习本后的第一次复习延迟（天）= 标准档第一档。
+ * 保留此常量供兼容引用；实际排程请用 intervalsFor(stages)[0]，精简档首档是 7 天。
+ */
 export const FIRST_REVIEW_DAYS = REVIEW_INTERVALS[0]
 
 /** 复习结果：做对推进一档，做错回到第一档 */
@@ -229,11 +266,13 @@ export function buildReviewPlan(
         : null
 
   /**
-   * P-035 显示跟随：只画「所选档数」个圈（选 2 画 2 个），不再永远画 5 个。
-   * 🔴 间隔表常量 REVIEW_INTERVALS 本身一字未动（M8 硬锁）——这里只是按档数截取
-   *    前 stages 档（1/3 天 for 快节奏），绝不改表、不改做错归零。
+   * P-035 显示跟随 + D-112 按档数取表：只画「所选档数」个圈（选 2 画 2 个）。
+   * 🔴 与 advanceReview 用同一张 intervalsFor(stages)：
+   *    标准 5 档 → [1,3,7,14,28]（主表未动，M8 硬锁）；精简 2 档 → [7,28]。
+   *    严禁显示与实际等待不同源。做错归零另走 WRONG_RESET_DAYS，不受此表影响。
    */
-  const schedule: ReviewStage[] = REVIEW_INTERVALS.slice(0, stages).map((interval, i) => ({
+  const intervals = intervalsFor(stages)
+  const schedule: ReviewStage[] = intervals.slice(0, stages).map((interval, i) => ({
     stage: i + 1,
     interval_days: interval,
     done: i < count,
@@ -292,24 +331,25 @@ export function advanceReview(
   const stages = normalizeGraduateStages(graduateStages)
   const stamp = now.toISOString()
 
-  // P-034 §3.2：做错归零不变——「走完档数＝连续成功」的等价关系靠这一行守住（M15）
+  // D-112：做错归零固定次日（WRONG_RESET_DAYS=1），不随档数变——M8/M15 硬红线
   if (result === 'wrong') {
     return {
       review_count: 0,
       review_lapses: lapses + 1,
       last_reviewed_at: stamp,
-      next_review_at: new Date(now.getTime() + FIRST_REVIEW_DAYS * DAY_MS).toISOString(),
+      next_review_at: new Date(now.getTime() + WRONG_RESET_DAYS * DAY_MS).toISOString(),
     }
   }
 
+  const intervals = intervalsFor(stages)
   const nextCount = Math.min(REVIEW_STAGES, count + 1)
-  // 毕业阈值按家长设定：快节奏 2 档即毕业（间隔表不变，仍走 1/3 天）
+  // 毕业阈值按家长设定：精简 2 档即毕业（D-112：7/28 天；标准 5 档仍走主表）
   if (nextCount >= stages) {
     return { review_count: nextCount, review_lapses: lapses, last_reviewed_at: stamp, next_review_at: null }
   }
 
-  // 推进后按**新档位**的间隔等待：count=1 ⇒ 3 天，count=2 ⇒ 7 天 …
-  const waitDays = REVIEW_INTERVALS[nextCount]
+  // 推进后按**新档位**的间隔等待：标准 count=1 ⇒ 3 天；精简 count=0 ⇒ 28 天
+  const waitDays = intervals[nextCount]
   return {
     review_count: nextCount,
     review_lapses: lapses,
@@ -318,9 +358,16 @@ export function advanceReview(
   }
 }
 
-/** 首次加入复习本：第一档（1 天后到期） */
-export function firstReviewAt(now: Date = new Date()): string {
-  return new Date(now.getTime() + FIRST_REVIEW_DAYS * DAY_MS).toISOString()
+/**
+ * 首次加入复习本：首档到期时间。
+ *
+ * D-112：首档按档数取 intervalsFor(stages)[0]——标准档 1 天、精简档 7 天。
+ * 必须与 buildReviewPlan 的 schedule 显示同源，否则会出现
+ *「卡片写 7 天、实际 1 天就到期」的静默失败。默认 2 与系统默认档一致。
+ */
+export function firstReviewAt(now: Date = new Date(), stages: GraduateStages = 2): string {
+  const days = intervalsFor(stages)[0]
+  return new Date(now.getTime() + days * DAY_MS).toISOString()
 }
 
 /** 是否还能继续复习（前端决定要不要显示按钮） */

@@ -5,8 +5,12 @@ import { UgcTextGuard } from '../security/ugc-text-guard.service'
 import type { User } from '../users/users.types'
 import { code2Session } from './wechat-session'
 import type { LoginResult, WechatSession } from './auth.types'
-
-const TABLES_WITH_USER = ['subjects', 'timeline_items', 'library_docs', 'documents'] as const
+import {
+  MIGRATION_TABLES,
+  emptyMigrationCounts,
+  isCoreMigrationTable,
+  type MigrationCounts,
+} from './migration-tables'
 
 @Injectable()
 export class AuthService {
@@ -57,6 +61,13 @@ export class AuthService {
     // 3) 匿名数据迁移（当前号 + 该设备历史遗留的全部匿名号）
     const migrated = await this.migrateAnonymousData(user.id, anonymousId, deviceId)
 
+    // 4) D-137：迁移删完匿名壳后再补绑设备；若设备还被另一个正式账号占着，
+    //    按思傅 2026-11-22 拍板自动换绑（只解旧账号 device_id，openid/数据不动）。
+    if (deviceId && !finalUser.device_id) {
+      const bound = await this.usersService.transferDevice(finalUser.id, deviceId)
+      if (bound) finalUser = bound
+    }
+
     this.logger.log(
       `[auth] 登录成功 userId=${user.id} 迁移=${JSON.stringify(migrated)}`,
     )
@@ -73,13 +84,14 @@ export class AuthService {
    *
    * 迁移范围：① 前端显式传来的 anonymous_id；② 该 device_id 名下所有
    * 匿名号（真机重连/重编译丢过 gk_user_id 时会留下多个，只迁一个会漏）。
+   * ③ P-059/D-147：表清单统一到 migration-tables.ts，补齐记忆/复习/文件夹等。
    */
   private async migrateAnonymousData(
     targetUserId: string,
     anonymousId?: string,
     deviceId?: string,
   ): Promise<LoginResult['migrated']> {
-    const empty = { subjects: 0, timeline_items: 0, library_docs: 0, documents: 0 }
+    const empty = emptyMigrationCounts()
 
     const anonIds = new Set<string>()
     if (anonymousId) anonIds.add(anonymousId)
@@ -94,13 +106,16 @@ export class AuthService {
     anonIds.delete(targetUserId)
     if (!anonIds.size) return empty
 
-    const migrated = { ...empty }
+    const migrated: MigrationCounts = { ...empty }
     const client = getSupabaseClient()
+    // 🔴 核心表只要有一张失败，就**不能删匿名号**：旧实现失败也继续删，
+    // 等于把没迁走的数据永久丢掉（P-059/D-147 的根因之一）。
+    let coreFailed = false
     for (const anonId of anonIds) {
       const anon = await this.usersService.findById(anonId)
       if (!anon || !anon.is_anonymous) continue
 
-      for (const table of TABLES_WITH_USER) {
+      for (const table of MIGRATION_TABLES) {
         const { data, error } = await client
           .from(table)
           .update({ user_id: targetUserId })
@@ -108,10 +123,17 @@ export class AuthService {
           .select('id')
         if (error) {
           this.logger.error(`[auth] 迁移 ${table}（${anonId}）失败`, error.message)
+          if (isCoreMigrationTable(table)) coreFailed = true
           continue
         }
         migrated[table] += (data || []).length
       }
+    }
+
+    if (coreFailed) {
+      // update 是幂等的（已迁走的行不再匹配 .eq('user_id', anonId)），
+      // 所以下次重试只会补没迁完的表；匿名号保留 ⇒ 数据不会丢。
+      throw new BadRequestException('数据迁移未完成，原数据已保留，请稍后重新登录重试')
     }
 
     // 学科可能撞唯一约束（user_id, name）；撞了就删掉匿名那份重复的
@@ -177,8 +199,14 @@ export class AuthService {
     return { ...user, role }
   }
 
-  /** 退出：仅返回成功（身份由前端清除本地存储即可，无需服务端状态） */
-  async logout(): Promise<{ ok: boolean }> {
-    return { ok: true }
+  /**
+   * 退出登录（D-152）：服务端把该用户 token_version +1，使手上所有旧令牌立即失效。
+   * 前端仍照旧清本地存储；双保险——即使本地清理失败或被恶意重放，旧令牌也进不来了。
+   * userId 为空（公开路由无身份，例如老版本前端没带令牌）时只返回成功，保持兼容。
+   */
+  async logout(userId?: string): Promise<{ ok: boolean; token_version?: number }> {
+    if (!userId) return { ok: true }
+    const version = await this.usersService.bumpTokenVersion(userId)
+    return { ok: true, token_version: version }
   }
 }

@@ -18,11 +18,18 @@ export class PdfController {
    */
   @Post('combine')
   @HttpCode(200)
-  async combine(@Req() req: RequestWithUser, @Body() body: { ids: string[]; format?: CombineFormat; include_answers?: boolean }) {
+  async combine(
+    @Req() req: RequestWithUser,
+    @Body() body: { ids: string[]; format?: CombineFormat; include_answers?: boolean; title?: string },
+  ) {
     if (!body || !Array.isArray(body.ids)) throw new BadRequestException('ids 必须是数组')
     const userId = requireUserId(req)
     const format: CombineFormat = body.format === 'docx' ? 'docx' : 'pdf'
-    const data = await this.pdfService.combine(userId, body.ids, format, body.include_answers === true)
+    // D-142：手动选中模式（题目 + 整页图片）也走这里，归档名必须与条件收题一致，
+    // 否则家长在「我的文档」按「练习卷」找不到刚生成的文件（D-139 同类问题）。
+    const data = await this.pdfService.combine(
+      userId, body.ids, format, body.include_answers === true, body.title,
+    )
     return { code: 200, msg: 'success', data }
   }
 }

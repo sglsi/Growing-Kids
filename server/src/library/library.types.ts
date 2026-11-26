@@ -28,6 +28,10 @@ export interface LibraryDoc {
    * 与题目同口径：写入时取用户当时年级，升学不改写。可选是因为 0025 未执行时该列不存在。
    */
   grade?: number | null
+  /** D-133 / P-046：隐藏 OCR 检索层（0039；未迁移时 undefined）。ocr_text 永不前端展示 */
+  ocr_status?: 'pending' | 'indexed' | 'failed' | 'skipped'
+  ocr_source?: 'machine' | 'reviewed'
+  ocr_updated_at?: string | null
   created_at: string
   url?: string
   thumb_url?: string

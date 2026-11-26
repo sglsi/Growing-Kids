@@ -438,7 +438,9 @@ export class TimelineService {
    * 同一份文件反复上传时，用户在列表里看到的是「同一张图好几行」。
    * 这里给出「是否已经存过这份内容」的判据，由上传入口决定是复用还是新建。
    *
-   * @param includeDeleted true = 连回收站条目也一并返回（调用方可据此"恢复"而非新建）
+   * D-156 变更：只查 `deleted_at is null` 的活行。项目已无回收站，
+   * 不再有「命中软删条目 ⇒ 恢复它」这条分支（恢复会让「行存在但引用已释放」，
+   * 引用计数从此错位）。历史软删行由每日备份前的 purge 物理清掉。
    */
   async findByHash(
     userId: string,
@@ -452,6 +454,7 @@ export class TimelineService {
       .select(SELECT_COLS)
       .eq('user_id', userId)
       .eq('file_hash', fileHash)
+      .is('deleted_at', null)
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -461,31 +464,8 @@ export class TimelineService {
       return null
     }
     if (!data) return null
-    // TimelineItem 类型未声明 deleted_at（对外不暴露），这里局部断言读取即可
-    const raw = data as unknown as { deleted_at?: string | null }
-    return { item: data as unknown as TimelineItem, inTrash: !!raw.deleted_at }
-  }
-
-  /**
-   * #121：把回收站里的条目收回列表（deleted_at → null）。
-   *
-   * 同文件重复上传时，若命中「已存在但被软删」的条目，正确动作是恢复它
-   * ——再建一条会让用户看到两份同样内容，且旧那份还在回收站里越积越多。
-   */
-  async restore(userId: string, id: string): Promise<TimelineItem | null> {
-    const client = getSupabaseClient()
-    const { data, error } = await client
-      .from(TABLE)
-      .update({ deleted_at: null, updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .eq('user_id', userId) // ⚠️ RLS 全注释 ⇒ 必须显式带 user_id，防越权恢复他人条目
-      .select(SELECT_COLS)
-      .maybeSingle()
-    if (error) {
-      console.error('[timeline] 恢复失败:', id, error.message)
-      return null
-    }
-    return (data as unknown as TimelineItem) || null
+    // D-156：恒为 false，保留字段只为不动上传接口的对外契约（前端读 restored）
+    return { item: data as unknown as TimelineItem, inTrash: false }
   }
 
   async create(userId: string, dto: CreateTimelineDto): Promise<TimelineItem> {
@@ -516,7 +496,9 @@ export class TimelineService {
     const client = getSupabaseClient()
     // 未显式指定年级时才查用户表（省一次 RTT）
     const userGrade = dto.grade === undefined ? await this.ownerGrade(userId) : undefined
-    const payload = await this.buildPayload(userId, dto, undefined, undefined, userGrade)
+    // D-112：首档间隔按用户档数取（精简 7 天 / 标准 1 天），与排程卡片显示同源
+    const stages = await this.graduateStages(userId)
+    const payload = await this.buildPayload(userId, dto, undefined, undefined, userGrade, 0, stages)
 
     const { data, error } = await client.from(TABLE).insert(payload).select(SELECT_COLS).single()
     if (error) throw new Error(error.message)
@@ -651,45 +633,46 @@ export class TimelineService {
   }
 
   /**
-   * 标题命名（思傅 2026-11-03）：`科目 日期 第N题`，例如「数学 2026-11-03 第3题」。
+   * 标题命名（D-113，思傅 2026-11-20）：`日期 第N题`，例如「2026-11-20 第3题」。
    *
-   * 序号 = 当天该学科（未分类单独一档）已有条目数 + 1。**软删的也计数**
-   * （不过滤 deleted_at），否则删掉一条再存一条就会撞号。
+   * 🔴 学科前缀已去掉：学科由卡片上的「数学 ›」徽章实时表达，标题不再重复一遍。
+   *    旧口径「数学 2026-11-03 第3题」是入库时的**快照**，改学科后不刷新 ⇒
+   *    同一张卡出现「数学 ›」+「未分类 2026-11-20 第1题」两个口径，家长困惑（思傅截图）。
+   *    去掉前缀后标题与学科彻底解耦，改学科永不再自相矛盾。
+   *
+   * 序号 = 当天**该用户全部条目**已有数 + 1（不再按学科分组）。理由：标题既然不带学科，
+   *    若仍按学科编号，同一天数学/语文各出一条「第1题」就撞号、失去指认作用。
+   *    **软删的也计数**（不过滤 deleted_at），否则删掉一条再存一条就会撞号。
    * `seqCache` 是同一请求内的分配器：批量入库的这几条此时都还没落库，
-   * 只能靠内存递增，否则一页卷子 20 题会全叫「第1题」。
+   *    只能靠内存递增，否则一页卷子 20 题会全叫「第1题」。
    */
   private async nextTitle(
     userId: string,
-    subjectId: string | null,
-    subjectName: string,
     seqCache?: Map<string, number>,
   ): Promise<string> {
     const day = localDateString()
-    const key = `${day}|${subjectId || ''}`
+    const key = day
     let used = seqCache?.get(key)
     if (used === undefined) {
-      used = await this.countItemsOn(userId, subjectId, day)
+      used = await this.countItemsOn(userId, day)
     }
     const seq = used + 1
     seqCache?.set(key, seq)
-    return `${subjectName || '未分类'} ${day} 第${seq}题`
+    return `${day} 第${seq}题`
   }
 
-  /** 当天（东八区自然日）该用户该学科已落库条目数；含软删条目，理由见 nextTitle */
+  /** 当天（东八区自然日）该用户已落库条目数（不分学科）；含软删条目，理由见 nextTitle */
   private async countItemsOn(
     userId: string,
-    subjectId: string | null,
     day: string,
   ): Promise<number> {
     try {
       const client = getSupabaseClient()
-      const base = client
+      const { count, error } = await client
         .from(TABLE)
         .select('id', { count: 'exact', head: true })
         .eq('user_id', userId)
         .gte('created_at', `${day}T00:00:00+08:00`)
-      const q = subjectId ? base.eq('subject_id', subjectId) : base.is('subject_id', null)
-      const { count, error } = await q
       if (error) throw new Error(error.message)
       return count || 0
     } catch (e) {
@@ -708,6 +691,8 @@ export class TimelineService {
     userGrade?: number | null,
     /** P-033（A）：批量录入时的首档错峰天数（0 = 不错峰，单条录入即 0） */
     reviewOffsetDays = 0,
+    /** D-112：用户毕业档数（首档间隔按它取，精简=7 天）；由调用方查一次整批共用 */
+    graduateStages?: GraduateStages,
   ): Promise<Record<string, unknown>> {
     // 年级合法性前置校验：显式传了非法值就 400，别静默存成 null
     // （静默降级会让客户端 bug 一直不暴露：用户以为标了三年级，其实什么都没标）
@@ -732,12 +717,13 @@ export class TimelineService {
       kind: dto.kind,
       subject_id: subject.id,
       grade,
-      // 标题口径（思傅 2026-11-03）：`科目 日期 第N题`，不再拿题干前 40 字当标题
-      // —— 同一张卷子十道题看起来全一样，列表里根本分不清。
+      // 标题口径（D-113，思傅 2026-11-20）：`日期 第N题`，不再拿题干前 40 字当标题，
+      //    也不再带学科前缀（学科由卡片「数学 ›」徽章实时表达，标题带学科是过期快照）。
+      //    —— 同一张卷子十道题若只写题干前 40 字看起来全一样，列表里根本分不清。
       // ⚠️ kind=image（整页照片）**同样走这个口径**：它在复习本里也是一条目，
       //    原来那个「文件名当标题」会显示成一长串试卷原文（如「要求：1.应包含思维导图…」），
-      //    在多条之间完全没法区分。缩略图已经说明它是照片，标题只负责「哪科的、哪天第几张」。
-      title: dto.title ?? (await this.nextTitle(userId, subject.id, subject.name, seqCache)),
+      //    在多条之间完全没法区分。缩略图已说明它是照片，标题只负责「哪天第几张」。
+      title: dto.title ?? (await this.nextTitle(userId, seqCache)),
       source: dto.source ?? '',
       tags: dto.tags ?? [],
       /**
@@ -760,6 +746,7 @@ export class TimelineService {
       added_to_review_at: new Date().toISOString(),
       next_review_at: firstReviewAt(
         reviewOffsetDays > 0 ? new Date(Date.now() + reviewOffsetDays * 24 * 60 * 60 * 1000) : undefined,
+        graduateStages,
       ),
     }
     if (dto.kind === 'image') {
@@ -827,6 +814,8 @@ export class TimelineService {
     // 整批是同一时刻录入的，用户年级只查一次（逐题查会白跑 N 次跨境 RTT）；
     // 全批都显式给了 grade 时连这一次都不必查。
     const userGrade = dtos.some((d) => d.grade === undefined) ? await this.ownerGrade(userId) : undefined
+    // D-112：首档间隔按用户档数取，整批查一次共用（逐题查会白跑 N 次跨境 RTT）
+    const stages = await this.graduateStages(userId)
     const payloads: Record<string, unknown>[] = []
     for (let i = 0; i < dtos.length; i++) {
       const dto = dtos[i]
@@ -849,7 +838,7 @@ export class TimelineService {
       }
       // P-033（A）：同批错峰——第 i 题首档顺延 i%7 天，避免一页卷子全部明天到期
       payloads.push(await this.buildPayload(
-        userId, dto, ownedSubjects, seqCache, userGrade, i % REVIEW_ENTRY_STAGGER_DAYS,
+        userId, dto, ownedSubjects, seqCache, userGrade, i % REVIEW_ENTRY_STAGGER_DAYS, stages,
       ))
     }
     // D-059：整批合并成一次检测调用，避免逐题往返把保存链路拖过前端 60s 超时。
@@ -980,58 +969,59 @@ export class TimelineService {
     return this.findOne(userId, id)
   }
 
-  // ---------- 删除（软删） ----------
+  // ---------- 删除（物理删除，D-156） ----------
   async remove(userId: string, id: string): Promise<{ id: string }> {
     await this.removeMany(userId, [id])
     return { id }
   }
 
   /**
-   * 批量软删。
+   * 批量**物理删除**（D-156）。
    *
-   * ⚠️ 存储优化要点（复习本与项目设计.md §11.3 策略 4/5）：
-   * 软删时**释放 blob 引用计数**。顺序很重要：
-   *   1) 先查出待删行的 file_hash（必须在置 deleted_at **之前**查，否则可能查不到）；
-   *   2) 再做软删；
-   *   3) 最后释放引用 —— 归零的 blob 才进待回收队列（由 maintenance 真删文件）。
-   * `deleted_at is null` 的过滤保证**同一条目重复删除只释放一次**，防止计数被多减。
+   * 用户点删除就是真删，库里不再留 deleted_at 软删行、没有回收站、没有恢复入口。
+   * 历史上留的软删行由每日备份前的 `gk_purge_soft_deleted` 统一清（0044）。
+   *
+   * ⚠️ 存储要点（复习本与项目设计.md §11.3 策略 4/5）不变，但顺序更严格：
+   *   1) 先 `delete … select('id, file_hash')` —— 删完就查不到 hash 了，
+   *      必须让 DELETE 自己把 hash 带回来（省一次往返，也避免「查到的和删掉的不是同一批」）；
+   *   2) 只对**真正删掉的行**释放引用 —— 命中 0 行即天然幂等，
+   *      不会出现重复删除把 ref_count 多减一次、连累别人共享的图被当孤儿清掉；
+   *   3) 归零的 blob 才进待回收队列（由 maintenance 真删文件）。
+   *
+   * 🔴 `deleted_at is null` 过滤保留：只有「用户可见的行」才走这条路径。
+   *    历史软删行的引用早被旧任务重复减过（详见 0044 头部注释），
+   *    在这里再减一次会造成计数虚低，所以它们不归本方法管、交给 purge。
+   *
+   * 级联：review_events.item_id `on delete cascade`，复习历史随题一起删（真删的应有之义）。
    */
   async removeMany(userId: string, ids: string[]): Promise<{ removed: number }> {
     if (!ids.length) return { removed: 0 }
     const client = getSupabaseClient()
 
-    // 1) 先取待删条目的内容 hash（此时还未置 deleted_at）
-    const { data: pending } = await client
-      .from(TABLE)
-      .select('id, file_hash')
-      .eq('user_id', userId)
-      .in('id', ids)
-      .is('deleted_at', null)
-
-    const hashes = Array.from(
-      new Set(((pending || []) as { file_hash: string | null }[]).map((r) => r.file_hash).filter(Boolean) as string[]),
-    )
-
-    // 2) 软删（带 deleted_at is null 过滤 ⇒ 幂等，重复删不会二次释放）
+    // 1) 物理删除，并把删掉的行（含内容 hash）一起带回来
     const { data, error } = await client
       .from(TABLE)
-      .update({ deleted_at: new Date().toISOString() })
+      .delete()
       .eq('user_id', userId)
       .in('id', ids)
       .is('deleted_at', null)
-      .select('id')
+      .select('id, file_hash')
     if (error) throw new Error(error.message)
 
-    // 3) 释放引用（失败不阻断删除；孤儿由 GC 核对兜底）
-    for (const h of hashes) {
-      await this.blobService.release(h).catch((e) =>
-        console.warn('[timeline] 释放 blob 引用失败', h, e),
+    const deleted = (data || []) as { id: string; file_hash: string | null }[]
+    const hashes = Array.from(new Set(deleted.map((r) => r.file_hash).filter(Boolean) as string[]))
+
+    // 2) 释放引用（只减「本次真删掉的行」；失败不阻断删除，孤儿由 GC 核对兜底）
+    //    P2：批量 CAS 减引用，一次往返替代 per-hash 的 find+update（0040 的 SQL 函数）
+    if (hashes.length) {
+      await this.blobService.releaseMany(hashes).catch((e) =>
+        console.warn('[timeline] 批量释放 blob 引用失败', e),
       )
     }
 
-    // 软删 ⇒ 列表/详情/概览缓存全部失效
+    // 3) 真删 ⇒ 列表/详情/概览缓存全部失效
     await invalidateUserTimeline(userId)
-    return { removed: (data || []).length }
+    return { removed: deleted.length }
   }
 
   // ---------- 按 id 批量取（含签名 URL，供 PDF 合成用） ----------
@@ -1057,6 +1047,8 @@ export class TimelineService {
     if (!ids.length) return { updated: 0, scheduled: 0 }
     const client = getSupabaseClient()
     const now = new Date().toISOString()
+    // D-112：补排首档按用户档数取（精简 7 天 / 标准 1 天），整批查一次共用
+    const stages = await this.graduateStages(userId)
     const { data, error } = await client
       .from(TABLE)
       .update({
@@ -1075,7 +1067,7 @@ export class TimelineService {
     // ⚠️ 已毕业（review_count = 5）的不再排程：它们已经走完五档。
     const { data: scheduled } = await client
       .from(TABLE)
-      .update({ next_review_at: firstReviewAt(), updated_at: now })
+      .update({ next_review_at: firstReviewAt(undefined, stages), updated_at: now })
       .eq('user_id', userId)
       .in('id', ids)
       .is('next_review_at', null)
@@ -1143,6 +1135,8 @@ export class TimelineService {
     if (!ids.length) return { updated: 0, rescheduled: 0 }
     const client = getSupabaseClient()
     const now = new Date().toISOString()
+    // D-112：滞留过期重排按用户档数取首档（精简 7 天 / 标准 1 天），整批查一次共用
+    const stages = await this.graduateStages(userId)
     const { data, error } = await client
       .from(TABLE)
       .update({
@@ -1169,7 +1163,7 @@ export class TimelineService {
     if (stale.length) {
       await client
         .from(TABLE)
-        .update({ next_review_at: firstReviewAt(), updated_at: now })
+        .update({ next_review_at: firstReviewAt(undefined, stages), updated_at: now })
         .eq('user_id', userId)
         .in('id', stale)
     }

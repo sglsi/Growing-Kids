@@ -111,6 +111,45 @@ export class DocumentsService {
     return { total: count || 0, list }
   }
 
+  /**
+   * P-042：导出产物编辑——读单条（user_id 隔离 + 软删过滤）。
+   */
+  async getForEdit(userId: string, id: string): Promise<{ id: string; title: string; file_key: string; mime_type: string }> {
+    const { data, error } = await getSupabaseClient()
+      .from(TABLE)
+      .select('id, title, file_key, mime_type')
+      .eq('user_id', userId)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data || !data.file_key) throw new NotFoundException('文档不存在')
+    return data as { id: string; title: string; file_key: string; mime_type: string }
+  }
+
+  /**
+   * P-042：导出产物编辑后替换文件内容。user_id 隔离 + 行数校验；旧对象由 GC 回收。
+   */
+  async updateFile(
+    userId: string,
+    id: string,
+    patch: { file_key: string; size_bytes: number },
+  ): Promise<{ id: string }> {
+    if (!patch.file_key) throw new BadRequestException('file_key 不能为空')
+    if (!Number.isFinite(patch.size_bytes) || patch.size_bytes < 0) throw new BadRequestException('size_bytes 非法')
+    const { data, error } = await getSupabaseClient()
+      .from(TABLE)
+      .update({ file_key: patch.file_key, size_bytes: Math.round(patch.size_bytes) })
+      .eq('user_id', userId)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) throw new NotFoundException('文档不存在')
+    return { id: data.id as string }
+  }
+
   /** 重命名（思傅 2026-10-24：导出文档改名）。同样 user_id 隔离 + 行数校验 */
   async rename(userId: string, id: string, title: string): Promise<{ id: string; title: string }> {
     const trimmed = (title || '').trim()
@@ -130,49 +169,40 @@ export class DocumentsService {
     return data as { id: string; title: string }
   }
 
+  /** 删除单个成品（D-156：物理删除；复用批量删以保证单删也释放 blob 引用） */
   async remove(userId: string, id: string): Promise<{ id: string }> {
-    const client = getSupabaseClient()
-    const { data, error } = await client
-      .from(TABLE)
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('user_id', userId)
-      .eq('id', id)
-      .select('id')
-      .maybeSingle()
-    if (error) throw new Error(error.message)
-    if (!data) throw new NotFoundException('文档不存在')
+    const r = await this.removeMany(userId, [id])
+    if (!r.removed) throw new NotFoundException('文档不存在')
     return { id }
   }
 
+  /**
+   * 批量**物理删除** + 释放 blob 引用（D-156）。
+   * 顺序与语义同 timeline.removeMany：delete 自带 select 拿回 hash，
+   * 只对真删掉的行释放 ⇒ 重复删天然幂等，不会多减引用。
+   */
   async removeMany(userId: string, ids: string[]): Promise<{ removed: number }> {
     if (!ids.length) return { removed: 0 }
     const client = getSupabaseClient()
 
-    // 先查 hash（软删前），再软删，最后释放引用 —— 归零的 blob 才进待回收队列
-    const { data: pending } = await client
-      .from(TABLE)
-      .select('id, file_hash')
-      .eq('user_id', userId)
-      .in('id', ids)
-      .is('deleted_at', null)
-    const hashes = Array.from(
-      new Set(((pending || []) as { file_hash: string | null }[]).map((r) => r.file_hash).filter(Boolean) as string[]),
-    )
-
     const { data, error } = await client
       .from(TABLE)
-      .update({ deleted_at: new Date().toISOString() })
+      .delete()
       .eq('user_id', userId)
       .in('id', ids)
       .is('deleted_at', null)
-      .select('id')
+      .select('id, file_hash')
     if (error) throw new Error(error.message)
 
-    for (const h of hashes) {
-      await this.blobService.release(h).catch((e) =>
-        console.warn('[documents] 释放 blob 引用失败', h, e),
+    const deleted = (data || []) as { id: string; file_hash: string | null }[]
+    const hashes = Array.from(new Set(deleted.map((r) => r.file_hash).filter(Boolean) as string[]))
+
+    // P2：批量 CAS 减引用，避免逐条 find+update 的 N+1 往返
+    if (hashes.length) {
+      await this.blobService.releaseMany(hashes).catch((e) =>
+        console.warn('[documents] 批量释放 blob 引用失败', e),
       )
     }
-    return { removed: (data || []).length }
+    return { removed: deleted.length }
   }
 }

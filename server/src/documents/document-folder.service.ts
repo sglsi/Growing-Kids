@@ -134,7 +134,11 @@ export class DocumentFolderService {
     return data as unknown as DocumentFolder
   }
 
-  /** 软删文件夹：其下成品与子文件夹一律提升到被删文件夹的父级，不删除任何成品。 */
+  /**
+   * 删除文件夹（D-156：物理删除）：其下成品与子文件夹一律提升到被删文件夹的父级，
+   * 不删除任何成品。提升必须先于 DELETE —— 表上 `parent_id` / `folder_id` 都是
+   * `on delete set null`，直接删会让子级掉到根目录、孙级关系错乱。
+   */
   async remove(userId: string, id: string): Promise<{ id: string; promoted_docs: number; promoted_folders: number }> {
     const folder = await this.owned(userId, id)
     const parentId = folder.parent_id ?? null
@@ -176,10 +180,9 @@ export class DocumentFolderService {
 
     const { data, error } = await client
       .from(TABLE)
-      .update({ deleted_at: new Date().toISOString() })
+      .delete()
       .eq('user_id', userId)
       .eq('id', id)
-      .is('deleted_at', null)
       .select('id')
       .maybeSingle()
     if (error) throw new Error(error.message)

@@ -36,7 +36,8 @@
 
 // ============================ 1. 任务分级 ============================
 
-export type SrScale = 2 | 3 | 4
+// D-150：1 = 不放大（原尺寸增亮，两端拍照默认档），2/3/4 = 用户显式高清扩展档
+export type SrScale = 1 | 2 | 3 | 4
 export type SrMode = 'classical' | 'espcn'
 export type SrLane = 'light' | 'heavy'
 

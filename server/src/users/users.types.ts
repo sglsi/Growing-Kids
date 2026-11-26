@@ -13,6 +13,10 @@ export interface User {
    * 早期行/未跑 0017 的环境可能取不到该字段 ⇒ 一律按 `user` 处理（fail-closed）。
    */
   role?: 'user' | 'admin'
+  /**
+   * 令牌版本号（0041 新增）：退出登录 +1 使旧令牌立即失效；未迁移环境取不到 ⇒ 按 0。
+   */
+  token_version?: number
 }
 
 /** 匿名用户保留时长：30 天（deviceId 持久化后按设备认身份，见 0011 migration） */

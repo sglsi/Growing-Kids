@@ -23,7 +23,12 @@ import type { Request, Response, NextFunction } from 'express'
 import { UsersService } from '../users/users.service'
 import type { User } from '../users/users.types'
 import { cacheDel, cacheGet, cacheSet } from './mem-cache'
-import { authTokenEnabled, readAuthHeader, signAuthToken, verifyAuthToken } from './auth-token'
+import {
+  authTokenEnabled,
+  readAuthHeader,
+  signAuthToken,
+  verifyAuthTokenDetailed,
+} from './auth-token'
 import { AnonymousCreationRejectedError, type GateReason } from './anon-bootstrap-guard'
 
 const HEADER_USER_ID = 'x-user-id'
@@ -145,13 +150,43 @@ export class UserContextMiddleware implements NestMiddleware {
 
       // ---------- 1) 令牌：唯一被采信的业务身份 ----------
       if (headerToken && authTokenEnabled()) {
-        const tokenUserId = verifyAuthToken(headerToken)
-        if (tokenUserId) {
-          user = await this.loadUser(tokenUserId)
-          if (!user) console.warn('[user-context] 令牌有效但用户不存在/已被清理', tokenUserId)
-        } else if (strict) {
-          // ⚠️ 严格模式绝不回退：验签失败就是失效，否则「带个烂令牌」等于绕过验签
+        const claims = verifyAuthTokenDetailed(headerToken)
+        if (claims) {
+          user = await this.loadUser(claims.userId)
+          if (!user) {
+            console.warn('[user-context] 令牌有效但用户不存在/已被清理', claims.userId)
+          } else {
+            // D-152 版本校验：**判据是「库内版本 > 0」，不是「令牌版本 > 0」**。
+            // 2026-11-24 生产 E2E 实测抓到的缺陷：旧写法 `claims.version > 0` 会跳过
+            // 4 段存量令牌（version=0）的比对 —— 用户退出（bump 到 1）后，手上那张旧格式
+            // 令牌依然 200 放行，等于「退出登录」对旧令牌形同虚设。
+            // 现口径：只要该用户曾经退出过（current > 0），任何与 current 不等的令牌
+            // （含 version=0 的 4 段）一律失效；未迁移环境 / 从未退出的用户 current=0，
+            // 跳过比对，行为与改造前完全一致。
+            const cached = user.token_version
+            const current =
+              typeof cached === 'number' ? cached : await this.usersService.getTokenVersion(user.id)
+            if (current > 0 && claims.version !== current) {
+              if (strict && !bootstrap) {
+                return this.reject(res, 'TOKEN_INVALID', '登录状态已失效，请重新进入小程序')
+              }
+              console.warn('[user-context] 令牌版本已作废（用户退出登录），忽略改用身份重建', url)
+              user = null
+            }
+          }
+        } else if (strict && !bootstrap) {
+          // ⚠️ 严格模式绝不回退：验签失败就是失效，否则「带个烂令牌」等于绕过验签。
+          //
+          // D-135（2026-11-22，iOS 真机「登录失败」）：引导路由**例外**。
+          // /api/auth/login 与 /api/auth/anonymous 的存在意义就是「手上没有有效身份
+          // 时换一张令牌」；旧实现连这些路由也先验令牌，结果 iOS 上残留
+          // gk_auth_token（换机/清缓存/旧密钥签发）时，点登录直接被 401 顶回，
+          // 微信 code 还没到 controller 就被拒，用户只看到「微信登录失败」。
+          // 这里只在 bootstrap 路由**忽略**失效令牌，随后仍按 code / X-Device-Id
+          // 正常换身份；业务路由保持 fail-closed，不放宽任何真实鉴权面。
           return this.reject(res, 'TOKEN_INVALID', '登录状态已失效，请重新进入小程序')
+        } else if (strict) {
+          console.warn('[user-context] 引导路由忽略失效令牌，改用 code/device 重建身份', url)
         } else {
           console.warn('[user-context] X-Auth-Token 验签失败（过期或篡改），已忽略')
         }
@@ -204,9 +239,15 @@ export class UserContextMiddleware implements NestMiddleware {
 
       // 回传身份（旧版前端仍读 X-User-Id，保留不伤安全：真正的信任来自令牌）
       res.setHeader(HEADER_USER_ID, user.id)
-      // 滑动续签：每次响应都带回新令牌，前端覆盖本地（30 天不过期）
+      // 滑动续签：每次响应都带回新令牌，前端覆盖本地（30 天不过期）。
+      // D-152：带上库内当前 token_version——令牌路径已在 loadUser 补齐（零查询）；
+      // bootstrap/过渡路径的 user 没带版本字段，这里补查一次，确保退出后重新进入
+      // 拿到的是新版本令牌。版本作废后走 bootstrap 重建，同样在这里签发新牌自愈。
       if (authTokenEnabled()) {
-        const token = signAuthToken(user.id)
+        const ver = user.token_version !== undefined
+          ? user.token_version
+          : await this.usersService.getTokenVersion(user.id)
+        const token = signAuthToken(user.id, ver)
         if (token) res.setHeader(HEADER_TOKEN, token)
       }
     } catch (e) {
@@ -226,8 +267,25 @@ export class UserContextMiddleware implements NestMiddleware {
     const key = `user:${id}`
     let found = await cacheGet<User>(key)
     if (!found) {
-      found = await this.usersService.findById(id)
-      if (found) await cacheSet(key, found, USER_CACHE_TTL)
+      // 🔴 P-059/D-147：带令牌的日常请求也必须滑续匿名 expire_at。
+      // 旧实现只 findById，活跃匿名号第 30 天照样过期 ⇒ 401 + 数据"消失"。
+      found = await this.usersService.renewAnonymousExpiry(id)
+      // D-152：首次查用户时一并把 token_version 带进缓存对象，后续续签/验签
+      // 直接读 user.token_version，零额外查询。单列查询失败按 0 降级（未迁移环境）。
+      if (found) {
+        found.token_version = await this.usersService.getTokenVersion(id)
+        await cacheSet(key, found, USER_CACHE_TTL)
+      }
+    } else if (found.is_anonymous && found.expire_at) {
+      // 缓存命中时只在临近到期才回查写库，避免每个请求都打数据库
+      const exp = new Date(found.expire_at).getTime()
+      if (Number.isFinite(exp) && exp < Date.now() + 7 * 24 * 3600_000) {
+        const renewed = await this.usersService.renewAnonymousExpiry(id)
+        if (renewed) {
+          found = renewed
+          await cacheSet(key, found, USER_CACHE_TTL)
+        }
+      }
     }
     if (found && this.isExpiredAnonymous(found)) {
       console.warn('[user-context] 匿名身份已过期（等待维护任务清理）', id)

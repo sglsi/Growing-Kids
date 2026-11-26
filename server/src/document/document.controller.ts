@@ -62,7 +62,10 @@ export class DocumentController {
         // 与 DOCX 空态一致：不抛 500，交给前端提示"当前条件没有题目"
         return { code: 200, msg: 'success', data: { url: '', file_key: '', title, empty: true } }
       }
-      const combined = await this.pdfService.combine(userId, ids, 'pdf', withAnswers)
+      // D-139：把**原始** body.title 传下去（不是上面带默认值的 title），
+      // 让归档名跟用户在页面上点的用途一致（「练习卷 · 日期」而不是「复习资料-日期」），
+      // 否则家长在我的文档里按「练习卷」翻不到刚生成的文件。
+      const combined = await this.pdfService.combine(userId, ids, 'pdf', withAnswers, body.title)
       const url = await this.storageService.getPublicUrl(combined.key)
       return { code: 200, msg: 'success', data: { url, file_key: combined.key, title } }
     }

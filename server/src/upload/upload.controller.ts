@@ -46,8 +46,18 @@ function decodeUploadFileName(raw: string): string {
  * 按魔数识别真实文件类型（与 storage.controller 的 MIME 映射口径保持一致）。
  * 返回标准 MIME，无法识别返回 null。目标：拦截 exe/脚本/HTML 等危险或无关类型，
  * 防存储滥用与潜在的 XSS 载体（未知扩展名经 serveFile 落为 octet-stream，仍应源头拒绝）。
+ *
+ * 🔴 D-141（2026-11-23 iOS 真机）：旧表只有 MP3/WAV/OGG 三种音频，微信录音在
+ * iOS 上即使请求 format:'mp3' 也常产出 **AAC ADTS（ff f1/ff f9）或 M4A**，
+ * 全都落进「不支持的文件类型」400。iPhone 相册还可能给 HEIC/HEIF/AVIF。
+ * 这里按真实魔数补齐，并把「检测到的 MIME」回传给 ingest 管线（不能信文件名后缀）。
  */
-function detectFileType(buf: Buffer): string | null {
+const ISO_BMFF_AUDIO = new Set(['M4A ', 'M4A', 'M4B '])
+const ISO_BMFF_HEIC = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hvc1'])
+const ISO_BMFF_HEIF = new Set(['mif1', 'msf1'])
+const ISO_BMFF_AVIF = new Set(['avif', 'avis'])
+
+export function detectFileType(buf: Buffer): string | null {
   if (!buf || buf.length < 12) return null
   const sig = (b: number[]) => b.every((x, i) => buf[i] === x)
   if (sig([0x89, 0x50, 0x4e, 0x47])) return 'image/png'
@@ -60,6 +70,11 @@ function detectFileType(buf: Buffer): string | null {
   if (sig([0x1a, 0x45, 0xdf, 0xa3])) return 'video/webm' // EBML：webm/mka
   if (sig([0x49, 0x44, 0x33])) return 'audio/mpeg' // ID3→mp3
   if (sig([0xff, 0xfb]) || sig([0xff, 0xf3]) || sig([0xff, 0xf2])) return 'audio/mpeg'
+  // iOS / Android 录音真正常见的 AAC 裸流（ADTS 同步字）
+  if (sig([0xff, 0xf1]) || sig([0xff, 0xf9])) return 'audio/aac'
+  if (sig([0x66, 0x4c, 0x61, 0x43])) return 'audio/flac' // fLaC
+  if (sig([0x23, 0x21, 0x41, 0x52])) return 'audio/amr' // #!AMR
+  if (sig([0x63, 0x61, 0x66, 0x66])) return 'audio/x-caf' // Apple CAF
   if (sig([0x4f, 0x67, 0x67, 0x53])) return 'audio/ogg'
   if (sig([0x52, 0x49, 0x46, 0x46])) {
     // RIFF 容器：WEBP / WAVE 接受，其余（AVI 等）拒绝
@@ -69,19 +84,25 @@ function detectFileType(buf: Buffer): string | null {
     return null
   }
   if (buf.slice(4, 8).toString('ascii') === 'ftyp') {
-    // ISO BMFF：MP4 / MOV / M4A
+    // ISO BMFF：MP4 / MOV / M4A / HEIC / HEIF / AVIF 共用这个容器
     const brand = buf.slice(8, 12).toString('ascii')
-    if (brand.startsWith('M4A') || brand.startsWith('M4V')) return 'audio/mp4'
+    if (ISO_BMFF_AUDIO.has(brand)) return 'audio/mp4'
+    if (ISO_BMFF_HEIC.has(brand)) return 'image/heic'
+    if (ISO_BMFF_HEIF.has(brand)) return 'image/heif'
+    if (ISO_BMFF_AVIF.has(brand)) return 'image/avif'
+    // 其余（isom/mp42/qt/3gp…）按视频容器收，播放器/存储都吃得住
     return 'video/mp4'
   }
   return null
 }
 
-function assertAllowedFileType(buffer: Buffer): void {
+export function assertAllowedFileType(buffer: Buffer): void {
   const t = detectFileType(buffer)
   if (!t) {
+    // 只记前 16 字节 hex，不含用户内容；下次再遇到「不支持」能直接定位真实格式。
+    console.warn('[upload] 未识别的上传文件魔数（前 16 字节）', (buffer || Buffer.alloc(0)).subarray(0, 16).toString('hex'))
     throw new BadRequestException(
-      '不支持的文件类型：仅允许图片(PNG/JPEG/GIF/WebP/BMP/TIFF)、PDF、Word(docx)、常见音频与视频',
+      '不支持的文件类型：仅允许常见图片(PNG/JPEG/GIF/WebP/BMP/TIFF/HEIC/HEIF/AVIF)、PDF、Word(docx) 与常见音视频(MP3/AAC/M4A/WAV/OGG/FLAC/AMR/CAF/MP4/MOV/WebM)',
     )
   }
 }
@@ -136,7 +157,16 @@ export class UploadController {
     const nameParts = file.originalname.split('.')
     const ext = (nameParts.length > 1 ? nameParts.pop()! : 'jpg').toLowerCase()
     const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
-    const contentType = file.mimetype || 'application/octet-stream'
+    // 🔴 D-141：MIME 以**魔数**为准，不能信 multipart 的 filename 后缀。
+    // iOS 临时路径常无扩展名 ⇒ 微信会把 mimetype 填成 application/octet-stream；
+    // 旧实现据此判 isImage=false，HEIC/HEIF 图片直接绕过图片压缩管线，
+    // 落库后又因为后缀是 jpg 装 HEIC 字节 ⇒ 前端裂图。docx 保留客户端 MIME
+    // （application/docx 非标准，会影响浏览器预览），其余全部用魔数结果。
+    const magicMime = detectFileType(buffer)
+    const contentType =
+      magicMime && magicMime !== 'application/docx'
+        ? magicMime
+        : (file.mimetype || 'application/octet-stream')
     const isImage = contentType.startsWith(IMAGE_MIME_PREFIX)
 
     // purpose=save 才写入「最近题目 / 资料库」；其余（如 AI 处理前的中间上传）仅返回可访问 URL，不落库。
@@ -246,14 +276,8 @@ export class UploadController {
           ? await this.timelineService.findByHash(userId, contentHash)
           : await this.libraryService.findByHash(userId, contentHash)
       if (hit) {
-        // 命中回收站条目 ⇒ 恢复它，而不是再建一条（否则旧的还在回收站里越积越多）
-        const restoredItem = hit.inTrash
-          ? target === 'timeline'
-            ? await this.timelineService.restore(userId, hit.item.id)
-            : await this.libraryService.restore(userId, hit.item.id)
-          : hit.item
-        const item = restoredItem ?? hit.item
-        const dup = item as unknown as {
+        // D-156：findByHash 只查活行（项目已无回收站）⇒ 命中即复用，不再有「恢复软删条目」分支
+        const dup = hit.item as unknown as {
           id: string
           file_key?: string
           thumb_key?: string
@@ -267,7 +291,6 @@ export class UploadController {
           userId,
           target,
           itemId: dup.id,
-          restored: hit.inTrash,
           hash: contentHash.slice(0, 12),
         })
         return {
@@ -286,7 +309,7 @@ export class UploadController {
             height: dup.height || undefined,
             deduped: true, // 物理层：引用同一份对象
             duplicated: true, // 业务层：命中已有条目，本次未新建
-            restored: hit.inTrash, // 是否把回收站里的那一份恢复出来
+            restored: false, // D-156：回收站已取消，恒为 false（保留字段只为不动前端契约）
           },
         }
       }

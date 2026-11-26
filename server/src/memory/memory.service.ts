@@ -237,12 +237,19 @@ export class MemoryService {
     return data as unknown as Memory
   }
 
-  // ---------- 删除（软删） ----------
+  // ---------- 删除（物理删除，D-156） ----------
+  /**
+   * 删除一条成长记忆：真删，连同 `memory_media` 一起走（`on delete cascade`）。
+   *
+   * ⚠️ 文件层说明：`memory_media` 没有 `file_hash`，不参与 blob 引用计数
+   *    （历史上图片/录音上传也不 acquire），所以这里只删行、不释放引用。
+   *    残留对象由文件层备份/清理流程处理，不会误删别人共享的内容。
+   */
   async remove(userId: string, id: string): Promise<{ id: string }> {
     const client = getSupabaseClient()
     const { data, error } = await client
       .from(TABLE)
-      .update({ deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .delete()
       .eq('user_id', userId)
       .eq('id', id)
       .is('deleted_at', null)
@@ -253,14 +260,13 @@ export class MemoryService {
     return { id }
   }
 
-  // ---------- 批量软删 ----------
+  // ---------- 批量物理删除（D-156） ----------
   async removeMany(userId: string, ids: string[]): Promise<{ count: number }> {
     if (!Array.isArray(ids) || ids.length === 0) return { count: 0 }
     const client = getSupabaseClient()
-    const now = new Date().toISOString()
     const { data, error } = await client
       .from(TABLE)
-      .update({ deleted_at: now, updated_at: now })
+      .delete()
       .eq('user_id', userId)
       .in('id', ids)
       .is('deleted_at', null)

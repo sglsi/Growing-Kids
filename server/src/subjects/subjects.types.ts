@@ -17,6 +17,6 @@ export const DEFAULT_SUBJECTS: { name: string; color: string; sort_order: number
   { name: '生物', color: 'teal-500', sort_order: 6 },
   { name: '历史', color: 'amber-500', sort_order: 7 },
   { name: '地理', color: 'cyan-500', sort_order: 8 },
-  { name: '政治', color: 'pink-500', sort_order: 9 },
+  { name: '道法', color: 'pink-500', sort_order: 9 },
   { name: '生活', color: 'gray-500', sort_order: 10 },
 ]

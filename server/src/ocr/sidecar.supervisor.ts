@@ -79,6 +79,11 @@ export interface SidecarConfig {
   alertSink: OcrAlertSink
   /** 健康自检：running 但 /healthz 连续失败达此次数 → 自愈 + 告警。默认 3。 */
   unhealthyFailThreshold: number
+  /**
+   * D-129 推理失败阈值：`/healthz` 200 但 `/ppsv3` 连续失败达此次数 → 判定「进程活着、推理会话坏了」
+   * 并立即重启（默认 2）。见 `reportInferenceFailure()` 的注释。
+   */
+  inferFailThreshold: number
 }
 
 const DEFAULT_IDLE_MS = 15 * 60 * 1000
@@ -242,6 +247,9 @@ function buildConfig(opts?: Partial<SidecarConfig>): SidecarConfig {
     telemetry: opts?.telemetry ?? getOcrTelemetry(),
     alertSink: opts?.alertSink ?? getOcrAlertSink(),
     unhealthyFailThreshold: opts?.unhealthyFailThreshold ?? Number(process.env.OCR_UNHEALTHY_FAILS ?? 3),
+    // D-129：/healthz 活着但推理连坏两次就重启。默认 2——OCR 请求本身不频繁，
+    //        连续两次失败已足以排除「偶发抖动」，再等第三次只会让用户多失败一轮。
+    inferFailThreshold: opts?.inferFailThreshold ?? (Number(process.env.PPSV3_INFER_FAIL_RESTART) || 2),
   }
   // 覆盖透传字段
   if (opts?.engineDir) cfg.engineDir = opts.engineDir
@@ -273,6 +281,20 @@ export class SidecarSupervisor {
   private intentionalStop = false
   private unhealthyCount = 0
   private unhealthyAlerted = false
+  /**
+   * D-129：`/ppsv3` 连续失败计数。
+   *
+   * 为什么要单独一套：生产 2026-11-21 实测过一种「半死」状态——`/healthz` 一直 200、
+   * `/ppsv3/rectify` 也正常，但 `/ppsv3` 从某一刻起**每次都 500**（`std::exception`，
+   * Paddle 内存分配失败）。`unhealthyCount` 只看 `/healthz`，永远涨不上去，
+   * 于是 supervisors 认为一切正常、永不重启，用户侧表现为「高清每次都不通过校验」。
+   * 这里补上的就是这条缺失的信号：**推理真的坏了**与**进程还活着**必须分开判。
+   */
+  private inferFailStreak = 0
+  private lastInferFailAt = 0
+  private lastInferFailReason = ''
+  /** 正在自愈：防止并发报错触发多次重启 */
+  private healing = false
   /** 单元模式下的「我让它活着」状态；空闲回收后置 false（下次调用再 start） */
   private unitActive = false
   /** 单元关闭中：期间不重复发 stop、也不计入健康失败 */
@@ -348,6 +370,101 @@ export class SidecarSupervisor {
     return !!this.cfg.unit && !this.unitActive && !this.starting
   }
 
+  /** 本守护管理的侧车地址（客户端据此判断「我的失败该不该报给这个 supervisor」） */
+  get baseUrl(): string {
+    return this.cfg.baseUrl
+  }
+
+  /**
+   * 上报一次**推理失败**（`/ppsv3` 5xx / 超时 / 响应结构不对）。由 `Ppsv3Client.parse` 调用。
+   *
+   * 与 `/healthz` 探活是两条独立信号：
+   *   - `/healthz` 通 ⇒ 进程活着（端口在、FastAPI 在）
+   *   - `/ppsv3` 通 ⇒ **模型会话**活着（Paddle 还能分配显存/内存、能跑推理）
+   * 生产踩过的坑正是「前者通、后者全 500」。所以这里按**连续次数**判定，
+   * 达阈值立即重启（不等 monitor tick），让**下一次**请求落到干净实例上。
+   *
+   * 不在这里做重试：重试会把坏态下的失败放大成 N 倍耗时，而重启一条路径更快。
+   */
+  reportInferenceFailure(reason: string): void {
+    this.inferFailStreak += 1
+    this.lastInferFailAt = Date.now()
+    this.lastInferFailReason = String(reason || '').slice(0, 200)
+    console.warn(
+      `[sidecar] /ppsv3 推理失败 ${this.inferFailStreak}/${this.cfg.inferFailThreshold}：${this.lastInferFailReason}`,
+    )
+    if (this.inferFailStreak >= this.cfg.inferFailThreshold) void this.healStalledInference()
+  }
+
+  /** 上报一次推理成功：连续计数清零（偶发单次失败不该累积成重启） */
+  reportInferenceSuccess(): void {
+    this.inferFailStreak = 0
+  }
+
+  /** 推理会话是否已判定坏掉（供 selfCheck / 诊断端点读） */
+  inferenceStalled(): boolean {
+    return this.inferFailStreak >= this.cfg.inferFailThreshold
+  }
+
+  /** 诊断快照：`/api/image/ocr-diagnose` 与日志排查用 */
+  inferenceSnapshot(): { streak: number; threshold: number; lastFailAt: number; lastReason: string } {
+    return {
+      streak: this.inferFailStreak,
+      threshold: this.cfg.inferFailThreshold,
+      lastFailAt: this.lastInferFailAt,
+      lastReason: this.lastInferFailReason,
+    }
+  }
+
+  /**
+   * 推理会话坏了 → 重启。单元模式走 systemctl，spawn 模式杀子进程（下次 ensureReady 重拉）。
+   *
+   * 判据是「连续 N 次 /ppsv3 失败」，与阈值比较在调用方完成；这里只负责执行 + 复位计数。
+   * 注意：**不能**用 restart 之外的「软恢复」（例如再 POST 一次探针图）——Paddle 的
+   * `std::exception` 是不可恢复的会话态，只有新进程能清掉。
+   */
+  private async healStalledInference(): Promise<void> {
+    if (this.healing || this.starting || this.unitStopping) return
+    this.healing = true
+    const consecutive = this.inferFailStreak
+    this.inferFailStreak = 0
+    try {
+      this.alertSink.alert('sidecar-inference-stalled', {
+        consecutive,
+        baseUrl: this.cfg.baseUrl,
+        reason: this.lastInferFailReason,
+      })
+      if (this.cfg.unit) {
+        console.warn(
+          `[sidecar] /healthz 正常但 /ppsv3 连续失败 ${consecutive} 次 → 重启单元 ${this.cfg.unit}（D-129 推理自愈）`,
+        )
+        const r = await this.runUnit('restart', this.cfg.unit)
+        if (r.ok) {
+          this.unitActive = true
+          this.lastUsed = Date.now()
+          console.log(`[sidecar] 单元 ${this.cfg.unit} 已重启，推理会话已重置`)
+        } else {
+          this.unitActive = false
+          console.warn(`[sidecar] 推理自愈失败（重启未成功），标记为已停：${r.out.slice(0, 300)}`)
+        }
+      } else {
+        console.warn(`[sidecar] /healthz 正常但 /ppsv3 连续失败 ${consecutive} 次 → 杀掉子进程（D-129 推理自愈）`)
+        this.intentionalStop = false
+        const c = this.child
+        if (c && !c.killed) {
+          try {
+            c.kill('SIGTERM')
+          } catch {
+            /* ignore */
+          }
+        }
+        this.child = null
+      }
+    } finally {
+      this.healing = false
+    }
+  }
+
   /** 当前是否应回收侧车（纯函数，便于测试）。不在使用中、超过容忍窗口即停。 */
   private shouldStop(now: number): { stop: boolean; reason: string } {
     if (!this.isRunning() || this.starting || this.active > 0 || this.unitStopping) {
@@ -389,7 +506,12 @@ export class SidecarSupervisor {
   }
 
   private async selfCheck(): Promise<void> {
-    const ok = await this.isHealthy()
+    const httpOk = await this.isHealthy()
+    // D-129：`/healthz` 通 ≠ 能用。生产实测过「healthz 一直 200、/ppsv3 全 500」的半死态，
+    // 只看前者会让自愈永远不触发。这里把「推理会话坏掉」也算作不健康（幂等：healStalledInference
+    // 已在报错时立即执行并把计数清零，本分支只是兜底，不会造成二次重启）。
+    const stalled = httpOk && this.inferenceStalled()
+    const ok = httpOk && !stalled
     this.telemetry.markHealthCheck(ok)
     if (!ok) {
       this.unhealthyCount++
@@ -651,6 +773,8 @@ export class SidecarSupervisor {
    *    「睡下去 → 被叫醒 → 再睡」必须能反复发生，所以巡检常驻，只有 shutdown() 才停。
    */
   stop(reason = 'manual'): void {
+    // D-129：停掉即意味着下次是全新实例，推理失败计数随之清零（否则回收后第一请求会被旧计数连坐）
+    this.inferFailStreak = 0
     // ---- 单元模式：systemctl stop（异步发、立刻置状态，避免阻塞事件循环）----
     if (this.cfg.unit) {
       if (!this.unitActive || this.unitStopping) {

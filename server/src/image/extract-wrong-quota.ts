@@ -42,7 +42,7 @@ export async function guardExtractQuota(params: {
 }): Promise<{ mode: string; allowed: boolean; estIngestBytes: number }> {
   if (params.blocksToUse.length > MAX_EXTRACT_BLOCKS) {
     throw new BadRequestException(
-      `单次错题提取最多切 ${MAX_EXTRACT_BLOCKS} 块，当前 ${params.blocksToUse.length} 块；` +
+      `单次题答分传最多切 ${MAX_EXTRACT_BLOCKS} 块，当前 ${params.blocksToUse.length} 块；` +
       `请拆成多张图片分别提取。`,
     )
   }
@@ -50,7 +50,7 @@ export async function guardExtractQuota(params: {
   const decision = await params.quotaService.checkUpload(params.userId, estIngestBytes)
   if (!decision.allowed) {
     throw new BadRequestException(
-      `错题提取超出存储配额（${decision.code}）：已用 ` +
+      `题答分传超出存储配额（${decision.code}）：已用 ` +
       `${decision.usage.usedBytes}/${decision.usage.quotaBytes} 字节，` +
       `请清理后重试或联系管理员提升配额。`,
     )

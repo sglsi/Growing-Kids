@@ -141,8 +141,11 @@ export class LibraryFolderService {
   }
 
   /**
-   * 软删文件夹：其下资料与子文件夹一律**提升到被删文件夹的父级**，
+   * 删除文件夹（D-156：物理删除）：其下资料与子文件夹一律**提升到被删文件夹的父级**，
    * 不删除任何文件、不递归删除子树（家长整理目录时最容易误删的就是这里）。
+   *
+   * 提升必须在 DELETE 之前做完：表上 `parent_id` / `folder_id` 都是
+   * `on delete set null`，直接删会让子级掉到根目录、孙级关系错乱。
    */
   async remove(userId: string, id: string): Promise<{ id: string; promoted_docs: number; promoted_folders: number }> {
     const folder = await this.owned(userId, id)
@@ -187,10 +190,9 @@ export class LibraryFolderService {
 
     const { data, error } = await client
       .from(TABLE)
-      .update({ deleted_at: new Date().toISOString() })
+      .delete()
       .eq('user_id', userId)
       .eq('id', id)
-      .is('deleted_at', null)
       .select('id')
       .maybeSingle()
     if (error) throw new Error(error.message)

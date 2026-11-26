@@ -253,11 +253,13 @@ export interface ProcessImageDto {
   wrongq_allow_vlm?: boolean
   wrongq_assets?: boolean
   /**
-   * 智能高清【高清扩展】专用：升采样倍率，默认 2，支持 2/3/4（X2/X3/X4）。
+   * 智能高清【高清扩展】专用：升采样倍率，默认 2，支持 1/2/3/4。
+   *  - 1 = 不放大，只做原尺寸的增亮/增强（D-150：两端拍照默认档走这条，图片不增大）
+   *  - 2/3/4 = X2/X3/X4 高清扩展，仅当用户显式选择时由前端传入，系统不主动进行
    * 即"高清扩展"清晰度增强——彩色增强模式可选开启；黑白模式强制原生分辨率不启用。
    * 仅当 IMG_PIPELINE_MODE ∈ {new, hybrid} 时生效；否则回落图生图 enhance。
    */
-  sr_scale?: 2 | 3 | 4
+  sr_scale?: 1 | 2 | 3 | 4
   /**
    * 智能高清(SR)专用：推理模式，'classical'(默认,零权重) | 'espcn'(需置 ESPCN_WEIGHTS_URL)。
    * 缺省读环境变量 SR_MODE。

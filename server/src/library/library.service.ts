@@ -17,6 +17,14 @@ const MAX_TEXT_BYTES = Number(process.env.LIBRARY_TEXT_MAX_BYTES ?? 40 * 1024 * 
 /** 正文截断长度（够做关键词匹配即可，不当正文库用） */
 const MAX_TEXT_CHARS = Number(process.env.LIBRARY_TEXT_MAX_CHARS ?? 200_000)
 
+/**
+ * D-133 / P-046：自有资料的隐藏 OCR 检索层（0039）。
+ * 默认关：0039 未迁移的环境不能因为多查一列 `ocr_text` 就让资料库整页 500；
+ * 生产在迁移 + 独立侧车就位后置 1。开关只影响「多一路检索 / 入队」，不改判定层。
+ */
+const OCR_INDEX_ENABLED = process.env.LIBRARY_OCR_INDEX_ENABLED === '1'
+const OCR_TEXT_LIMIT = Number(process.env.LIBRARY_OCR_TEXT_MAX_CHARS ?? 200_000)
+
 /** 网盘文件名非法字符（百度网盘不接受，且 Windows 端同步时也会炸） */
 function sanitizeFileName(name: string): string {
   const base = (name || '').replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim()
@@ -77,7 +85,14 @@ export class LibraryService {
       if (query.keyword) {
         // PostgREST 的 or 表达式里逗号/括号/百分号是语法字符，必须剔干净
         const kw = query.keyword.replace(/[%,()]/g, '').trim()
-        if (kw) out = out.or(`name.ilike.%${kw}%,text_content.ilike.%${kw}%`)
+        if (kw) {
+          // D-133：ocr_text 是**本用户自有资料的隐藏检索文本**，只在这里参与「资料库搜索」；
+          // 不进 answer-search / question-match（判定层一行未动），公共库 netdisk_files 也不参与。
+          const cols = OCR_INDEX_ENABLED
+            ? `name.ilike.%${kw}%,text_content.ilike.%${kw}%,ocr_text.ilike.%${kw}%`
+            : `name.ilike.%${kw}%,text_content.ilike.%${kw}%`
+          out = out.or(cols)
+        }
       }
       return out
     }
@@ -125,6 +140,7 @@ export class LibraryService {
   /**
    * #121：按内容指纹查该用户**已存在**的文档条目（同文件去重）。
    * 语义与 timeline.findByHash 一致，见其注释；查重失败同样 best-effort 退化为「没存过」。
+   * D-156：只查活行，回收站概念已取消。
    */
   async findByHash(
     userId: string,
@@ -137,6 +153,7 @@ export class LibraryService {
       .select('*, subjects:subject_id(id, name, color)')
       .eq('user_id', userId)
       .eq('file_hash', fileHash)
+      .is('deleted_at', null)
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -145,25 +162,8 @@ export class LibraryService {
       return null
     }
     if (!data) return null
-    const raw = data as unknown as { deleted_at?: string | null }
-    return { item: data as unknown as LibraryDoc, inTrash: !!raw.deleted_at }
-  }
-
-  /** #121：恢复回收站里的文档条目（deleted_at → null），语义同 timeline.restore */
-  async restore(userId: string, id: string): Promise<LibraryDoc | null> {
-    const client = getSupabaseClient()
-    const { data, error } = await client
-      .from(TABLE)
-      .update({ deleted_at: null, updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .eq('user_id', userId) // ⚠️ RLS 全注释 ⇒ 必须显式带 user_id，防越权恢复他人条目
-      .select('*, subjects:subject_id(id, name, color)')
-      .maybeSingle()
-    if (error) {
-      console.error('[library] 恢复失败:', id, error.message)
-      return null
-    }
-    return (data as unknown as LibraryDoc) || null
+    // D-156：恒为 false，保留字段只为不动上传接口的对外契约
+    return { item: data as unknown as LibraryDoc, inTrash: false }
   }
 
   /**
@@ -229,7 +229,59 @@ export class LibraryService {
     // 抽不到就保持 pending/none，列表仍可按文件名搜到这条。
     void this.indexText(userId, doc.id, dto.file_key, doc.name, doc.mime_type ?? undefined)
 
+    // D-133 / P-046：自有图片/扫描件进低峰 OCR 队列（best-effort，绝不影响「保存成功」）。
+    // 只入队本用户刚建的 library_docs；公共库 netdisk_files 没有任何入口走这里。
+    if (OCR_INDEX_ENABLED) void this.enqueueOcr(userId, doc.id)
+
     return doc
+  }
+
+  /** 入队一份自有资料的低峰 OCR 补索引；唯一索引保证同一份资料不会重复排队。 */
+  async enqueueOcr(userId: string, docId: string): Promise<void> {
+    const client = getSupabaseClient()
+    const { error } = await client.from('library_ocr_jobs').insert({
+      user_id: userId,
+      library_doc_id: docId,
+      status: 'pending',
+      attempts: 0,
+      error: null,
+      updated_at: new Date().toISOString(),
+    })
+    // 唯一索引 pending/running 去重；重复入队报错即「已有任务」，不是故障。
+    if (error && !/duplicate key|unique constraint/i.test(error.message)) {
+      this.logger.warn(`[library] OCR 补索引入队失败：${docId} — ${error.message}`)
+    }
+  }
+
+  /**
+   * Q4①：用户在识别功能里校对并接受后，把校对文本回写为可信检索层。
+   * 🔴 这里写的是**用户确认过的文本**，不是机器 OCR；前端展示的也是这份，机器层永不展示。
+   */
+  async markOcrReviewed(userId: string, docId: string, text: string): Promise<void> {
+    const clean = String(text ?? '').replace(/\0/g, '').trim().slice(0, OCR_TEXT_LIMIT)
+    if (!clean) throw new BadRequestException('校对后的内容不能为空')
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from(TABLE)
+      .update({
+        ocr_text: clean,
+        ocr_status: 'indexed',
+        ocr_source: 'reviewed',
+        ocr_updated_at: new Date().toISOString(),
+      })
+      .eq('user_id', userId)
+      .eq('id', docId)
+      .is('deleted_at', null)
+      .select('id')
+    if (error) throw new Error(error.message)
+    if (!data?.length) throw new NotFoundException('资料不存在或已删除')
+    // 已校对 ⇒ 队列里若还挂着机器任务，标记 done，避免后来又用 machine 覆盖。
+    await client
+      .from('library_ocr_jobs')
+      .update({ status: 'done', updated_at: new Date().toISOString() })
+      .eq('user_id', userId)
+      .eq('library_doc_id', docId)
+      .in('status', ['pending', 'running'])
   }
 
   /**
@@ -246,7 +298,7 @@ export class LibraryService {
     fileKey: string,
     name: string,
     mimeType?: string,
-  ): Promise<void> {
+  ): Promise<string> {
     const client = getSupabaseClient()
     const ext = ((name.match(/\.([A-Za-z0-9]{1,8})$/) || [, ''])[1] || '').toLowerCase()
     const update = (patch: Record<string, unknown>) =>
@@ -259,16 +311,16 @@ export class LibraryService {
     try {
       if (!TEXT_EXTS.has(ext)) {
         await update({ text_status: 'skipped', text_content: null })
-        return
+        return 'skipped'
       }
       const buf = await this.storageService.readObject(fileKey)
       if (!buf || buf.length === 0) {
         await update({ text_status: 'none', text_content: null })
-        return
+        return 'none'
       }
       if (buf.length > MAX_TEXT_BYTES) {
         await update({ text_status: 'too_big', text_content: null })
-        return
+        return 'too_big'
       }
 
       let text = ''
@@ -289,10 +341,10 @@ export class LibraryService {
           //    等于把一份好文档永久判成没法搜。这类失败保持 pending，下次重试。
           if (out.reason === 'no-python' || out.reason === 'no-script' || out.reason === 'timeout') {
             await update({ text_status: 'pending' })
-            return
+            return 'pending'
           }
           await update({ text_status: 'none', text_content: null })
-          return
+          return 'none'
         }
         text = out.data.pages.map((p) => p.text).filter(Boolean).join('\n')
       }
@@ -301,9 +353,10 @@ export class LibraryService {
       if (meaningful < 20) {
         // 扫描版 PDF / 空文档：记 none，避免以后反复抽
         await update({ text_status: 'none', text_content: null })
-        return
+        return 'none'
       }
       await update({ text_status: 'ok', text_content: text.slice(0, MAX_TEXT_CHARS) })
+      return 'ok'
     } catch (e) {
       // best-effort 但不许静默：抽不到正文要留痕，否则「搜不到」永远查不出原因。
       // 状态保持 pending（可重试），不要记 none —— 异常多半是环境问题，不是文档没字。
@@ -311,6 +364,7 @@ export class LibraryService {
       try {
         await update({ text_status: 'pending' })
       } catch { /* 状态回写失败不影响入库结果 */ }
+      return 'pending'
     }
   }
 
@@ -346,13 +400,13 @@ export class LibraryService {
     let ok = 0
     let none = 0
     let skipped = 0
+    // P2 N+1 修复（2026-11-24）：原实现每条额外查 2 次 textStatusOf（before/after），
+    // 50 条 = 100 次往返，且两个 none 分支结果完全一样（冗余）。
+    // 现在 indexText 直接返回本条最终状态，批量补抽从 3N 次往返降到 N 次。
     for (const r of rows) {
-      const before = await this.textStatusOf(userId, r.id)
-      await this.indexText(userId, r.id, r.file_key, r.name, r.mime_type ?? undefined)
-      const after = await this.textStatusOf(userId, r.id)
-      if (after === 'ok') ok++
-      else if (after === 'skipped') skipped++
-      else if (after === before && before === 'pending') none++
+      const status = await this.indexText(userId, r.id, r.file_key, r.name, r.mime_type ?? undefined)
+      if (status === 'ok') ok++
+      else if (status === 'skipped') skipped++
       else none++
     }
 
@@ -364,16 +418,6 @@ export class LibraryService {
       .eq('text_status', 'pending')
 
     return { processed: rows.length, ok, none, skipped, remaining: count ?? 0 }
-  }
-
-  private async textStatusOf(userId: string, id: string): Promise<string> {
-    const { data } = await getSupabaseClient()
-      .from(TABLE)
-      .select('text_status')
-      .eq('user_id', userId)
-      .eq('id', id)
-      .maybeSingle()
-    return String((data as { text_status?: string } | null)?.text_status || '')
   }
 
   /**
@@ -473,66 +517,116 @@ export class LibraryService {
     return data as { id: string; name: string; subject_id: string | null; grade: number | null }
   }
 
+  /**
+   * P-042：读单条供编辑用（必须带 user_id 隔离 + deleted_at 过滤）。
+   * 只取编辑链路需要的字段，不返回整行。
+   */
+  async getForEdit(userId: string, id: string): Promise<{ id: string; name: string; file_key: string; mime_type: string }> {
+    const { data, error } = await getSupabaseClient()
+      .from(TABLE)
+      .select('id, name, file_key, mime_type')
+      .eq('user_id', userId)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data || !data.file_key) throw new NotFoundException('文档不存在')
+    return data as { id: string; name: string; file_key: string; mime_type: string }
+  }
+
+  /**
+   * P-042：编辑后替换文件内容（file_key / size_bytes / thumb_key）。
+   * 🔴 与 update() 分开：update 只改元数据，这里改的是内容指针，必须 user_id 隔离 + 行数校验。
+   * 旧对象不立即删（fail-closed），由孤儿 GC 回收（沿用 D-063 口径）。
+   */
+  async updateFile(
+    userId: string,
+    id: string,
+    patch: { file_key: string; size_bytes: number; thumb_key?: string | null },
+  ): Promise<{ id: string }> {
+    if (!patch.file_key) throw new BadRequestException('file_key 不能为空')
+    if (!Number.isFinite(patch.size_bytes) || patch.size_bytes < 0) throw new BadRequestException('size_bytes 非法')
+    const { data, error } = await getSupabaseClient()
+      .from(TABLE)
+      .update({
+        file_key: patch.file_key,
+        size_bytes: Math.round(patch.size_bytes),
+        ...(patch.thumb_key !== undefined ? { thumb_key: patch.thumb_key } : {}),
+      })
+      .eq('user_id', userId)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) throw new NotFoundException('文档不存在')
+    // 编辑后正文变了：重置索引状态，让 reindexText 下次重抽（不在这里同步抽，避免拖慢响应）
+    await getSupabaseClient()
+      .from(TABLE)
+      .update({ text_status: 'pending' })
+      .eq('user_id', userId)
+      .eq('id', id)
+    return { id: data.id as string }
+  }
+
   /** 重命名（兼容旧调用；等价于 update({ name })） */
   async rename(userId: string, id: string, name: string): Promise<{ id: string; name: string }> {
     const r = await this.update(userId, id, { name })
     return { id: r.id, name: r.name }
   }
 
+  /**
+   * 删除单份资料（D-156：物理删除）。
+   *
+   * 直接复用 removeMany ⇒ 单删也一定释放 blob 引用。此前单条删除**不释放引用**，
+   * 靠批量删除兜着；改真删后行一并消失，漏释放就再也对不上账，必须在这里收口。
+   */
   async remove(userId: string, id: string): Promise<{ id: string }> {
-    const client = getSupabaseClient()
-    const { data, error } = await client
-      .from(TABLE)
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('user_id', userId)
-      .eq('id', id)
-      .select('id')
-      .maybeSingle()
-    if (error) throw new Error(error.message)
-    if (!data) throw new NotFoundException('文档不存在')
+    const r = await this.removeMany(userId, [id])
+    if (!r.removed) throw new NotFoundException('文档不存在')
     return { id }
   }
 
-  /** 批量软删 + 释放 blob 引用（策略 4/5；先查 hash 再软删，最后释放） */
+  /**
+   * 批量**物理删除** + 释放 blob 引用（D-156）。
+   *
+   * 顺序：`delete … select('id, file_hash, netdisk_path')` 一次往返把「删了什么」带回来，
+   * 再只对真删掉的行释放引用 ⇒ 重复删命中 0 行，天然幂等，
+   * 不会把 ref_count 多减一次连累别人共享的图。详见 timeline.removeMany 的注释。
+   *
+   * 网盘副本联动删除仍默认关：误删网盘文件不可逆，代价比残留大。
+   */
   async removeMany(userId: string, ids: string[]): Promise<{ removed: number }> {
     if (!ids.length) return { removed: 0 }
     const client = getSupabaseClient()
 
-    const { data: pending } = await client
-      .from(TABLE)
-      .select('id, file_hash, netdisk_path')
-      .eq('user_id', userId)
-      .in('id', ids)
-      .is('deleted_at', null)
-    const hashes = Array.from(
-      new Set(((pending || []) as { file_hash: string | null }[]).map((r) => r.file_hash).filter(Boolean) as string[]),
-    )
-
     const { data, error } = await client
       .from(TABLE)
-      .update({ deleted_at: new Date().toISOString() })
+      .delete()
       .eq('user_id', userId)
       .in('id', ids)
       .is('deleted_at', null)
-      .select('id')
+      .select('id, file_hash, netdisk_path')
     if (error) throw new Error(error.message)
 
-    for (const h of hashes) {
-      await this.blobService.release(h).catch((e) =>
-        console.warn('[library] 释放 blob 引用失败', h, e),
+    const deleted = (data || []) as { id: string; file_hash: string | null; netdisk_path?: string | null }[]
+    const hashes = Array.from(new Set(deleted.map((r) => r.file_hash).filter(Boolean) as string[]))
+
+    // P2：批量 CAS 减引用，避免逐条 find+update 的 N+1 往返
+    if (hashes.length) {
+      await this.blobService.releaseMany(hashes).catch((e) =>
+        console.warn('[library] 批量释放 blob 引用失败', e),
       )
     }
 
     // 网盘副本联动删除（默认关：误删代价比残留大，需显式开 LIBRARY_NETDISK_DELETE_ON_REMOVE=true）
     if ((process.env.LIBRARY_NETDISK_DELETE_ON_REMOVE || 'false') === 'true') {
-      const paths = ((pending || []) as { netdisk_path?: string | null }[])
-        .map((r) => r.netdisk_path)
-        .filter(Boolean) as string[]
+      const paths = deleted.map((r) => r.netdisk_path).filter(Boolean) as string[]
       for (const p of paths) {
         await this.netdisk.remove(p).catch((e) => console.error('[library] 删除网盘副本失败', p, e))
       }
     }
-    return { removed: (data || []).length }
+    return { removed: deleted.length }
   }
 
   /** 给资料库条目补签名 URL（列表用）；缩略图优先，无则回落原图 */
@@ -540,6 +634,8 @@ export class LibraryService {
     return Promise.all(
       docs.map(async (d) => {
         const enriched: LibraryDoc = { ...d }
+        // 🔴 D-133：ocr_text 是隐藏检索层，不能以任何接口字段回到前端（前端不渲染≠接口不返回）。
+        delete (enriched as unknown as Record<string, unknown>).ocr_text
         if (d.file_key) enriched.url = await this.storageService.getPublicUrl(d.file_key)
         if (d.thumb_key) enriched.thumb_url = await this.storageService.getPublicUrl(d.thumb_key)
         return enriched

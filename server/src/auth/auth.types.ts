@@ -1,4 +1,5 @@
 import { User } from '../users/users.types'
+import type { MigrationCounts } from './migration-tables'
 
 /** 微信 code2session 返回体 */
 export interface WechatSession {
@@ -36,10 +37,6 @@ export interface UpdateProfileDto {
 
 export interface LoginResult {
   user: User
-  migrated: {
-    subjects: number
-    timeline_items: number
-    library_docs: number
-    documents: number
-  }
+  /** 按表名给出迁移行数；表清单见 auth/migration-tables.ts（P-059/D-147） */
+  migrated: MigrationCounts
 }
