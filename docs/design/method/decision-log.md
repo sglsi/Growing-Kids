@@ -4818,3 +4818,48 @@ B2样张A → 正确答案：19 / 解析：个位相加 2+7=9… / 错因分析�
 - **验证**：离线真源码提取参数段跑 10 组用例全通过（含兼容别名优先级）；生产两脚本 sha256 双向一致 + 远端 `node --check`；`db-backup --no-upload` `exit=0`、26 表/98,859 行/215MB、读回自检通过、日志"本地 7 / 网盘 14"；`files-backup --no-upload` `exit=0`、3,184.3MB/169,501 项自检过、日志"本地 2 / 网盘 6"、本地恰好 2 份、盘剩 15G。
 - **旧物备份**：`scripts-pre-keep-split-20261125_202243/`。本地 files 容量红线由此根治，网盘恢复点不减。
 - 🔴 **交互口径**：本地只留 7 份 db 备份，含派生表快照那份可能在本地轮转出局；`decideDerived` 见状态文件指向文件不在会重新纳入一次——预期保守行为，保证本地始终有完整恢复点，不得当缺陷修掉。
+
+---
+
+## D-156 · 删除即物理删除 + 每天备份前统一清理（2026-11-26）
+
+**思傅原话**：「项目中应该没有删除后再恢复的功能，既然用户选择删除，那就从库里真正删除，或者在每天备份的时候统一进行清理，完成后再备份。」
+
+### 1. 定调与范围
+
+两条都做，缺一不可：
+
+- **应用层即时真删**：六处 `remove/removeMany`（`timeline_items` / `library_docs` / `documents` / `memories` / `library_folders` / `document_folders`）从软删改物理删除。用户点删除即真删，不再留 `deleted_at` 标记。
+- **每日兜底清理且排在备份之前**：历史遗留的软删行由 `gk_purge_soft_deleted`（0044）清掉。`db-backup.mjs` 在快照事务 `begin` **之前**调用一次 ⇒ 「清理完再备份」，备份里不含用户早已删除的数据。
+
+### 2. 事实核查（纠正了三条先入判断）
+
+1. **「项目里没有恢复功能」不完全成立**：`timeline.service.restore()` 与 `library.service.restore()` 确实存在，但只被 `upload.controller` 的**同文件去重**调用（命中软删条目就恢复，避免列表里两份同样内容）。**没有用户可见的回收站入口**（前端无回收站页面，删除文案早已是「删除后无法恢复」）。⇒ 按「内部去重复用」处理，硬删后该分支自然失效，本轮直接删除 `restore()` 并把 `findByHash` 收紧为只查活行。
+2. **`@Delete('review/paused')` 不是回收站恢复**：它是「暂停复习恢复」，不能跟着一起删。
+3. **`library.remove()` / `documents.remove()` 单条删除此前不释放 blob 引用**（只有批量删释放）。改真删后行一并消失，漏释放就再也对不上账 ⇒ 两个单删改为委托 `removeMany` 收口。
+
+### 3. 实施要点
+
+- **删除顺序铁律**：`delete … .select('id, file_hash')`（一次往返把「删了什么」带回来）→ 只对**真删掉的行** `releaseMany(hashes)`。命中 0 行即天然幂等，不会把 `ref_count` 多减一次。
+- `deleted_at is null` 过滤保留在删除条件上：历史软删行的引用早被旧任务重复减过，不能让它们走这条路径再减一次。
+- **文件夹不递归删**：仍先把子文件夹/资料提升到父级，再 `delete`（表上 `parent_id` / `folder_id` 是 `on delete set null`，直接删会让子级掉到根、孙级关系错乱）。
+- **清理逻辑放进 SQL 函数**（0044）而不是 JS：备份脚本走裸 pg、不依赖 `server/dist`，两边必须是同一套删除+释放逻辑；且释放与删行在同一事务内，杜绝「行删了引用没释放」（文件永泄漏）与「释放两次」（别人共享的图被当孤儿删）两种中间态。
+- **宽限期规则**：只对宽限期内（默认 7 天）的软删行释放引用，宽限期外**只删行不释放** —— 因为旧的 03:00 任务 `releaseSoftDeleted` 每天对 `deleted_at < now()-7d` 的行重复调 `gk_blob_release_many`（无「已释放」标记），这些行早被减到 0；再释放一次就会把与别人共享的 blob 减到负数（`greatest(0,…)` 夹住），连累别人正常使用的图被当孤儿删掉。
+- 表不存在自动跳过（`to_regclass` 守卫）：开发库只跑了部分迁移，不能让「备份前清理」因少一张表整段失败。
+- CLI `purge-soft-deleted.mjs` **默认 dry-run**，只有 `--apply` 才真删。
+
+### 4. 顺带发现的两个既有问题（不在本轮修，已记录）
+
+1. 🔴 **旧 `releaseSoftDeleted` 会每天重复减引用**（见上）。生产实测 `blob_objects.ref_count` 合计 791，而三张业务表的**活引用只有 197** ⇒ 约 594 个虚高引用（泄漏方向，安全）；同时有 **1 个 hash 已归零但仍有 1 条活引用**（`library_docs` 6f781b59…「9上英语考练一.pdf」，文件还在盘上，靠旧任务每次 03:00 刷新 `last_ref_at` 才一直没被 04:00 的回收删掉）。**清理上线前必须先把这个 hash 的 `ref_count` 修正到真实活引用数**，否则清理停掉重复刷新后，24h 内文件就会被回收。
+2. `server/src/library/library-ocr-index.service.ts` 的 3 处 `.from(library_ocr_jobs)` 缺 `check-isolation-ignore` 注记（全局队列按主键回写），会让 M13 隔离门禁误报；本轮补注记，不改行为。
+
+### 5. 验证
+
+- `nest build` / 根 `tsc --noEmit` / `lint:build` / `ui:check` / `method:check` / `check-isolation` 全绿（194 处 `.from()` 零缺口）。
+- 静态门禁 M12 M13 M16 M18 + 新增 **M116**（8 条）全通过 46/46。
+- 0044 在开发库以「事务内建函数 → dry-run → apply → rollback」实测：建函数成功、dry-run 报 `timeline_items 98 / library_docs 33 / documents 24 / memories 48`、`hashesToRelease 0`（证明宽限期外不释放）、apply 删 203 行后事务内软删行清零、回滚后开发库未污染。
+- **生产只读核查**（未写入）：软删行 184（timeline 99 / library 26 / documents 23 / memories 34 / folder 2）。
+
+### 6. 待思傅拍板才动生产的部分
+
+① 在生产应用 0044 迁移；② 修正上面那个 `ref_count` 归零的 hash（只升不降：`update … where live_count > ref_count`，避免碰到 memory 媒体那类「有 acquire 但业务表无 hash」的 blob）；③ 执行清理（185 行）；④ 换 `server/dist` 重启 `gk-api`（不换 dist 则应用层仍是软删，只能靠每日清理兜底）。

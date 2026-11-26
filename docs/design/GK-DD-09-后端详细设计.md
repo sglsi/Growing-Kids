@@ -272,7 +272,7 @@ curl --noproxy '*' http://127.0.0.1:3001/api/health   # 验时间戳而非只验
 | 任务 | 频率 | 作用 | 安全边界 |
 |---|---|---|---|
 | `cleanupExpiredAnonymous` | 每小时 | 过期匿名用户清理：收集 `file_hash` → 删用户（级联删业务行）→ `release()` 释放引用 | `is_anonymous and expire_at < now()`；`file_hash` 为空的旧数据按 key 直删（无 hash ⇒ 无共享可能） |
-| `releaseSoftDeleted` | 每日 3AM | 软删超 7 天宽限期的条目释放 blob 引用 | 扫 timeline_items / library_docs / documents |
+| `purgeSoftDeleted` | 每日 3AM | **软删残留物理清理（D-156）**：调 `gk_purge_soft_deleted`（0044），宽限期内先释放引用再删行、宽限期外只删行；排在 03:30 备份前 | 扫六张软删表；`SOFT_DELETE_GRACE_DAYS=7` |
 | `collectOrphanBlobs` | 每日 4AM | **唯一真删文件的地方**：删所有派生档 → 全部成功后才清登记行 | `ref_count=0 and last_ref_at < now()-24h` |
 | OCR 侧车回收 | 巡检 15s | 空闲 900s 回收；资源紧张时按更短窗口回收 | `active>0` 时**任何回收都跳过**（不中断进行中的请求） |
 

@@ -395,7 +395,7 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 
 1. **老 `images` → `question_images` / `answer_images`**：早期题面图与答题卡图混在一个数组，无法区分。拆分后老字段**已无消费者，仅保留兜底渲染与删除清理**，不要再往里写。
 2. **合并语义（重要隐式依赖）**：`PUT /api/timeline/:id` 是**局部合并**——未传的字段不清空。这正是"只删图片不清题干"功能的实现基础。**若改成整体覆盖，删除图片会连带清空题干**。
-3. **允许"无题干只有图"**：校验已放宽，缺题干不再 400（早期 `title` 兜底为「图片题目」）。**2026-11-03 起标题不再取题干前 40 字**：同一张卷子的题看起来几乎一样，列表里分不清；改由 `timeline.service.ts` 的 `nextTitle()` 生成 `科目 日期 第N题`（序号按「用户 + 学科 + 东八区自然日」递增，含软删条目，避免删一条再存一条撞号；批量入库用内存分配器递增）。存量数据用 `server/scripts/backfill-titles.mjs` 回填（默认干跑，`--apply` 才写）。
+3. **允许"无题干只有图"**：校验已放宽，缺题干不再 400（早期 `title` 兜底为「图片题目」）。**标题不再取题干前 40 字**：同一张卷子的题看起来几乎一样，列表里分不清；改由 `timeline.service.ts` 的 `nextTitle()` 生成标题。口径沿革：2026-11-03 首版 `科目 日期 第N题`（序号按「用户+学科+东八区日」）；**D-113（2026-11-20）去掉学科前缀，改 `日期 第N题`**——学科由卡片「数学 ›」徽章实时表达，标题带学科是入库快照、改学科后不刷新会自相矛盾（思傅截图反馈）；序号同步改为按「用户 + 东八区自然日」全局递增（标题不带学科后若仍按学科编号，同日各科会撞「第1题」）。两版都含软删条目、批量入库用内存分配器递增。存量数据用 `server/scripts/backfill-titles.mjs` 回填（默认干跑，`--apply` 才写；生产真跑前须先备份）。
 4. **答案与题目同记录**：不独立建表、不靠外键 ⇒ 从物理上杜绝答案错挂（见 `题目答案功能-设计方案.md` §1.2）。
 
 ---
@@ -521,28 +521,52 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | 任务 | 频率 | 作用 | 判据 |
 |---|---|---|---|
 | `cleanupExpiredAnonymous` | 每小时 | 过期匿名用户清理：收集其 `file_hash` → 删用户（级联删业务行）→ `release()` 释放引用。另有兼容分支：`file_hash` 为空的旧数据按 key 直接删（无 hash ⇒ 无共享可能，安全） | `is_anonymous and expire_at < now()` |
-| `releaseSoftDeleted` | 每日 3AM | 软删超过宽限期的条目释放 blob 引用（扫 timeline_items / library_docs / documents） | `deleted_at < now() - 7d` |
+| `purgeSoftDeleted` | 每日 3AM | **软删残留物理清理（D-156）**：调 SQL 函数 `gk_purge_soft_deleted`（0044）→ 宽限期内软删行先释放 blob 引用、再物理删行；宽限期外只删行。排在 03:30 备份之前 ⇒ 备份不含用户已删除的数据 | `deleted_at is not null`（宽限期 `SOFT_DELETE_GRACE_DAYS=7`） |
 | `collectOrphanBlobs` | 每日 4AM | **唯一真正删文件的地方**：删对象存储的所有派生档（original/display/thumb）→ 全部成功后才清登记行 | `ref_count=0 and last_ref_at < now() - 24h` |
 
-关键常量：`SOFT_DELETE_GRACE_MS = 7d`（误删恢复窗口）、`BLOB_GRACE_MS = 24h`（防上传中途的短暂 0）。
+关键常量：`SOFT_DELETE_GRACE_DAYS = 7`（历史软删行的兜底窗口，**不是**误删恢复窗口——项目无回收站）、`BLOB_GRACE_MS = 24h`（防上传中途的短暂 0）。
+
+### 9.2.1 删除语义：物理删除，无回收站（D-156）
+
+`timeline_items / library_docs / documents / memories / library_folders / document_folders` 的
+`remove/removeMany` 全部改为 `DELETE`：用户点删除即真删，`deleted_at` 列只保留给历史数据
+（由每日 `purgeSoftDeleted` 清空），不再有新写入。
+
+删除顺序铁律（改任何一处都别破坏）：
+1. `delete … .select('id, file_hash')` —— 一次往返把「删了什么」连同内容指纹带回来；
+2. 只对**真删掉的行**调 `releaseMany(hashes)`；
+3. 命中 0 行即天然幂等，不会把 `ref_count` 多减一次（多减 ⇒ 与别人共享的图被当孤儿删掉）。
+
+级联：`review_events.item_id`、`library_ocr_index/jobs.library_doc_id`、`memory_media.memory_id`
+均 `on delete cascade`，随主行一起消失；多态派生表（`question_objects` 等）无外键，
+由周日 06:00 的 `gk_gc_orphan_derived` 回收。
 
 ### 9.3 安全阀
 
-**所有"删文件"动作默认 dry-run**（`STORAGE_GC_DRY_RUN` 默认 `true`，只记日志不动手）。确认日志无误后设 `STORAGE_GC_DRY_RUN=false` 才真正执行。默认开启的理由：误删不可逆，宁可多看一轮日志。
+**删文件动作默认「真回收」**（`STORAGE_GC_DRY_RUN` 默认 `false`，2026-11-25 P2-5 起）。
+
+⚠️ 历史教训：此前默认 `true`，导致清理只记日志不删文件，垃圾持续堆积（`answer_cache` 涨到 164MB），
+且没人发现「以为在清理、其实没删」。需要只记账时显式设 `STORAGE_GC_DRY_RUN=true`，排障/演练必须显式打开。
 
 ⚠️ `collectOrphanBlobs` 只有**文件全部删成功**才清登记行，避免"行没了文件还在"。
 
-### 9.4 软删 vs 硬删现状
+### 9.4 软删 vs 硬删现状（D-156 起）
 
-- **业务表一律软删**（`deleted_at`），不物理删行；
-- **对象存储靠 GC**：release 归零 + 静止 24h 后由 GC 真删；
-- **用户级联删除**（`on delete cascade`）是唯一的物理删行路径：删 users ⇒ subjects / timeline_items / library_docs / documents / memories / memory_media / user_quota / answer_cache 全部级联删除。**先 release 再删用户**，否则 blob 变孤儿。
+- **业务表一律物理删除**：`timeline_items / library_docs / documents / memories / library_folders /
+  document_folders` 的 `remove/removeMany` 都是 `DELETE`。`deleted_at` 列保留，只为历史数据兼容，
+  由每日 03:00 的 `purgeSoftDeleted` 清空，不再有新写入。
+- **没有回收站、没有恢复入口**：用户点删除即真删。同文件去重（`findByHash`）只查活行。
+- **对象存储靠 GC**：release 归零 + 静止 24h 后由 `collectOrphanBlobs` 真删文件。
+- **级联物理删除**：删 users ⇒ 全部业务表；另外 `review_events → timeline_items`、
+  `library_ocr_index/jobs → library_docs`、`memory_media → memories` 也是 `on delete cascade`，
+  删主行即连带清除。**删行前必须先 release 引用**（顺序：查 hash → 删行 → 释放），否则 blob 变孤儿、
+  或者重复释放把别人的图连带删掉。
 
 ---
 
 ## 10. 迁移演进史
 
-### 10.1 迁移清单（23 个文件，0002 → 0025）
+### 10.1 迁移清单（0002 → 0025 逐条 + 0026–0043 节选 + 0044 起恢复登记）
 
 | 文件 | 作用 | 备注 |
 |---|---|---|
@@ -570,6 +594,10 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | `0023_content_index.sql` | library_docs / netdisk_files 加 `text_content` / `text_status` / `text_updated_at` | 让搜索跑本地索引，不再每次去网盘现搜 |
 | `0024_netdisk_trgm.sql` | netdisk_files 加 trigram 索引 | 名字/路径模糊搜 |
 | `0025_grade.sql` | users 加 `grade` / `grade_confirmed_year`；timeline_items 与 library_docs 加 `grade`；两表各加 `(user_id, grade) where deleted_at is null` 索引 | 年级属性与按年级检索（`P-005` / `D-008`）。⚠️ **纯加可空列 + 索引，无破坏性**；开发库与 **L3 生产库均已执行**（生产于 2026-11-04 21:26，见 QA-16 v1.32） |
+
+> ⚠️ 0026–0043 的行**本文未逐条补**（涉及 folders / OCR 索引 / 0040 周 GC 四函数 / 0041 令牌版本 / 0043 收权等，明细见各迁移文件头部注释与 `decision-log.md`）。本节从 0044 起恢复逐条登记。
+
+| `0044_purge_soft_deleted.sql` | 建 `gk_purge_soft_deleted(p_grace_days, p_dry_run)`：宽限期内软删行先 `gk_blob_release_many` 释放引用、再物理删六张业务表；宽限期外只删行（引用早被旧任务重复减过）；表不存在自动跳过 | **D-156**。三个调用方共用：gk-api 每日 03:00、`db-backup` 快照前、`purge-soft-deleted.mjs` CLI。⚠️ 纯函数，不改表结构 |
 
 ### 10.2 迁移纪律（写死）
 
@@ -609,21 +637,36 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 
 ## 12. 备份与恢复
 
-### 12.1 现状
+### 12.1 现状（2026-11-24 按代码与生产实况订正）
+
+> ⚠️ 旧版本本章写「Supabase 待确认 / `pg_dump` / 尚无演练」，是**早期草稿**。生产早已迁至 L3 腾讯云境内自建 PostgreSQL（见 QA-16 §1 / §3.1），本机未装 pg 客户端，`pg_dump` 写法在计划任务里是**静默失败**。以下为现行口径。
 
 | 项 | 状态 |
 |---|---|
-| Supabase 侧自动备份 | **【待确认】** 当前是否开启定期备份未在项目中验证。免费档 Supabase 不提供 PITR，仅付费档有每日备份 |
-| 本地导出 | `pg_dump "$DATABASE_URL" > backup_$(date +%Y%m%d).sql`（需本机安装 pg 客户端） |
-| 迁移脚本幂等性 | ✅ 全部幂等，可在空库上一键重建全部表结构（**只含结构，不含数据**） |
-| 恢复演练记录 | ⬜ 尚无 |
+| 数据库备份 | ✅ `server/scripts/db-backup.mjs` 每日 03:30：单事务只读快照 → 逐表 ctid 分页 NDJSON → gzip → AES-256-GCM 加密 → 落盘 + 百度网盘 → **立即读回自检**；保留 14 份（约 14 天） |
+| 恢复演练 | ✅ `db-restore.mjs --verify` 每周日 04:30，空库灌数 + 逐表内容多重集 sha256 比对；2026-11-24（P0-②）起**演练也执行三张派生表重建并断言非空**，不再假绿 |
+| 派生表 | ⛔ `question_objects` / `question_figures` / `question_inline_figures` 不进备份（65 万行会撑爆备份进程）；恢复后由 `manifest.rebuildSteps` 三条命令重建；见 QA-16 §6.1.2 |
+| 迁移脚本 | ✅ `migrations/*.sql` 全幂等；`migrate.mjs` 用 `schema_migrations` 记账（含 sha256）；2026-11-24 起加 **advisory lock**，两人同时发版时后者立即安全退出，不会重复执行 DDL |
+| 对象存储 | blob 有引用计数 + 孤儿 GC，误删风险低于数据库行 |
 
-### 12.2 风险登记
+### 12.2 恢复目标（RPO / RTO）
 
-若确认无定期备份 ⇒ 登记为 **OPS-18 风险项**（数据不可恢复）。建议最低动作：
+| 指标 | 目标 | 依据 |
+|---|---|---|
+| **RPO（最多丢多久的数据）** | **≤ 24 小时** | 数据库备份每日 03:30 一次；两次备份之间发生故障最多丢一天写入 |
+| **RTO（多久必须恢复）** | **≤ 4 小时** | 空库灌 21 表 / 8 万行实测约 23 秒；主要耗时在三张派生表重建（`question_objects` 约 101.5s/10,460 份源），加上人工确认与切流，4h 是保守上限 |
+| 演练频次 | 每周日 04:30 自动演练；备份/演练任一失败即视为发布阻断（QA-16 §发布前自检） | 计划任务 `GrowingKids-DB-Backup` / `GrowingKids-DB-Drill` |
 
-- 每次发布前手动 `pg_dump` 一次，落 `key/`（已被 gitignore）或外部盘；
-- 对象存储侧：blob 有引用计数保护，误删风险低于数据库行。
+> RPO/RTO 是**目标而非已实测的灾难演练 SLA**；真正的端到端恢复时长以每周演练日志 `drill-*.log` 为准。
+
+### 12.3 遗留风险登记（已处置 / 待观察）
+
+- ✅ 已处置：恢复链只重建 1/3 派生表、演练不验重建（P0-②，M109 门禁锁定）；
+- ✅ 已处置：缓存与派生表孤儿无人回收（0040 周级 GC + `maintenance.weeklyCacheAndDerivedGc`）；
+- ✅ 已处置：并发发版重复 DDL（migrate advisory lock）；
+- ✅ 已处置：部分索引冗余（`timeline_items_user_paused_idx` / `library_ocr_jobs_pending_idx` 缩列）；
+- ⚠️ 待观察：`ocr_results` 是全局共享缓存，冷行按 180 天回收；引擎版本升级后旧行自然失效，但物理清理取决于周任务实际执行；
+- ⚠️ 索引列顺序复核结论：`questions_subject_created_idx` 以 `subject_id` 打头且用 `created_at` 排序，而主列表固定 `user_id` + `recognized_at desc`——保留原索引（全局按学科统计仍有用），0040 新增 `questions_user_recognized_idx` 对齐真实查询；**未删任何旧索引**。
 
 ---
 
@@ -636,3 +679,4 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | v1.1 | 2026-10-27 | **表分类订正**：`knowledge_articles` 由「废弃」改判为**活跃全局表**（实证 `chat.service.ts` 的 `getActiveArticles()` 读取 `is_active=true` 文章拼进 system prompt，写操作走 `requireAdmin`）⇒ 分类改为 **活跃 13 + 备用 1 + 空转 2 + 废弃 1**，2.3 节由「非活跃 5 张」改为「4 张」并附订正说明。与 OPS-18 `R-工程-01` 对齐 |
 | v1.2 | 2026-10-27 | **表分类第二次订正**：`login_tickets` 由「备用」改判为**活跃**（`QR_TICKET_STORE=auto` 默认优先落库，OPS-18 `R-技术-10` 第 2 项）⇒ 17 张表分类改为 **活跃 14 + 空转 2 + 废弃 1**；2.3 节由「非活跃 4 张」改为「3 张」并附订正说明；3 章表清单第 13 行状态与写入方更新；4.12 补写入方与"token 即凭据、`user_id` 非隔离维度"说明；**顺带订正 4.15 标题**（`knowledge_articles` 是活跃全局表，原与 `health_check` 并列写作「废弃」是遗留错误） |
 | v1.3 | 2026-11-04 | **年级属性（0025 / `P-005` / `D-008`）**：4.1 补 `grade` / `grade_confirmed_year`，4.3 补 `timeline_items.grade` 并写明"创建时快照、升学不回溯、NULL 必须兜底可见"，4.4 补 `library_docs.grade`；**新增 5.2.1「`grade` 年级值域」**（12 档编号、三列语义差异表、四条硬约束、扩散序列唯一定义与三处镜像）；7.2 补两条部分索引；**10.1 迁移清单由「15 个 / 0002→0016」补齐到「23 个 / 0002→0025」**（原缺 0017–0025 九行，属长期漏记） |
+| v1.4 | 2026-11-24 | 第 12 章按代码/生产实况重写：删「Supabase 待确认 / `pg_dump` / 尚无演练」过时口径，补现行加密备份 + 每周演练 + 派生表三表重建；定义 **RPO≤24h / RTO≤4h**；登记 0040 周级 GC、advisory lock、冗余索引修正与 `questions_user_recognized_idx` 复核结论。历史迁移 0013/0038 的回滚 SQL 写在 0040 注释中（不改旧文件以免破坏 checksum） |
