@@ -136,8 +136,10 @@ export default function ReviewItemCard({
             )}
           </View>
             <View className="flex-1 min-w-0">
-              <View className="flex flex-row items-center justify-between">
-                <View className="flex flex-row items-center gap-2 mb-1">
+              <View className="flex flex-row items-start justify-between">
+                {/* D-145：标签行允许换行。iOS 上字号随 rpx 等比放大会更宽，
+                    不换行则 flex 把「数学」压成竖排两个字（思傅 2026-11-23 截图）。 */}
+                <View className="flex flex-row items-center gap-2 mb-1 flex-wrap min-w-0">
                   {showSubject && (
                     onChangeSubject ? (
                       <View onClick={(e) => { e.stopPropagation?.(); onChangeSubject(item) }}>
@@ -204,8 +206,9 @@ export default function ReviewItemCard({
         )}
         <View className={`w-2 self-stretch ${color.bar}`} />
         <View className="flex-1 p-4">
-          <View className="flex flex-row items-center justify-between mb-2">
-            <View className="flex flex-row items-center gap-2">
+          <View className="flex flex-row items-start justify-between mb-2">
+            {/* D-145：同上，题卡的学科/年级/状态徽章行也改成可换行 */}
+            <View className="flex flex-row items-center gap-2 flex-wrap min-w-0">
               {showSubject && (
                 onChangeSubject ? (
                   <View onClick={(e) => { e.stopPropagation?.(); onChangeSubject(item) }}>
@@ -226,7 +229,8 @@ export default function ReviewItemCard({
                 </Badge>
               )}
               {item.mastered && (
-                <Badge className="bg-emerald-600 text-emerald-50 border border-emerald-600 rounded-full px-2 py-0 text-xs">
+                /* R3/P-039：状态用淡底而非实心绿——状态不该与主操作按钮抢层级（One Voice Rule） */
+                <Badge className="bg-brand-soft text-brand-text border border-brand-line rounded-full px-2 py-0 text-xs">
                   已掌握
                 </Badge>
               )}
@@ -268,7 +272,7 @@ export default function ReviewItemCard({
           {c.answer ? (
             <View className="flex flex-row items-start gap-2 bg-muted bg-opacity-60 rounded-lg p-2">
               <Text className="block text-xs font-medium shrink-0 pt-1 text-brand-text">正确答案</Text>
-              <Text className="block flex-1 text-xs leading-relaxed text-brand-text">
+              <Text className="block flex-1 text-sm leading-relaxed text-brand-text">
                 {truncate(latexToReadable(c.answer), 60)}
               </Text>
               {onAnswer && !selecting ? (
@@ -301,7 +305,7 @@ export default function ReviewItemCard({
               {(item.question_image_urls || []).map((u, i) => (
                 <View
                   key={`q${i}`}
-                  className="w-16 h-16 rounded-lg overflow-hidden"
+                  className="w-20 h-20 rounded-lg overflow-hidden"
                   onClick={(e) => {
                     e.stopPropagation?.()
                     if (onTapImage) onTapImage(item, u, i, 'questionImage')
@@ -314,7 +318,7 @@ export default function ReviewItemCard({
               {(item.answer_image_urls || []).map((u, i) => (
                 <View
                   key={`a${i}`}
-                  className="w-16 h-16 rounded-lg overflow-hidden"
+                  className="w-20 h-20 rounded-lg overflow-hidden"
                   style={{ position: 'relative' }}
                   onClick={(e) => {
                     e.stopPropagation?.()
@@ -322,8 +326,8 @@ export default function ReviewItemCard({
                   }}
                 >
                   <Image src={u} mode="aspectFill" style={{ width: '100%', height: '100%' }} />
-                  <View style={{ position: 'absolute', left: 0, bottom: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.45)' }}>
-                    <Text style={{ fontSize: 8, color: '#fff', textAlign: 'center' }}>答案</Text>
+                  <View style={{ position: 'absolute', left: 0, bottom: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.55)' }}>
+                    <Text style={{ fontSize: 11, color: '#fff', textAlign: 'center' }}>解答图</Text>
                   </View>
                 </View>
               ))}

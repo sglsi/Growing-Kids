@@ -9,6 +9,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
+import { hideLoadingSafe } from '@/lib/loading'
+import { formatDateTimeLocal, localDateTimeToIso } from '@/lib/datetime'
 import {
   fetchMemoryDetail, createMemory, updateMemory,
   addMemoryMedia, deleteMemoryMedia,
@@ -16,6 +18,10 @@ import {
   MEMORY_MOODS,
 } from '@/services/memory'
 import { uploadFile } from '@/services/api'
+// D-145：保存失败必须能说清「令牌失效」还是「连新身份都换不到」
+import { readAuthBootstrapFailure } from '@/services/auth-bootstrap'
+import { isLoggedIn } from '@/services/auth'
+import { getPlatform } from '@/lib/device-info'
 import { INK, BRAND_FOREGROUND } from '@/lib/theme'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
@@ -45,10 +51,118 @@ interface DraftMedia {
   durationSec?: number
   /** 是否已有 media.id（编辑模式时携带） */
   serverMediaId?: string
+  /** D-138：失败原因留档，别只显示「N 个失败」让用户无从下手 */
+  errMsg?: string
 }
 
 const DRAFT_KEY_PREFIX = 'memory_edit_draft_'
 const DRAFT_DEBOUNCE_MS = 5000
+/**
+ * 单文件体积上限，与后端 `/api/upload` 的 multer `limits.fileSize`（20MB）对齐。
+ *
+ * 🔴 D-139（2026-11-23 iOS 真机）：本页允许录 60s 视频，而 1080p 一分钟动辄上百 MB，
+ * 选完必然被服务端 413 File too large。旧实现要到「点保存」才失败，
+ * 用户以为功能坏了。选的时候就拦下并说清上限，别让人白写一段文字才发现。
+ */
+const MEDIA_MAX_BYTES = 19 * 1024 * 1024
+
+/** D-143：失败必须留可复现证据（原因码 + 平台），不许再只弹「保存失败」 */
+function currentPlatform(): string {
+  return getPlatform()
+}
+
+function describeSaveFailure(e: unknown): { code: string; hint: string } {
+  const name = e instanceof Error ? e.name : ''
+  const msg = e instanceof Error ? e.message : String(e || '')
+  if (name === 'LocalDatetimeError' || /Invalid time value|Invalid Date/.test(msg)) {
+    return {
+      code: 'MEM-DATE',
+      hint: '发生时间的格式在当前手机上没被识别。已改用跨端解析，请重新点一次保存。',
+    }
+  }
+  if (/令牌|身份|登录|401|TOKEN_INVALID|NEED_AUTH_TOKEN/.test(msg)) {
+    // 🔴 D-145（iOS 真机实证）：生产日志 `令牌有效但用户不存在/已被清理` ⇒ 服务端 401。
+    // 旧实现把它混成一句「身份校验没通过」，用户不知道是"重进小程序"还是"重新登录"。
+    const status = (e as { statusCode?: number })?.statusCode
+    const rebuild = readAuthBootstrapFailure()
+    if (rebuild) {
+      return {
+        code: 'MEM-AUTH-REBUILD',
+        hint: '身份令牌已失效，自动换新身份也没成功（多为网络不稳或匿名建号被限流）。请检查网络后重试；仍不行就回「我的」重新登录。',
+      }
+    }
+    if (status === 401 || /401/.test(msg)) {
+      return {
+        code: 'MEM-AUTH-EXPIRED',
+        hint: isLoggedIn()
+          ? '身份令牌已失效。请回到「我的」重新登录后再保存 —— 已填写的内容会自动留在本页草稿里。'
+          : '身份令牌已失效（本机身份可能已被清理）。请完全关闭小程序后重新进入，再保存；内容会留在草稿里。',
+      }
+    }
+    return {
+      code: 'MEM-AUTH',
+      hint: '身份校验没通过。请回到「我的」确认账号状态后，重新进入本页保存。',
+    }
+  }
+  return {
+    code: 'MEM-WRITE',
+    hint: msg ? `写入没成功：${msg.slice(0, 60)}` : '服务暂时不可用，请稍后重试。',
+  }
+}
+
+/**
+ * D-141：从本地文件头判真实类型。微信录音在 iOS 上即使请求 mp3 也可能产出
+ * AAC/M4A，iPhone 相册也可能给 HEIC/HEIF；扩展名一概不可信。
+ * 用 `getFileSystemManager().readFile({ encoding:'binary', length:24 })` 读前 24 字节。
+ */
+interface SniffedFile {
+  ext: string
+  mimeType: string
+}
+function sniffFileType(path: string): Promise<SniffedFile | null> {
+  return new Promise((resolve) => {
+    try {
+      const fs = (globalThis as unknown as {
+        wx?: { getFileSystemManager?: () => { readFile?: (o: {
+          filePath: string; encoding: string; length: number
+          success: (r: { data?: unknown }) => void; fail: () => void
+        }) => void } }
+      }).wx?.getFileSystemManager?.()
+      if (!fs?.readFile || !path) { resolve(null); return }
+      fs.readFile({
+        filePath: path,
+        encoding: 'binary',
+        length: 24,
+        success: (r) => {
+          const s = String(r?.data ?? '')
+          const b = (i: number) => s.charCodeAt(i) & 0xff
+          const ascii = (from: number, len: number) => s.substr(from, len)
+          if (b(0) === 0xff && b(1) === 0xd8 && b(2) === 0xff) return resolve({ ext: 'jpg', mimeType: 'image/jpeg' })
+          if (b(0) === 0x89 && ascii(1, 3) === 'PNG') return resolve({ ext: 'png', mimeType: 'image/png' })
+          if (ascii(0, 3) === 'GIF') return resolve({ ext: 'gif', mimeType: 'image/gif' })
+          if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') return resolve({ ext: 'webp', mimeType: 'image/webp' })
+          if (ascii(0, 4) === 'ID3' || (b(0) === 0xff && [0xfb, 0xf3, 0xf2].includes(b(1)))) return resolve({ ext: 'mp3', mimeType: 'audio/mpeg' })
+          if (b(0) === 0xff && [0xf1, 0xf9].includes(b(1))) return resolve({ ext: 'aac', mimeType: 'audio/aac' })
+          if (ascii(0, 4) === 'OggS') return resolve({ ext: 'ogg', mimeType: 'audio/ogg' })
+          if (ascii(0, 4) === 'fLaC') return resolve({ ext: 'flac', mimeType: 'audio/flac' })
+          if (ascii(0, 4) === 'caff') return resolve({ ext: 'caf', mimeType: 'audio/x-caf' })
+          if (ascii(0, 4) === 'ftyp') {
+            const brand = ascii(8, 4).trim()
+            if (['M4A', 'M4B'].includes(brand)) return resolve({ ext: 'm4a', mimeType: 'audio/mp4' })
+            if (['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hvc1'].includes(brand)) return resolve({ ext: 'heic', mimeType: 'image/heic' })
+            if (['mif1', 'msf1'].includes(brand)) return resolve({ ext: 'heif', mimeType: 'image/heif' })
+            if (['avif', 'avis'].includes(brand)) return resolve({ ext: 'avif', mimeType: 'image/avif' })
+            return resolve({ ext: 'mp4', mimeType: 'video/mp4' })
+          }
+          resolve(null)
+        },
+        fail: () => resolve(null),
+      })
+    } catch {
+      resolve(null)
+    }
+  })
+}
 
 export default function MemoryEditPage() {
   /**
@@ -102,6 +216,10 @@ export default function MemoryEditPage() {
 
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(0) // 进行中的上传数量
+  /** D-141：用户在上传途中点了叉 ⇒ 结果回来后不再写回 state，也不算失败 */
+  const cancelledUploadsRef = useRef<Set<string>>(new Set())
+  /** D-145：本轮已写入库的记忆 id。部分媒体失败时后续再点保存走 update，不新建第二条 */
+  const savedIdRef = useRef('')
 
   // ---------- 加载 ----------
   useEffect(() => {
@@ -202,8 +320,18 @@ export default function MemoryEditPage() {
         count: 9 - media.filter((m) => m.kind === 'image').length,
         mediaType: ['image'],
         sourceType: ['album', 'camera'],
+        // D-138：iOS 不选 compressed 时可能直接给 HEIC/原图；服务端魔数表没有
+        // HEIC 专用签名（会被当成 video/mp4），sharp 也可能不支持 ⇒ 上传失败。
+        // 记忆页又不经 ImageEditor 重编码，只能在选图这里要求压缩图。
+        sizeType: ['compressed'],
       })
-      const arr = res.tempFiles.map((f) => ({
+      const ok = res.tempFiles.filter((f) => Number(f.size) <= MEDIA_MAX_BYTES)
+      const tooBig = res.tempFiles.length - ok.length
+      if (tooBig > 0) {
+        Taro.showToast({ title: `${tooBig} 张图片超过 20MB，已跳过`, icon: 'none', duration: 3000 })
+      }
+      if (!ok.length) return
+      const arr = ok.map((f) => ({
         localKey: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         tempPath: f.tempFilePath,
         kind: 'image' as MemoryKind,
@@ -252,6 +380,15 @@ export default function MemoryEditPage() {
         maxDuration: 60,
       })
       const f = res.tempFiles[0]
+      // D-139：60s 视频远超服务端 20MB 上限，选完就拦，别等保存时才 413
+      if (Number(f.size) > MEDIA_MAX_BYTES) {
+        Taro.showToast({
+          title: `视频 ${(Number(f.size) / 1048576).toFixed(1)}MB，请选 20MB 以内的更短视频`,
+          icon: 'none',
+          duration: 3000,
+        })
+        return
+      }
       setMedia((prev) => [...prev, {
         localKey: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         tempPath: f.tempFilePath,
@@ -314,7 +451,12 @@ export default function MemoryEditPage() {
         recorderRef.current = null
         Taro.showToast({ title: '录音失败', icon: 'none' })
       })
-      r.start({ format: 'mp3', maxDuration: 60 } as any)
+      // 🔴 D-141：iOS 的 AVFoundation 没有 MP3 编码器，微信即使收到 format:'mp3'
+      // 也常产出 AAC/M4A；iOS 显式请求 'aac' 才能让文件头与声明一致。
+      // 后端已按魔数识别 AAC/M4A/MP3，两边都不会再报「不支持的文件类型」。
+      const platform = currentPlatform()
+      const format = platform === 'ios' ? 'aac' : 'mp3'
+      r.start({ format, maxDuration: 60 } as any)
       setRecording(true)
     } catch (e) {
       Taro.showToast({ title: '无法启动录音', icon: 'none' })
@@ -329,49 +471,84 @@ export default function MemoryEditPage() {
   const removeMedia = useCallback(async (idx: number) => {
     const m = media[idx]
     if (!m) return
+    // 🔴 D-141：旧实现上传中禁止删除，而上传失败又从不回写 status（永远是
+    // 'uploading'）⇒ 叉子永久点不动，整页只能退出重进。现在上传中也能删：
+    // 记下 localKey，上传结果回来时丢弃即可（微信没有 abort uploadFile 的 API）。
     if (m.status === 'uploading') {
-      Taro.showToast({ title: '该媒体正在上传', icon: 'none' })
-      return
+      cancelledUploadsRef.current.add(m.localKey)
+      Taro.showToast({ title: '已移除，上传完成后不会保存', icon: 'none' })
     }
     setMedia((prev) => prev.filter((_, i) => i !== idx))
   }, [media])
 
   // ---------- 上传单个媒体 ----------
   const uploadOne = useCallback(async (m: DraftMedia): Promise<DraftMedia> => {
-    setMedia((prev) => prev.map((x) => x.localKey === m.localKey ? { ...x, status: 'uploading' } : x))
+    setMedia((prev) => prev.map((x) => x.localKey === m.localKey ? { ...x, status: 'uploading', errMsg: undefined } : x))
     setUploading((c) => c + 1)
+    let result: DraftMedia
     try {
-      const data = await uploadFile(m.tempPath, { purpose: 'memory' } as any)
+      if (cancelledUploadsRef.current.has(m.localKey)) {
+        return { ...m, status: 'failed', errMsg: '已取消' }
+      }
+      // 🔴 D-141：文件名后缀不再按 kind 写死。iOS 录音实际是 AAC/M4A、相册
+      // 可能是 HEIC；用文件头识别后再命名，服务端也按魔数判定 MIME。
+      const sniffed = await sniffFileType(m.tempPath)
+      const fallbackExt = m.kind === 'video' ? 'mp4' : m.kind === 'audio' ? 'mp3' : 'jpg'
+      const ext = sniffed?.ext || fallbackExt
+      const safeKey = m.localKey.replace(/[^A-Za-z0-9_-]/g, '')
+      const fileName = `memory-${safeKey}.${ext}`
+      const data = await uploadFile(m.tempPath, { purpose: 'memory', fileName } as any)
+      if (cancelledUploadsRef.current.has(m.localKey)) {
+        return { ...m, status: 'failed', errMsg: '已取消' }
+      }
       let thumbKey = (data as any).thumb_key as string | undefined
       // 视频：把 chooseMedia 给的首帧图也传上去当缩略图。
       // 失败不影响主文件（列表卡退化成黑底播放图标），所以单独包一层不抛。
       if (m.kind === 'video' && m.thumbTempPath && !thumbKey) {
         try {
-          const thumb = await uploadFile(m.thumbTempPath, { purpose: 'memory' } as any)
+          const thumb = await uploadFile(m.thumbTempPath, { purpose: 'memory', fileName: `memory-thumb-${safeKey}.jpg` } as any)
           thumbKey = (thumb as any).key
         } catch (err) {
           console.warn('[memory] 视频封面帧上传失败，列表将显示占位图标', err)
         }
       }
-      return {
+      result = {
         ...m,
         status: 'done',
         serverKey: (data as any).key,
         thumbKey,
-        mimeType: m.mimeType || (data as any).type || m.mimeType,
+        mimeType: sniffed?.mimeType || m.mimeType || (data as any).type,
       }
     } catch (e) {
-      return { ...m, status: 'failed' }
+      const errMsg = e instanceof Error ? e.message : '上传失败'
+      console.error('[memory] 媒体上传失败', m.localKey, errMsg)
+      result = { ...m, status: 'failed', errMsg }
     } finally {
       setUploading((c) => Math.max(0, c - 1))
     }
+    // 🔴 D-141：旧实现只把结果放进本地 uploaded[] 数组，**从不回写 media state**
+    // ⇒ 界面永远停在 'uploading'（叉子拒绝删除、保存按钮永久禁用）。必须回写。
+    setMedia((prev) => prev.map((x) => x.localKey === m.localKey ? result : x))
+    return result
   }, [])
 
   // ---------- 触发上传（用户点保存时调用） ----------
   const uploadAll = useCallback(async (): Promise<DraftMedia[]> => {
     const pending = media.filter((m) => m.status === 'pending')
     if (!pending.length) return media
-    const uploaded = await Promise.all(pending.map(uploadOne))
+    // D-138：9 路 Promise.all 在 iOS 慢网 + 后端冷启动时会一起撞微信 60s 硬超时；
+    // 资料库/识别页的多图链路早就改成串行，这里对齐，并给出「第几张」的实时进度。
+    const uploaded: DraftMedia[] = []
+    try {
+      for (let i = 0; i < pending.length; i++) {
+        Taro.showLoading({ title: `上传 ${i + 1}/${pending.length}`, mask: true })
+        const r = await uploadOne(pending[i])
+        // 上传途中被用户移除的不算失败（也不写进记忆）
+        if (!cancelledUploadsRef.current.has(r.localKey)) uploaded.push(r)
+      }
+    } finally {
+      hideLoadingSafe()
+    }
     // 合并
     const map = new Map(uploaded.map((m) => [m.localKey, m]))
     return media.map((m) => map.get(m.localKey) || m)
@@ -403,8 +580,40 @@ export default function MemoryEditPage() {
     try {
       const uploaded = await uploadAll()
       const failed = uploaded.filter((m) => m.status === 'failed')
+      const okMedia = uploaded.filter((m) => m.status === 'done' && !!m.serverKey)
+      /**
+       * 🔴 D-145（思傅 2026-11-23）：媒体失败**不再整单中止**。
+       *
+       * 旧行为是「有 1 张图没传上去 ⇒ 整条记忆一个字节都不写」——用户写了一屏文字 +
+       * 一张图，图和文字一起丢，这是最伤人的一种失败。现在分两种收场：
+       *   · 有可保存内容（正文/标题/至少一个媒体成功）⇒ 先把这些落库，再告知哪几个没成；
+       *   · 什么都没有（只有失败的媒体）⇒ 不建空条目，只报失败原因。
+       * 未成功的媒体会保留在页面上并重置为待上传，用户补传后点保存走 update，
+       * 不会多出第二条（见 savedIdRef）。
+       */
+      const hasBody = !!contentRef.current.trim() || !!title.trim()
+      const mediaLines = (list: DraftMedia[]) => {
+        const lines = list
+          .slice(0, 3)
+          .map((m, i) => `${i + 1}. ${m.kind === 'image' ? '图片' : m.kind === 'video' ? '视频' : '音频'}：${m.errMsg || '上传失败'}`)
+        const more = list.length > 3 ? `\n…另有 ${list.length - 3} 个同样失败` : ''
+        return `${lines.join('\n')}${more}`
+      }
       if (failed.length) {
-        Taro.showToast({ title: `${failed.length} 个媒体上传失败`, icon: 'none' })
+        console.error('[memory] 媒体上传失败汇总', {
+          code: 'MEM-UPLOAD',
+          platform: currentPlatform(),
+          count: failed.length,
+          willSaveText: hasBody || okMedia.length > 0,
+          reasons: failed.map((m) => `${m.kind}:${m.errMsg || '上传失败'}`),
+        })
+      }
+      if (failed.length && !hasBody && okMedia.length === 0) {
+        Taro.showModal({
+          title: `${failed.length} 个文件没上传成功（MEM-UPLOAD）`,
+          content: `${mediaLines(failed)}\n\n没有可保存的文字或已成功文件，所以本次没有创建记录。原因码 MEM-UPLOAD 与平台已写入日志。`,
+          showCancel: false,
+        })
         setSaving(false)
         return
       }
@@ -418,16 +627,22 @@ export default function MemoryEditPage() {
         ...(editId ? {} : { category: 'life' }),
         mood: mood || undefined,
         tags: tags.length ? tags : undefined,
-        occurred_at: new Date(occurredAt).toISOString(),
+        // 🔴 D-143：`new Date('2026-11-23T11:25')` 在 Android(Chromium) 能解析，
+        // 在 iOS(JavaScriptCore) 是 Invalid Date ⇒ .toISOString() 抛错 ⇒
+        // 图片/录音/纯文字全在最后一步「保存失败」。统一走数字分量解析。
+        occurred_at: localDateTimeToIso(occurredAt),
       }
-      const mem = editId
-        ? await updateMemory(editId, payload as any)
+      // D-145：activeId 既覆盖「本来就是编辑」，也覆盖「上次保存已建条但媒体没传完」。
+      const activeId = savedIdRef.current || editId
+      const mem = activeId
+        ? await updateMemory(activeId, payload as any)
         : await createMemory(payload as any)
-      const memId = (mem as any)?.id || editId
+      const memId = (mem as any)?.id || activeId
       if (!memId) throw new Error('保存后未取到记忆 id')
+      if (!activeId) savedIdRef.current = memId
 
       // 编辑模式下：用户在页面上删掉的媒体要真正删掉（否则保存后图还在）
-      if (editId) {
+      if (activeId) {
         const kept = new Set(
           uploaded.map((m) => m.serverMediaId).filter(Boolean) as string[],
         )
@@ -441,8 +656,7 @@ export default function MemoryEditPage() {
 
       // 追加媒体：只追加本轮新上传的（已有 serverMediaId 的跳过，否则每次保存翻倍）
       let sort = 0
-      for (const m of uploaded) {
-        if (!m.serverKey) continue
+      for (const m of okMedia) {
         if (m.serverMediaId) continue
         await addMemoryMedia(memId, {
           kind: m.kind,
@@ -456,11 +670,32 @@ export default function MemoryEditPage() {
           sort_order: sort++,
         } as any)
       }
+      if (failed.length) {
+        // 部分成功：把成功的从页面移除（已落库，别重复上传），失败项重置成待上传
+        const keep = new Set(failed.map((m) => m.localKey))
+        setMedia((prev) => prev
+          .filter((m) => keep.has(m.localKey))
+          .map((m) => ({ ...m, status: 'pending' as const, errMsg: undefined })))
+        Taro.showModal({
+          title: `已保存文字，但 ${failed.length} 个文件没传上去（MEM-UPLOAD）`,
+          content: `${mediaLines(failed)}\n\n文字与已成功的内容已经保存好了，失败的仍在页面上。排查原因后可再点一次保存补传（不会重复创建记录）。`,
+          showCancel: false,
+        })
+        return
+      }
       Taro.removeStorageSync(`${DRAFT_KEY_PREFIX}new`)
       Taro.showToast({ title: '已保存', icon: 'success' })
       setTimeout(() => Taro.navigateBack(), 600)
     } catch (e) {
-      Taro.showToast({ title: '保存失败', icon: 'none' })
+      const { code, hint } = describeSaveFailure(e)
+      const platform = currentPlatform()
+      const detail = e instanceof Error ? `${e.name}: ${e.message}` : String(e || '')
+      console.error('[memory] 保存失败', { code, platform, stage: 'save', detail })
+      Taro.showModal({
+        title: `保存失败（${code}）`,
+        content: `${hint}\n\n原因码 ${code} · 平台 ${platform} 已写入日志，便于真机定位。`,
+        showCancel: false,
+      })
     } finally {
       setSaving(false)
     }
@@ -677,12 +912,6 @@ export default function MemoryEditPage() {
       </View>
     </ScrollView>
   )
-}
-
-/** 格式化 Date → yyyy-MM-ddThh:mm（兼容 picker / input[type=datetime-local]） */
-function formatDateTimeLocal(d: Date): string {
-  const pad = (n: number) => n.toString().padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 // 辅助空类型（确保本文件中 Media 接口仅用于本地）

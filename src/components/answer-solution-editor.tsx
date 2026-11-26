@@ -57,9 +57,15 @@ interface Props {
    * 页面接 `useKeyboardAvoid().reveal('#answer-box')` 把它滚到键盘上方。
    */
   onBoxFocus?: () => void
+  /**
+   * P-040/D-124：给「收起」入口（可选）。详情页文字答案默认收起——
+   * 本题已有解答图时，一个空的大框会让人以为要再手写一遍答案。
+   * 收起逻辑由页面持有（`aTextOpen`），这里只负责把入口画出来。
+   */
+  onCollapse?: () => void
 }
 
-export default function AnswerSolutionEditor({ value, cursor, focus, onInput, onCaret, onBlurCaret, onInsert, onBoxFocus }: Props) {
+export default function AnswerSolutionEditor({ value, cursor, focus, onInput, onCaret, onBlurCaret, onInsert, onBoxFocus, onCollapse }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
 
@@ -68,8 +74,13 @@ export default function AnswerSolutionEditor({ value, cursor, focus, onInput, on
     <View className="mt-4" id="answer-box">
       <View className="flex flex-row items-center justify-between mb-2">
         <Text className="block text-sm font-semibold text-foreground">答案与解题过程</Text>
-        <View className="block text-xs" style={{ color: BRAND_TEXT }} onClick={() => setPreview((v) => !v)}>
-          {preview ? '收起预览' : '数学式预览'}
+        <View className="flex flex-row items-center gap-3">
+          {onCollapse ? (
+            <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={onCollapse}>收起</View>
+          ) : null}
+          <View className="block text-xs" style={{ color: BRAND_TEXT }} onClick={() => setPreview((v) => !v)}>
+            {preview ? '收起预览' : '数学式预览'}
+          </View>
         </View>
       </View>
 

@@ -1,6 +1,7 @@
 import { View, Text, Image as TaroImage } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useState, useRef, useEffect } from 'react'
+import { getWindowSize } from '@/lib/device-info'
 import { BRAND, BRAND_TEXT } from '@/lib/theme'
 
 /**
@@ -87,8 +88,8 @@ export default function WrongqBoxEditor(props: Props) {
         const w = info.width || 0
         const h = info.height || 0
         setNat({ w, h })
-        const sys = Taro.getSystemInfoSync()
-        const availW = sys.windowWidth - 32
+        const win = getWindowSize()
+        const availW = win.width - 32
         const availH = 300
         const scale = Math.min(availW / w, availH / h, 1)
         setImgW(Math.round(w * scale))
@@ -97,8 +98,8 @@ export default function WrongqBoxEditor(props: Props) {
       })
       .catch(() => {
         if (!alive) return
-        const sys = Taro.getSystemInfoSync()
-        setImgW(sys.windowWidth - 32)
+        const win = getWindowSize()
+        setImgW(win.width - 32)
         setImgH(280)
       })
     return () => { alive = false }

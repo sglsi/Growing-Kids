@@ -237,8 +237,6 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
   /** 本次 PDF 会话已经加入答案的页数（提示可继续选） */
   const [addedFromPdf, setAddedFromPdf] = useState(0)
   const [pickerOpen, setPickerOpen] = useState(false)
-  /** D-082：资料库选择器这次是「整份加入答案」还是「选页/选图裁剪成答案图」 */
-  const [pickerCrop, setPickerCrop] = useState(false)
 
   const label = targetLabel(item)
   /** D-085：可用于「按题号定位」的数字题号；空串 = 面板上不显示该按钮（不猜） */
@@ -557,7 +555,6 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
     id: string; name: string; file_key: string; url?: string; mime_type?: string | null
   }) => {
     setPickerOpen(false)
-    setPickerCrop(false)
     const mime = d.mime_type || ''
     const kind: 'image' | 'pdf' | 'other' =
       /^image\//i.test(mime) || /\.(png|jpe?g|webp|bmp|gif)$/i.test(d.name || '')
@@ -638,6 +635,34 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
       created_at: new Date().toISOString(),
     })
     Taro.showToast({ title: '已加入答案', icon: 'success' })
+  }
+
+  /**
+   * D-130（思傅 2026-11-21）：合并「资料库」与「裁剪资料库」两个入口。
+   *
+   * 二者**来源完全相同**（同一个 MaterialPicker、同一份资料库），差别只在「选完之后做什么」：
+   * ① 整份当附件；② 选页/选图裁成答案图。把「做什么」提前成两个并列按钮，等于让用户在
+   * **还没看到文件**时先决定处理方式——而「裁剪」只对图片/PDF 有意义，Word/TXT 根本无页可裁。
+   * 现在一个入口进去选，选完再按文件类型给动作：
+   *   图片 / PDF → 问「整份加入 / 裁剪成答案图」；其它格式 → 直接整份加入（无从裁起，不问）。
+   */
+  const handlePickLibraryUnified = async (d: {
+    id: string; name: string; file_key: string; url?: string; mime_type?: string | null; size_bytes?: number | null
+  }) => {
+    const mime = d.mime_type || ''
+    const croppable =
+      /^image\//i.test(mime) || /\.(png|jpe?g|webp|bmp|gif)$/i.test(d.name || '') || /\.pdf$/i.test(d.name || '') || /pdf$/i.test(mime)
+    if (!croppable) {
+      void handlePickLibrary(d)
+      return
+    }
+    setPickerOpen(false)
+    const r = await Taro.showActionSheet({
+      itemList: ['整份加入答案（原件）', '裁剪成答案图（选页/选图）'],
+    }).catch(() => null)
+    if (!r) return
+    if (r.tapIndex === 0) void handlePickLibrary(d)
+    else void handlePickLibraryForCrop(d)
   }
 
   // ---------- 联网搜题 / 知识库 / AI 解题（思傅 2026-10-23：三者彻底拆开，不再混为「联网搜答案」） ----------
@@ -887,16 +912,13 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
         </View>
         <View className={btn} onClick={() => void pickDoc()}>
           <Plus size={12} color={INK} />
-          <Text className="block text-xs">资料</Text>
+          <Text className="block text-xs">文件</Text>
         </View>
-        <View className={btn} onClick={() => { setPickerCrop(false); setPickerOpen(true) }}>
+        {/* D-130：原「资料库」「裁剪资料库」两个入口合并为这一个（来源相同，差别只在选完之后
+            整份加入还是裁剪成答案图，见 handlePickLibraryUnified）。 */}
+        <View className={btn} onClick={() => setPickerOpen(true)}>
           <FileText size={12} color={INK} />
           <Text className="block text-xs">资料库</Text>
-        </View>
-        {/* D-082：资料库里的图片/PDF 也能选页裁剪成答案图（Word/TXT 明确告知没有页图） */}
-        <View className={btn} onClick={() => { setPickerCrop(true); setPickerOpen(true) }}>
-          <Crop size={12} color={INK} />
-          <Text className="block text-xs">裁剪资料库</Text>
         </View>
         {/* 资料库搜题：只查运营者提供的公共资料库（文件名/路径 + 资料正文双通道），D-060 已移除外部知识库；
             全程只检索、不生成内容、不喂给 AI。
@@ -928,7 +950,7 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
           也不等「点了搜题」才出现 —— 否则就是先给内容、后给声明。 */}
       {KB_SEARCH_ENABLED ? (
         <View className="mt-2 rounded-lg p-2" style={{ backgroundColor: 'rgba(11,122,85,0.04)' }}>
-          <Text className="block text-xs" style={{ color: '#6B655C', lineHeight: '1.6' }}>
+          <Text className="block text-sm" style={{ color: '#6B655C', lineHeight: '1.6' }}>
             {KB_SEARCH_NOTICE}
           </Text>
         </View>
@@ -972,7 +994,16 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
               不能只靠 toast；有参考例题时也让「请单独录入小题」先于任何学习内容。 */}
           {candidate.note ? (
             <View className="mb-2 rounded-lg p-2" style={{ backgroundColor: 'rgba(232,163,61,0.10)' }}>
-              <Text className="block text-xs" style={{ color: '#8A5A12' }}>{candidate.note}</Text>
+              <Text className="block text-sm" style={{ color: '#8A5A12' }}>{candidate.note}</Text>
+            </View>
+          ) : null}
+          {/* D-133 明示状态：没匹配到时说清边界，别让「图片/扫描件没有文字层」被当成检索坏了。
+              只在无参考例题时补这句；有例题时上面已给结果，不再叠一条解释。 */}
+          {!hasRefs ? (
+            <View className="mb-2 rounded-lg p-2" style={{ backgroundColor: 'rgba(232,163,61,0.06)' }}>
+              <Text className="block text-xs" style={{ color: '#8A5A12' }}>
+                检索只按名称和已抽取的文字匹配；图片、扫描件的内容没有文字，暂时无法按内容匹配。
+              </Text>
             </View>
           ) : null}
           {/* P-015 / D-018：事先声明 —— 必须排在任何参考内容（以及本题 answer）之前渲染。
@@ -1015,7 +1046,7 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
                     <Text className="block text-xs font-semibold" style={{ color: BRAND_TEXT }}>例题 {i + 1} · 题目</Text>
                     {/* P-018 / D-021：题干 + 原位公式/图形。rich-text 才能让公式行内混排，
                         图缺失时 stemHtml 自然退化成纯文本，不猜位置。 */}
-                    <RichText className="block text-xs mb-1" style={{ color: INK, lineHeight: '1.75' }} nodes={stemNodes} />
+                    <RichText className="block text-sm mb-1" style={{ color: INK, lineHeight: '1.75' }} nodes={stemNodes} />
                     {inlineUrls.length > 0 ? (
                       <View
                         className="mb-1"
@@ -1203,14 +1234,11 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
 
       <MaterialPicker
         visible={pickerOpen}
-        title={pickerCrop ? '从资料库选图/PDF 裁剪为答案' : '从资料库选为答案'}
+        title="从资料库选为答案"
         // D-086：只列本题所属科目的资料（资料库已按科目归类），可切「全部资料」
         subjectId={item?.subject_id || null}
-        onClose={() => { setPickerOpen(false); setPickerCrop(false) }}
-        onSelect={(d) => {
-          if (pickerCrop) void handlePickLibraryForCrop(d)
-          else void handlePickLibrary(d)
-        }}
+        onClose={() => setPickerOpen(false)}
+        onSelect={(d) => void handlePickLibraryUnified(d)}
       />
     </View>
   )

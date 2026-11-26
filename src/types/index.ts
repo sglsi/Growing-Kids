@@ -261,6 +261,11 @@ export interface LibraryDoc {
   grade?: number | null
   /** D-068：所属文件夹；null / undefined = 未归类（根目录） */
   folder_id?: string | null
+  /** D-133：正文文字层状态（ok/pending/none/skipped/too_big）；只有 ok 才能按内容检索 */
+  text_status?: string | null
+  /** D-133/P-046：隐藏 OCR 检索层状态；ocr_text 永不返回给前端展示 */
+  ocr_status?: 'pending' | 'indexed' | 'failed' | 'skipped'
+  ocr_source?: 'machine' | 'reviewed'
   created_at: string
   url?: string
   thumb_url?: string

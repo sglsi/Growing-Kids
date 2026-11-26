@@ -1,4 +1,5 @@
 import { View, Text, ScrollView } from '@tarojs/components'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /**
  * 学习手册（原拟名「功能一览」，按内容实质改名）。
@@ -38,7 +39,7 @@ const SECTIONS: Section[] = [
     lead: '「这次做对了」和「过一阵还能做对」，是两件不同的事。',
     paragraphs: [
       '刚看完就重做，靠的往往是短时熟悉；隔一段时间、没有提示、换个情境还能做对，才说明真的留下来了。所以复习不是当天多刷几遍，而是把同一道题分散到不同的日子里。',
-      '本小程序把回顾安排在若干固定间隔上（可在设置里选择标准或快节奏）：做对了就往后推一档，做错了回到第二天重来，走完所选档数这道题就算告一段落。间隔是固定的，不做智能预测，也不按做题时长或连续天数排名。',
+      '本小程序把回顾安排在若干固定间隔上（可在设置里选择标准或精简）：做对了就往后推一档，做错了回到第二天重来，走完所选档数这道题就算告一段落。间隔是固定的，不做智能预测，也不按做题时长或连续天数排名。',
       '重点只在一件事：让该重现的题目，在快忘的时候再出现一次。',
     ],
     related: '题目标记与回顾 · 复习本',
@@ -78,17 +79,18 @@ const SECTIONS: Section[] = [
 ]
 
 export default function GuidePage() {
+  const fontClass = useFontScaleClass()
   return (
-    <View className="min-h-screen bg-background">
+    <View className={`min-h-screen bg-background ${fontClass}`}>
       <ScrollView scrollY className="h-screen">
         <View className="px-4 py-4 pb-10">
-          <Text className="block text-[17px] font-semibold text-foreground">学习手册</Text>
-          <Text className="mt-1 block text-[12px] text-muted-foreground">
+          <Text className="block text-xl font-semibold text-foreground">学习手册</Text>
+          <Text className="mt-1 block text-xs text-muted-foreground">
             为什么这样设计 · 每个功能怎么用
           </Text>
 
           <View className="mt-4 rounded-2xl border border-border p-4">
-            <Text className="block text-[13px] leading-6 text-foreground">
+            <Text className="block text-sm leading-6 text-foreground">
               这本小册子讲的是记录与回顾的习惯：把散在纸上的题目收拢起来，隔些日子再做一次，把做错的地方改明白。
               小程序只提供记录和回顾的工具，不是课程，也不提供讲解答案；所有内容都由你自己录入、自己核对。
             </Text>
@@ -96,21 +98,21 @@ export default function GuidePage() {
 
           {SECTIONS.map((s) => (
             <View key={s.heading} className="mt-5">
-              <Text className="block text-[15px] font-semibold text-foreground">{s.heading}</Text>
-              <Text className="mt-1 block text-[13px] font-semibold text-foreground">{s.lead}</Text>
+              <Text className="block text-base font-semibold text-foreground">{s.heading}</Text>
+              <Text className="mt-1 block text-sm font-semibold text-foreground">{s.lead}</Text>
               {s.paragraphs.map((p, i) => (
-                <Text key={i} className="mt-2 block text-[13px] leading-6 text-foreground">
+                <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">
                   {p}
                 </Text>
               ))}
               {s.related && (
-                <Text className="mt-2 block text-[12px] text-muted-foreground">对应功能：{s.related}</Text>
+                <Text className="mt-2 block text-xs text-muted-foreground">对应功能：{s.related}</Text>
               )}
             </View>
           ))}
 
           <View className="mt-6 rounded-2xl border border-border p-4">
-            <Text className="block text-[12px] leading-5 text-muted-foreground">
+            <Text className="block text-xs leading-5 text-muted-foreground">
               这些安排参考了公开的间隔练习与错题重做研究，也做了本项目的取舍；效果因人而异。
               本页只说明工具的用法与设计来由，不代替课堂讲解，不对学习效果或成绩作任何承诺。
             </Text>
@@ -120,3 +122,4 @@ export default function GuidePage() {
     </View>
   )
 }
+

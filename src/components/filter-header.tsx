@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { View, Text, ScrollView, Input } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { Card } from '@/components/ui/card'
+import { EmptyState } from '@/components/ui/feedback/empty-state'
 import { getSubjectColor } from '@/types'
 import type { Subject } from '@/types'
 
@@ -97,12 +98,12 @@ export default function FilterHeader({
 export function SubjectPill({ active, label, color, onClick }: { active: boolean; label: string; color?: string; onClick: () => void }) {
   return (
     <View
-      className={`flex flex-row items-center gap-2 rounded-full px-4 py-2 border ${
+      className={`flex flex-row items-center gap-2 flex-shrink-0 rounded-full px-4 py-2 border ${
         active ? 'bg-brand-soft border-brand-line' : 'bg-background border-border'
       }`}
       onClick={onClick}
     >
-      {color && !active && <View className={`w-2 h-2 rounded-full ${color}`} />}
+      {color && !active && <View className={`w-2 h-2 flex-shrink-0 rounded-full ${color}`} />}
       <Text className={`block text-sm whitespace-nowrap ${active ? 'text-brand-text' : 'text-foreground'}`}>{label}</Text>
     </View>
   )
@@ -134,17 +135,11 @@ export function TagFilterBar({ tags, active, onChange }: { tags: string[]; activ
   )
 }
 
-/** 空状态卡 */
+/** 空状态卡 —— 统一走 P1 反馈组件 EmptyState（P-039），6 个调用方 props 不变 */
 export function EmptyCard({ title, hint, actionLabel, onAction }: { title: string; hint?: string; actionLabel?: string; onAction?: () => void }) {
   return (
-    <Card className="rounded-2xl border-border p-8 flex flex-col items-center mt-6">
-      <Text className="block text-sm text-muted-foreground text-center">{title}</Text>
-      {hint ? <Text className="block text-xs text-muted-foreground text-center mt-2">{hint}</Text> : null}
-      {actionLabel && onAction ? (
-        <View className="rounded-lg bg-brand px-4 py-2 mt-4" onClick={onAction}>
-          <Text className="block text-xs text-brand-foreground">{actionLabel}</Text>
-        </View>
-      ) : null}
+    <Card className="rounded-2xl border-border mt-6">
+      <EmptyState title={title} hint={hint} actionLabel={actionLabel} onAction={onAction} />
     </Card>
   )
 }
@@ -195,7 +190,7 @@ export function ImagePreviewOverlay({ url, title, onClose }: { url: string; titl
       <View className="flex flex-col h-full" onClick={(e) => e.stopPropagation()}>
         <View className="flex flex-row items-center justify-between px-4 py-3 border-b border-border">
           <Text className="block text-sm font-semibold text-foreground flex-1 pr-2 truncate">{title || '图片'}</Text>
-          <View className="block text-sm text-muted-foreground" onClick={onClose}>关闭</View>
+          <View className="block text-sm text-muted-foreground rounded-lg border border-border px-3 py-2 min-h-11" onClick={onClose}>关闭</View>
         </View>
         <View className="flex flex-row items-center justify-center gap-5 px-4 py-2 border-b border-border">
           <View className="w-8 h-8 rounded-full border border-border flex items-center justify-center" onClick={() => change(-0.25)}>

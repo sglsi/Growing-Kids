@@ -1,9 +1,11 @@
 import { View, Text, ScrollView } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useState, useRef } from 'react'
-import { FileSearch, FileText, Trash2, FolderMinus, BookmarkMinus, Crop, Wand, Sparkles, Tag, Ellipsis, CirclePause } from 'lucide-react-taro'
+import { FileSearch, FileText, Trash2, FolderMinus, BookmarkMinus, Crop, Wand, Sparkles, Tag, Ellipsis, CirclePause, CircleAlert, RefreshCw } from 'lucide-react-taro'
 import { Skeleton } from '@/components/ui/skeleton'
+import { EmptyState } from '@/components/ui/feedback/empty-state'
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
 import ReviewItemCard from '@/components/review-item-card'
 import ReviewQueue from '@/components/review-queue'
 import ImageEditor from '@/components/image-editor'
@@ -27,10 +29,14 @@ import {
 } from '@/services/api'
 import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
 import { openStorageFile, isPdfFile } from '@/services/net'
-import { DANGER, INK, BRAND, BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
+import { DANGER, INK, BRAND, BRAND_TEXT, BRAND_FOREGROUND, INK_FAINT } from '@/lib/theme'
 import { formatDate, formatTime } from '@/types'
+import { stageLabel } from '@/constants/labels'
 import { hideLoadingSafe } from '@/lib/loading'
+// D-144：底部抽屉最后一个操作项要让开 iOS 安全区（安卓恒 0）
+import { getSafeAreaInsets } from '@/lib/safe-area'
 import { askImportIntent, routeImportIntent } from '@/utils/import-intent'
+import { useFontScaleClass } from '@/services/font-scale'
 
 const PAGE_SIZE = 20
 
@@ -50,6 +56,7 @@ const IMAGE_ACTIONS: { action: ImageAction | 'crop'; label: string; icon: any }[
 ]
 
 export default function SubjectPage() {
+  const fontClass = useFontScaleClass()
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [activeSubject, setActiveSubject] = useState('')
   const [keyword, setKeyword] = useState('')
@@ -60,6 +67,8 @@ export default function SubjectPage() {
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
+  /** P-039/P1：列表加载失败且无缓存可显示时的显式错误态（失败≠「复习本还是空的」） */
+  const [loadError, setLoadError] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [busy, setBusy] = useState(false)
   /** 复习排程汇总（今日该复习 / 未排程 / 已毕业）—— C4 */
@@ -97,6 +106,12 @@ export default function SubjectPage() {
   const [docs, setDocs] = useState<DocItem[]>([])
   const [docsLoading, setDocsLoading] = useState(false)
   const [docsLoaded, setDocsLoaded] = useState(false)
+  /**
+   * 正在向服务端取最新列表（与 docsLoading 区分：那个只负责骨架屏）。
+   * 静默刷新时列表留在屏上，但用户需要知道「我点的那一下确实在干活」，
+   * 否则一次慢请求看起来就是「点了没反应」（iOS 真机反馈的观感根源之一）。
+   */
+  const [docsRefreshing, setDocsRefreshing] = useState(false)
   const [docFilter, setDocFilter] = useState<'all' | 'docx' | 'pdf'>('all')
   const [docsBusy, setDocsBusy] = useState(false)
   /** P-036 D2：我的文档——独立成品文件夹 + 学科筛选（'mixed'/'none' 为虚拟项） */
@@ -107,6 +122,8 @@ export default function SubjectPage() {
   const [folderDialog, setFolderDialog] = useState<{ mode: 'create' | 'rename'; id?: string; initial: string } | null>(null)
   const [renameDoc, setRenameDoc] = useState<DocItem | null>(null)
   const selDocs = useSelection()
+  /** D-140：文档列表请求序号（并发刷新时只让最新一发写回状态，见 loadDocs） */
+  const docsSeqRef = useRef(0)
   /**
    * 固定顶栏高度（实测，不写死）。
    *
@@ -170,6 +187,8 @@ export default function SubjectPage() {
     const due = opts.due ?? dueOnly
     if (append) setLoadingMore(true)
     else if (!silent) setLoading(true)
+    // 新一轮加载开始：清掉上一轮的失败标记（P-039/P1 错误态）
+    if (!append) setLoadError(false)
     // SWR（思傅 2026-10-21）：只对「第一页、非追加」查询读缓存——
     // 分页追加的中间页缓存意义小且 key 会膨胀；写操作已在 api.ts 失效 tl 域。
     const listKey = append
@@ -198,6 +217,7 @@ export default function SubjectPage() {
         pageSize: PAGE_SIZE,
       })
       setItems((prev) => (append ? [...prev, ...res.list] : res.list))
+      if (!append) setLoadError(false)
       setTotal(res.total)
       setPage(res.page)
       if (listKey) cacheSet(listKey, res)
@@ -208,6 +228,9 @@ export default function SubjectPage() {
       }
     } catch (e) {
       console.error('加载复习本失败', e)
+      // P-039/P1：有缓存或旧列表则静默保留（历史权衡不变）；
+      // 完全无数据可显示时升级为显式错误态 + 重试，绝不伪装成「复习本还是空的」。
+      if (!append && !cached && !items.length) setLoadError(true)
     } finally {
       if (!silent) setLoading(false)
       setLoadingMore(false)
@@ -265,10 +288,18 @@ export default function SubjectPage() {
     // SWR：先读缓存，后台刷新回写。P-036 D2：key 带 folder/subject 隔离筛选结果。
     const listKey = cacheListKey('doc', { pageSize: 100, folderId: activeFolder, subjectId: docSubject })
     const cached = cacheGet<{ total: number; list: DocItem[] }>(listKey)
-    if (cached) {
+    /**
+     * D-140 请求序号：连点刷新 / 切筛选 / 返回页会并发几个请求，
+     * 先发后到的旧响应会把新结果覆盖掉（看起来又是「没刷新」）。
+     * 只有最新那一发允许写回状态。
+     */
+    const seq = ++docsSeqRef.current
+    const latest = () => seq === docsSeqRef.current
+    setDocsRefreshing(true)
+    if (cached && latest()) {
       setDocs(cached.list || [])
       setDocsLoading(false)
-    } else if (!opts.silent) {
+    } else if (!opts.silent && latest()) {
       setDocsLoading(true)
     }
     try {
@@ -277,15 +308,23 @@ export default function SubjectPage() {
         folderId: activeFolder !== 'root' ? activeFolder : 'root',
         subjectId: docSubject || undefined,
       })
+      if (!latest()) return
       setDocs(res.list)
       setDocsLoaded(true)
       cacheSet(listKey, res)
     } catch (e) {
       console.error('[subject] 加载导出资料失败', e)
-      // ⚠️ 不能静默：后端不通时列表显示「还没有导出过资料」，用户会以为资料丢了
-      if (!opts.silent) Taro.showToast({ title: '加载失败，请下拉重试', icon: 'none' })
+      if (!latest()) return
+      // ⚠️ 不能静默：后端不通时列表显示「还没有导出过资料」，用户会以为资料丢了。
+      // 本页**没有下拉刷新**，所以文案不能承诺下拉；同时复位 loaded，
+      // 下次切回本视图会走非静默加载，不会永远停在过期/空列表。
+      setDocsLoaded(false)
+      Taro.showToast({ title: '资料列表没加载成功，请点「刷新」再试', icon: 'none' })
     } finally {
-      setDocsLoading(false)
+      if (latest()) {
+        setDocsLoading(false)
+        setDocsRefreshing(false)
+      }
     }
   }
 
@@ -383,15 +422,34 @@ export default function SubjectPage() {
     return () => clearTimeout(t)
   }, [view, tagPool.length, total, docFolders.length])
 
-  /** 切视图：首次进「导出资料」才拉一次；切换时两侧选择态都退掉，避免误删 */
+  /**
+   * 切视图：切到「我的文档」时**每次都刷新**；切换时两侧选择态都退掉，避免误删。
+   *
+   * 🔴 D-139（2026-11-23 iOS 实测「生成了练习卷但我的文档找不到」）：
+   * 旧实现用 `if (!docsLoaded) loadDocs()` 当闸门，而 `docsLoaded` 一旦置 true
+   * **全仓没有任何地方复位**。于是「先看过一次我的文档 → 回科目勾 3 题 →
+   * 汇总页导出 → 返回 → 再点我的文档」这条最自然的路径**一次请求都不发**，
+   * 界面还是导出前的内存列表，用户以为导出失败（其实 documents 表里有记录）。
+   * 缓存已在 exportDocument 成功后失效，只要重取就能看到。
+   */
   const switchView = (v: 'subject' | 'docs') => {
-    if (v === view) return
+    if (v === view) {
+      // D-140：重复点已选中的「我的文档」= 明确的「我要看最新的」意图。
+      // 旧实现在这里直接 return ⇒ 用户以为点了刷新，实际一次请求都没发，
+      // 于是同一个「找不到刚生成的练习卷」反复被报（iOS 复测时最容易踩）。
+      if (v === 'docs') {
+        void loadDocFolders()
+        void loadDocs({ silent: true })
+      }
+      return
+    }
     sel.exit()
     selDocs.exit()
     setView(v)
     if (v === 'docs') {
       void loadDocFolders()
-      if (!docsLoaded) void loadDocs()
+      // 已加载过 ⇒ 静默刷新（不闪骨架屏、不塌滚动位置）；首次进 ⇒ 正常加载
+      void loadDocs({ silent: docsLoaded })
     }
   }
 
@@ -412,7 +470,8 @@ export default function SubjectPage() {
 
   // P-036 D2：文件夹/学科筛选变化时重新拉「我的文档」（视图在 docs 才拉）
   useEffect(() => {
-    if (view === 'docs' && docsLoaded) void loadDocs({ silent: true })
+    // D-139：不再要求 docsLoaded——首次进入后立刻改筛选也要生效（旧条件会漏掉这一次）
+    if (view === 'docs') void loadDocs({ silent: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeFolder, docSubject])
 
@@ -774,11 +833,13 @@ export default function SubjectPage() {
    * 用缓存而非 URL query：ids 可能很多，URL 传参会超长被截断（真机风险）。
    */
   const handleGoSummaryWithSelection = () => {
-    const ids = items
-      .filter((it) => sel.selected.has(it.id) && it.kind === 'question')
-      .map((it) => it.id)
+    // D-142：过去这里按 `items (+ kind==='question')` 再筛一遍 ⇒ 用户明明勾了 3 条，
+    // 其中 2 条是「以图片形式保存」的整页图（kind=image），就被静默丢掉：
+    // 汇总页只剩 1 题，或者一句「请先勾选要导出的题目」把全部勾选都否掉。
+    // 勾选了什么就带什么，图片与题目都允许合成（后端 /api/pdf/combine 两者都支持）。
+    const ids = Array.from(sel.selected)
     if (!ids.length) {
-      Taro.showToast({ title: '请先勾选要导出的题目', icon: 'none' })
+      Taro.showToast({ title: '请先勾选要导出的题目或图片', icon: 'none' })
       return
     }
     cacheSet('summary:pendingIds', ids)
@@ -795,15 +856,23 @@ export default function SubjectPage() {
     openStorageFile(d.url || '', isPdfFile(d.mime_type || d.type), d.file_key)
   }
 
-  /** 卡片「⋯」→ 重命名 / 删除 */
+  /** 卡片「⋯」→ 编辑内容 / 重命名 / 删除 */
   const handleDocMore = (d: DocItem) => {
     if (selDocs.selecting) return
-    const menuItems = ['重命名', '移到文件夹', '删除']
+    const mime = (d.mime_type || '').toLowerCase()
+    const isPdf = isPdfFile(mime || d.type)
+    const editable = isPdf || mime.includes('word') || /\.docx?$/i.test(d.title)
+    const menuItems = [...(editable ? ['编辑内容'] : []), '重命名', '移到文件夹', '删除']
     Taro.showActionSheet({ itemList: menuItems })
       .then((res) => {
-        if (res.tapIndex === 0) setRenameDoc(d)
-        else if (res.tapIndex === 1) handleMoveDocToFolder(d)
-        else if (res.tapIndex === 2) void handleDocSingleDelete(d)
+        const label = menuItems[res.tapIndex]
+        if (label === '编辑内容') {
+          void Taro.navigateTo({
+            url: `/pages/doc-editor/index?source=document&doc_id=${d.id}&kind=${isPdf ? 'pdf' : 'docx'}&name=${encodeURIComponent(d.title)}`,
+          })
+        } else if (label === '重命名') setRenameDoc(d)
+        else if (label === '移到文件夹') handleMoveDocToFolder(d)
+        else if (label === '删除') void handleDocSingleDelete(d)
       })
       .catch(() => { /* 用户取消 */ })
   }
@@ -882,7 +951,7 @@ export default function SubjectPage() {
   }
 
   return (
-    <View className="bg-background" style={{ position: 'relative', height: '100vh' }}>
+    <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       {/* 固定顶部：视图切换（科目 / 导出资料）+ 各自的筛选头 */}
       <View id="gk-topbar" style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50, backgroundColor: '#fff', borderBottom: '1px solid #ecefe3' }}>
         {/* 思傅 2026-11-04：把「导出资料」提到最上，与「科目」成为两个可切换的页面 */}
@@ -934,16 +1003,38 @@ export default function SubjectPage() {
             <View className="mt-2">
               <RangePicker value={range} onChange={(v) => resetAndLoad({ range: v })} />
             </View>
+            {/* D-143：把筛选口径写在界面上，避免「近 24 小时跨两天」被当成没筛选。
+                复习本按「加入复习本时间」算，与「今天到期」是两件事。 */}
+            <Text className="block text-sm text-muted-foreground mt-1">
+              时间段按「加入复习本的时间」统计；近 24 小时可能跨两个日期，想看自然日请点「今天」
+            </Text>
           </FilterHeader>
         ) : (
           <View style={{ padding: '0 16px 8px' }}>
             <View className="flex flex-row items-center justify-between">
-              <Text className="block text-sm text-muted-foreground">共 {filteredDocs.length} 份资料</Text>
-              <SelectionBar
-                selection={selDocs}
-                enterLabel="批量选择"
-                onSelectAll={() => selDocs.selectAll(filteredDocs.map((d) => d.id))}
-              />
+              <Text className="block text-sm text-muted-foreground">
+                共 {filteredDocs.length} 份资料{docsRefreshing ? ' · 更新中…' : ''}
+              </Text>
+              <View className="flex flex-row items-center gap-2">
+                {/* D-140：手动刷新兜底。本页没有下拉刷新（页面主体是固定高 ScrollView，
+                    下拉手势不触发 onPullDownRefresh），所以任何「列表旧了」的场景都要有一个
+                    用户能自己按的出口，不必退页重进。 */}
+                <View
+                  className="flex flex-row items-center gap-1 rounded-lg px-2 py-1"
+                  style={{ border: `1px solid ${BRAND}` }}
+                  onClick={() => { void loadDocFolders(); void loadDocs({ silent: true }) }}
+                >
+                  <RefreshCw size={12} color={BRAND_TEXT} />
+                  <Text className="block text-sm" style={{ color: BRAND_TEXT }}>
+                    {docsRefreshing ? '刷新中' : '刷新'}
+                  </Text>
+                </View>
+                <SelectionBar
+                  selection={selDocs}
+                  enterLabel="批量选择"
+                  onSelectAll={() => selDocs.selectAll(filteredDocs.map((d) => d.id))}
+                />
+              </View>
             </View>
             <View className="mt-2">
               <SegmentedTabs<'all' | 'docx' | 'pdf'>
@@ -979,6 +1070,13 @@ export default function SubjectPage() {
                 </Button>
               </View>
             </ScrollView>
+            {/* D-140：成品一律先落在「根目录」（归档不写 folder_id），所以在某个文件夹里
+                看列表时，刚生成的那份必然不在这里。不写这句，用户会当成「又没保存」。 */}
+            {activeFolder !== 'root' && (
+              <Text className="block text-xs text-muted-foreground mt-2">
+                当前只看这个文件夹；新生成的成品先落在「根目录」，去根目录就能看到。
+              </Text>
+            )}
           </View>
         )}
       </View>
@@ -1021,10 +1119,13 @@ export default function SubjectPage() {
                     onClick={() => resetAndLoad({ due: !dueOnly })}
                   >
                     <Text className="block text-xs" style={{ color: dueOnly ? BRAND_FOREGROUND : BRAND_TEXT }}>
-                      {dueOnly ? '看全部' : '只看今天'}
+                      {dueOnly ? '看全部' : '只看今日到期'}
                     </Text>
                   </View>
                 </View>
+                <Text className="block text-sm text-muted-foreground mt-1">
+                  「只看今日到期」按排程算，不等于今天新录入；新录入的题会排到下次复习日
+                </Text>
                 <Text className="block text-xs text-muted-foreground mt-1">
                   复习本共 {sum.in_book} 题
                   {sum.graduated > 0 ? ` · 走完档数 ${sum.graduated}` : ''}
@@ -1046,10 +1147,10 @@ export default function SubjectPage() {
                     </Text>
                   </View>
                 ) : null}
-                {/* P-034 §3.2：毕业档数——家长可选，默认标准 5；不承诺效果 */}
+                {/* P-034 §3.2 + D-112：毕业档数——精简 2 次排在标准 5 次前（默认档），不承诺效果 */}
                 <View className="flex flex-row items-center gap-2 mt-2">
                   <Text className="block text-xs text-muted-foreground">毕业档数</Text>
-                  {([5, 2] as const).map((v) => (
+                  {([2, 5] as const).map((v) => (
                     <View
                       key={v}
                       className="px-2 py-1 rounded"
@@ -1059,7 +1160,7 @@ export default function SubjectPage() {
                       onClick={() => changeStages(v)}
                     >
                       <Text className="block text-xs" style={{ color: graduateStages === v ? BRAND_FOREGROUND : BRAND_TEXT }}>
-                        {v === 5 ? '标准 5 次' : '快节奏 2 次'}
+                        {stageLabel(v)}
                       </Text>
                     </View>
                   ))}
@@ -1070,8 +1171,9 @@ export default function SubjectPage() {
                   * 滚到复习区再点按钮——一次复习 5 步，这是执行率的结构性杀手。
                   */}
                 {sum.due_today > 0 && (
-                  <Button className="h-9 rounded-lg mt-2" onClick={startQueue} disabled={busy}>
-                    <Text className="block text-xs" style={{ color: BRAND_FOREGROUND }}>
+                  /* P-040/D-119：复习是这页的唯一主行动，提为 BRAND 实心主按钮（原无底小字） */
+                  <Button className="h-11 rounded-xl mt-3" onClick={startQueue} disabled={busy}>
+                    <Text className="block text-sm text-brand-foreground">
                       开始复习（{Math.min(sum.due_today, QUEUE_MAX)} 题）
                     </Text>
                   </Button>
@@ -1109,13 +1211,40 @@ export default function SubjectPage() {
                   </Text>
                 </View>
               </>
+            ) : loadError ? (
+              <Card className="rounded-2xl border-border mt-6">
+                <EmptyState
+                  error
+                  icon={<CircleAlert size={40} color={INK_FAINT} />}
+                  title="加载失败"
+                  hint="网络或服务暂时不可用，点重试再试一次；你的题目都还在"
+                  actionLabel="重试"
+                  onAction={() => void load({
+                    subjectId: activeSubject, keyword, tag: activeTag, page: 1,
+                    since: getSinceFromRange(range, latestTimestamp), due: dueOnly,
+                  })}
+                />
+              </Card>
             ) : (
-              <EmptyCard
-                title="复习本还是空的"
-                hint="到收件箱长按选择题目，点「加入复习本」即可归档到这里"
-                actionLabel="导入 / 录入题目"
-                onAction={handleEmptyImport}
-              />
+              dueOnly ? (
+                // D-143：到期为空 ≠ 复习本为空。给出下次到期日与回退出口，
+                // 旧实现只写「复习本还是空的」，用户以为题目丢了。
+                <EmptyCard
+                  title="今天没有到期的题"
+                  hint={sum?.next_due_at
+                    ? `下次到期 ${formatDate(sum.next_due_at)}。题目都还在，点「看全部」可查看整个复习本。`
+                    : '题目都还在，只是今天没有排到复习。点「看全部」可查看整个复习本。'}
+                  actionLabel="看全部"
+                  onAction={() => resetAndLoad({ due: false })}
+                />
+              ) : (
+                <EmptyCard
+                  title="复习本还是空的"
+                  hint="到收件箱长按选择题目，点「加入复习本」即可归档到这里"
+                  actionLabel="导入 / 录入题目"
+                  onAction={handleEmptyImport}
+                />
+              )
             )}
           </View>
         </ScrollView>
@@ -1247,7 +1376,12 @@ export default function SubjectPage() {
             ) : (
               <EmptyCard
                 title={docFilter === 'all' ? '还没有导出过资料' : `没有 ${docFilter === 'pdf' ? 'PDF' : 'Word'} 资料`}
-                hint="在「科目」里点「汇总生成」按条件成卷，或批量选中题目「选中后去汇总」；成品都归档到这里，可按学科/文件夹筛选"
+                hint={docFilter === 'all'
+                  // D-140：必须说清账号隔离。真实反馈里「安卓看得到、iOS 看不到」的那份
+                  // 复习资料，其实是**另一个微信号**名下的成品——产品按用户隔离数据（无 RLS，
+                  // 查询恒带 user_id），空列表是正确结果。不写这句，用户只会以为「没保存/不刷新」。
+                  ? '这里只放当前微信账号导出的成品，换微信号登录看到的是另一个账号的资料。生成入口：在「科目」里点「汇总生成」，或勾选题目后「选中后去汇总」。'
+                  : '换个格式筛选，或把学科/文件夹切回「全部」看看。'}
               />
             )}
           </View>
@@ -1345,7 +1479,7 @@ export default function SubjectPage() {
           移出复习本替代加入；zIndex 200 压过底部悬浮条与固定头） */}
       {moreItem && (
         <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }} onClick={closeMore}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '80vh' }} onClick={(e) => e.stopPropagation?.()}>
+          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '80vh', paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
             <Text className="block text-base font-semibold text-foreground mb-3">
               {moreItem.kind === 'image' ? '编辑这张图片' : '更多操作'}
             </Text>
@@ -1401,7 +1535,7 @@ export default function SubjectPage() {
       {/* 学科选择弹层（「…」→ 修改分类） */}
       {pickerItem && (
         <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }} onClick={closePicker}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '70vh' }} onClick={(e) => e.stopPropagation?.()}>
+          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '70vh', paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
             <Text className="block text-base font-semibold text-foreground mb-3">选择分类</Text>
             <View className="overflow-y-auto">
               {subjects.map((s) => (

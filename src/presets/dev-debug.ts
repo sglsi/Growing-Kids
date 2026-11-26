@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro';
+import { getPlatform } from '@/lib/device-info';
 
 /**
  * 小程序调试工具
@@ -17,8 +18,7 @@ export function devDebug() {
         // 开发者工具模拟器（systemInfo.platform === 'devtools'）不支持
         // setEnableDebug，调用会报「开发者工具暂时不支持此 API 调试」，
         // 直接跳过以免刷屏；真机（platform 为 ios/android）仍会自动开启。
-        const systemInfo = Taro.getSystemInfoSync();
-        if (systemInfo?.platform === 'devtools') {
+        if (getPlatform() === 'devtools') {
           console.log('[Debug] 开发者工具模拟器不支持 setEnableDebug，已跳过');
           return;
         }

@@ -165,7 +165,7 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
                 全部资料
               </Text>
             </View>
-            <Text className="block text-[11px] ml-1" style={{ color: '#8A7F72' }}>
+            <Text className="block text-xs ml-1" style={{ color: '#8A7F72' }}>
               按科目归类显示
             </Text>
           </View>
@@ -219,7 +219,7 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
                         {/pdf/i.test(d.mime_type || '') ? 'PDF' : '资料'} · {formatTime(d.created_at)}
                       </Text>
                       {folderPath ? (
-                        <Text className="block text-[11px] mt-1 truncate" style={{ color: BRAND_TEXT }}>
+                        <Text className="block text-xs mt-1 truncate" style={{ color: BRAND_TEXT }}>
                           文件夹：{folderPath}
                         </Text>
                       ) : null}

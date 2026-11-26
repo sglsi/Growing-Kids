@@ -5,11 +5,14 @@ import { useState } from 'react'
 import { CircleUser, LogIn, LogOut, Pencil, Inbox, BookOpen, Plus, HardDrive, MessageSquare, Camera } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Switch } from '@/components/ui/switch'
+import { isLargeText, setLargeText, useFontScaleClass } from '@/services/font-scale'
 import { EmptyCard } from '@/components/filter-header'
 import { Input } from '@/components/ui/input'
 import QrLoginModal from '@/components/qr-login-modal'
 import {
   getAuthState, isLoggedIn, promptLogin, logout, fetchMe, updateProfile,
+  downgradeStaleAuthState, isAuthFailureError,
   type AuthState,
 } from '@/services/auth'
 import { fetchOverview, fetchStorageUsage, formatBytes, purgeAccount, uploadImage,
@@ -83,6 +86,9 @@ function toImageSrc(v?: string): string {
  * 匿名身份也能进本页，只是提示「登录以同步数据」
  */
 export default function ProfilePage() {
+  const fontClass = useFontScaleClass()
+  /** 大字模式（D-115）：纯本地显示偏好，不写服务端、不进隐私项 */
+  const [largeText, setLargeTextState] = useState<boolean>(() => isLargeText())
   const [state, setState] = useState<AuthState | null>(getAuthState())
   const [overview, setOverview] = useState<Overview | null>(null)
   const [usage, setUsage] = useState<StorageUsage | null>(null)
@@ -260,8 +266,14 @@ export default function ProfilePage() {
         setState({ userId: user.id, nickname: user.nickname || '', avatarUrl: user.avatar_url || '', isAnonymous: !!user.is_anonymous })
         setNickname(user.nickname || '')
         void ensureAvatarLocal(user.avatar_url || '')
-      } catch {
-        /* 校验失败保留本地展示 */
+      } catch (e) {
+        // 🔴 D-141：只有「身份确实失效」才降级为未登录；网络/5xx 仍保留本地展示，
+        // 否则断网时用户会被莫名登出。此前无条件保留 ⇒ 记忆页报「登录状态已失效」，
+        // 「我的」却仍显示「退出登录」，同一台机两个口径。
+        if (isAuthFailureError(e)) {
+          setState(null)
+          void downgradeStaleAuthState()
+        }
       }
     }
   }
@@ -403,7 +415,7 @@ export default function ProfilePage() {
   const avatarSrc = (localFresh ? localAvatar!.path : '') || serverAvatarSrc
 
   return (
-    <View className="bg-background" style={{ position: 'relative', height: '100vh' }}>
+    <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       <QrLoginModal
         visible={qrVisible}
         onClose={() => setQrVisible(false)}
@@ -484,7 +496,7 @@ export default function ProfilePage() {
                     onBlur={() => void saveNicknameIfChanged()}
                     onConfirm={() => void saveNicknameIfChanged()}
                   />
-                  <Text className="block text-[11px] text-muted-foreground mt-1">
+                  <Text className="block text-xs text-muted-foreground mt-1">
                     点头像可用微信头像，点昵称可用微信昵称（改完自动保存）
                   </Text>
                   <Text className="block text-xs text-muted-foreground mt-1">
@@ -506,7 +518,7 @@ export default function ProfilePage() {
           <Card className="rounded-2xl border-border p-4 mb-5">
             {logged ? (
               <>
-                <Text className="block text-sm font-semibold text-foreground mb-2">账号</Text>
+                <Text className="block text-base font-semibold text-foreground mb-2">账号</Text>
                 <Text className="block text-xs text-muted-foreground mb-4">
                   你的题目、复习本与资料已与微信账号绑定，换手机后用同一微信账号登录即可找回。
                 </Text>
@@ -517,7 +529,7 @@ export default function ProfilePage() {
               </>
             ) : (
               <>
-                <Text className="block text-sm font-semibold text-foreground mb-2">登录以同步数据</Text>
+                <Text className="block text-base font-semibold text-foreground mb-2">登录以同步数据</Text>
                 <Text className="block text-xs text-muted-foreground mb-4">
                   当前为匿名状态，本机数据保留 30 天。换手机前建议先登录微信账号：未登录时的匿名记录换机后无法找回；登录后现有内容会自动迁移到你的微信账号，长期保存、多端同步。
                 </Text>
@@ -541,7 +553,7 @@ export default function ProfilePage() {
             <Card className="rounded-2xl border-border p-4 mb-5">
               <View className="flex flex-row items-center gap-2 mb-2">
                 <HardDrive size={16} color={INK} />
-                <Text className="block text-sm font-semibold text-foreground">存储空间</Text>
+                <Text className="block text-base font-semibold text-foreground">存储空间</Text>
                 <View className="flex-1" />
                 <Text className="block text-xs text-muted-foreground">
                   {formatBytes(usage.used_bytes)} / {formatBytes(usage.quota_bytes)}
@@ -572,7 +584,7 @@ export default function ProfilePage() {
             <View className="flex flex-row items-center justify-between">
               <View className="flex flex-row items-center gap-2">
                 <BookOpen size={16} color="#9A948A" />
-                <Text className="block text-sm font-semibold text-foreground">年级</Text>
+                <Text className="block text-base font-semibold text-foreground">年级</Text>
               </View>
               <Picker
                 mode="selector"
@@ -619,6 +631,28 @@ export default function ProfilePage() {
             )}
           </Card>
 
+          {/* 大字模式（D-115 / P-038，思傅 2026-11-20 拍板）：纯本地显示偏好。
+              只覆盖 --text-* 字号变量，全站 text-* 类名自动放大约 15%，
+              方便年长家长看清；不写服务端、不进隐私收集项、不升政策版本。 */}
+          <Card className="rounded-2xl border-border p-4 mb-5">
+            <View className="flex flex-row items-center justify-between">
+              <View className="flex flex-row items-center gap-2">
+                <BookOpen size={16} color="#9A948A" />
+                <Text className="block text-base font-semibold text-foreground">大字模式</Text>
+              </View>
+              <Switch
+                checked={largeText}
+                onCheckedChange={(v) => {
+                  setLargeTextState(setLargeText(v))
+                  Taro.showToast({ title: v ? '已开启大字模式' : '已关闭大字模式', icon: 'none' })
+                }}
+              />
+            </View>
+            <Text className="block mt-2 text-xs text-muted-foreground">
+              开启后全站文字放大约 15%，方便看得更清楚。只在本机生效，不影响题目内容与复习安排。
+            </Text>
+          </Card>
+
           {/* 数据处理说明（思傅 2026-11-14「收起 AI 相关开关入口及相关描述内容」）：
               原「AI 与在线检索」开关卡片整块移除。入口不开放时留着开关或描述，
               既是指向一个不存在的东西，也会让审核按「提供 AI 服务」要求补类目。
@@ -626,7 +660,7 @@ export default function ProfilePage() {
           <Card className="rounded-2xl border-border p-4 mb-5">
             <View className="flex flex-row items-center gap-2">
               <HardDrive size={16} color="#9A948A" />
-              <Text className="block text-sm font-semibold text-foreground">数据在哪处理</Text>
+              <Text className="block text-base font-semibold text-foreground">数据在哪处理</Text>
             </View>
             <Text className="block mt-2 text-xs text-muted-foreground">
               识别、切题、复习排程都在本服务上完成，题目内容不发送给任何第三方。
@@ -643,7 +677,7 @@ export default function ProfilePage() {
                 <BookOpen size={20} color={INK} />
               </View>
               <View className="flex-1">
-                <Text className="block text-sm font-semibold text-foreground">学习手册</Text>
+                <Text className="block text-base font-semibold text-foreground">学习手册</Text>
                 <Text className="block text-xs text-muted-foreground">为什么这样设计 · 每个功能怎么用</Text>
               </View>
               <Text className="text-sm text-muted-foreground">›</Text>
@@ -654,7 +688,7 @@ export default function ProfilePage() {
           <Card className="rounded-2xl border-border p-4 mb-5">
             <View className="flex flex-row items-center gap-2 mb-2">
               <Pencil size={16} color="#9A948A" />
-              <Text className="block text-sm font-semibold text-foreground">隐私与账号</Text>
+              <Text className="block text-base font-semibold text-foreground">隐私与账号</Text>
             </View>
             <Text className="block text-xs text-muted-foreground">
               我们仅使用微信登录标识（openid）区分账号，不获取手机号、通讯录、位置等信息。学习数据属于未成年人，
@@ -665,13 +699,13 @@ export default function ProfilePage() {
                 className="flex h-9 flex-1 items-center justify-center rounded-xl border border-border"
                 onClick={openPolicy}
               >
-                <Text className="text-[13px] text-foreground">隐私政策</Text>
+                <Text className="text-xs text-foreground">隐私政策</Text>
               </View>
               <View
                 className="flex h-9 flex-1 items-center justify-center rounded-xl border border-border"
                 onClick={openAgreement}
               >
-                <Text className="text-[13px] text-foreground">用户协议</Text>
+                <Text className="text-xs text-foreground">用户协议</Text>
               </View>
             </View>
             <View className="mt-3 flex flex-row">
@@ -679,7 +713,7 @@ export default function ProfilePage() {
                 className="flex h-9 flex-1 items-center justify-center rounded-xl border border-[#E8C4C0]"
                 onClick={handlePurge}
               >
-                <Text className="text-[13px] text-[#B3261E]">注销账号</Text>
+                <Text className="text-xs text-[#B3261E]">注销账号</Text>
               </View>
             </View>
           </Card>
@@ -696,7 +730,7 @@ export default function ProfilePage() {
           <Card className="rounded-2xl border-border p-4 mb-5">
             <View className="flex flex-row items-center gap-2 mb-2">
               <MessageSquare size={16} color="#9A948A" />
-              <Text className="block text-sm font-semibold text-foreground">意见与建议</Text>
+              <Text className="block text-base font-semibold text-foreground">意见与建议</Text>
             </View>
             <Text className="block text-xs text-muted-foreground">
               识别不准、用起来别扭，或者有想加的功能，点下面直接告诉我。
@@ -732,8 +766,8 @@ export default function ProfilePage() {
           {/* 备案信息（2026-10-29 通过）：微信客户端会在小程序「更多资料」页自动展示备案号，
               这里再放一份，便于审核比对与用户核查。个人主体不公示姓名，只公示备案号。 */}
           <View className="mb-6 mt-1 flex flex-col items-center">
-            <Text className="block text-[12px] text-muted-foreground">{APP_NAME}</Text>
-            <Text className="mt-1 block text-[12px] text-muted-foreground">{ICP_FILING_NO}</Text>
+            <Text className="block text-xs text-muted-foreground">{APP_NAME}</Text>
+            <Text className="mt-1 block text-xs text-muted-foreground">{ICP_FILING_NO}</Text>
           </View>
 
           {!logged && (

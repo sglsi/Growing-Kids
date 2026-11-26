@@ -9,6 +9,7 @@ import {
 } from '@/constants/privacy-policy'
 import { hasAgreedPolicy, markPolicyAgreed } from '@/services/policy-gate'
 import { LegalText } from '@/components/legal-text'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /**
  * 隐私政策页（OPS-18 R-合规-03）。
@@ -21,6 +22,7 @@ import { LegalText } from '@/components/legal-text'
  *    这一路要求「同意后自动返回」，否则用户得自己找到返回键，很容易以为流程断了。
  */
 export default function PrivacyPage() {
+  const fontClass = useFontScaleClass()
   const router = useRouter()
   /** 是不是被写操作闸门送上来的（决定同意后自动返回） */
   const fromGuard = router.params?.from === 'guard'
@@ -67,20 +69,20 @@ export default function PrivacyPage() {
   }
 
   return (
-    <View className="min-h-screen bg-background">
+    <View className={`min-h-screen bg-background ${fontClass}`}>
       <ScrollView scrollY className="h-screen">
         <View className="px-4 py-4">
-          <Text className="block text-[17px] font-semibold text-foreground">{PRIVACY_POLICY_TITLE}</Text>
-          <Text className="mt-1 block text-[12px] text-muted-foreground">版本 {PRIVACY_POLICY_VERSION}</Text>
+          <Text className="block text-xl font-semibold text-foreground">{PRIVACY_POLICY_TITLE}</Text>
+          <Text className="mt-1 block text-xs text-muted-foreground">版本 {PRIVACY_POLICY_VERSION}</Text>
 
           {PRIVACY_POLICY_SECTIONS.map((s) => (
             <View key={s.heading} className="mt-4">
-              <Text className="block text-[14px] font-semibold text-foreground">{s.heading}</Text>
+              <Text className="block text-base font-semibold text-foreground">{s.heading}</Text>
               {s.paragraphs.map((p, i) => (
                 <LegalText
                   key={i}
                   text={p}
-                  className="mt-2 block text-[13px] leading-[21px] text-foreground"
+                  className="mt-2 block text-sm leading-[21px] text-foreground"
                 />
               ))}
             </View>
@@ -92,20 +94,20 @@ export default function PrivacyPage() {
                 className="flex h-11 items-center justify-center rounded-xl bg-brand"
                 onClick={agree}
               >
-                <Text className="text-[15px] font-medium text-[color:var(--brand-foreground)]">
+                <Text className="text-base font-medium text-[color:var(--brand-foreground)]">
                   我已阅读并同意
                 </Text>
               </View>
             ) : (
               <View className="flex h-11 items-center justify-center rounded-xl bg-muted" onClick={withdraw}>
-                <Text className="text-[15px] text-muted-foreground">撤回同意</Text>
+                <Text className="text-base text-muted-foreground">撤回同意</Text>
               </View>
             )}
             <View
               className="flex h-11 items-center justify-center rounded-xl border border-border"
               onClick={() => Taro.navigateBack()}
             >
-              <Text className="text-[15px] text-muted-foreground">返回</Text>
+              <Text className="text-base text-muted-foreground">返回</Text>
             </View>
           </View>
         </View>

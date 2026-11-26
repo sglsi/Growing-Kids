@@ -1,10 +1,11 @@
 import { View, Text, ScrollView, Image } from '@tarojs/components'
 import Taro, { useDidShow, useDidHide } from '@tarojs/taro'
 import { useState, useRef, useEffect } from 'react'
-import { Trash2, BookmarkPlus, BookmarkMinus, CircleUser, Crop, Wand, Sparkles, Tag, Camera, FileText, Images } from 'lucide-react-taro'
+import { Trash2, BookmarkPlus, BookmarkMinus, CircleUser, Crop, Wand, Sparkles, Tag, Camera, CircleAlert } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { EmptyState } from '@/components/ui/feedback/empty-state'
 import ReviewItemCard from '@/components/review-item-card'
 import ImageEditor from '@/components/image-editor'
 import AnswerSheet from '@/components/answer-sheet'
@@ -23,9 +24,11 @@ import { getAuthState, isLoggedIn, promptLogin, type AuthState } from '@/service
 import QrLoginModal from '@/components/qr-login-modal'
 import PolicyConsent from '@/components/policy-consent'
 import { BUILD_META } from '@/build-meta'
-import { BRAND_TEXT, BRAND_FOREGROUND, DANGER, INK } from '@/lib/theme'
+import { BRAND_TEXT, BRAND_FOREGROUND, DANGER, INK, INK_FAINT } from '@/lib/theme'
 import { hideLoadingSafe } from '@/lib/loading'
-import { askImportIntent, routeImportIntent } from '@/utils/import-intent'
+// D-144：底部抽屉最后一个操作项要让开 iOS 安全区（安卓恒 0）
+import { getSafeAreaInsets } from '@/lib/safe-area'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /** 未选年级提示的关闭状态（本机记住，关掉后不再出现；P-005 决策 8） */
 const GRADE_NOTICE_KEY = 'gk_grade_notice_off_v1'
@@ -75,8 +78,11 @@ const RESTORE_STABLE_ROUNDS = 3      // 连续 3 轮偏差 ≤2px 才认为真�
 const RESTORE_SETTLE_MS = 180        // 每轮间隔（留足布局沉降 + 一次 setData 落地）
 
 export default function IndexPage() {
+  const fontClass = useFontScaleClass()
   const [overview, setOverview] = useState<Overview | null>(null)
   const [loading, setLoading] = useState(true)
+  /** P-039/P1：列表加载失败且无缓存可显示时的显式错误态（失败≠「暂无」） */
+  const [loadError, setLoadError] = useState(false)
   // 最近题目（统一收件箱，图 + 题混排）
   const [inbox, setInbox] = useState<TimelineItem[]>([])
   const [inboxTotal, setInboxTotal] = useState(0)
@@ -299,6 +305,8 @@ export default function IndexPage() {
     const seq = ++loadSeqRef.current
     pendingLoadsRef.current += 1
     setAuth(getAuthState())
+    // 新一轮加载开始：清掉上一轮的失败标记（P-039/P1 错误态）
+    setLoadError(false)
     // 年级：显式传入优先（useDidShow 对齐设置后要立即用新值），否则用当前筛选状态
     const grade = opts.grade === undefined ? gradeFilter : opts.grade
     // SWR（思傅 2026-10-21：没触发数据库操作时只读缓存）：
@@ -342,6 +350,7 @@ export default function IndexPage() {
       ])
       // 期间用户又切了筛选 ⇒ 本次结果已过期，丢弃（缓存由新的那次负责回写）
       if (seq !== loadSeqRef.current) return
+      setLoadError(false)
       setInbox(list.list)
       setInboxTotal(list.total)
       setGradeScope(list.grade_scope ?? null)
@@ -364,9 +373,14 @@ export default function IndexPage() {
         .catch((e) => console.error('加载概览失败', e))
     } catch (e) {
       console.error('加载列表失败', e)
-      // 有缓存则静默保留（刷新失败不打扰）；完全无缓存才提示
+      // 过期请求的失败不该打扰当前筛选结果（列表正在被更新的那次接管）
+      if (seq !== loadSeqRef.current) return
+      // P-039/P1：有缓存则静默保留旧列表（刷新失败不打扰，历史权衡不变）；
+      // 完全无缓存且无列表数据时升级为显式错误态 + 重试，
+      // 绝不落到「收件箱还是空的」——失败伪装成「暂无」是 D-111 那类困惑的同源问题。
       if (!cachedList) {
-        Taro.showToast({ title: '加载失败，请稍后重试', icon: 'none' })
+        if (!inbox.length) setLoadError(true)
+        else Taro.showToast({ title: '加载失败，请稍后重试', icon: 'none' })
       }
     } finally {
       // 解除骨架屏：只由最后一个在途请求做，且**与 silent 无关**。
@@ -430,27 +444,16 @@ export default function IndexPage() {
     Taro.setStorageSync('recog_mode', 'paper')
     Taro.navigateTo({ url: '/pages/recognize/index' })
   }
-  const goSplit = () => {
-    Taro.setStorageSync('recog_mode', 'split')
-    Taro.navigateTo({ url: '/pages/recognize/index' })
-  }
-  /**
-   * D3（P-036）：统一「导入」入口先问意图再落地。
-   * 原来这里叫「导入文档」，直接跳识别页（识别后进**收件箱**）；而资料库自己也有「导入」
-   * （写 **library_docs**）。两处都叫导入、落点不同，用户点之前无法判断文件会去哪儿。
-   * 现在点「导入」先选：①录入题目 ②存为资料，落点由用户决定，导航细节见 utils/import-intent。
-   * 主操作「拍照 / 相册识别」保持直接跳转——最高频动作不加一步。
-   */
-  const handleImportIntent = async () => {
-    routeImportIntent(await askImportIntent())
-  }
+  // D-127（思傅 2026-11-21）：首页旧的「题答分传」/「导入」两个入口函数随三个次操作键一并删除。
+  // 需要「题答分传」就走识别页顶部同名 tab（识别页是唯一入口，术语也已统一）。
+  // 需要导入文件就进底部 tab「资料」（那里的「导入」落点是 library_docs，语义唯一）。
   const goReviewBook = () => {
     Taro.setStorageSync('filter_subject_id', '')
     Taro.switchTab({ url: '/pages/subject/index' })
   }
   // 2026-11-02：资料库升级为 tab 页（原「文档」tab 改名「资料」）
   // ⇒ 必须 switchTab；navigateTo 到 tabBar 页会被微信直接拒绝（点了没反应）
-  const goLibrary = () => Taro.switchTab({ url: '/pages/library/index' })
+  // D-127：首页不再放「资料库」键（底部 tab「资料」就是它），goLibrary 一并删除。
   const goProfile = () => Taro.navigateTo({ url: '/pages/profile/index' })
 
   /** 顶部登录入口：未登录点一下直接微信一键登录；已登录进入「我的」 */
@@ -763,7 +766,7 @@ export default function IndexPage() {
   }
 
   return (
-    <View className="bg-background" style={{ position: 'relative', height: '100vh' }}>
+    <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       {/*
         业务级隐私同意弹窗（思傅 2026-11-03）：必须挂在**页面**里，不能挂 App 根
         —— Taro 4.1.9 不渲染 App 的兄弟节点（见 app.tsx 里的说明）。
@@ -794,7 +797,7 @@ export default function IndexPage() {
           <View className="mb-4 flex flex-row items-start justify-between">
             <View className="flex-1">
               <Text className="block text-xl font-bold text-foreground">成长学童</Text>
-              <Text className="block text-xs text-muted-foreground mt-1">拍照 / 导入，把题目整理成属于你的知识地图</Text>
+              <Text className="block text-xs text-muted-foreground mt-1">拍照 / 相册录入，把题目整理成属于你的知识地图</Text>
             </View>
             <View
               className="flex flex-row items-center gap-2 rounded-full border border-border px-3 py-2 ml-3"
@@ -835,10 +838,10 @@ export default function IndexPage() {
             </View>
           </View>
 
-          {/* 识别与导入主操作区（主操作独立，3 个次操作合并为一行） */}
+          {/* 识别主操作区（D-127 / 思傅 2026-11-21 15:3x：三个次操作键已删，只留主操作） */}
           <Card className="rounded-2xl border-border p-4 mb-4">
             <View
-              className="flex flex-row items-center gap-3 rounded-xl bg-brand mb-3 px-2 py-2"
+              className="flex flex-row items-center gap-3 rounded-xl bg-brand px-2 py-2"
               onClick={goRecognize}
             >
               <View className="flex flex-row items-center justify-center w-9 h-9 rounded-full bg-background">
@@ -850,20 +853,12 @@ export default function IndexPage() {
               </View>
               <Text className="block text-brand-foreground opacity-70 text-xl">›</Text>
             </View>
-            <View className="flex flex-row gap-2">
-              <View className="flex-1 flex flex-row items-center justify-center gap-1 h-10 rounded-xl border border-border bg-background" onClick={goSplit}>
-                <Images size={14} color="#5C5750" />
-                <Text className="block text-sm text-foreground">题答分传</Text>
-              </View>
-              <View className="flex-1 flex flex-row items-center justify-center gap-1 h-10 rounded-xl border border-border bg-background" onClick={handleImportIntent}>
-                <FileText size={14} color="#5C5750" />
-                <Text className="block text-sm text-foreground">导入</Text>
-              </View>
-              <View className="flex-1 flex flex-row items-center justify-center gap-1 h-10 rounded-xl border border-border bg-background" onClick={goLibrary}>
-                <BookmarkPlus size={14} color="#5C5750" />
-                <Text className="block text-sm text-foreground">资料库</Text>
-              </View>
-            </View>
+            {/* D-127（思傅 2026-11-21 拍板删）：「题答分传 / 导入 / 资料库」三个次操作键移除。
+                · 「导入」与「资料库」都涉及"导入"，落点却不同（识别页→收件箱 vs 资料库→library_docs），
+                  用户在点之前无法判断文件会去哪儿，属**入口歧义**；
+                · 「资料库」本身已是底部 tab「资料」，首页再放一个是重复入口；
+                · 「题答分传」进的正是识别页 `mode=split`，与页内同名 tab 重复，入口只保留在识别页。
+                主操作「拍照 / 相册识别」保持一步直达（最高频动作不加步）。 */}
           </Card>
 
           {loading ? (
@@ -1011,11 +1006,22 @@ export default function IndexPage() {
                     </View>
                   ))}
                 </View>
+              ) : loadError ? (
+                <Card className="rounded-2xl border-border mt-6">
+                  <EmptyState
+                    error
+                    icon={<CircleAlert size={40} color={INK_FAINT} />}
+                    title="加载失败"
+                    hint="网络或服务暂时不可用，点重试再试一次；你的题目都还在"
+                    actionLabel="重试"
+                    onAction={() => void load(subjectFilter, { grade: gradeFilter })}
+                  />
+                </Card>
               ) : (
                 <EmptyCard
                   title="收件箱还是空的"
-                  hint="拍下第一张试卷，或导入资料开始整理吧"
-                  actionLabel="去拍照识别"
+                  hint="拍下第一张试卷，题目就会出现在这里"
+                  actionLabel="去快速录入"
                   onAction={goRecognize}
                 />
               )}
@@ -1050,7 +1056,7 @@ export default function IndexPage() {
       {/* 改分类弹层 */}
       {pickerItem && (
         <View className="z-50" style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.4)' }} onClick={closePicker}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '70vh' }} onClick={(e) => e.stopPropagation?.()}>
+          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '70vh', paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
             <Text className="block text-sm font-semibold text-foreground mb-3">选择分类</Text>
             <View className="overflow-y-auto">
               {subjects.map((s) => (
@@ -1074,7 +1080,7 @@ export default function IndexPage() {
       {/* 「更多操作」弹层（#3） */}
       {moreItem && (
         <View className="z-50" style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.4)' }} onClick={closeMore}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }} onClick={(e) => e.stopPropagation?.()}>
+          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
             <Text className="block text-sm font-semibold text-foreground mb-3">
               {moreItem.kind === 'image' ? '编辑这张图片' : '更多操作'}
             </Text>

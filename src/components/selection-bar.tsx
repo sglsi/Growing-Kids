@@ -55,11 +55,11 @@ export default function SelectionBar({
     <View className="flex flex-row items-center gap-3">
       <Text className="block text-sm text-foreground">{countPrefix} {selection.count}</Text>
       {onSelectAll ? (
-        <View className="block text-sm text-muted-foreground" onClick={onSelectAll}>{selectAllLabel}</View>
+        <View className="block text-sm text-muted-foreground rounded-lg border border-border px-2 py-1 min-h-8" onClick={onSelectAll}>{selectAllLabel}</View>
       ) : null}
       {/* D-087：进入批量态就常驻「全部取消」，0 选时淡显但可点，避免按钮忽隐忽现 */}
       <View
-        className="block text-sm text-muted-foreground"
+        className="block text-sm text-muted-foreground rounded-lg border border-border px-2 py-1 min-h-8"
         style={{ opacity: selection.count > 0 ? 1 : 0.5 }}
         onClick={onClearAll || selection.clear}
       >

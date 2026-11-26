@@ -59,7 +59,9 @@ export default defineAppConfig({
     'pages/memory/edit',
     'pages/memory/detail',
     // H5 扫码登录·手机端落地页（电脑浏览器无 wx.login；手机微信扫码后打开本页授权）
-    'pages/scan-login/index'
+    'pages/scan-login/index',
+    // P-042：资料文件内容编辑（PDF 加/删页 + Word 保真改写），由资料库/导出产物卡片「⋯」进入
+    'pages/doc-editor/index'
   ],
   window: {
     backgroundTextStyle: 'light',

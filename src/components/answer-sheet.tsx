@@ -2,6 +2,8 @@ import { View as TView, Text as TText } from '@tarojs/components'
 import { X } from 'lucide-react-taro'
 import AnswerEditor from '@/components/answer-editor'
 import type { TimelineItem } from '@/types'
+// D-144：底部面板贴屏幕底边，iOS 上最后一个输入框/按钮会压进 Home Indicator 区
+import { getSafeAreaInsets } from '@/lib/safe-area'
 
 /**
  * 列表条目的「＋填答案」底部面板（思傅 2026-10-21）
@@ -37,6 +39,8 @@ export default function AnswerSheet({ visible, item, onClose, onSaved }: Props) 
           backgroundColor: '#FBF8F2',
           borderTopLeftRadius: 16, borderTopRightRadius: 16,
           padding: 16,
+          // D-144：只有 iOS 会多出 34px，安卓恒 0（面板高度上限 78% 已含内边距）
+          paddingBottom: 16 + getSafeAreaInsets().bottom,
           overflow: 'scroll',
         }}
       >

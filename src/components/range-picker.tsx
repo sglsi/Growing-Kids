@@ -1,6 +1,7 @@
 import { View, Text, ScrollView } from '@tarojs/components'
+import { startOfTodayIso } from '@/lib/datetime'
 
-export type RangeValue = 'auto' | 'day1' | 'day2' | 'day3' | 'week' | 'month' | 'all'
+export type RangeValue = 'auto' | 'today' | 'day1' | 'day2' | 'day3' | 'week' | 'month' | 'all'
 
 export interface RangeOption {
   value: RangeValue
@@ -9,7 +10,10 @@ export interface RangeOption {
 
 export const RANGE_OPTIONS: RangeOption[] = [
   { value: 'auto', label: '自动' },
-  { value: 'day1', label: '近 1 天' },
+  // D-143：新增「今天」自然日档，和滚动 24h 的「近 1 天」明确区分。
+  // 复习本按「加入复习本时间」过滤，近 1 天常跨两个日期，旧标签会让人误判筛选失效。
+  { value: 'today', label: '今天' },
+  { value: 'day1', label: '近 24 小时' },
   { value: 'day2', label: '近 2 天' },
   { value: 'day3', label: '近 3 天' },
   { value: 'week', label: '近一周' },
@@ -39,6 +43,9 @@ export function getSinceFromRange(
     if (diffDays <= 30) return new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString()
     return undefined
   }
+  // 「今天」= 设备本地自然日 00:00 起；不用 `new Date(YYYY-MM-DD)`，
+  // 那种写法在 iOS JavaScriptCore 会按 UTC 解析，东八区会误算成前一天。
+  if (v === 'today') return startOfTodayIso()
   const days =
     v === 'day1' ? 1
     : v === 'day2' ? 2

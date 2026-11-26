@@ -22,10 +22,13 @@ import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
 import { useCaret } from '@/utils/use-caret'
 import { questionRichHtml, removeFigureMarker } from '@/lib/question-inline-figure'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
+// D-144：贴底固定条要让开 iOS 安全区（Home Indicator / 圆角），安卓上恒为 0
+import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
 import { getSubjectColor, formatTime, truncate, type SimilarItem, type ReviewPlan, type QuestionInlineFigure } from '@/types'
 import { openStorageFile } from '@/services/net'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
 import { guardPrivacy } from '@/utils/privacy'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /**
  * 复习排程计划**由后端现算**（GET /api/timeline/:id 返回 review_plan）。
@@ -56,6 +59,7 @@ function planTextOf(plan: ReviewPlan | null): string {
 type InlineFigView = QuestionInlineFigure & { _url?: string }
 
 export default function DetailPage() {
+  const fontClass = useFontScaleClass()
   const router = useRouter()
   const id = router.params.id || ''
   const [item, setItem] = useState<TimelineItem | null>(null)
@@ -134,6 +138,21 @@ export default function DetailPage() {
   const [reframeSlot, setReframeSlot] = useState<number | null>(null)
   /** D-155：出卷定档。null = 沿用库里/推断值，用户显式切换后才随保存覆盖。 */
   const [figureMode, setFigureMode] = useState<'inline' | 'whole' | 'none' | 'page' | null>(null)
+  /**
+   * P-040/D-124（思傅 2026-11-21 14:05 反馈）：详情页「图在前、文字可选」。
+   *
+   * 问题实况：首屏被一个 **minHeight 128 的空题干框**占满，真正的题目原图是 144px 缩略
+   * 缩在下面；再往下「答案与解题过程」又是 128px 的空框，而图片形态的答案（答题卡图）
+   * 在几十行之前 ⇒ 看起来像要求家长把图片内容手写一遍。
+   *
+   * 定法：**有内容就不收起**。`null` = 跟随内容自动判断（空 → 收起，有字 → 展开），
+   * 用户手动点过「展开/收起」后以用户为准。这样 OCR 回填、采纳搜题、老数据带字
+   * 都不会出现「明明存了却看不见」的假丢失。
+   */
+  const [qTextOpen, setQTextOpen] = useState<boolean | null>(null)
+  const [aTextOpen, setATextOpen] = useState<boolean | null>(null)
+  const qTextVisible = qTextOpen === null ? qContent.trim().length > 0 : qTextOpen
+  const aTextVisible = aTextOpen === null ? answerDraft.trim().length > 0 : aTextOpen
 
   // 输入框光标庇护所（思傅 2026-10-26 修「光标跳到末尾」）：位置记在 ref 里，
   // 只有程序化插入符号时才一次性定位，绝不逐字干预原生光标（详见 utils/use-caret.ts）
@@ -428,6 +447,8 @@ export default function DetailPage() {
     const next = mode === 'replace' ? t : cur.trim() ? `${cur.trim()}\n${t}` : t
     qDraftRef.current = next
     setQContent(next)
+    // P-040/D-124：文字框默认收起 ⇒ 写进去必须同时展开，否则"识别成功"却看不到字
+    setQTextOpen(true)
     // 整段写入后光标自然落在末尾（一次性定位；之后打字不再干预）
     qCaret.request(next.length, next)
     dirtyRef.current = true
@@ -450,11 +471,18 @@ export default function DetailPage() {
       >
         <View
           className="bg-background rounded-t-2xl"
-          style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: '68vh', display: 'flex', flexDirection: 'column' }}
+          style={{
+            position: 'absolute', left: 0, right: 0, bottom: 0, height: '68vh',
+            display: 'flex', flexDirection: 'column', overflow: 'hidden',
+            // D-144：面板主体贴到屏幕底边，操作条（全选/已选）会落进 iPhone 的
+            // Home Indicator 区，左下角还被屏幕圆角切掉半个字 ⇒ 预留安全区。
+            // 安卓 safeArea.bottom === windowHeight，这里恒为 0，布局逐像素不变。
+            paddingBottom: getSafeAreaInsets().bottom,
+          }}
           onClick={(e) => e.stopPropagation?.()}
         >
           <View className="flex flex-row items-center justify-between px-4 pt-3 pb-1">
-            <Text className="block text-sm font-semibold text-foreground">识别文字（本题）</Text>
+            <Text className="block text-base font-semibold text-foreground">识别文字（本题）</Text>
             <View className="block text-xs text-muted-foreground" onClick={() => { setOcrSegments([]); setOcrError('') }}>
               关闭
             </View>
@@ -494,6 +522,8 @@ export default function DetailPage() {
       qDraftRef.current = next
       setQContent(next)
       setInlineFigures((prev) => [...prev, { slot, file_key: key, width, height, _url: url }])
+      // P-040/D-124：[图N] 标记写进了题干，题干框若收起则看不到插入结果
+      setQTextOpen(true)
       dirtyRef.current = true
       qCaret.request(pos + marker.length, next)
       qCaret.refocus()
@@ -514,7 +544,7 @@ export default function DetailPage() {
     try {
       const res = await Taro.chooseMedia({ count: 1, mediaType: ['image'], sourceType: ['camera', 'album'] })
       const path = res.tempFiles?.[0]?.tempFilePath
-      if (path) setFigEditorSrc(path)
+      if (path) { setReframeSlot(null); setFigEditorSrc(path) }
     } catch (e) {
       console.error('选图失败', e)
     }
@@ -893,7 +923,7 @@ export default function DetailPage() {
               识别结果面板「追加/替换」写入 qContent，底部「保存修改」统一入库
               （handleSave 早已带 question_content）。 */}
           <View className="flex flex-row items-center justify-between mb-2">
-            <Text className="block text-sm font-semibold text-foreground">题目</Text>
+            <Text className="block text-base font-semibold text-foreground">题目</Text>
             <Text className="block text-xs text-muted-foreground">识别或手动输入题干</Text>
           </View>
           <MathSymbolBar onInsert={insertQuestionSymbol} />
@@ -991,7 +1021,10 @@ export default function DetailPage() {
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,
           display: 'flex', flexDirection: 'row', gap: '12px',
-          padding: '12px 16px', backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
+          paddingTop: '12px', paddingLeft: '16px', paddingRight: '16px',
+          // D-144：贴底按钮避开 iPhone 安全区（安卓 bottomBarPadding() 就是 12）
+          paddingBottom: `${bottomBarPadding()}px`,
+          backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
         }}
         >
           <Button className="flex-1 h-11 rounded-xl" disabled={saving} onClick={handleSave}>
@@ -1037,7 +1070,7 @@ export default function DetailPage() {
 
   return (
     <>
-    <ScrollView scrollY className="h-full bg-background" scrollTop={kb.scrollTop} onScroll={kb.onScroll}>
+    <ScrollView scrollY className={`h-full bg-background ${fontClass}`} scrollTop={kb.scrollTop} onScroll={kb.onScroll}>
       <View className="px-4 pt-4 pb-32" style={{ paddingBottom: kb.bottomPadding }}>
         {item && (
           <View className="flex flex-row items-center justify-between mb-4">
@@ -1067,128 +1100,107 @@ export default function DetailPage() {
           </View>
         )}
 
-        {/* P-033（B）：这个开关**不是**掌握判定，只是导出口径。
-            思傅 2026-11-18 拍板「掌握由系统判定、自动出本」，故此处改名并讲清边界——
-            旧文案「已掌握」会让家长以为点了就等于学会了，而系统另有一套按档数的判定，
-            两套权威并存必然互相打脸（M7：做成的次数 > 夸出来的信心感）。 */}
+        {/* D-112：开关回到本义「已掌握」——家长手标，决定汇总导出是否纳入这题。
+            它**不写回系统掌握判定**：出本仍由连续做对走完档数决定（M7：做成的次数 > 夸出来的信心感）。
+            两权分治、不打架：手标管"进不进卷"，系统判定管"出不出本"。文案讲清边界，
+            避免家长以为点一下就等于系统认定学会了。 */}
         <View className="flex flex-row items-center justify-between bg-muted rounded-xl px-4 py-3 mb-2">
           <View className="flex-1">
-            <Text className="block text-sm font-medium text-foreground">不进入导出</Text>
-            <Text className="block text-xs text-muted-foreground">只影响「汇总导出」是否纳入这题，不影响复习。是否算掌握由系统按所选档数判定，走完自动移出复习本</Text>
+            <Text className="block text-sm font-medium text-foreground">已掌握</Text>
+            <Text className="block text-xs text-muted-foreground">你手动标记这题已掌握，汇总导出默认不含它；这只影响是否进卷，不影响复习。系统按所选档数连续做对后会自动移出复习本。</Text>
           </View>
           <Switch checked={mastered} onCheckedChange={(v) => setMastered(v)} />
         </View>
-        {/* 存量照顾：早前用这个开关当「已掌握」的题，仍在复习本里正常到期，
-            这里明说一句，免得家长以为标过就不会再提醒了 */}
+        {/* 手标已掌握 ≠ 出本：仍在复习本里会照常到期，明说一句免得家长以为标过就不再提醒 */}
         {mastered && item?.in_review_book && (
           <Text className="block text-xs text-muted-foreground mb-4">
-            这题已标为不进导出，但仍在复习本中、会照常提醒。若不想再复习它，点上方「★ 已加入复习本」暂停。
+            这题已手标「已掌握」，默认不进汇总，但仍在复习本中、会照常提醒。若不想再复习它，点上方「★ 已加入复习本」暂停。
           </Text>
         )}
 
         <View className="flex flex-row items-center justify-between mb-2">
-          <Text className="block text-sm font-semibold text-foreground">题目</Text>
+          <Text className="block text-base font-semibold text-foreground">题目</Text>
           {item?.content?.question_label ? (
             <View style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', borderRadius: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}>
               <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{item.content.question_label}</Text>
             </View>
           ) : null}
         </View>
-        <MathSymbolBar onInsert={insertQuestionSymbol} />
-        <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
-          <Textarea
-            className="border-0 ring-0 focus-within:ring-0 rounded-xl"
-            autoHeight
-            style={{ minHeight: 128 }}
-            value={qContent}
-            placeholder="题目内容"
-            maxlength={-1}
-            cursor={qCaret.cursor}
-            focus={qCaret.focus}
-            // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
-              //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
-              //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
-            onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
-            onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
-            onFocus={(e) => { qCaret.track((e.detail as { cursor?: number } | undefined)?.cursor); kb.reveal('#question-box') }}
-          />
-        </Card>
-
-        {figureSection}
-
         {item?.question_image_urls?.length ? (
           <View className="mb-4">
             <View className="flex flex-row items-center justify-between mb-2">
-              <Text className="block text-xs text-muted-foreground">题面图</Text>
-              <Text className="block text-xs text-muted-foreground">点图看大图 ·「编辑」裁剪/旋转/黑白/高清 ·「识别」提取文字 ·「删除」移除</Text>
+              <Text className="block text-sm font-medium text-foreground">题目原图</Text>
+              <Text className="block text-xs text-muted-foreground">点图看大图 ·「编辑」裁剪/黑白/高清 ·「识别」提文字</Text>
             </View>
-            <View className="flex flex-row flex-wrap gap-3">
-              {item.question_image_urls.map((u) => (
-                <View key={u} className="flex flex-col items-center" style={{ width: 124 }}>
-                  <View className="w-24 h-24 rounded-lg overflow-hidden border border-border">
-                    <Image
-                      src={u}
-                      mode="aspectFill"
-                      style={{ width: '100%', height: '100%' }}
-                      onClick={() => Taro.previewImage({ current: u, urls: item.question_image_urls || [u] })}
-                    />
+            {item.question_image_urls.map((u) => (
+              <View key={u} className="mb-2">
+                {/* P-040/D-124：缩略图 → 全宽。旧版 144px 方框既看不清题面、又用 aspectFill 裁掉边缘，
+                    家长必须点开大图才能确认"存对了没"——主视觉等于不存在。 */}
+                <View className="rounded-2xl border border-border overflow-hidden" style={{ backgroundColor: '#FCFBF8' }}>
+                  <Image
+                    src={u}
+                    mode="widthFix"
+                    style={{ width: '100%' }}
+                    onClick={() => Taro.previewImage({ current: u, urls: item.question_image_urls || [u] })}
+                  />
+                </View>
+                <View className="flex flex-row items-center justify-end gap-2 mt-2">
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => handleEditImage(u)}
+                  >
+                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>编辑</Text>
                   </View>
-                  <View className="flex flex-row items-center flex-wrap justify-center gap-1 mt-1">
-                    <View
-                      className="px-[6px] rounded"
-                      style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 2, paddingBottom: 2 }}
-                      onClick={() => handleEditImage(u)}
-                    >
-                      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>编辑</Text>
-                    </View>
-                    <View
-                      className="px-[6px] rounded"
-                      style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 2, paddingBottom: 2 }}
-                      onClick={() => { if (!ocrBusy) void handleOcrImage(u) }}
-                    >
-                      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{ocrBusy ? '识别中' : '识别'}</Text>
-                    </View>
-                    <View
-                      className="px-[6px] rounded"
-                      style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 2, paddingBottom: 2 }}
-                      onClick={() => void handleDeleteImage('question', u)}
-                    >
-                      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>删除</Text>
-                    </View>
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => { if (!ocrBusy) void handleOcrImage(u) }}
+                  >
+                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{ocrBusy ? '识别中' : '识别'}</Text>
+                  </View>
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => void handleDeleteImage('question', u)}
+                  >
+                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>删除</Text>
                   </View>
                 </View>
-              ))}
-            </View>
+              </View>
+            ))}
           </View>
         ) : null}
 
         {item?.answer_image_urls?.length ? (
           <View className="mb-4">
             <View className="flex flex-row items-center justify-between mb-2">
-              <Text className="block text-xs text-muted-foreground">答题卡图</Text>
+              <Text className="block text-sm font-medium text-foreground">解答图（答题卡）</Text>
               <Text className="block text-xs text-muted-foreground">点图看大图 ·「删除」移除该图</Text>
             </View>
-            <View className="flex flex-row flex-wrap gap-3">
-              {item.answer_image_urls.map((u) => (
-                <View key={u} className="flex flex-col items-center" style={{ width: 96 }}>
-                  <View className="w-24 h-24 rounded-lg overflow-hidden border border-border">
-                    <Image
-                      src={u}
-                      mode="aspectFill"
-                      style={{ width: '100%', height: '100%' }}
-                      onClick={() => Taro.previewImage({ current: u, urls: item.answer_image_urls || [u] })}
-                    />
-                  </View>
+            {item.answer_image_urls.map((u) => (
+              <View key={u} className="mb-2">
+                {/* P-040/D-124：解答图紧跟题目原图、同样全宽——它就是"答案的图片形态"，
+                    再在几十行之后摆一个空文字框，等于要求把图里的答案手抄一遍。 */}
+                <View className="rounded-2xl border border-border overflow-hidden" style={{ backgroundColor: '#FCFBF8' }}>
+                  <Image
+                    src={u}
+                    mode="widthFix"
+                    style={{ width: '100%' }}
+                    onClick={() => Taro.previewImage({ current: u, urls: item.answer_image_urls || [u] })}
+                  />
+                </View>
+                <View className="flex flex-row items-center justify-end gap-2 mt-2">
                   <View
-                    className="px-[6px] rounded mt-1"
-                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 2, paddingBottom: 2 }}
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
                     onClick={() => void handleDeleteImage('answer', u)}
                   >
                     <Text className="block text-xs" style={{ color: BRAND_TEXT }}>删除</Text>
                   </View>
                 </View>
-              ))}
-            </View>
+              </View>
+            ))}
           </View>
         ) : null}
 
@@ -1222,10 +1234,55 @@ export default function DetailPage() {
           </View>
         ) : null}
 
+        {/* P-040/D-124（思傅 2026-11-21 14:05）：题干文字挪到图片之后、默认收起成一行入口。
+            产品主路径是拍照存题 ⇒ 图片是正身、文字是可选增强；原先把一个 minHeight 128 的
+            空框摆在首屏第一屏位，真正的题目原图压到下面，等于主视觉缺位
+            （P-040 §4.4「detail 文字区默认收起」没做完的那一半）。
+            功能一个不删：展开后就是原来的符号栏 + Textarea。 */}
+        {qTextVisible ? (
+          <>
+            <View className="flex flex-row items-center justify-between mb-2">
+              <Text className="block text-sm font-medium text-foreground">题干文字</Text>
+              <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
+            </View>
+            <MathSymbolBar onInsert={insertQuestionSymbol} />
+            <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
+              <Textarea
+                className="border-0 ring-0 focus-within:ring-0 rounded-xl"
+                autoHeight
+                style={{ minHeight: 128 }}
+                value={qContent}
+                placeholder="题目内容（点上方图片的「识别」可直接提取）"
+                maxlength={-1}
+                cursor={qCaret.cursor}
+                focus={qCaret.focus}
+                // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
+                //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
+                //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
+                onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
+                onFocus={(e) => { qCaret.track((e.detail as { cursor?: number } | undefined)?.cursor); kb.reveal('#question-box') }}
+              />
+            </Card>
+          </>
+        ) : (
+          <View
+            className="rounded-2xl border border-dashed border-border px-4 py-3 mb-4"
+            id="question-box"
+            onClick={() => setQTextOpen(true)}
+          >
+            <Text className="block text-sm text-muted-foreground">
+              ＋ 补充题干文字（可选）· 图上点「识别」可直接提取
+            </Text>
+          </View>
+        )}
+
+        {figureSection}
+
         {/* P2-16 错因分析 */}
         {item?.content?.error_analysis?.label && (
           <Card className="rounded-2xl border p-4 mb-4" style={{ borderColor: 'rgba(16, 185, 129,0.25)', backgroundColor: 'rgba(16, 185, 129, 0.08)' }}>
-            <Text className="block text-sm font-semibold mb-1" style={{ color: BRAND_TEXT }}>错因分析</Text>
+            <Text className="block text-base font-semibold mb-1" style={{ color: BRAND_TEXT }}>错因分析</Text>
             <Text className="block text-sm font-medium text-foreground mb-1">{item.content.error_analysis.label}</Text>
             {item.content.error_analysis.reason && (
               <Text className="block text-xs text-muted-foreground mb-1">{item.content.error_analysis.reason}</Text>
@@ -1244,7 +1301,7 @@ export default function DetailPage() {
         {item && plan && (plan.in_review_book || plan.status === 'graduated') && (
           <Card className="rounded-2xl border-border p-4 mb-4">
             <View className="flex flex-row items-center justify-between mb-1">
-              <Text className="block text-sm font-semibold text-foreground">复习排程</Text>
+              <Text className="block text-base font-semibold text-foreground">复习排程</Text>
               <Text className="block text-xs text-muted-foreground">
                 {plan.status === 'graduated'
                   ? `已走完 ${plan.total_stages} 档`
@@ -1305,7 +1362,7 @@ export default function DetailPage() {
 
         {/* P2-17 相似 / 变式题（基于用户自建错题历史） */}
         <View className="mb-4">
-          <View className="block text-sm font-semibold text-foreground mb-2" onClick={toggleSimilar}>
+          <View className="block text-base font-semibold text-foreground mb-2" onClick={toggleSimilar}>
             相似 / 变式题 {similarOpen ? '▾' : '▸'}
           </View>
           {similarOpen && (
@@ -1341,16 +1398,34 @@ export default function DetailPage() {
             ⚠️ 必须等 item 到位再挂载：AnswerEditor 的 useState 初值取 item.content，
             首帧 item=null 时渲染会 TypeError 崩整页（2026-10-22 详情页打不开根因，
             回归引入于 d3e4e98）。 */}
-        <AnswerSolutionEditor
-          value={answerDraft}
-          onBoxFocus={() => kb.reveal('#answer-box')}
-          cursor={aCaret.cursor}
-          // ⚠️ 同上：实时同步 state，别藏 ref
-          onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
-          onCaret={(c) => aCaret.track(c)}
-          onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
-          onInsert={insertAnswerSymbol}
-        />
+        {/* P-040/D-124：文字答案默认收起（本题已有解答图时）。
+            图片形态的答案（答题卡图）已经在上面全宽展示，这里再给一个 128px 的空框，
+            会被读成"还得把图里的答案手抄一遍"。有字 / 采纳搜题结果 → 自动展开，
+            所以不会出现"搜了却看不见"。 */}
+        {aTextVisible ? (
+          <AnswerSolutionEditor
+            value={answerDraft}
+            onBoxFocus={() => kb.reveal('#answer-box')}
+            cursor={aCaret.cursor}
+            // ⚠️ 同上：实时同步 state，别藏 ref
+            onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
+            onCaret={(c) => aCaret.track(c)}
+            onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
+            onInsert={insertAnswerSymbol}
+            onCollapse={() => setATextOpen(false)}
+          />
+        ) : (
+          <View
+            className="mt-4 rounded-2xl border border-dashed border-border px-4 py-3 mb-2"
+            onClick={() => setATextOpen(true)}
+          >
+            <Text className="block text-sm font-semibold text-foreground mb-1">答案与解题过程</Text>
+            <Text className="block text-sm text-muted-foreground">
+              ＋ 用文字补充答案 / 解析（可选）
+              {item?.answer_image_urls?.length ? ' · 本题已有解答图，导出时与文字一起带出' : ''}
+            </Text>
+          </View>
+        )}
 
         {item && (
           <AnswerEditor
@@ -1362,6 +1437,8 @@ export default function DetailPage() {
               const merged = joinAnswerSolution(latexToReadable(a), latexToReadable(s))
               aDraftRef.current = merged
               setAnswerDraft(merged)
+              // P-040/D-124：采纳后必须展开，否则结果写进了一个收起的框 = 用户以为搜题失败
+              setATextOpen(true)
               dirtyRef.current = true
             }}
           />
@@ -1377,7 +1454,10 @@ export default function DetailPage() {
       <View style={{
         position: 'fixed', bottom: 0, left: 0, right: 0,
         display: 'flex', flexDirection: 'row', gap: '12px',
-        padding: '12px 16px', backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
+        paddingTop: '12px', paddingLeft: '16px', paddingRight: '16px',
+        // D-144：同上，避开 iPhone 安全区（安卓恒 12px）
+        paddingBottom: `${bottomBarPadding()}px`,
+        backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
       }}
       >
         <Button variant="outline" className="flex-1 h-11 rounded-xl" onClick={handlePrint}>

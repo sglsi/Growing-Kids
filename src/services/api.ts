@@ -14,6 +14,7 @@ import Taro from '@tarojs/taro'
 import { Network } from '@/network'
 import { isRemoteImageUrl } from '@/utils/url'
 import { buildHeaders, captureUserId } from '@/services/net'
+import { ensureAuthToken } from '@/services/auth-bootstrap'
 import { invalidateDomain } from '@/services/cache'
 import { runJob } from '@/services/jobs'
 import type {
@@ -170,34 +171,108 @@ export interface UploadOpts {
 // ============================================================
 const UPLOAD_MAX_SIDE = 1600
 const UPLOAD_COMPRESS_QUALITY = 80
+/** 超过它就一定要压，即使长边没超 1600（大图省流量，也躲 60s 硬超时） */
+const UPLOAD_SOFT_BYTES = 2 * 1024 * 1024
+/**
+ * 服务端 `/api/upload` 的 multer 硬上限是 **20MB**（upload.controller.ts 的
+ * `limits.fileSize`），超了直接 413 File too large，请求体根本进不了业务层。
+ * 这里留 1MB 余量给 multipart 头/表单字段，本地先拦一道并给中文原因，
+ * 免得用户只看到一句英文 "File too large"（2026-11-23 iOS 真机实测）。
+ */
+const UPLOAD_HARD_LIMIT = 19 * 1024 * 1024
 
-/** 把本地图片压到长边 ≤1600 / q80；非图片、已足够小、或压缩失败时原样返回 */
-async function compressForUpload(filePath: string): Promise<string> {
-  if (!filePath || isRemoteImageUrl(filePath)) return filePath
-  // 只压图片扩展名，避免把 PDF/docx 交给 getImageInfo 报错
-  if (!/\.(jpe?g|png|webp|bmp|heic|heif)$/i.test(filePath)) return filePath
-  try {
-    const info = await Taro.getImageInfo({ src: filePath })
-    const longSide = Math.max(info.width || 0, info.height || 0)
-    if (!longSide || longSide <= UPLOAD_MAX_SIDE) return filePath
-    const ratio = UPLOAD_MAX_SIDE / longSide
-    const res = await Taro.compressImage({
-      src: filePath,
-      quality: UPLOAD_COMPRESS_QUALITY,
-      compressedWidth: Math.max(1, Math.round(info.width * ratio)),
-      compressedHeight: Math.max(1, Math.round(info.height * ratio)),
-    })
-    return res.tempFilePath || filePath
-  } catch {
-    // 任何异常都回退原路径：宁可多传点流量，也不能让上传失败
-    return filePath
-  }
+/**
+ * 读本地文件字节数。取不到返回 0（＝未知，调用方按「不拦」处理）。
+ * 走原生 `wx.getFileSystemManager`：Taro 4.x 没给 getFileInfo 的运行时实现，
+ * 直接用 Taro.getFileSystemManager() 在真机上会拿到 undefined。
+ */
+function fileSizeOf(filePath: string): Promise<number> {
+  return new Promise((resolve) => {
+    try {
+      const g = globalThis as unknown as {
+        wx?: {
+          getFileSystemManager?: () => {
+            getFileInfo?: (opt: {
+              filePath: string
+              success?: (r: { size?: number }) => void
+              fail?: () => void
+            }) => void
+          }
+        }
+      }
+      const fs = g.wx?.getFileSystemManager?.()
+      if (fs?.getFileInfo) {
+        fs.getFileInfo({
+          filePath,
+          success: (r) => resolve(Number(r?.size) || 0),
+          fail: () => resolve(0),
+        })
+        return
+      }
+    } catch {
+      /* 回落为未知 */
+    }
+    resolve(0)
+  })
 }
 
-export async function uploadFile(
-  filePath: string,
-  opts: UploadOpts = {},
-): Promise<{
+/**
+ * 把本地图片压到长边 ≤1600 / q80；非图片、已足够小、或压缩失败时原样返回。
+ *
+ * 🔴 2026-11-23 修复（iOS 记忆页图片上传 413）：
+ * 旧实现**只按扩展名**判断「是不是图片」（`/\.(jpe?g|png|...)$/`）。iOS 的
+ * `chooseMedia` 临时路径经常没有扩展名（`wxfile://tmp_xxx`、`http://tmp/xxx`），
+ * 于是整段压缩被跳过 ⇒ iPhone 原图（HEIC/48MP JPEG）二三十 MB 直接上传 ⇒
+ * 服务端 multer 20MB 上限返回 **413 File too large**，八连拍里只有小的那几张成功。
+ * 现在改成**先问 `getImageInfo` 能否读出尺寸**：能读就是图片，必须过压缩；
+ * 读不出（PDF/docx/视频）才原样交给后端按魔数判定。体积超 2MB 也强制压。
+ */
+async function compressForUpload(filePath: string): Promise<string> {
+  if (!filePath || isRemoteImageUrl(filePath)) return filePath
+  const size = await fileSizeOf(filePath)
+  let info: { width?: number; height?: number } | null = null
+  try {
+    info = await Taro.getImageInfo({ src: filePath })
+  } catch {
+    info = null // 不是图片（PDF/docx/视频）：原样返回
+  }
+  const w = Number(info?.width) || 0
+  const h = Number(info?.height) || 0
+  if (!w || !h) return filePath
+
+  const longSide = Math.max(w, h)
+  const needBySide = longSide > UPLOAD_MAX_SIDE
+  const needBySize = size > UPLOAD_SOFT_BYTES
+  if (!needBySide && !needBySize) return filePath
+
+  const ratio = Math.min(1, UPLOAD_MAX_SIDE / longSide)
+  const compressedWidth = Math.max(1, Math.round(w * ratio))
+  const compressedHeight = Math.max(1, Math.round(h * ratio))
+  // 两轮：常规 q80；压完仍偏大就再降到 q60（有的机型忽略 quality，第二轮纯粹兜底）
+  for (const quality of [UPLOAD_COMPRESS_QUALITY, 60]) {
+    try {
+      const res = await Taro.compressImage({
+        src: filePath,
+        quality,
+        compressedWidth,
+        compressedHeight,
+      })
+      const out = res.tempFilePath || ''
+      if (!out || out === filePath) continue
+      const outSize = await fileSizeOf(out)
+      // 压完还超过软阈值 4 倍（≈8MB）且不是最后一轮 ⇒ 换更低质量再试
+      if (outSize > UPLOAD_SOFT_BYTES * 4 && quality !== 60) continue
+      return out
+    } catch {
+      /* 换下一轮；都失败就回退原图 */
+    }
+  }
+  // 任何异常都回退原路径：压缩是优化，不能因为它让上传彻底不可用
+  return filePath
+}
+
+/** `/api/upload` 成功体（提到外面是为了让 413/配额的错误分支也能共用同一类型） */
+export interface UploadFileResult {
   key: string
   url: string
   thumb_key?: string
@@ -206,13 +281,25 @@ export async function uploadFile(
   timeline_id?: string
   library_id?: string
   deduped?: boolean
-  /** #121 业务条目层去重：命中已有条目，本次未新建 */
+  /** #121 业务条目层去重：命中已有条目，本次未新建（不要当成"新增成功"来提示） */
   duplicated?: boolean
-  /** 命中的条目原本在回收站，已恢复 */
+  /** D-156 起项目无回收站：删除即物理删除，本字段恒为 false（仅为老服务端兼容保留） */
   restored?: boolean
-}> {
+}
+
+export async function uploadFile(
+  filePath: string,
+  opts: UploadOpts = {},
+): Promise<UploadFileResult> {
   // 上传前先在本机粗压（省流量）；服务端还会再精压一次
   const srcPath = await compressForUpload(filePath)
+  // D-139：本地先量体积。服务端 multer 是 20MB 硬上限，超了直接 413，
+  // 用户只会看到英文 "File too large"；这里提前拦住并说清原因与办法。
+  const finalSize = await fileSizeOf(srcPath)
+  if (finalSize > UPLOAD_HARD_LIMIT) {
+    const mb = (finalSize / 1024 / 1024).toFixed(1)
+    throw new Error(`文件太大（${mb}MB，上限 20MB），请裁剪或重新选择`)
+  }
   // purpose / archive_to 同时放进 query（url）与 multipart 表单字段（formData），双保险：
   // 部分容器/中间层会丢弃 query，部分会丢弃表单字段，两端都读即可确保后端拿到。
   const qs: string[] = []
@@ -227,6 +314,10 @@ export async function uploadFile(
   if (opts.folderId) formData.folder_id = opts.folderId
   // 原始文件名随表单上传（UTF-8 安全；见 UploadOpts.fileName 注释）
   if (opts.fileName) formData.original_name = encodeURIComponent(opts.fileName)
+  // D-135：项目允许「未登录可用」，但业务请求实际靠匿名令牌鉴权。
+  // 冷启动后第一个动作就是上传（题答分传/导入文档）时，本地可能还没有令牌；
+  // 先换好再发，避免几 MB 的文件白传一次再吃 401 重来（微信上传硬超时 60s）。
+  await ensureAuthToken()
   const res = await Network.uploadFile({
     url,
     filePath: srcPath,
@@ -245,29 +336,38 @@ export async function uploadFile(
   })
   captureUserId(res)
   console.log('[Upload Response]', res.statusCode, res.data)
-  const body = typeof res.data === 'string'
-    ? JSON.parse(res.data)
-    : (res.data as ApiEnvelope<{
-        key: string
-        url: string
-        thumb_key?: string
-        thumb_url?: string
-        type: 'image' | 'document'
-        timeline_id?: string
-        library_id?: string
-        deduped?: boolean
-        /** #121 业务层去重：命中已有条目，本次未新建（不要当成"新增成功"来提示） */
-        duplicated?: boolean
-        /** 命中的那份原本在回收站，已被恢复回列表 */
-        restored?: boolean
-      }>)
+  // 413/502 之类可能返回纯文本或 HTML，JSON.parse 会抛 SyntaxError 把真实原因盖掉
+  let body: ApiEnvelope<UploadFileResult> | undefined
+  try {
+    body = typeof res.data === 'string' ? JSON.parse(res.data) : (res.data as typeof body)
+  } catch {
+    body = undefined
+  }
   if (res.statusCode < 200 || res.statusCode >= 300) {
-    // 配额超限（413）时把 code 带出去，便于 UI 区分「空间满」与「张数满」并引导清理/升级
-    const err = new Error(body?.msg || '上传失败') as Error & { quotaCode?: string; quota?: unknown }
-    if (body?.code === 'QUOTA_BYTES' || body?.code === 'QUOTA_COUNT') {
-      err.quotaCode = body.code
-      err.quota = body.data
+    // 配额超限（413）会带业务 code；multipart 体积超限（20MB）只有英文 "File too large"。
+    // D-139：后者原来原样透给用户，看起来像「功能坏了」，现在给可操作的中文。
+    const raw = (body ?? {}) as { code?: unknown; msg?: unknown; data?: unknown }
+    const quotaCode =
+      raw.code === 'QUOTA_BYTES' || raw.code === 'QUOTA_COUNT' ? String(raw.code) : ''
+    const msgText = typeof raw.msg === 'string' ? raw.msg : ''
+    const tooLarge = res.statusCode === 413 || /too large|entity too large/i.test(msgText)
+    const err = new Error(
+      quotaCode
+        ? (msgText || '上传失败')
+        : tooLarge
+          ? '文件太大（超出 20MB 上限），请裁剪或重新选择'
+          : (msgText || '上传失败'),
+    ) as Error & { quotaCode?: string; quota?: unknown; statusCode?: number; reason?: string }
+    if (quotaCode) {
+      err.quotaCode = quotaCode
+      err.quota = raw.data
     }
+    // D-145：把 HTTP 状态码与 reason 挂到错误上。页面要据此区分
+    // 「令牌失效」（401 + NEED_AUTH_TOKEN/TOKEN_INVALID）与「换不到新身份」
+    // （401 后 auth-bootstrap 记录 429/网络失败），否则一律笼统一句
+    // 「身份校验没通过」，真机排查只能靠猜。
+    err.statusCode = res.statusCode
+    err.reason = ((raw as { data?: { reason?: string } }).data?.reason) || ''
     throw err
   }
   // 上传即建条目的 purpose（save/memory）要失效对应缓存域；
@@ -280,7 +380,7 @@ export async function uploadFile(
   } else if (opts.purpose === 'memory') {
     invalidateDomain('mem')
   }
-  return body.data
+  return (body as ApiEnvelope<UploadFileResult>).data
 }
 
 /**
@@ -386,7 +486,7 @@ export function matchSubject(name: string, subjects: Subject[]): string | null {
     生物: ['生物'],
     历史: ['历史'],
     地理: ['地理'],
-    政治: ['政治', '道法', '思想品德', '道德与法治', '法治'],
+    道法: ['道法', '政治', '思想品德', '道德与法治', '法治'],
     生活: ['生活', '生活常识', '常识', '其他', '其它', '综合', '通用', '未分类'],
   }
   for (const canon of Object.keys(aliases)) {
@@ -917,8 +1017,75 @@ export function combineLibraryImages(keys: string[], name: string, folderId?: st
 }
 
 // ============================================================
+// P-042 资料文件内容编辑（PDF 加删页 / Word 保真改写）
+// source='library' 资料库条目；'document' 导出产物（documents 表）。
+// 编辑成功后失效 lib + doc 两个缓存域。
+// ============================================================
+
+export type EditSource = 'library' | 'document'
+
+export function editPdfFile(payload: {
+  source: EditSource
+  doc_id: string
+  op: 'append' | 'remove'
+  keys?: string[]
+  page_indexes?: number[]
+}) {
+  return invalidateAfter(
+    unwrap<{ id: string; before: number; after: number }>(
+      Network.request({ url: '/api/library/edit-pdf', method: 'POST', data: payload, header: authHeaders() }),
+    ),
+    'lib', 'doc',
+  )
+}
+
+export interface DocStructurePayload {
+  paragraphs: Array<{ id: string; text: string; imageIds: string[] }>
+  images: Array<{ id: string; rId: string; target: string; ext: string }>
+}
+
+export function fetchDocxStructure(source: EditSource, docId: string) {
+  return unwrap<DocStructurePayload>(
+    Network.request({ url: '/api/library/docx-structure', method: 'POST', data: { source, doc_id: docId }, header: authHeaders() }),
+  )
+}
+
+export type DocEditOpPayload =
+  | { op: 'replace_text'; paragraph_id: string; text: string }
+  | { op: 'add_text'; text: string }
+  | { op: 'remove_image'; image_id: string }
+  | { op: 'add_image'; key: string }
+
+export function editDocxFile(payload: { source: EditSource; doc_id: string; ops: DocEditOpPayload[] }) {
+  return invalidateAfter(
+    unwrap<{ id: string; applied: number; paragraphs: number; images: number }>(
+      Network.request({ url: '/api/library/edit-docx', method: 'POST', data: payload, header: authHeaders() }),
+    ),
+    'lib', 'doc',
+  )
+}
+
+// ============================================================
 // D-068 资料库文件夹（无限层级）
 // ============================================================
+/**
+ * D-133/P-046 Q4①：识别功能里用户校对接受后，把校对文本回写为可信检索层。
+ * 只传用户确认后的文本；机器 OCR 文本没有接口能写出或读回前端。
+ */
+export function markLibraryOcrReviewed(id: string, text: string) {
+  return invalidateAfter(
+    unwrap<{ id: string }>(
+      Network.request({
+        url: `/api/library/${encodeURIComponent(id)}/ocr-reviewed`,
+        method: 'POST',
+        data: { text },
+        header: authHeaders(),
+      }),
+    ),
+    'lib',
+  )
+}
+
 export function fetchLibraryFolders() {
   return unwrap<LibraryFolder[]>(
     Network.request({ url: '/api/library/folders', method: 'GET', header: authHeaders() }),
@@ -1298,7 +1465,7 @@ export async function recognizeDocument(
   )
   const items = (data?.items || []).map(normalizeItem)
   if (items.length === 0) {
-    throw new Error('未识别到题目，请确认文档内容为文字（扫描件PDF请用拍照识别）')
+    throw new Error('未识别到题目，请确认文档内容为文字（扫描件 PDF 请用「快速录入」）')
   }
   return items
 }
@@ -1890,13 +2057,19 @@ export interface CombineResult {
   images: number
 }
 
-export function combineToPdf(ids: string[], format: CombineFormat = 'pdf', includeAnswers = false) {
+export function combineToPdf(
+  ids: string[],
+  format: CombineFormat = 'pdf',
+  includeAnswers = false,
+  /** D-142：归档名由用途决定，与 document/export 的「练习卷 / 答疑解惑 · 日期」对齐 */
+  title?: string,
+) {
   return invalidateAfter(
     unwrap<CombineResult>(
       Network.request({
         url: '/api/pdf/combine',
         method: 'POST',
-        data: { ids, format, include_answers: !!includeAnswers },
+        data: { ids, format, include_answers: !!includeAnswers, ...(title ? { title } : {}) },
         header: authHeaders(),
       }),
     ),
@@ -1953,10 +2126,12 @@ export interface ProcessImageOpts {
   /** 整体超时（毫秒），到点直接失败而不无限转圈，默认 90s */
   timeout?: number
   /**
-   * 智能高清(enhance)专用：升采样倍率，默认 2，支持 2/3/4。
+   * 智能高清(enhance)专用：升采样倍率，默认 2，支持 1/2/3/4。
+   *  - 1 = 不放大（D-150：增亮确认走「原尺寸 + 保色」，不主动增加图片大小）
+   *  - 2/3/4 = 用户显式选择的高清扩展档
    * 仅在后端 IMG_PIPELINE_MODE ∈ {new, hybrid} 时生效；否则后端回落图生图。
    */
-  sr_scale?: 2 | 3 | 4
+  sr_scale?: 1 | 2 | 3 | 4
   /**
    * 智能高清(enhance)专用：推理模式。
    *  - 'classical'（默认）：轻量零权重 SR，CPU 上快、对文档文字稳

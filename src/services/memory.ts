@@ -1,6 +1,6 @@
 import { Network } from '@/network'
 import { invalidateDomain } from '@/services/cache'
-import { captureUserId } from '@/services/net'
+import { buildHeaders, captureUserId } from '@/services/net'
 
 /**
  * 统一解包：与 `services/api.ts` 的 `unwrap` 同口径（HTTP 2xx + body.code===200 → body.data）。
@@ -216,7 +216,9 @@ export function updateMemory(id: string, payload: UpdateMemoryPayload) {
 /** 删除（软删） */
 export function deleteMemory(id: string) {
   return invalidateAfter(
-    Network.request<{ id: string }>({ url: `/api/memories/${id}`, method: 'DELETE' }),
+    unwrap<{ id: string }>(
+      Network.request({ url: `/api/memories/${id}`, method: 'DELETE', header: buildHeaders() }),
+    ),
     'mem',
   )
 }
@@ -224,34 +226,50 @@ export function deleteMemory(id: string) {
 /** 批量删除 */
 export function batchDeleteMemories(ids: string[]) {
   return invalidateAfter(
-    Network.request<{ count: number }>({
-      url: '/api/memories/batch-delete',
-      method: 'POST',
-      data: { ids },
-    }),
+    unwrap<{ count: number }>(
+      Network.request({
+        url: '/api/memories/batch-delete',
+        method: 'POST',
+        header: buildHeaders(),
+        data: { ids },
+      }),
+    ),
     'mem',
   )
 }
 
 /** 追加媒体 */
+/**
+ * 追加媒体。
+ * 🔴 D-138：旧版这里既不 header 也不 unwrap —— Network.request 对非 401 的
+ * 4xx/5xx 只是 resolve，编辑页 await 到的是完整响应对象而非业务数据，
+ * 于是「媒体没挂上」也会走到「已保存」弹窗，用户以为图片传上去又看不见。
+ * 与 createMemory 同口径：显式带身份头 + unwrap 抛错。
+ */
 export function addMemoryMedia(memoryId: string, payload: CreateMemoryMediaPayload) {
   return invalidateAfter(
-    Network.request<MemoryMedia>({
-      url: `/api/memories/${memoryId}/media`,
-      method: 'POST',
-      data: payload,
-    }),
+    unwrap<MemoryMedia>(
+      Network.request({
+        url: `/api/memories/${memoryId}/media`,
+        method: 'POST',
+        header: buildHeaders(),
+        data: payload,
+      }),
+    ),
     'mem',
   )
 }
 
-/** 删除媒体 */
+/** 删除媒体（同上，失败必须冒泡，不许静默） */
 export function deleteMemoryMedia(memoryId: string, mediaId: string) {
   return invalidateAfter(
-    Network.request<{ id: string }>({
-      url: `/api/memories/${memoryId}/media/${mediaId}`,
-      method: 'DELETE',
-    }),
+    unwrap<{ id: string }>(
+      Network.request({
+        url: `/api/memories/${memoryId}/media/${mediaId}`,
+        method: 'DELETE',
+        header: buildHeaders(),
+      }),
+    ),
     'mem',
   )
 }

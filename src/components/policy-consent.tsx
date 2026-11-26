@@ -92,18 +92,18 @@ export default function PolicyConsent() {
       style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}
     >
       <View className="w-full rounded-2xl bg-background px-5 pb-5 pt-5" style={{ maxWidth: 620 }}>
-        <Text className="block text-[16px] font-semibold text-foreground">隐私保护提示</Text>
+        <Text className="block text-base font-semibold text-foreground">隐私保护提示</Text>
 
-        <Text className="mt-3 block text-[13px] leading-[21px] text-foreground">{POLICY_CONSENT_TEXT}</Text>
+        <Text className="mt-3 block text-sm leading-[21px] text-foreground">{POLICY_CONSENT_TEXT}</Text>
 
         {/* 声明入口放在下部：点开是独立整页，读多细由用户自己决定 */}
         <View className="mt-3 flex flex-row flex-wrap items-center">
           <View onClick={openAgreement}>
-            <Text className="block text-[13px] leading-[22px] text-brand-text">《用户协议》</Text>
+            <Text className="block text-sm leading-[22px] text-brand-text">《用户协议》</Text>
           </View>
-          <Text className="block text-[13px] leading-[22px] text-muted-foreground"> 和 </Text>
+          <Text className="block text-sm leading-[22px] text-muted-foreground"> 和 </Text>
           <View onClick={openPolicy}>
-            <Text className="block text-[13px] leading-[22px] text-brand-text">《隐私政策》</Text>
+            <Text className="block text-sm leading-[22px] text-brand-text">《隐私政策》</Text>
           </View>
         </View>
 
@@ -117,14 +117,14 @@ export default function PolicyConsent() {
               checked ? 'border-brand bg-brand' : 'border-border bg-background'
             }`}
           >
-            {checked ? <Text className="text-[12px] text-[color:var(--brand-foreground)]">✓</Text> : null}
+            {checked ? <Text className="text-xs text-[color:var(--brand-foreground)]">✓</Text> : null}
           </View>
-          <Text className="text-[12px] leading-[19px] text-foreground">
+          <Text className="text-sm leading-[19px] text-foreground">
             我已阅读并同意《用户协议》与《隐私政策》（我是该学习账号的监护人）
           </Text>
         </View>
 
-        <Text className="mt-2 block text-[11px] leading-[18px] text-muted-foreground">
+        <Text className="mt-2 block text-xs leading-[18px] text-muted-foreground">
           可随时在「我的 → 隐私与账号」中查看全文或撤回同意。
         </Text>
 
@@ -133,13 +133,13 @@ export default function PolicyConsent() {
             className="flex h-11 flex-1 items-center justify-center rounded-xl border border-border"
             onClick={later}
           >
-            <Text className="text-[14px] text-muted-foreground">暂不同意</Text>
+            <Text className="text-sm text-muted-foreground">暂不同意</Text>
           </View>
           <View
             className={`flex h-11 flex-[1.4] items-center justify-center rounded-xl ${checked ? 'bg-brand' : 'bg-muted'}`}
             onClick={accept}
           >
-            <Text className={`text-[15px] font-medium ${checked ? 'text-[color:var(--brand-foreground)]' : 'text-muted-foreground'}`}>
+            <Text className={`text-base font-medium ${checked ? 'text-[color:var(--brand-foreground)]' : 'text-muted-foreground'}`}>
               同意并继续
             </Text>
           </View>

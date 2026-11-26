@@ -326,7 +326,7 @@ const H5ErrorOverlayHost = () => {
                             className="min-h-0 flex-1 w-full"
                             orientation="both"
                           >
-                            <View className="inline-block min-w-full whitespace-pre px-3 py-3 pb-8 font-mono text-xs leading-6 text-zinc-200">
+                            <View className="inline-block min-w-full whitespace-pre px-3 py-3 pb-8 font-mono text-sm leading-6 text-zinc-200">
                               {store.report}
                             </View>
                           </ScrollArea>

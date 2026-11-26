@@ -120,7 +120,7 @@ export default function WrongqTextPanel(props: Props) {
                   >
                     {on ? <Text style={{ fontSize: 10, lineHeight: '14px', color: BRAND_FOREGROUND }}>✓</Text> : null}
                   </View>
-                  <Text className="block text-xs text-foreground" style={{ flex: 1, lineHeight: '18px' }}>
+                  <Text className="block text-sm text-foreground" style={{ flex: 1, lineHeight: '18px' }}>
                     {seg.text}
                   </Text>
                 </View>

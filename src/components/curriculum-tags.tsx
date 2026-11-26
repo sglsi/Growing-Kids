@@ -64,7 +64,7 @@ export default function CurriculumTags({ stem }: Props) {
   return (
     <View className="mb-2 rounded-lg p-2" style={{ borderColor: 'rgba(11,122,85,0.18)', borderWidth: 1, backgroundColor: 'rgba(11,122,85,0.05)' }}>
       {/* 事先声明：常驻，不受开关影响 */}
-      <Text className="block text-xs" style={{ color: INK, lineHeight: '1.6' }}>
+      <Text className="block text-sm" style={{ color: INK, lineHeight: '1.6' }}>
         {disclaimer || CURRICULUM_TAG_DISCLAIMER}
       </Text>
 

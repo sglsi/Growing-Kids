@@ -6,7 +6,7 @@ import { View, Text, ScrollView, Input, Image as TaroImage, Picker } from '@taro
 import { flushSync } from '@tarojs/react'
 import Taro from '@tarojs/taro'
 import { useState, useEffect, useRef } from 'react'
-import { Crop, Wand, Sparkles, Eraser } from 'lucide-react-taro'
+import { Crop, Wand, Sparkles, Camera } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -15,13 +15,19 @@ import SegmentedTabs from '@/components/segmented-tabs'
 import ImageEditor from '@/components/image-editor'
 import MaterialPicker from '@/components/material-picker'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
+// D-125：操作草稿续接 + 离开前确认（思傅 2026-11-21「左滑误退要重做一遍」）
+import { saveDraft, loadDraft, clearDraft, draftAgeText } from '@/lib/op-draft'
+import { setLeaveGuard } from '@/lib/leave-guard'
+// D-144：正常退出（左上角返回/确认离开）不恢复草稿；只有误滑与进程被杀才恢复
+import { useEdgeSwipeGuard } from '@/lib/edge-swipe'
+import { bottomBarPadding } from '@/lib/safe-area'
 import { CheckDot } from '@/components/selection-bar'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import {
   fetchSubjects, recognizePaper, recognizeSeparate,
-  recognizeDocumentByUrl, uploadFile, uploadImage, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch,
+  recognizeDocumentByUrl, uploadFile, uploadImage, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
   recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages,
   warmupOcr, warmupQuiet,
   type Subject, type RecognizeResult, type LibraryDoc, type ImageAction, type WrongBlockSummary, type PageTextSegment, type BoardExportItem, type CreateTimelinePayload, type PageFigure, type CropUploaded,
@@ -46,6 +52,7 @@ import {
   type SectionedRef,
 } from '@/lib/question-locate'
 import { hideLoadingSafe } from '@/lib/loading'
+import { useFontScaleClass } from '@/services/font-scale'
 
 type Mode = 'paper' | 'split' | 'doc'
 
@@ -145,13 +152,74 @@ const MAX_BOARD_PAGES = 9
 const MAX_BOARD_ENTRIES = 30
 const MAX_ENTRY_IMAGES = 9
 
+/** D-125 操作草稿：字段一改必须 bump 版本（旧草稿自动作废，避免半新半旧的数据打崩页面） */
+const RECOG_DRAFT_KEY = 'recognize'
+const RECOG_DRAFT_V = 1
+
+/**
+ * 写进本地的「这次没做完的活」（D-125 · 思傅 2026-11-21）。
+ *
+ * 为什么只存这几样：都是**重做代价高**且**已经在云端有落点**的中间态——
+ *   来源页/裁剪图/接受识别的文字，背后都有 file_key（生产 local 驱动下 URL 是
+ *   `https://deep-root.cn/api/storage/files/<key>`，不带签名、不会过期）；
+ *   OCR 段落、题号、学科都是纯数据。
+ * 为什么不存识别/合成的本机临时文件：`wxfile://tmp_*` 跨进程大概率已失效，
+ *   存了只会恢复出一堆裂图，等于骗人。
+ */
+interface RecogDraft {
+  mode: Mode
+  paperImage: string
+  drafts: Draft[]
+  docName: string
+  docUrl: string
+  boardPages: BoardPage[]
+  board: BoardEntry[]
+  activePage: number
+}
+
+/** 草稿里有没有"值得恢复"的实质内容（空壳不恢复，免得每次进来都弹提示条） */
+function draftHasContent(d: RecogDraft): boolean {
+  if (d.paperImage || d.docUrl) return true
+  if ((d.drafts || []).length > 0) return true
+  if ((d.boardPages || []).length > 0) return true
+  return (d.board || []).some((e) => !!e.text?.trim() || (e.images?.length ?? 0) > 0 || (e.answerImages?.length ?? 0) > 0)
+}
+
 export default function RecognizePage() {
+  const fontClass = useFontScaleClass()
   /**
    * 键盘避让（思傅 2026-11-02）：本页固定高度 ScrollView 内部滚动，
    * 微信 textarea 的 adjustPosition 只上推页面 ⇒ 识别结果卡片靠下时被输入法盖住。
    * 见 lib/use-keyboard-avoid.ts。`160` = 原有的 pb-40。
    */
   const kb = useKeyboardAvoid(160)
+  /**
+   * D-136：识别成功后把结果「送进眼睛」，不只是一闪而过的 toast。
+   * 本页是固定高度 ScrollView（页面本身不滚），所以必须量容器相对
+   * ScrollView 的位置再写受控 scrollTop；量晚了 DOM 还没挂载，量早了被
+   * 下一次 setState 打回，故统一延迟一帧 + 用 kb.scrollTo。
+   */
+  const revealRecognitionResult = (selector: string) => {
+    setTimeout(() => {
+      const q = Taro.createSelectorQuery()
+      q.select('#recognize-scroll').scrollOffset()
+      q.select('#recognize-scroll').boundingClientRect()
+      q.select(selector).boundingClientRect()
+      q.exec((res: unknown[]) => {
+        const so = res?.[0] as { scrollTop?: number } | null
+        const sv = res?.[1] as { top?: number } | null
+        const el = res?.[2] as { top?: number } | null
+        if (!so || typeof sv?.top !== 'number' || typeof el?.top !== 'number') return
+        const target = Math.max(0, (so.scrollTop || 0) + (el.top - sv.top) - 16)
+        kb.scrollTo(target)
+      })
+    }, 80)
+  }
+  /**
+   * 「按题号提取」缺段落时的自动 OCR 是内部步骤，用户正在题号流程里；
+   * 这时不要抢滚动/展开整页面板，否则刚点的定位框会被推走（M53 A12 行为不变）。
+   */
+  const suppressOcrRevealRef = useRef(false)
   /**
    * 页面是否已卸载（GK-23-19）。
    * 精准 OCR 是「提交任务 + 轮询」，最长 190s；用户识别一页就返回上一页时，
@@ -166,11 +234,16 @@ export default function RecognizePage() {
     }
   }, [])
   const [mode, setMode] = useState<Mode>(() => (Taro.getStorageSync('recog_mode') || 'paper') as Mode)
+  /** D-125：本次进来是否恢复了上次的草稿（0 = 没有）。有值就渲染顶部恢复提示条 */
+  const [restoredAt, setRestoredAt] = useState(0)
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [defaultSubject, setDefaultSubject] = useState('')
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [loading, setLoading] = useState(false)
   const [paperImage, setPaperImage] = useState('')
+  /** P-040/D-119：文字/解答降为次要——OCR 面板默认收起，用户主动展开才占屏 */
+  const [expandedOcrEntries, setExpandedOcrEntries] = useState<Record<number, boolean>>({})
+  const [pageOcrExpanded, setPageOcrExpanded] = useState(false)
   const [questionImage, setQuestionImage] = useState('')
   const [answerImage, setAnswerImage] = useState('')
   const [docFile, setDocFile] = useState('')
@@ -178,6 +251,8 @@ export default function RecognizePage() {
   // 再「识别题目」提取内容；识别结果不自动入库，由用户点底部「存入收件箱」自选。
   const [docName, setDocName] = useState('')     // 展示名（文件名）
   const [docUrl, setDocUrl] = useState('')       // 已导入的云端 URL（识别用）
+  // D-133/P-046 Q4①：从资料库选来的文档 id，仅用于校对后回写隐藏检索层（不展示机器 OCR）
+  const [recognizedLibraryId, setRecognizedLibraryId] = useState('')
   const [docImporting, setDocImporting] = useState(false)
   const [unmatched, setUnmatched] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
@@ -253,12 +328,135 @@ export default function RecognizePage() {
   const [editImg, setEditImg] = useState<{ entryIdx: number; imgIdx: number; url: string } | null>(null)
   // 来源页点开大图 → 编辑器（思傅 2026-10-21：来源页同样「点图片 = 打开并编辑」，与「＋裁剪题目」分开）
   const [pageEditImg, setPageEditImg] = useState<{ pageIdx: number; url: string } | null>(null)
+  /** D-125：保存成功后 state 会清空，但「另存 Word」还要用到这批识别结果 */
+  const savedDraftsRef = useRef<Draft[] | null>(null)
   const boardIdRef = useRef(0)
 
   // #150 诊断：OCR 自检弹层（定位「未检测到文本」根因）
   const [diagLoading, setDiagLoading] = useState(false)
   const [diagText, setDiagText] = useState<string | null>(null)
   const [diagError, setDiagError] = useState<string | null>(null)
+
+  /**
+   * D-125 ①：进页面先铺上次的草稿（思傅 2026-11-21）。
+   *
+   * 场景：裁剪时手指贴屏幕左边起手，被系统当成「返回」直接弹出去，再进来全没了。
+   * 平台侧禁止不了（`disableSwipeBack` 自微信 7.0.5 起失效），所以这里做兜底：
+   * 恢复来源页/已裁好的题/识别结果，并在顶部明说「恢复了什么、什么时候的」，
+   * 用户不想接着做可以一键丢弃 —— 不搞"悄悄恢复"那种让人怀疑数据来源的体验。
+   *
+   * ⚠️ 必须放在下面「split 模式补一条空题」的 effect **之前**：
+   *    那个 effect 见 board 为空就塞一条空题目，先恢复再渲染才不会多出一条。
+   */
+  const draftRestoredRef = useRef(false)
+  useEffect(() => {
+    if (draftRestoredRef.current) return
+    draftRestoredRef.current = true
+    const box = loadDraft<RecogDraft>(RECOG_DRAFT_KEY, RECOG_DRAFT_V)
+    if (!box || !draftHasContent(box.data)) {
+      clearDraft(RECOG_DRAFT_KEY)
+      return
+    }
+    const d = box.data
+    setMode(d.mode || 'paper')
+    setPaperImage(d.paperImage || '')
+    setDrafts(Array.isArray(d.drafts) ? d.drafts : [])
+    setDocName(d.docName || '')
+    setDocUrl(d.docUrl || '')
+    // 草稿不保存来源资料 id ⇒ 恢复的批次不能回写到当前文档，避免写错资料
+    setRecognizedLibraryId('')
+    const pages = Array.isArray(d.boardPages) ? d.boardPages : []
+    const entries = Array.isArray(d.board) ? d.board : []
+    setBoardPages(pages)
+    setBoard(entries)
+    setActivePage(Math.min(d.activePage || 0, Math.max(0, pages.length - 1)))
+    // id 游标必须推到已恢复条目的最大值之后再 ++，否则新增会撞 key（列表错乱/覆盖）
+    boardIdRef.current = entries.reduce((m, e) => Math.max(m, e.id || 0), 0)
+    setRestoredAt(box.at)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  /** 恢复后的实质内容计数（提示条文案用，同时决定要不要挂离开确认） */
+  const draftCount = drafts.length + boardPages.length
+    + board.reduce((n, e) => n + ((e.text?.trim() ? 1 : 0) + (e.images?.length ?? 0) + (e.answerImages?.length ?? 0)), 0)
+
+  /**
+   * D-125 ②：自动存草稿（防抖 400ms）。
+   * 只在有实质内容时写；存成功保存流程清空后再进来不会"诈尸"。
+   * 写失败（Storage 满/超限）由 op-draft 静默吞掉 —— 不能因为存草稿把录入搞崩。
+   */
+  useEffect(() => {
+    const snap: RecogDraft = { mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage }
+    const timer = setTimeout(() => {
+      if (!draftHasContent(snap)) {
+        clearDraft(RECOG_DRAFT_KEY)
+        return
+      }
+      saveDraft(RECOG_DRAFT_KEY, RECOG_DRAFT_V, snap)
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage])
+
+  /**
+   * D-125 ③：离开前确认。**只对 Android 生效**（平台限制，见 lib/leave-guard.ts 注释）；
+   * iOS 侧滑返回绕不过去（`disableSwipeBack` 自微信 7.0.5 起失效），靠上面的草稿兜底。
+   * 卸载时必须关掉，否则提示会串到别的页面。
+   */
+  const draftDirty = !!restoredAt || draftCount > 0
+  useEffect(() => {
+    setLeaveGuard(draftDirty, '本次录入还没存入收件箱，确定离开？')
+    return () => setLeaveGuard(false)
+  }, [draftDirty])
+
+  /**
+   * D-142：把「这次活干完了」的工作台一次清干净。
+   *
+   * 旧代码保存成功只清 drafts（或只清 paperImage），boardPages / board / pageText 还留着，
+   * `draftCount` 立刻又 >0 ⇒ 离开确认弹「本次录入还没存入收件箱」——可题已经入库了。
+   * 这里所有会算进草稿计数的状态一起清；`savedDraftsRef` 是「另存 Word」的快照，不动。
+   */
+  const clearWorkspaceAfterSave = () => {
+    clearDraft(RECOG_DRAFT_KEY)
+    setRestoredAt(0)
+    setPaperImage('')
+    setDrafts([])
+    setDocName('')
+    setDocUrl('')
+    setBoardPages([])
+    setBoard([])
+    setActivePage(0)
+    setPageText([])
+    setRecognizedLibraryId('')
+  }
+
+  /**
+   * D-144（思傅 2026-11-23）：「再次进入还显示上次的处理内容」——恢复规则收紧。
+   *
+   * 旧行为：只要 Storage 里有草稿，下次进页面就恢复。于是用户**主动**点左上角返回、
+   * 或点系统提示里的「确定」离开之后，回来还是那堆旧内容，像"没退干净"。
+   * 新规则只有两种退出算「值得恢复」：
+   *   ① 进程被杀/崩溃/断电 —— 组件不会卸载，草稿天然留着；
+   *   ② 正在编辑时被边缘手势误滑退出 —— 卸载前 1.5s 内有贴左边缘的滑动（D-125 的原始场景）。
+   * 其余卸载（左上角返回、安卓「确定离开」）一律清草稿，下次进来是干净的空白页。
+   *
+   * ⚠️ 依赖平台事实（见 lib/edge-swipe.ts）：点左上角是原生导航栏，页面收不到触摸，
+   *    不会被误判成滑动；判断不出来时倾向"保留"，宁可多恢复一次也不丢用户的活。
+   */
+  const edgeSwipe = useEdgeSwipeGuard()
+  useEffect(() => {
+    return () => {
+      if (edgeSwipe.isAccidentalExit()) return
+      clearDraft(RECOG_DRAFT_KEY)
+    }
+    // 卸载只跑一次；isAccidentalExit 读的是 ref，不受闭包过期影响
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  /** D-125：丢弃上次的草稿（提示条右侧按钮）——清本地快照 + 清当前内容，不碰任何已入库数据 */
+  const handleDiscardDraft = () => {
+    clearWorkspaceAfterSave()
+    Taro.showToast({ title: '已丢弃上次的草稿', icon: 'none' })
+  }
 
   // 进入错题提取模式时给一条空题目，降低「从哪开始」的迷茫（用户删光后不补）
   useEffect(() => {
@@ -363,6 +561,8 @@ export default function RecognizePage() {
       await warmupQuiet()
       const result = await recognizePaper(paperImage, sid)
       setDrafts(result.map((r) => ({ ...r, subject_id: sid })))
+      // D-136：结果卡片在长 ScrollView 底部，不滚过去用户会以为「点了没反应」
+      if (result.length) revealRecognitionResult('#recognition-results')
       Taro.showToast({ title: `识别到 ${result.length} 道题`, icon: 'none' })
     } catch (e) {
       console.error('识别失败', e)
@@ -433,6 +633,7 @@ export default function RecognizePage() {
     setDocFile('')
     setDocName(d.name)
     setDocUrl(d.url || '')
+    setRecognizedLibraryId(d.id || '')
     setDrafts([])
     setSeqInput('')
     setUnmatched([])
@@ -467,6 +668,7 @@ export default function RecognizePage() {
       setDocFile(path)
       setDocName(name || path)
       setDocUrl('')
+      setRecognizedLibraryId('')
       setDrafts([])
       setSeqInput('')
       setUnmatched([])
@@ -532,6 +734,7 @@ export default function RecognizePage() {
         },
       })
       setDrafts(result.map((r) => ({ ...r, subject_id: sid })))
+      if (result.length) revealRecognitionResult('#recognition-results')
       // D-086：先关 loading 再提示，否则 toast 顶掉 loading 实例，
       // 紧接着的 hideLoading 会报 `toast can't be found`，提示也会被抢关。
       hideLoadingSafe()
@@ -1026,6 +1229,12 @@ export default function RecognizePage() {
             : x,
         ),
       )
+      // D-136：识别成功就把整页文字展开并滚到结果，别让用户只看到一闪而过的 toast
+      // 再自己猜「到底成没成功」；题号定位内部的自动 OCR 除外（用户还在题号流程里）
+      if (r.page_text.length && !suppressOcrRevealRef.current) {
+        setPageOcrExpanded(true)
+        revealRecognitionResult('#page-ocr-result')
+      }
       // D-086：precise 有 mask loading，先关再提示（否则提示被抢关且报 toast can't be found）
       if (precise) hideLoadingSafe()
       if (r.orient_suspect) {
@@ -1218,6 +1427,12 @@ export default function RecognizePage() {
             : x,
         ),
       )
+      // D-136：本题识别成功必须当场展开文字面板并滚到结果——否则结果写进了一个
+      // 收起的框，用户只看到 toast 和原来的空题干，跟详情页 D-124 的假丢失同型。
+      if (r.page_text.length) {
+        setExpandedOcrEntries((m) => ({ ...m, [entryIdx]: true }))
+        revealRecognitionResult(`#ocr-entry-result-${entryIdx}`)
+      }
       if (precise) hideLoadingSafe()
       if (!r.page_text.length) {
         Taro.showToast({ title: '本图未识别到文字，可手动输入', icon: 'none' })
@@ -1515,7 +1730,8 @@ export default function RecognizePage() {
       Taro.showToast({ title: `已存入收件箱 ${payloads.length} 题`, icon: 'success' })
       // ⚠️ 成功必须清空粘贴栏（2026-10-29 分模块测试发现并修复，缺陷 P2-H）：
       // 原来只置 saving=false，内容仍在、按钮立刻可再点 ⇒ 同一批题被重复存两遍。
-      setBoard([])
+      // D-142：连来源页/识别文本一起清，否则离开确认仍按旧草稿计数误报。
+      clearWorkspaceAfterSave()
       nudgeLoginIfAnonymous()
     } catch (e) {
       console.error('存入收件箱失败', e)
@@ -1703,13 +1919,36 @@ export default function RecognizePage() {
         },
       }))
       await createTimelineBatch(payloads)
+      // D-133/P-046 Q4①：用户已在界面校对这些题 ⇒ 把校对文本回写为资料的可信检索层。
+      // best-effort：回写失败不影响题目已入库；机器 OCR 仍只用于检索、不展示。
+      if (recognizedLibraryId) {
+        const reviewed = picked
+          .map((d) => [d.question_content, d.answer_content, d.solution].filter(Boolean).join('\n'))
+          .join('\n\n')
+          .trim()
+        if (reviewed) {
+          try {
+            await markLibraryOcrReviewed(recognizedLibraryId, reviewed)
+          } catch (e) {
+            console.warn('[lib-ocr] 校对文本回写失败（题目已入库）', e)
+          }
+        }
+      }
       nudgeLoginIfAnonymous()
       setSaving(false)
+      /**
+       * D-125：存成功 = 这批活做完了 ⇒ 清本地草稿并清空当前识别结果。
+       * 不清的话下次进来会「恢复」出一批已经入库的题，用户再点一次就是重复入库。
+       * 「另存 Word」还要用这批内容，所以先钉进 ref 再清 state。
+       */
+      const totalCount = drafts.length
+      savedDraftsRef.current = drafts
+      clearWorkspaceAfterSave()
       // 思傅 2026-10-26：保存后不再直接返回——继续支持把**整篇识别内容**另存为 Word
       // （含未勾选的全部题目）；不导出则回上一页。
       Taro.showModal({
         title: `已存入收件箱 ${picked.length} 题`,
-        content: `可将整篇识别内容（共 ${drafts.length} 题）另存为 Word 文档`,
+        content: `可将整篇识别内容（共 ${totalCount} 题）另存为 Word 文档`,
         confirmText: '另存 Word',
         cancelText: '完成',
         success: (m) => {
@@ -1726,13 +1965,15 @@ export default function RecognizePage() {
 
   // 把识别结果直接存成一个 Word 文档，并立刻打开（后端同时写入「文档」页，可再次打开）
   const handleExportDocx = async () => {
-    if (!drafts.length) return
+    // D-125：保存成功后 drafts 已清空，此时用保存前钉住的快照（否则「另存 Word」点不动）
+    const src = drafts.length ? drafts : (savedDraftsRef.current || [])
+    if (!src.length) return
     setExporting(true)
     try {
       // 识别结果里题干中的几何图/图表留在题块照片（question_image_keys）里。
       // 旧实现把 drafts 原样传给后端，而后端只认 items[].images ⇒ Word 里只有文字，
       // 孩子打印出来看不到图就没法作答。这里把两类图片 key 按序填进 images。
-      const withImages = drafts.map((d) => ({
+      const withImages = src.map((d) => ({
         ...d,
         images: [...(d.question_image_keys || []), ...(d.answer_image_keys || [])],
       }))
@@ -1764,6 +2005,10 @@ export default function RecognizePage() {
       await saveQuestionAsImage(sid, up.key, up.url, up.timeline_id)
       Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
       nudgeLoginIfAnonymous()
+      // D-125/D-142：这张图已正式归档 ⇒ 工作台整体清空。
+      // 只清 paperImage 时，拍完图又点过「识别文字」的 boardPages/drafts 仍在，
+      // 离开确认会误报「本次录入还没存入收件箱」；下次进来还会「恢复」出已存过的图。
+      clearWorkspaceAfterSave()
       setTimeout(() => Taro.navigateBack(), 800)
     } catch (e) {
       console.error('图片直存失败', e)
@@ -1822,6 +2067,7 @@ export default function RecognizePage() {
     if (!segs.length) {
       setSeqBusy(true)
       Taro.showLoading({ title: '正在识别页面文字…', mask: true })
+      suppressOcrRevealRef.current = true
       try {
         const r = await runPageOcr(page, 'fast')
         segs = r?.segments ?? []
@@ -1829,6 +2075,7 @@ export default function RecognizePage() {
         ph = r?.h || ph
         if (r?.figures?.length) figs = r.figures.map((f) => ({ box: f.box, label: f.label }))
       } finally {
+        suppressOcrRevealRef.current = false
         hideLoadingSafe()
         setSeqBusy(false)
       }
@@ -2017,60 +2264,63 @@ export default function RecognizePage() {
   /** 当前待裁行（给编辑器预置候选框；kind 决定用题目区还是解答区） */
   const seqCropRow = seqCropping ? seqRows[seqCropping.idx] : undefined
 
+  // D-144：根节点被动记录贴左边缘的滑动 —— 用来区分「误滑退出」与「主动退出」
+  // （点左上角是原生导航栏，事件不会传进页面，所以不会误判）
   return (
-    <ScrollView scrollY className="h-full bg-background" scrollTop={kb.scrollTop} onScroll={kb.onScroll}>
+    <ScrollView
+      id="recognize-scroll"
+      scrollY
+      className={`h-full bg-background ${fontClass}`}
+      scrollTop={kb.scrollTop}
+      onScroll={kb.onScroll}
+      onTouchStart={edgeSwipe.onTouchStart}
+      onTouchMove={edgeSwipe.onTouchMove}
+      onTouchEnd={edgeSwipe.onTouchEnd}
+    >
       <View className="px-4 pt-4 pb-40" style={{ paddingBottom: kb.bottomPadding }}>
+        {/* D-125：恢复了上次未完成的录入。明说「恢复了什么、什么时候的」，不搞悄悄恢复；
+            不想接着做就点「丢弃」——一键清本地快照，不影响任何已入库的数据。 */}
+        {restoredAt ? (
+          <View
+            className="rounded-2xl px-4 py-3 mb-4 flex flex-row items-center justify-between"
+            style={{ backgroundColor: 'rgba(16, 185, 129,0.10)', border: '1px solid rgba(16, 185, 129,0.28)' }}
+          >
+            <View className="flex-1 pr-3">
+              <Text className="block text-sm font-medium" style={{ color: BRAND_TEXT }}>已恢复上次未完成的录入</Text>
+              <Text className="block text-sm text-muted-foreground mt-1">
+                {draftCount > 0 ? `${draftCount} 项在上次的操作里 · ` : ''}{draftAgeText(restoredAt)} · 没做完可以接着做
+              </Text>
+            </View>
+            <View
+              className="px-3 rounded-lg"
+              style={{ backgroundColor: '#fff', paddingTop: 8, paddingBottom: 8 }}
+              onClick={handleDiscardDraft}
+            >
+              <Text className="block text-sm" style={{ color: BRAND_TEXT }}>丢弃</Text>
+            </View>
+          </View>
+        ) : null}
         {/* 模式切换 */}
         <SegmentedTabs<Mode>
           className="mb-4"
           value={mode}
           onValueChange={(v) => setMode(v)}
           options={[
-            { value: 'paper', label: '拍照识别' },
-            { value: 'split', label: '错题提取' },
+            // D-127（思傅 2026-11-21 拍板）：术语统一 —— 「错题提取」在系统里并无独立功能，
+            // 它就是这个页面的 split 模式，名字与首页旧入口「题答分传」打架，现统一为**题答分传**；
+            // paper 模式改叫**快速录入**（产品主路径：拍一张就存，不强制识别）。
+            { value: 'paper', label: '快速录入' },
+            { value: 'split', label: '题答分传' },
             { value: 'doc', label: '导入文档' },
           ]}
         />
 
-        {/* 思傅 2026-11-17 二修：题号输入常驻**当前页面顶部**，不再弹层。
-            打字时下面的来源页图片仍然可见，可以边看原图边改题号。 */}
-        {mode === 'split' ? (
-          <View
-            id="seq-top-input"
-            className="rounded-2xl p-3 mb-4"
-            style={{ backgroundColor: '#fff', border: '1px solid #ece8e0' }}
-          >
-            <View className="flex flex-row items-center justify-between mb-2">
-              <Text className="block text-xs font-medium text-foreground">题号提取 · 在这里输入题号</Text>
-              <Text className="block text-[11px] text-muted-foreground">打字时可往下看原图</Text>
-            </View>
-            <View
-              style={{
-                width: '100%', height: 44, borderRadius: 10,
-                backgroundColor: '#fff', border: `1px solid ${BRAND}`,
-                display: 'flex', flexDirection: 'row', alignItems: 'center',
-                paddingLeft: 12, paddingRight: 12, boxSizing: 'border-box',
-              }}
-            >
-              <Input
-                focus={seqTopFocus}
-                adjustPosition={false}
-                cursorSpacing={24}
-                style={{ flex: 1, width: '100%', height: 42, fontSize: 16, lineHeight: '42px', padding: 0, margin: 0, color: INK }}
-                value={seqInput}
-                placeholder="如 3,5,8-12 或分节 一6,二5"
-                placeholderClass="text-muted-foreground"
-                onInput={handleSeqInput}
-                onFocus={() => setSeqTopFocus(true)}
-                onBlur={() => setSeqTopFocus(false)}
-                onConfirm={() => void handleLocateBySeq()}
-              />
-            </View>
-            {seqInput ? (
-              <Text className="block text-xs mt-2" style={{ color: BRAND_TEXT }}>当前题号：{seqInput}</Text>
-            ) : null}
-          </View>
-        ) : null}
+        {/* D-130（思傅 2026-11-21）：原来这里还有一张「题号提取 · 在这里输入题号」卡片，
+            与下面「按题号提取」卡片是**同一个功能的两张脸**——一个真输入、一个假输入（点了跳回顶部）。
+            两张同名卡片并排出现，用户无从判断区别。现在只保留一张：
+            输入框并入「按题号提取」卡片（那里本就紧跟着「定位」按钮与逐题列表），
+            真正打字的地方与按钮在同一屏，不再需要「跳回页顶」。
+            ⚠️ 卡片仍在来源页图的**下方**，打字时图片在上方可见，D-081 的「边看原图边输入」并没有丢。 */}
 
         {/* 学科选择（人工整理的粘贴栏内容也要入收件箱，故 split 模式同样需要学科） */}
         <View className="flex flex-row items-center justify-between mb-4">
@@ -2090,29 +2340,42 @@ export default function RecognizePage() {
 
         {mode === 'paper' ? (
           <Card className="rounded-2xl border-border p-4 mb-4">
-            <Text className="block text-xs text-muted-foreground mb-3">拍摄作业、试卷（含老师批改痕迹效果最佳）</Text>
+            {/* P-040/D-119（思傅 11-21 拍板 A）：拍照存题是本产品主路径 ⇒ 图片区升为首屏主视觉，
+                存图为主按钮、识别文字降为次要。此处只改显示层级，功能入口一个不删。 */}
+            <Text className="block text-sm font-medium text-foreground mb-3">拍照存题 · 拍下试卷或作业，直接保存题目图片</Text>
             {paperImage ? (
-              <TaroImage src={paperImage} mode="widthFix" className="w-full rounded-xl mb-3" onClick={() => chooseImage('paper')} />
+              <View onClick={() => chooseImage('paper')}>
+                <TaroImage src={paperImage} mode="widthFix" className="w-full rounded-xl" />
+                <Text className="block text-center text-sm text-primary mt-2">点图片可重新拍照 / 换图</Text>
+              </View>
             ) : (
-              <View className="w-full h-40 border-2 border-dashed border-border rounded-xl flex items-center justify-center mb-3" onClick={() => chooseImage('paper')}>
-                <Text className="block text-sm text-muted-foreground">点击拍照 / 从相册选择</Text>
+              <View
+                className="w-full h-56 rounded-xl flex flex-col items-center justify-center mb-1"
+                style={{ backgroundColor: 'var(--brand-soft)', border: '1.5px solid var(--brand-line)' }}
+                onClick={() => chooseImage('paper')}
+              >
+                <Camera size={40} color="var(--brand-text)" />
+                <Text className="block text-base font-medium mt-3" style={{ color: 'var(--brand-text)' }}>点击拍照</Text>
+                <Text className="block text-sm text-muted-foreground mt-1">或从相册选择 · 含批改痕迹效果最佳</Text>
               </View>
             )}
-            <View className="flex flex-row items-center justify-between gap-1 mb-3">
+            <View className="flex flex-row items-center justify-between gap-1 my-3">
               <ImgActionBtn icon={Crop} label="编辑裁剪" onClick={() => { if (paperImage) setEditor({ slot: 'paper', src: paperImage }); else chooseImage('paper') }} />
               <ImgActionBtn icon={Wand} label="自动调正" onClick={() => openEditorWithAction('paper', 'auto')} />
               <ImgActionBtn icon={Sparkles} label="智能高清" onClick={() => openEditorWithAction('paper', 'enhance')} />
-              <ImgActionBtn icon={Eraser} label="去手写" onClick={() => openEditorWithAction('paper', 'erase_v2')} />
+              {/* D-128（思傅 2026-11-21）：去手写入口彻底下线——功能不完善，D-054 已在首页/复习本
+                  收起，此处是最后一处漏网的实心按钮。实现（erase_v2 框选补擦/对比/撤销）保留在
+                  image-editor 内待成熟后再开，但不给入口，避免用户点进半成品。 */}
             </View>
-            {/* 思傅 2026-11-17：两个并列主操作等宽同款并排，文案改为「识别文字 / 以图片形式保存」 */}
             <View className="flex flex-row gap-3">
-              <Button className="flex-1 h-11 rounded-xl" disabled={loading} onClick={handleRecognizePaper}>
+              <Button className="flex-1 h-11 rounded-xl" onClick={() => handleSaveImageDirect()}>
+                <Text className="block text-sm text-brand-foreground">以图片形式保存</Text>
+              </Button>
+              <Button className="flex-1 h-11 rounded-xl" variant="outline" disabled={loading} onClick={handleRecognizePaper}>
                 <Text className="block text-sm">{loading ? '识别中…' : '识别文字'}</Text>
               </Button>
-              <Button className="flex-1 h-11 rounded-xl" onClick={() => handleSaveImageDirect()}>
-                <Text className="block text-sm">以图片形式保存</Text>
-              </Button>
             </View>
+            <Text className="block text-sm text-muted-foreground text-center mt-2">文字识别是可选增强，不影响先存图</Text>
           </Card>
         ) : mode === 'split' ? (
           <>
@@ -2247,7 +2510,7 @@ export default function RecognizePage() {
             {/* P-031：按题号提取 —— 输入题号 → 系统给候选框 → 逐题确认裁图（Q2=A 只存图片） */}
             <Card className="rounded-2xl border-border p-4 mb-4">
               <View className="flex flex-row items-center justify-between mb-2">
-                <Text className="block text-sm font-semibold text-foreground">按题号提取</Text>
+                <Text className="block text-sm font-semibold text-foreground">题号提取</Text>
                 <Text className="block text-xs text-muted-foreground">只存图片，不写题干文字</Text>
               </View>
               <Text className="block text-xs text-muted-foreground mb-2">
@@ -2271,28 +2534,45 @@ export default function RecognizePage() {
                 思傅 2026-11-17 二修：这里只做展示与「回到顶部输入框」的快捷入口，
                 真正打字在当前页顶部的常驻输入框（不弹层，能边看原图边输入）。
               */}
+              {/* D-130：真输入框（原在页顶那张重复卡片里）。点了直接聚焦本框，
+                  不再「滚回页顶再聚焦」——输入与「定位」在同一屏，少一次跳转。 */}
+              {/* D-132：D-130 把输入框从页顶搬进这张靠下的卡片后，键盘避让没跟着搬——
+                  `adjustPosition={false}` 关掉了原生上推，而 ScrollView 本身不随页面上推，
+                  结果键盘一起来就把输入框整片盖住。这里补回 kb.reveal（量**包裹容器**的
+                  位置，不是原生 input 自身），和页面其它三处输入框同一套做法。 */}
               <View
+                id="seq-inline-input"
                 className="mb-3"
                 style={{
-                  width: '100%', height: 40, borderRadius: 12,
-                  border: '1px solid #ece8e0', backgroundColor: '#fff',
+                  width: '100%', height: 44, borderRadius: 12,
+                  border: `1px solid ${BRAND}`, backgroundColor: '#fff',
                   display: 'flex', flexDirection: 'row', alignItems: 'center',
                   paddingLeft: 12, paddingRight: 12, boxSizing: 'border-box',
                 }}
-                onClick={() => { kb.scrollTo(0); setSeqTopFocus(true) }}
+                onClick={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
               >
-                <Text
-                  className="block text-sm"
-                  style={{ color: seqInput ? INK : '#9A948A', lineHeight: '38px' }}
-                >
-                  {seqInput || '点此输入题号：如 3,5,8-12 或分节 一6,二5'}
-                </Text>
+                <Input
+                  focus={seqTopFocus}
+                  adjustPosition={false}
+                  cursorSpacing={24}
+                  style={{ flex: 1, width: '100%', height: 42, fontSize: 16, lineHeight: '42px', padding: 0, margin: 0, color: INK }}
+                  value={seqInput}
+                  placeholder="输入题号：如 3,5,8-12 或分节 一6,二5"
+                  placeholderClass="text-muted-foreground"
+                  onInput={handleSeqInput}
+                  onFocus={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
+                  onBlur={() => setSeqTopFocus(false)}
+                  onConfirm={() => void handleLocateBySeq()}
+                />
               </View>
+              {seqInput ? (
+                <Text className="block text-xs mb-2" style={{ color: BRAND_TEXT }}>当前题号：{seqInput}</Text>
+              ) : null}
               <View className="flex flex-row items-center gap-2 mb-3">
                 <View className="h-9 px-4 rounded-xl bg-muted flex items-center justify-center" onClick={() => void handleLocateBySeq()}>
                   <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>{seqBusy ? '识别中…' : '定位'}</Text>
                 </View>
-                <Text className="block text-xs text-muted-foreground">点上方文字框回到页顶输入框，完成后点这里定位</Text>
+                <Text className="block text-xs text-muted-foreground">打完题号点「定位」，系统按本页文字算出每题候选框</Text>
               </View>
               {seqRows.length > 0 && !(curPage?.figures?.length) ? (
                 <View className="flex flex-row items-center gap-2 mb-2">
@@ -2301,17 +2581,17 @@ export default function RecognizePage() {
                     style={{ backgroundColor: '#F4F1EA', opacity: figBusy ? 0.6 : 1 }}
                     onClick={() => { if (!figBusy) void handleFillFigures() }}
                   >
-                    <Text className="block text-[11px] font-medium" style={{ color: BRAND_TEXT }}>
+                    <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>
                       {figBusy ? '检测中…' : '补全图形'}
                     </Text>
                   </View>
-                  <Text className="block text-[11px]" style={{ color: '#8A7F72' }}>
+                  <Text className="block text-xs" style={{ color: '#8A7F72' }}>
                     题里有几何图？把图也框进来（要等十几秒）
                   </Text>
                 </View>
               ) : null}
               {seqRows.some((r) => !r.located) ? (
-                <Text className="block text-[11px] leading-4 mb-2" style={{ color: '#8A7F72' }}>
+                <Text className="block text-xs leading-4 mb-2" style={{ color: '#8A7F72' }}>
                   {seqDetected.length
                     ? `本页 OCR 只认出题号 ${seqDetected.join('、')}；未列出的题号没被认出，可手工框或换清晰图重试`
                     : '本页没认出任何题号，可手工框，或换更清晰/正对拍摄的图'}
@@ -2431,7 +2711,7 @@ export default function RecognizePage() {
                   {/* ① 裁剪图组 + 裁剪入口 */}
                   <View className="flex flex-row items-center flex-wrap gap-2 mb-2">
                     {e.images.map((img, j) => (
-                      <View key={j} style={{ width: 64, height: 64, borderRadius: 8, overflow: 'hidden', position: 'relative', border: `1px solid ${j === 0 ? BRAND : '#ece8e0'}` }}>
+                      <View key={j} style={{ width: 80, height: 80, borderRadius: 8, overflow: 'hidden', position: 'relative', border: `1px solid ${j === 0 ? BRAND : '#ece8e0'}` }}>
                         <TaroImage
                           src={img.url}
                           mode="aspectFill"
@@ -2441,11 +2721,11 @@ export default function RecognizePage() {
                         <View
                           onClick={() => removeEntryImage(idx, j)}
                           style={{
-                            position: 'absolute', top: 2, right: 2, width: 18, height: 18, borderRadius: 999,
+                            position: 'absolute', top: 2, right: 2, width: 28, height: 28, borderRadius: 999,
                             backgroundColor: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center',
                           }}
                         >
-                          <Text style={{ color: '#fff', fontSize: 12, lineHeight: '14px' }}>×</Text>
+                          <Text style={{ color: '#fff', fontSize: 16, lineHeight: '16px' }}>×</Text>
                         </View>
                       </View>
                     ))}
@@ -2453,16 +2733,16 @@ export default function RecognizePage() {
                     {(e.answerImages ?? []).map((img, j) => (
                       <View
                         key={`ans-${j}`}
-                        style={{ width: 64, height: 64, borderRadius: 8, overflow: 'hidden', position: 'relative', border: '1px solid #cfe3d8' }}
+                        style={{ width: 80, height: 80, borderRadius: 8, overflow: 'hidden', position: 'relative', border: '1.5px solid #cfe3d8' }}
                       >
                         <TaroImage src={img.url} mode="aspectFill" style={{ width: '100%', height: '100%' }} />
                         <View
                           style={{
-                            position: 'absolute', left: 2, bottom: 2, paddingLeft: 4, paddingRight: 4,
-                            borderRadius: 4, backgroundColor: 'rgba(0,0,0,0.55)',
+                            position: 'absolute', left: 0, bottom: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2,
+                            borderTopRightRadius: 6, backgroundColor: 'rgba(0,0,0,0.62)',
                           }}
                         >
-                          <Text style={{ color: '#fff', fontSize: 9, lineHeight: '12px' }}>解答</Text>
+                          <Text style={{ color: '#fff', fontSize: 11, lineHeight: '14px' }}>解答图</Text>
                         </View>
                       </View>
                     ))}
@@ -2484,7 +2764,7 @@ export default function RecognizePage() {
                       style={{ width: 64, height: 64, borderRadius: 8, border: `1px solid ${BRAND}`, backgroundColor: '#FFF9F4' }}
                     >
                       <Text className="block text-xs" style={{ color: BRAND_TEXT }}>补图</Text>
-                      <Text className="block text-[10px]" style={{ color: '#8A7F72' }}>同一题</Text>
+                      <Text className="block text-xs" style={{ color: '#8A7F72' }}>同一题</Text>
                     </View>
                     <View
                       onClick={() => startCrop(idx, 'answer')}
@@ -2492,7 +2772,7 @@ export default function RecognizePage() {
                       style={{ width: 64, height: 64, borderRadius: 8, border: `1px solid ${BRAND}`, backgroundColor: '#F4F9F6' }}
                     >
                       <Text className="block text-xs" style={{ color: BRAND_TEXT }}>裁答案</Text>
-                      <Text className="block text-[10px]" style={{ color: '#8A7F72' }}>解答图</Text>
+                      <Text className="block text-xs" style={{ color: '#8A7F72' }}>解答图</Text>
                     </View>
                   </View>
 
@@ -2534,20 +2814,31 @@ export default function RecognizePage() {
                     </Text>
                   )}
 
-                  {/* ③ 本题 OCR 段落：勾选 → 直接进本题题干（不再经剪贴板中转） */}
+                  {/* ③ 本题 OCR 段落：P-040/D-119 初始收起（文字是可选增强，不抢图片主位）；
+                      D-136：识别成功即自动展开 + 滚到结果，用户自己再点「收起」才收起。
+                      展开后功能不变：勾选 → 直接进本题题干（不经剪贴板中转）。 */}
                   {e.segments.length ? (
-                    <View
-                      className="rounded-xl overflow-hidden mb-2"
-                      style={{ height: 200, border: '1px solid #ece8e0' }}
-                    >
-                      <WrongqOcrPanel
-                        segments={e.segments}
-                        title="本题文字"
-                        busy={e.ocr === 'busy'}
-                        error={e.ocr === 'error' ? e.err : undefined}
-                        saveLabel="加入题干"
-                        onPasteToEntry={(t) => appendSegmentsToEntry(idx, t)}
-                      />
+                    <View className="mb-2" id={`ocr-entry-result-${idx}`}>
+                      <View
+                        className="flex flex-row items-center justify-between py-1"
+                        onClick={() => setExpandedOcrEntries((m) => ({ ...m, [idx]: !m[idx] }))}
+                      >
+                        <Text className="block text-sm text-muted-foreground">
+                          {e.ocr === 'done' ? '已识别 · ' : ''}本题文字（{e.segments.length} 段，可选）· {expandedOcrEntries[idx] ? '收起' : '展开'}
+                        </Text>
+                      </View>
+                      {expandedOcrEntries[idx] ? (
+                        <View className="rounded-xl overflow-hidden" style={{ height: 200, border: '1px solid #ece8e0' }}>
+                          <WrongqOcrPanel
+                            segments={e.segments}
+                            title="本题文字"
+                            busy={e.ocr === 'busy'}
+                            error={e.ocr === 'error' ? e.err : undefined}
+                            saveLabel="加入题干"
+                            onPasteToEntry={(t) => appendSegmentsToEntry(idx, t)}
+                          />
+                        </View>
+                      ) : null}
                     </View>
                   ) : null}
 
@@ -2617,15 +2908,27 @@ export default function RecognizePage() {
                     次要入口：整页识别会把本页换成摆正后的图；文字请存入「·有图」的同一道题，避免图文分家
                   </Text>
                   {curPage.segments.length ? (
-                    <View className="rounded-xl overflow-hidden mt-2" style={{ height: 220, border: '1px solid #ece8e0' }}>
-                      <WrongqOcrPanel
-                        segments={curPage.segments}
-                        title="整页文字"
-                        pageLabel={`第 ${activePage + 1}/${boardPages.length} 页`}
-                        busy={curPage.ocr === 'busy'}
-                        error={curPage.err}
-                        onPasteToEntry={handlePasteToEntry}
-                      />
+                    <View className="mt-2" id="page-ocr-result">
+                      <View
+                        className="flex flex-row items-center justify-between py-1"
+                        onClick={() => setPageOcrExpanded((v) => !v)}
+                      >
+                        <Text className="block text-xs text-muted-foreground">
+                          {curPage.ocr === 'done' ? '已识别 · ' : ''}整页文字（{curPage.segments.length} 段，可选）· {pageOcrExpanded ? '收起' : '展开'}
+                        </Text>
+                      </View>
+                      {pageOcrExpanded ? (
+                        <View className="rounded-xl overflow-hidden" style={{ height: 220, border: '1px solid #ece8e0' }}>
+                          <WrongqOcrPanel
+                            segments={curPage.segments}
+                            title="整页文字"
+                            pageLabel={`第 ${activePage + 1}/${boardPages.length} 页`}
+                            busy={curPage.ocr === 'busy'}
+                            error={curPage.err}
+                            onPasteToEntry={handlePasteToEntry}
+                          />
+                        </View>
+                      ) : null}
                     </View>
                   ) : null}
                 </View>
@@ -2724,7 +3027,7 @@ export default function RecognizePage() {
 
         {drafts.length > 0 && (
           <>
-            <View className="mb-3 flex flex-row items-center justify-between">
+            <View className="mb-3 flex flex-row items-center justify-between" id="recognition-results">
               <Text className="block text-sm font-semibold text-foreground">
                 识别结果（{drafts.length} 题，已选 {drafts.filter(isDraftSelected).length} 题）
               </Text>
@@ -2741,7 +3044,10 @@ export default function RecognizePage() {
             {/* #109 序号快选：题号 = 列表显示顺序「第 N 题」，支持 3,5,8-12 */}
             <View className="flex flex-row items-center gap-2 mb-3" style={{ flexWrap: 'wrap' }}>
               {/* 同「按题号提取」：原生 input 默认宽度按整行解析，必须显式约束，否则文字压到右侧按钮上 */}
+              {/* D-132：同一类键盘遮挡（这里在 ScrollView 更下方）。原生 adjustPosition
+                  只推页面、推不动 ScrollView，统一接 kb.reveal。 */}
               <View
+                id="seq-quick-input"
                 style={{
                   flex: '1 1 120px', minWidth: 0, height: 36, borderRadius: 12,
                   border: '1px solid #ece8e0', backgroundColor: '#fff',
@@ -2755,6 +3061,7 @@ export default function RecognizePage() {
                   placeholder="如 3,5,8-12"
                   placeholderClass="text-muted-foreground"
                   onInput={(e) => setSeqInput(e.detail.value)}
+                  onFocus={() => kb.reveal('#seq-quick-input')}
                   onConfirm={() => applySeqSelection()}
                 />
               </View>
@@ -2850,7 +3157,10 @@ export default function RecognizePage() {
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,
           display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '12px',
-          padding: '12px 16px', backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
+          paddingTop: '12px', paddingLeft: '16px', paddingRight: '16px',
+          // D-144：贴底操作条避开 iPhone 安全区；安卓恒 12px（safeArea.bottom===windowHeight）
+          paddingBottom: `${bottomBarPadding()}px`,
+          backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
         }}
         >
           <Text className="block text-xs text-muted-foreground shrink-0">
@@ -2881,7 +3191,10 @@ export default function RecognizePage() {
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,
           display: 'flex', flexDirection: 'column', gap: 8,
-          padding: '12px 16px', backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
+          paddingTop: '12px', paddingLeft: '16px', paddingRight: '16px',
+          // D-144：贴底操作条避开 iPhone 安全区；安卓恒 12px（safeArea.bottom===windowHeight）
+          paddingBottom: `${bottomBarPadding()}px`,
+          backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
         }}
         >
           <View className="flex flex-row items-center gap-3">
@@ -2934,7 +3247,7 @@ export default function RecognizePage() {
             <View style={{ padding: '12px 16px', borderBottom: '1px solid #ece8e0' }}>
               <Text className="block text-sm font-medium">OCR 诊断结果</Text>
             </View>
-            <ScrollView scrollY style={{ padding: 16, fontSize: 12, lineHeight: '1.7' }}>
+            <ScrollView scrollY style={{ flex: 1, minHeight: 0, padding: 16, fontSize: 12, lineHeight: '1.7' }}>
               {diagError ? (
                 <Text style={{ color: BRAND_TEXT }}>{diagError}</Text>
               ) : (

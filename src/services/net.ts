@@ -13,7 +13,8 @@ export const AUTH_TOKEN_KEY = 'gk_auth_token'
 
 export function getUserId(): string {
   try {
-    return Taro.getStorageSync(USER_ID_KEY) || ''
+    const v = Taro.getStorageSync(USER_ID_KEY)
+    return typeof v === 'string' ? v : ''
   } catch {
     return ''
   }
@@ -21,16 +22,21 @@ export function getUserId(): string {
 
 export function getAuthToken(): string {
   try {
-    return Taro.getStorageSync(AUTH_TOKEN_KEY) || ''
+    const v = Taro.getStorageSync(AUTH_TOKEN_KEY)
+    // 🔴 D-148：只接受字符串。真机脏值（对象/数组）曾让 isTokenExpired 的
+    // token.split('.') 抛错，所有请求在发出前瘫痪。脏值 = 无令牌 → 换牌自愈。
+    return typeof v === 'string' ? v : ''
   } catch {
     return ''
   }
 }
 
-export function setAuthToken(token?: string) {
-  if (!token) return
+export function setAuthToken(token?: unknown) {
+  // 🔴 D-148：入参放开到 unknown，写入前归一；响应头/响应体里的脏值不入库。
+  const t = typeof token === 'string' ? token : ''
+  if (!t) return
   try {
-    if (getAuthToken() !== token) Taro.setStorageSync(AUTH_TOKEN_KEY, token)
+    if (getAuthToken() !== t) Taro.setStorageSync(AUTH_TOKEN_KEY, t)
   } catch {
     /* ignore */
   }
@@ -83,10 +89,12 @@ export function buildHeaders(extra: Record<string, string> = {}): Record<string,
 export function captureUserId(res: { header?: Record<string, string> }) {
   try {
     const headers = res?.header || {}
+    // 🔴 D-148：真机响应头可能是数组/对象（同名多次或被底层包装），
+    // setAuthToken/setUserId 已做类型闸，这里再兜一层，脏头不入库。
     const uid = headers['X-User-Id'] || headers['x-user-id']
-    if (uid) setUserId(uid)
+    if (typeof uid === 'string' && uid) setUserId(uid)
     const token = headers['X-Auth-Token'] || headers['x-auth-token']
-    if (token) setAuthToken(token)
+    if (typeof token === 'string' && token) setAuthToken(token)
   } catch {
     /* ignore */
   }

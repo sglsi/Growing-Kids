@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro'
+import { getWindowSize } from '@/lib/device-info'
 import { canUseDOM, isH5 } from './platform'
 
 export type Rect = { left: number; top: number; width: number; height: number }
@@ -26,15 +27,9 @@ export const getViewport = () => {
     if (isH5() && canUseDOM()) {
         return { width: window.innerWidth, height: window.innerHeight }
     }
-    try {
-        const info = Taro.getSystemInfoSync()
-        return {
-            width: toNumber(info.windowWidth),
-            height: toNumber(info.windowHeight),
-        }
-    } catch {
-        return { width: 375, height: 667 }
-    }
+    // D-146：统一走 getWindowInfo。本函数在滚动/输入聚焦时会被反复调用，
+    // 而 getSystemInfoSync 每次调用都打一条弃用警告 —— 是最吵的一处。
+    return getWindowSize()
 }
 
 const getRectH5 = (id: string): Rect | null => {

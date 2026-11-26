@@ -196,19 +196,43 @@ export default function WrongqOcrPanel({
             )}
           </ScrollView>
 
-          {/* 操作条：全选 / 清空 / 存入题目 / 复制所选（交互元素均为 View，见顶部说明） */}
-          <View className="flex flex-row items-center gap-2 px-2 py-2" style={{ borderTopWidth: 0.5, borderTopColor: '#f0ece4', borderTopStyle: 'solid' }}>
-            <View className="block text-xs text-muted-foreground" onClick={() => setSelected(new Set(segments.map((_, i) => i)))}>
+          {/*
+            操作条：全选 / 清空 / 存入题目 / 复制所选（交互元素均为 View，见顶部说明）
+
+            D-144（思傅 2026-11-23）：「全选」原来贴着面板左边缘、「复制所选」贴着右边缘，
+            iOS 详情页弹出识别文字面板时正好落在屏幕左下圆角里，只露出半个「全」字。
+            这里三件事一起改，安卓上只是留白变大、不加任何平台分支：
+              ① 左右各留 16px（不再压在圆角与屏幕边缘上）；
+              ② 允许换行（窄屏 + 「替换」同时出现时不再互相挤）；
+              ③ 可点区域补到 28px 高（原来只有一行 12px 文字，手指很难点准）。
+          */}
+          <View
+            style={{
+              borderTopWidth: 0.5, borderTopColor: '#f0ece4', borderTopStyle: 'solid',
+              paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 8,
+              display: 'flex', flexDirection: 'row', alignItems: 'center',
+              flexWrap: 'wrap', columnGap: 8, rowGap: 6,
+            }}
+          >
+            <View
+              className="block text-xs text-muted-foreground"
+              style={{ minHeight: 28, paddingLeft: 10, paddingRight: 10, borderRadius: 8, border: '1px solid #ece8e0', display: 'flex', alignItems: 'center' }}
+              onClick={() => setSelected(new Set(segments.map((_, i) => i)))}
+            >
               全选
             </View>
-            <View className="block text-xs text-muted-foreground" onClick={() => setSelected(new Set())}>
+            <View
+              className="block text-xs text-muted-foreground"
+              style={{ minHeight: 28, paddingLeft: 10, paddingRight: 10, borderRadius: 8, border: '1px solid #ece8e0', display: 'flex', alignItems: 'center' }}
+              onClick={() => setSelected(new Set())}
+            >
               清空
             </View>
-            <View style={{ flex: 1 }} />
+            <View style={{ flex: 1, minWidth: 8 }} />
             {n > 0 && onPasteToEntry ? (
               <View
-                className="block text-xs mr-2"
-                style={{ color: BRAND_TEXT, fontWeight: '500' }}
+                className="block text-xs"
+                style={{ color: BRAND_TEXT, fontWeight: '500', minHeight: 28, paddingLeft: 6, paddingRight: 6, display: 'flex', alignItems: 'center' }}
                 onClick={() => {
                   const text = pickedText()
                   if (text) onPasteToEntry(text)
@@ -220,8 +244,8 @@ export default function WrongqOcrPanel({
             {/* 第二个直通动作（详情页「替换题干」）：不传则整块不渲染，识别页行为零变化 */}
             {n > 0 && onReplaceToEntry ? (
               <View
-                className="block text-xs mr-2"
-                style={{ color: BRAND_TEXT }}
+                className="block text-xs"
+                style={{ color: BRAND_TEXT, minHeight: 28, paddingLeft: 6, paddingRight: 6, display: 'flex', alignItems: 'center' }}
                 onClick={() => {
                   const text = pickedText()
                   if (text) onReplaceToEntry(text)
@@ -231,11 +255,17 @@ export default function WrongqOcrPanel({
               </View>
             ) : null}
             {n > 0 ? (
-              <View className="block text-xs" style={{ color: BRAND_TEXT }} onClick={copySelected}>
+              <View
+                className="block text-xs"
+                style={{ color: BRAND_TEXT, minHeight: 28, paddingLeft: 6, paddingRight: 6, display: 'flex', alignItems: 'center' }}
+                onClick={copySelected}
+              >
                 复制所选（{n}）
               </View>
             ) : (
-              <View className="block text-xs text-muted-foreground">已选 0 段</View>
+              <View className="block text-xs text-muted-foreground" style={{ minHeight: 28, display: 'flex', alignItems: 'center' }}>
+                已选 0 段
+              </View>
             )}
           </View>
         </>

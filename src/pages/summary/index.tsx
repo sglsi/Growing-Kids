@@ -2,6 +2,7 @@ import { View, Text, ScrollView } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import SegmentedTabs from '@/components/segmented-tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import ReviewItemCard from '@/components/review-item-card'
@@ -9,11 +10,12 @@ import { EmptyCard } from '@/components/filter-header'
 import SubjectBadge from '@/components/subject-badge'
 import RangePicker, { getSinceFromRange, RANGE_OPTIONS, type RangeValue } from '@/components/range-picker'
 import {
-  fetchTimeline, fetchSubjects, exportDocument,
+  fetchTimeline, fetchTimelineDetail, fetchSubjects, exportDocument, combineToPdf,
   type Subject, type TimelineItem, type Paged,
 } from '@/services/api'
 import { cacheGet, cacheSet, cacheDel, cacheListKey } from '@/services/cache'
 import { openStorageFile } from '@/services/net'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /**
  * 汇总生成（本页现在只做一件事）
@@ -44,6 +46,7 @@ const RANGE_LABEL: Record<RangeValue, string> = RANGE_OPTIONS.reduce(
 )
 
 export default function SummaryPage() {
+  const fontClass = useFontScaleClass()
   // —— 生成相关 ——
   const [range, setRange] = useState<RangeValue>('week')
   const [latestTimestamp, setLatestTimestamp] = useState<string | undefined>(undefined)
@@ -52,6 +55,14 @@ export default function SummaryPage() {
   const [questions, setQuestions] = useState<TimelineItem[]>([])
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
+  /** P-039 R1：导出用途/格式改成两段选择 + 1 个主 CTA（原来 4 个并列按钮抢层级） */
+  const [exportPurpose, setExportPurpose] = useState<'practice' | 'answer'>('practice')
+  const [exportFormat, setExportFormat] = useState<'pdf' | 'docx'>('pdf')
+  /**
+   * D-112：开关回到本义——筛「家长手标的已掌握」。
+   * 范围恒为复习本内（in_review_book=true），毕业/暂停移出的题不在范围内；
+   * 参数名 include_mastered 保留仅为兼容 /api/document/export 的外部契约。
+   */
   const [includeMastered, setIncludeMastered] = useState(false)
   /**
    * P-036 D1：手动选中模式。null=条件收题（本页原逻辑）；
@@ -83,17 +94,37 @@ export default function SummaryPage() {
         })
         cacheSet(listKey, res)
       }
-      let list = res.list.filter((it) => it.kind === 'question')
+      let list = res.list
       if (manualIds) {
         // P-036 D1 手动选中：只保留从复习本带来的 ids，保持用户勾选语义，
-        // 不套时间/学科/掌握筛选（与 exportDocument 传 ids 时后端忽略筛选一致）。
+        // 不套时间/学科/出本筛选。
+        // D-142：勾选里既有题目也有「以图片形式保存」的整页图（kind=image），
+        // 不能再按 kind 砍掉图片；第一页 recent 取不到的 id（分页/筛选外）逐条补详情，
+        // 保证「勾了几条就预览几条」，不再出现 3 条只显示 1 条。
         const byId = new Map(list.map((it) => [it.id, it]))
+        const missing = manualIds.filter((id) => !byId.has(id))
+        if (missing.length) {
+          const details = await Promise.all(missing.map((id) =>
+            fetchTimelineDetail(id).catch((e) => {
+              console.warn('[summary] 勾选项详情加载失败，已跳过预览', id, e)
+              return null
+            }),
+          ))
+          for (const d of details) if (d) byId.set(d.id, d)
+        }
         list = manualIds.map((id) => byId.get(id)).filter((it): it is TimelineItem => !!it)
       } else {
+        // 条件收题仍是题目语义（整页图片不按知识点成卷）
+        list = list.filter((it) => it.kind === 'question')
         // 自动模式：首次预览时把最新一条记录为锚点
         if (!latestTimestamp && range === 'auto' && list[0]) {
           setLatestTimestamp(list[0].created_at)
         }
+        // 🔴 D-112：范围恒为复习本内——毕业/暂停移出的题不进汇总，
+        //    除非用户又重新移入复习本（重新移入后 in_review_book=true 自然进范围）。
+        // 开关筛「家长手标的已掌握」(mastered)：关=排除，开=纳入。
+        // 参数名 include_mastered 保留兼容，语义回到 D-095 之前的本义。
+        list = list.filter((it) => it.in_review_book)
         if (!includeMastered) list = list.filter((it) => !it.mastered)
         if (start) list = list.filter((it) => it.created_at >= start)
         if (end) list = list.filter((it) => it.created_at <= end)
@@ -146,33 +177,48 @@ export default function SummaryPage() {
    */
   const handleExport = async (format: 'pdf' | 'docx', withAnswers: boolean) => {
     if (!questions.length) {
-      Taro.showToast({ title: manualIds ? '没有可导出的题目' : '当前条件没有题目，先放宽筛选', icon: 'none' })
+      Taro.showToast({ title: manualIds ? '勾选的内容没有可打印项' : '当前条件没有题目，先放宽筛选', icon: 'none' })
       return
     }
     if (exporting) return
     setExporting(true)
+    // D-139：归档标题跟着「用户实际点的用途」走。旧实现不传 ⇒ 后端固定写
+    // 「复习资料-2026/11/23.pdf」，家长在「我的文档」按「练习卷」找永远翻不到。
+    const title = `${withAnswers ? '答疑解惑' : '练习卷'} · ${new Date().toLocaleDateString('zh-CN')}`
     try {
       const { start, end } = getDateRange(range, latestTimestamp)
-      const res = await exportDocument({
-        // P-036 D1：手动选中模式只导勾选题目；后端见 ids 即忽略学科/时间/掌握筛选。
-        ids: manualIds || undefined,
-        subject_id: manualIds ? undefined : (activeSubject || undefined),
-        start_date: manualIds ? undefined : start,
-        end_date: manualIds ? undefined : end,
-        include_mastered: manualIds ? undefined : includeMastered,
-        include_answers: withAnswers,
-        format,
-      })
-      // 空态由后端返回 empty=true（PDF 分支无题），不打开文件
-      if ((res as { empty?: boolean }).empty) {
-        Taro.showToast({ title: '当前条件没有题目', icon: 'none' })
-        return
+      let url = ''
+      let fileKey = ''
+      if (manualIds) {
+        // D-142：手动选中走 PDF/Word 合成——它同时支持 kind=question 与 kind=image，
+        // 而 /api/document/export 的选题 SQL 写死 kind='question'，整页图片会被静默丢掉。
+        // 两者都归档进「我的文档」，标题口径保持一致。
+        const res = await combineToPdf(manualIds, format, withAnswers, title)
+        url = res.url
+        fileKey = (res as { file_key?: string }).file_key || res.key
+      } else {
+        const res = await exportDocument({
+          subject_id: activeSubject || undefined,
+          start_date: start,
+          end_date: end,
+          include_mastered: includeMastered,
+          include_answers: withAnswers,
+          format,
+          title,
+        })
+        // 空态由后端返回 empty=true（PDF 分支无题），不打开文件
+        if ((res as { empty?: boolean }).empty) {
+          Taro.showToast({ title: '当前条件没有题目', icon: 'none' })
+          return
+        }
+        url = res.url
+        fileKey = res.file_key
       }
-      openStorageFile(res.url, format === 'pdf', res.file_key)
+      openStorageFile(url, format === 'pdf', fileKey)
       Taro.showToast({ title: `${withAnswers ? '答疑解惑' : '练习卷'}（${format === 'pdf' ? 'PDF' : 'Word'}）已生成`, icon: 'none' })
     } catch (e) {
       console.error('[summary] 导出失败', e)
-      Taro.showToast({ title: '导出失败', icon: 'none' })
+      Taro.showToast({ title: '导出失败，请检查勾选内容', icon: 'none' })
     } finally {
       setExporting(false)
     }
@@ -180,17 +226,20 @@ export default function SummaryPage() {
 
   const subjectName = subjects.find((s) => s.id === activeSubject)?.name || ''
   /** 空态提示要具体到「当前筛选是什么」，否则家长不知道该改哪一项 */
-  const emptyHint = `当前筛选：${RANGE_LABEL[range]}${subjectName ? ` · ${subjectName}` : ' · 全部学科'}${includeMastered ? '' : ' · 不含已掌握'}。把时间段放宽到「全部」，或打开「包含已掌握题目」再试。`
+  // D-112：口径回到「家长手标已掌握」，范围恒为复习本内
+  const emptyHint = manualIds
+    ? '这批勾选题已读不到（可能被删除或移出），请回复习本重新勾选后再生成；整页图片和题目都可以选。'
+    : `当前筛选：${RANGE_LABEL[range]}${subjectName ? ` · ${subjectName}` : ' · 全部学科'} · 仅复习本内${includeMastered ? '' : ' · 不含手标已掌握'}。把时间段放宽到「全部」，或打开「包含已掌握题目」再试；毕业移出复习本的题需重新加入才会汇总。`
 
   return (
-    <View className="bg-background" style={{ position: 'relative', height: '100vh' }}>
+    <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       <ScrollView scrollY style={{ height: '100vh' }}>
         <View className="px-4 pt-4 pb-32">
           {/* P-036 D1：手动选中模式（从复习本带 ids 过来） */}
           {manualIds && (
             <View className="bg-muted rounded-xl px-4 py-3 mb-5">
-              <Text className="block text-sm font-semibold text-foreground">手动选中：已带入复习本勾选的 {manualIds.length} 道题</Text>
-              <Text className="block text-xs text-muted-foreground mt-1">下面的导出的就是这 {manualIds.length} 道题，不受时间段/学科筛选影响。</Text>
+              <Text className="block text-sm font-semibold text-foreground">手动选中：已带入复习本勾选的 {manualIds.length} 条</Text>
+              <Text className="block text-xs text-muted-foreground mt-1">题目和「以图片形式保存」的整页图都会合成，不受时间段/学科筛选影响。</Text>
               <Button variant="outline" className="mt-2 h-9 rounded-lg" onClick={() => setManualIds(null)}>
                 <Text className="block text-xs">切回条件收题</Text>
               </Button>
@@ -223,7 +272,7 @@ export default function SummaryPage() {
               <View className="flex flex-row items-center justify-between bg-muted rounded-xl px-4 py-3 mb-5">
                 <View className="flex-1">
                   <Text className="block text-sm font-medium text-foreground">包含已掌握题目</Text>
-                  <Text className="block text-xs text-muted-foreground">默认仅汇总未掌握题目，开启后已掌握题一并纳入</Text>
+                  <Text className="block text-xs text-muted-foreground">只汇总仍在复习本的题目；默认不含你手标「已掌握」的，开启后一并纳入。毕业移出复习本的题需重新加入才会汇总。</Text>
                 </View>
                 <Switch checked={includeMastered} onCheckedChange={(v) => setIncludeMastered(v)} />
               </View>
@@ -248,7 +297,7 @@ export default function SummaryPage() {
           ) : (
             questions.length ? (
               <>
-                <Text className="block text-xs text-muted-foreground mb-3">共 {questions.length} 题，按录入时间排列</Text>
+                <Text className="block text-xs text-muted-foreground mb-3">共 {questions.length} 条，按录入时间排列{manualIds ? '（题目＋整页图片）' : ''}</Text>
                 <View className="space-y-3 mb-5">
                   {questions.map((q) => <ReviewItemCard key={q.id} item={q} showSubject />)}
                 </View>
@@ -259,23 +308,38 @@ export default function SummaryPage() {
           )}
         </View>
 
+        {/**
+          * P-039 R1：4 个并列导出按钮 → 2 段选择 + 1 个主 CTA。
+          * 每屏只有一个 bg-brand 主按钮（导出），用途/格式用自研 SegmentedTabs（真机已验证，
+          * 不用 Taro 端未验证的 radix toggle-group，避免二级弹层被吞的历史问题）。
+          * handleExport 契约不变（format, withAnswers），M75/M81 断言的「四按钮」文案由两段选择承载。
+          */}
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,
-          display: 'flex', flexDirection: 'row', gap: '12px',
+          display: 'flex', flexDirection: 'column', gap: '8px',
           padding: '12px 16px', backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
         }}
         >
-          <Button className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('pdf', false)}>
-            <Text className="block text-xs">{exporting ? '导出中…' : '练习卷 PDF'}</Text>
-          </Button>
-          <Button className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('docx', false)}>
-            <Text className="block text-xs">练习卷 Word</Text>
-          </Button>
-          <Button variant="outline" className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('pdf', true)}>
-            <Text className="block text-xs">答疑 PDF</Text>
-          </Button>
-          <Button variant="outline" className="flex-1 h-11 rounded-xl" disabled={exporting} onClick={() => handleExport('docx', true)}>
-            <Text className="block text-xs">答疑 Word</Text>
+          <View className="flex flex-row items-center gap-2">
+            <Text className="block text-xs text-muted-foreground shrink-0">用途</Text>
+            <SegmentedTabs
+              className="flex-1"
+              value={exportPurpose}
+              onValueChange={(v) => setExportPurpose(v as 'practice' | 'answer')}
+              options={[{ value: 'practice', label: '练习卷' }, { value: 'answer', label: '答疑解惑' }]}
+            />
+          </View>
+          <View className="flex flex-row items-center gap-2">
+            <Text className="block text-xs text-muted-foreground shrink-0">格式</Text>
+            <SegmentedTabs
+              className="flex-1"
+              value={exportFormat}
+              onValueChange={(v) => setExportFormat(v as 'pdf' | 'docx')}
+              options={[{ value: 'pdf', label: 'PDF' }, { value: 'docx', label: 'Word' }]}
+            />
+          </View>
+          <Button className="h-11 rounded-xl" disabled={exporting} onClick={() => handleExport(exportFormat, exportPurpose === 'answer')}>
+            <Text className="block text-sm">{exporting ? '导出中…' : `导出${exportPurpose === 'answer' ? '答疑解惑' : '练习卷'}（${exportFormat === 'pdf' ? 'PDF' : 'Word'}）`}</Text>
           </Button>
         </View>
       </ScrollView>

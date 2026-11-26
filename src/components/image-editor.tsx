@@ -6,9 +6,14 @@ import { Network } from '@/network'
 import { RotateCw, RotateCcw, Crop, Undo2, X, Wand, Sparkles, Database, Maximize2 } from 'lucide-react-taro'
 import { isRemoteImageUrl } from '@/utils/url'
 import { buildHeaders } from '@/services/net'
-import { BRAND, BRAND_FOREGROUND } from '@/lib/theme'
+import { BRAND, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
 import { processImage, uploadImage, fetchImageCapabilities, cropBoxHighRes, ApiError, type ImageAction, type CropUploaded } from '@/services/api'
 import { hideLoadingSafe } from '@/lib/loading'
+// D-144：贴底主按钮/底部抽屉避开 iOS 安全区（安卓恒 0，布局不变）
+import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
+import { getWindowSize } from '@/lib/device-info'
+// D-149 / P-061：iOS 拍照默认增亮 + 确认走后端保色原尺寸（平台分叉只在 camera-enhance.ts）
+import { cameraDefaultPreset, shouldUseBrightenFullRes } from '@/lib/camera-enhance'
 
 interface ImageEditorProps {
   visible: boolean
@@ -118,6 +123,42 @@ const HANDLE_HIT = 32
 
 // 四角手柄命中半径（px）。角点手柄直径 22，命中半径放大到 36，便于手指抓取。
 const CORNER_HIT = 36
+
+/**
+ * D-125：屏幕左边缘「让给系统」的宽度（px）。
+ *
+ * iOS 的侧滑返回、安卓的全面屏返回手势都只认屏幕边缘一条窄带（约 20~28px），
+ * 且在 WebView 之外被判走 —— 小程序没有任何 API 能关掉（页面配置 `disableSwipeBack`
+ * 自微信 7.0.5 起失效）。所以这条带子里起手的拖动**我们主动不接管**，
+ * 免得出现「框动了一半、整页又被弹走」的双重错乱。
+ *
+ * D-126（思傅 2026-11-21）：安卓实测被系统抢走 ⇒ 取 **30px**（主流 ROM 的边缘手势带
+ * 20~30px 的上沿）。只守左边缘也不够，安卓全面屏两侧都能返回，改成左右对称。
+ */
+const EDGE_GUARD_PX = 30
+/**
+ * D-126：画布左右**留白**（屏幕 px），让图片最左/最右边缘本身就站在系统手势带之外。
+ *
+ * 思傅建议「把裁剪框左右各缩一点，别从最左/最右起手」——方向对，但不能真去缩裁剪框：
+ * `clampCrop` 一缩，**默认全图**（D-084 明确要求 DEFAULT_CROP={0,0,1,1}）就会被强制
+ * 裁掉左右各一圈内容，等于「没碰框保存也丢边」，比手势误判更严重。
+ * 所以把留白加在**画布**上（图片变小一点、位置内移），裁剪框仍然可以框到图片的真实边缘：
+ * 框线坐标不变、可裁范围一寸不少，而框线所在的屏幕位置已经离开手势带。
+ *
+ * 34 与 30 的关系：框线在 34px 处，起手判定只拦 <30px ⇒ 抓框线不会被自己的守卫挡掉；
+ * 触摸层向外扩 24px ⇒ 左边界在 10px，10~30px 这段「图片外的黑边」被守卫吃掉，
+ * 30~34px 命中框线起手也已在手势带之外。
+ */
+const EDGE_SAFE_PADDING = 34
+/** 贴边提示节流（8s 内只提示一次，避免连续贴边一直弹） */
+let lastEdgeTipAt = 0
+/** 屏幕宽缓存（守卫要用右边缘；别在 touchstart 里反复 getSystemInfoSync） */
+let cachedWinW = 0
+function windowWidth(): number {
+  // D-146：改用 getWindowInfo 系（getSystemInfoSync 每次调用都打一条弃用黄警）
+  if (!cachedWinW) cachedWinW = getWindowSize().width
+  return cachedWinW
+}
 
 // 默认裁剪框 = 整张图（思傅 2026-10-19 要求）。
 // 历史值为内缩 5%/8% 的 {0.05,0.08,0.9,0.84}，导致「没碰裁剪框直接保存」
@@ -250,7 +291,8 @@ export default function ImageEditor({
   /** 五模式预览图（后端 multi_modes 一次产出），键为模式名 */
   const [modeThumbs, setModeThumbs] = useState<Record<string, { url: string }>>({})
   /** 当前选中的模式（后端未指定时由智能默认档给出） */
-  const [activePreset, setActivePreset] = useState<string>('enhance')
+  // D-149：iOS 默认「增亮」预览，其它端保持原默认「增强」
+  const [activePreset, setActivePreset] = useState<string>(cameraDefaultPreset())
   /** 强度档位 */
   const [enhanceStrength, setEnhanceStrength] = useState<'weak' | 'medium' | 'strong'>('medium')
   /** ⭐ 思傅 2026-10-21：画面模式强度滑杆（0~1，默认 0.5），实时重算预览 */
@@ -368,8 +410,10 @@ export default function ImageEditor({
   const resetBox = (w: number, h: number) => {
     setNaturalW(w)
     setNaturalH(h)
-    const sys = Taro.getSystemInfoSync()
-    const availW = sys.windowWidth - 32
+    const win = getWindowSize()
+    // D-126：预览区左右各留 EDGE_SAFE_PADDING（手势安全带），可用宽度必须同步扣掉，
+    // 否则 imgW 会按旧宽度算 ⇒ 盒子比容器宽 ⇒ 裁到容器外/被压扁。
+    const availW = win.width - EDGE_SAFE_PADDING * 2
     /**
      * ⭐ 思傅 2026-11-18（D-084）：旧值 `windowHeight - 260` 是拍脑袋估的。
      * 资料库 PDF 出的页图是竖长图，真机底部工具栏比估算更高时，按这个高度
@@ -387,7 +431,7 @@ export default function ImageEditor({
       // 布局刷新后再量；同步量会拿到上一张图的 left/top（居中布局下位置随尺寸变）
       setTimeout(() => { measureLayer(); measureBox() }, 60)
     }
-    apply(sys.windowHeight - 340)
+    apply(win.height - 340)
     Taro.createSelectorQuery()
       .select('#imgEditorPreview')
       .boundingClientRect((rect) => {
@@ -421,9 +465,9 @@ export default function ImageEditor({
     } catch {
       setPreviewError(true)
       Taro.showToast({ title: '图片读取失败', icon: 'none' })
-      const sys = Taro.getSystemInfoSync()
-      setImgW(sys.windowWidth - 32)
-      setImgH(Math.round((sys.windowWidth - 32) * 0.75))
+      const win = getWindowSize()
+      setImgW(win.width - EDGE_SAFE_PADDING * 2)
+      setImgH(Math.round((win.width - EDGE_SAFE_PADDING * 2) * 0.75))
     }
   }
 
@@ -455,7 +499,8 @@ export default function ImageEditor({
     canvasNodeRef.current = null
     // 智能高清 / 滤镜预览缓存（问题①核心残留项）
     setModeThumbs({})
-    setActivePreset('enhance')
+    // D-149：iOS 默认档为增亮（与 dispatchAi 的默认预览一致），其它端保持原默认
+    setActivePreset(cameraDefaultPreset())
     setEnhanceStrength('medium')
     setPresetSlider(PRESET_SLIDER_DEFAULT)
     setEnhanceBase('')
@@ -559,6 +604,28 @@ export default function ImageEditor({
     //    用已缓存的矩形算点；缓存缺失/布局可能变化时，仅后台补测一次，不阻塞本次判定。
     const t = e.touches && e.touches[0]
     if (!t) return
+    /**
+     * D-125/D-126（思傅 2026-11-21）：屏幕**左右边缘**那条窄带是**系统返回手势**的触发区
+     * —— iOS 侧滑返回、安卓全面屏手势都吃这一条，而且小程序侧关不掉
+     * （页面配置 `disableSwipeBack` 自微信 7.0.5 起失效，详见 lib/op-draft.ts 顶部）。
+     *
+     * 这里**主动不接管**：贴边起手时裁剪框不动，并就地提示一次「往里侧挪一点」。
+     * 为什么不硬抢：抢也抢不过（系统手势在 WebView 之外），硬接只会造成
+     * 「框动了一半、然后整页被弹走」的双重错乱，比不响应更坑。
+     *
+     * D-126 起左右对称（安卓两侧边缘都能返回），阈值 30px；画布左右各留
+     * EDGE_SAFE_PADDING=34px，所以**抓框线的起手点天然在守卫之外**，本守卫只吃掉
+     * 图片外那段黑边 —— 不会出现「点了框线没反应」。
+     */
+    const winW = windowWidth()
+    if (t.clientX <= EDGE_GUARD_PX || t.clientX >= winW - EDGE_GUARD_PX) {
+      const now = Date.now()
+      if (now - lastEdgeTipAt > 8000) {
+        lastEdgeTipAt = now
+        Taro.showToast({ title: '贴屏幕左右边缘拖会被系统当成返回，抓框线里侧一点更稳', icon: 'none', duration: 2600 })
+      }
+      return
+    }
     const begin = () => {
       const rx = t.clientX - layerRectRef.current.left - 24
       const ry = t.clientY - layerRectRef.current.top - 24
@@ -1188,7 +1255,8 @@ export default function ImageEditor({
     action: ImageAction,
     label: string,
     opts?: {
-      sr_scale?: SRScale
+      // 1 = 不放大（D-150 增亮确认路径）；2/3/4 = 用户显式选的高清扩展档
+      sr_scale?: 1 | SRScale
       sr_mode?: SRMode
       manual_corners?: Corner[]
       /** 去手写框选补擦区域（归一化），透传给后端 manual_regions */
@@ -1201,6 +1269,12 @@ export default function ImageEditor({
       multi_modes?: boolean
       /** 智能高清强度档位（P1 档位选择） */
       enhance_strength?: 'weak' | 'medium' | 'strong'
+      /** D-149：从 data.modes[prefer_mode] 取成品（brighten 保色原尺寸），而非默认 data.url */
+      prefer_mode?: 'brighten' | 'gray' | 'enhance' | 'bw' | 'original'
+      /** D-149：跳过编辑器 1280 预压，直接以上传链路 1600 上限的底稿送后端 */
+      skip_editor_compress?: boolean
+      /** D-149：失败按 D-131 口径说人话，不弹 HTTP 状态等技术详情 */
+      gentle_fallback?: boolean
     },
     /** true = 本次为「限流降级重试」，不再二次降级（防循环） */
     degradedRetry = false,
@@ -1219,7 +1293,10 @@ export default function ImageEditor({
     // 进入处理即退出对比态，避免滑杆停留在旧结果上造成困惑
     setCompareMode(false)
     try {
-      const sourceForProcess = await compressImage(sourceOverride || currentSrc)
+      const rawSource = sourceOverride || currentSrc
+      // D-149：iOS 增亮保色路径跳过编辑器 1280 预压（上传链路自身仍有 1600 上限），
+      // 其余路径逐字节保持原行为。
+      const sourceForProcess = opts?.skip_editor_compress ? rawSource : await compressImage(rawSource)
       lastGoodSrc = sourceForProcess
 
       let sourceUrl = sourceForProcess
@@ -1269,6 +1346,8 @@ export default function ImageEditor({
         return
       }
 
+      // D-150：增亮确认已是「单图」路径（enhance_preset=brighten + sr_scale=1），
+      // 成品就是 data.url——服务端原尺寸 + 保色。不再从 multi_modes 的五张里挑。
       const dl: any = await downloadWithTimeout(data.url, 30000)
       if (!dl || dl.statusCode !== 200 || !dl.tempFilePath) {
         throw new Error('处理结果下载失败，请重试')
@@ -1294,20 +1373,14 @@ export default function ImageEditor({
         setEraseStack((s) => [...s, srcBefore])
       }
 
-      // ⭐ P1 多模式预览自选：后端一次产出五模式后，落地缩略图与默认档。
-      //   同时记住「底稿」，后续换模式以底稿为输入重新生成（不在成品上二次增强）。
+      // ⭐ D-150：确认已改为「单图」路径，不再落地后端五模式缩略图。
+      //   「选择效果」那排缩略图来自本地 pickEnhanceModeLocal 的缓存（看效果用，不耗后端）。
+      //   这里只做两件事：记住原始底稿（保证「切回原图」可用）、高亮用户刚选的档。
       if (action === 'enhance') {
-        const modes = (data as any)?.modes as Record<string, { url: string }> | undefined
-        if (modes && Object.keys(modes).length > 0) {
-          setModeThumbs(modes)
-          setEnhanceBase(srcBefore)
-          const auto = (data as any)?.debug?.autoPreset as string | undefined
-          const reqPreset = (opts as any)?.enhance_preset as string | undefined
-          // 优先用用户刚选中的画面模式高亮，其次后端智能默认档，最后回退增强
-          setActivePreset(reqPreset || auto || 'enhance')
-        } else {
-          setModeThumbs({})
-        }
+        // 有 sourceOverride 时底稿保留原始图（本地预览图不能顶替原图副本）
+        setEnhanceBase(sourceOverride || srcBefore)
+        const reqPreset = (opts as any)?.enhance_preset as string | undefined
+        if (reqPreset) setActivePreset(reqPreset)
       }
 
       // ⭐「没改动」必须说出来。后端凡是**安全地原样返回原图**的分支都会带 debug.notice
@@ -1317,10 +1390,24 @@ export default function ImageEditor({
       const notice = (data as any)?.debug?.notice as
         | { level: 'info' | 'warn'; title: string; message: string }
         | undefined
+      // D-150 / Q2：质量不达标已回退原图时，给用户「重新录入 / 保持现状」二选一。
+      // 判定用后端 debug.ocrFallback（内部一致性分），用户可见文案不露阈值/分数（D-131）。
+      const qualityFallback = (data as any)?.debug?.ocrFallback === true
       // D-086：先收 mask loading 再弹提示/弹窗（否则 hideLoading 报 toast can't be found，
       // 且 mask 遮罩会盖住弹窗内容）
       hideLoadingSafe()
-      if (notice?.title) {
+      if (notice?.title && qualityFallback) {
+        void Taro.showModal({
+          title: notice.title,
+          content: notice.message,
+          confirmText: '保持现状',
+          cancelText: '重新录入',
+        }).then((r) => {
+          // 「重新录入」= 取消当前编辑、退回上一步让用户重新拍/选图；
+          // 「保持现状」= 用已回退的原图继续（前面已 setCurrentSrc 为原图）。
+          if (!r.confirm) onCancel()
+        })
+      } else if (notice?.title) {
         Taro.showModal({
           title: notice.title,
           content: notice.message,
@@ -1344,10 +1431,22 @@ export default function ImageEditor({
         const info = await Taro.getImageInfo({ src: lastGoodSrc })
         resetBox(info.width, info.height)
       } catch { /* ignore */ }
-      // ★ 失败详情必须弹窗展示（而非一闪而过的 toast）：
-      //   之前五轮反馈「点了不能用」却拿不到任何错误细节，就是因为 toast 1.5s 即消失。
-      //   弹窗需要用户手动关闭 → 用户能看清/截图真实原因，反馈才能闭环。
-      await showAiErrorDetail(label, e)
+      if (opts?.gentle_fallback) {
+        // D-149 / D-131：拍照增亮这条路径的失败提示只说人话——
+        // 不露 HTTP 状态、阈值、一致性、OCR、识别率或耗时；技术细节只进 console。
+        console.error('[D-149] 增亮保色处理失败，已保留原图', e)
+        await Taro.showModal({
+          title: '文字不易识别',
+          content: '已保留原图，可换更轻的处理后再试。',
+          confirmText: '知道了',
+          showCancel: false,
+        })
+      } else {
+        // ★ 失败详情必须弹窗展示（而非一闪而过的 toast）：
+        //   之前五轮反馈「点了不能用」却拿不到任何错误细节，就是因为 toast 1.5s 即消失。
+        //   弹窗需要用户手动关闭 → 用户能看清/截图真实原因，反馈才能闭环。
+        await showAiErrorDetail(label, e)
+      }
     }
     // 说明：降级重试通过 void handleAi(...) 异步派发，本函数随即返回；
     // 收尾（清 busy / 收 loading）统一放在 return 之前，避免与重试的 loading 交叉。
@@ -1506,15 +1605,24 @@ export default function ImageEditor({
       // 避免基于不同底稿的缓存错配（也避免拿过滤镜的图二次叠加增强）。
       setEnhanceBase(currentSrc)
       setModeThumbs({})
-      setActiveMode('original') // 默认不处理，保持原图
-      setActivePreset('original')
-      setSrPanelOpen(true)
       // ⭐ 隐藏裁剪框/遮罩：模式预览需要一张干净的图（思傅 2026-10-19 反馈：
       //    裁剪框的四块遮罩盖在预览图上，效果同样看不清）。取消/确定后面板关闭，
       //    用户点底部「裁剪」按钮可随时重新进入裁剪。
       setFraming(false)
-      // ⭐ 不再自动出预览：默认「原图」时若仍调 renderLocalPreset，会把原图
-      //    缩到 1365px 并导出 JPEG（越「高清」越糊）。用户点任一模式才本地即时出图。
+      // D-149 / P-061：iOS 一进效果面板就选中「增亮」并自动出本地预览（用户立刻看到洁净效果）；
+      // 其它端保持原行为——默认「原图」、不自动出预览（避免无谓降采样）。
+      // 平台判断集中在 camera-enhance.ts（D-143 台账，M102/M108 有点名断言）。
+      const defaultPreset = cameraDefaultPreset()
+      if (shouldUseBrightenFullRes(defaultPreset)) {
+        setActiveMode('brighten')
+        setActivePreset(defaultPreset)
+        setSrPanelOpen(true)
+        setTimeout(() => { void pickEnhanceModeLocal(defaultPreset) }, 0)
+      } else {
+        setActiveMode('original')
+        setActivePreset('original')
+        setSrPanelOpen(true)
+      }
       return
     }
     if (action === 'auto') {
@@ -1693,6 +1801,23 @@ export default function ImageEditor({
   //  - 基础模式：主预览已实时落到所选模式（前端本地处理），直接确认即可；
   //  - 高清扩展：以所选 x2/x3/x4 运行超分并应用（后端）。
   const onConfirmEnhance = () => {
+    // D-150 / P-062：两端统一的「增亮」档「确定」= 走一次后端**单图**增强：
+    //   enhance_preset=brighten（保色，红笔/彩色标注不丢） + sr_scale=1（不放大、原尺寸）。
+    //   ⚠️ 刻意不走后端五图：一次产五种模式随用户增长会吃掉算力，思傅明确不可取；
+    //   ⚠️ 刻意不主动放大：缩图是行业共识，scale=2/3/4 系统均不主动进行；
+    //      要更高清由用户在「高清扩展」档显式选 x2/x3/x4。
+    //   本地那张 1365px 灰度预览只用于看效果/选择，不落库；落库的是这张保色原尺寸成品。
+    //   原图底稿经 sourceOverride 保留，效果面板「切回原图」按钮即切回入口。
+    if (shouldUseBrightenFullRes(activePreset)) {
+      setSrPanelOpen(false)
+      void handleAi('enhance', '增亮', {
+        enhance_preset: 'brighten',
+        sr_scale: 1,
+        enhance_strength: enhanceStrength,
+        gentle_fallback: true,
+      }, false, enhanceBase || currentSrc)
+      return
+    }
     if (activeMode === 'hd') {
       void runEnhance(true)
       return
@@ -1728,7 +1853,12 @@ export default function ImageEditor({
       </View>
 
       {/* 预览区：直接用 <TaroImage> 显示，稳定不黑屏；Canvas 仅离屏用于导出 */}
-      <View id="imgEditorPreview" className="flex-1 flex items-center justify-center px-4">
+      {/* D-126：左右留 EDGE_SAFE_PADDING 手势安全带（图片内移），裁剪框才能框到图边却不贴屏幕边 */}
+      <View
+        id="imgEditorPreview"
+        className="flex-1 flex items-center justify-center"
+        style={{ paddingLeft: EDGE_SAFE_PADDING, paddingRight: EDGE_SAFE_PADDING }}
+      >
         <View
           id="imgEditorBox"
           onClick={() => {
@@ -1796,7 +1926,7 @@ export default function ImageEditor({
                     height: r.h * imgH,
                     borderWidth: 2,
                     borderStyle: 'solid',
-                    borderColor: '#ef4444',
+                    borderColor: DANGER,
                     backgroundColor: 'rgba(239,68,68,0.18)',
                     borderRadius: 4,
                   }}
@@ -1921,7 +2051,7 @@ export default function ImageEditor({
       {/* 底部操作 ⭐ 思傅 2026-10-21 修：智能高清「确定」后 modeThumbs「选择效果」栏出现，
           底部操作块内容变高，在 fixed inset-0 不滚动的 flex 布局里把主按钮挤出视口、不可点。
           现改为：操作区可滚动（内容多时不挤压），主按钮独立钉在最底部始终可见可点。 */}
-      <ScrollView scrollY className="px-4 pt-3" style={{ maxHeight: '42vh', paddingBottom: 88 }}>
+      <ScrollView scrollY className="px-4 pt-3" style={{ maxHeight: '42vh', paddingBottom: 88 + getSafeAreaInsets().bottom }}>
         {/* AI 处理行（cropOnly 模式隐藏：只做裁剪） */}
         {!cropOnly && (
           <View className="flex flex-row items-center justify-around mb-4">
@@ -1986,8 +2116,10 @@ export default function ImageEditor({
           )}
         </View>
 
-        {/* 去手写模式开关：红/蓝笔批改卷开启「仅彩笔+保印刷」（v18.2 实测误删降 52%~99%）；cropOnly 模式隐藏 */}
-        {!cropOnly && (
+        {/* 去手写模式开关：红/蓝笔批改卷开启「仅彩笔+保印刷」（v18.2 实测误删降 52%~99%）。
+            D-128（思傅 2026-11-21）：去手写入口已全线下线 ⇒ 这个开关只在「真做过去手写」
+            时才有意义（否则是个点了不知会怎样的死开关），条件收紧到 eraseMode/eraseStack。 */}
+        {!cropOnly && (eraseMode || eraseStack.length > 0) && (
           <View className="flex flex-row items-center justify-center mb-4" onClick={() => setColorPenMode((v) => !v)}>
             <View
               className={`w-10 h-5 rounded-full mr-2 relative ${colorPenMode ? 'bg-brand' : 'bg-white bg-opacity-15'}`}
@@ -1998,6 +2130,15 @@ export default function ImageEditor({
             </View>
             <Text className="block text-white text-opacity-80 text-xs">
               {colorPenMode ? '红/蓝笔卷模式（保印刷）已开' : '红/蓝笔卷模式（保印刷）'}
+            </Text>
+          </View>
+        )}
+
+        {/* D-149：原图副本切回入口（GB/T 33870「保留原始图像」）——iOS 增亮确认后仍可回到原始底稿 */}
+        {shouldUseBrightenFullRes(activePreset) && (
+          <View className="mb-3" onClick={() => pickEnhanceModeLocal('original')}>
+            <Text className="block text-white text-sm" style={{ textDecorationLine: 'underline' }}>
+              切回原图（原始底稿已保留）
             </Text>
           </View>
         )}
@@ -2164,7 +2305,7 @@ export default function ImageEditor({
       {/* ⭐ 主按钮独立钉在最底部（始终可见可点，不受上面操作区内容高度影响） */}
       <View
         className="absolute left-0 right-0 z-[205] px-4 pt-2"
-        style={{ bottom: 0, backgroundColor: '#000', paddingBottom: 12 }}
+        style={{ bottom: 0, backgroundColor: '#000', paddingBottom: bottomBarPadding() }}
       >
         <Button className="w-full h-11 rounded-xl" disabled={busy || aiBusy} onClick={handleConfirm}>
           <Text className="block text-sm text-brand-foreground">{busy ? '处理中…' : (confirmText || '保存图片')}</Text>
@@ -2178,7 +2319,7 @@ export default function ImageEditor({
           现改为纯底部抽屉：图片全程完整可见（点模式即换预览），
           退出只认「取消 / 确定」两个按钮，点图片不再有任何副作用。 */}
       {srPanelOpen && (
-        <View className="absolute left-0 right-0 z-[210]" style={{ bottom: 0 }}>
+        <View className="absolute left-0 right-0 z-[210]" style={{ bottom: 0, paddingBottom: getSafeAreaInsets().bottom }}>
           <View
             className="rounded-t-2xl p-4"
             style={{ backgroundColor: '#1c1c1e', boxShadow: '0 -4px 24px rgba(0,0,0,0.5)' }}

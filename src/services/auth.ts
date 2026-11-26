@@ -16,6 +16,7 @@ import { buildHeaders, captureUserId, getUserId, setAuthToken, setUserId } from 
 import { clearAllCache } from '@/services/cache'
 import { clearAiSetting } from '@/services/ai-settings'
 import { resetWakeState } from '@/services/wake'
+import { clearAuthToken, ensureAuthToken } from '@/services/auth-bootstrap'
 import type {
   ApiEnvelope,
 } from '@/types'
@@ -51,6 +52,27 @@ export function getAuthState(): AuthState | null {
 export function isLoggedIn(): boolean {
   const s = getAuthState()
   return !!s && !s.isAnonymous
+}
+
+/**
+ * D-141：区分「身份确实失效」与「后端暂时不可用」。
+ * 只有前者才允许把本地 `gk_auth_state` 降级为未登录——网络抖动/5xx 时保留展示，
+ * 否则用户会在断网时被莫名登出。文案与 server/src/shared/user-context.ts 对齐。
+ */
+export function isAuthFailureError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e || '')
+  return /登录状态已失效|缺少身份令牌|TOKEN_INVALID|NEED_AUTH_TOKEN/.test(msg)
+}
+
+/**
+ * 服务端已明确说身份失效时的本地降级：只清身份三件套并立刻按 device 重建令牌，
+ * **不清业务缓存**（数据仍归原账号，重新登录后照常可读）。
+ */
+export async function downgradeStaleAuthState(): Promise<void> {
+  saveAuthState(null)
+  clearAuthToken()
+  try { Taro.removeStorageSync('gk_user_id') } catch { /* ignore */ }
+  await ensureAuthToken()
 }
 
 function saveAuthState(state: AuthState | null) {

@@ -33,10 +33,10 @@ export default function SubjectBadge({
   if (active) {
     return (
       <View
-        className={`flex flex-row items-center gap-2 rounded-full border bg-brand-soft border-brand-line ${paddingClass}`}
+        className={`flex flex-row items-center gap-2 flex-shrink-0 whitespace-nowrap rounded-full border bg-brand-soft border-brand-line ${paddingClass}`}
         onClick={onClick}
       >
-        <Text className={`block ${textClass} text-brand-text`}>{name}</Text>
+        <Text className={`block ${textClass} whitespace-nowrap text-brand-text`}>{name}</Text>
         {trailing}
       </View>
     )
@@ -44,11 +44,11 @@ export default function SubjectBadge({
 
   return (
     <View
-      className={`flex flex-row items-center gap-2 rounded-full border ${c.badge} ${paddingClass}`}
+      className={`flex flex-row items-center gap-2 flex-shrink-0 whitespace-nowrap rounded-full border ${c.badge} ${paddingClass}`}
       onClick={onClick}
     >
-      <View className={`w-2 h-2 rounded-full ${c.dot}`} />
-      <Text className={`block ${textClass}`}>{name}</Text>
+      <View className={`w-2 h-2 flex-shrink-0 rounded-full ${c.dot}`} />
+      <Text className={`block ${textClass} whitespace-nowrap`}>{name}</Text>
       {showArrow ? <Text className={`block ${textClass} opacity-60`}>›</Text> : null}
       {trailing}
     </View>

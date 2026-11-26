@@ -189,3 +189,23 @@ image {
 .gk-plain-btn::after {
   border: none;
 }
+
+/*
+ * 大字模式（D-115 / P-038，思傅 2026-11-20 拍板）：
+ * Tailwind v4 编译后每个字号类是 `font-size:28rpx;font-size:var(--text-sm)`，
+ * 变量定义在 `page,.tw-root,wx-root-portal-content,:host`。把 `.gk-large-text`
+ * 挂到页面根 View 上，后代 text-* 类会就近取这里覆盖的变量 → 全站字号 ×1.15，
+ * 无需改任何组件 className。仅 `--text-*`（字号）与对应行高，配色/间距一律不动。
+ * ⚠️ 改这里必须同步 scripts/ui-check.mjs 的大字变量断言与 verify M84。
+ */
+.gk-large-text {
+  --text-xs: 28rpx;   /* 12 → 14（D4 控件在大字模式放宽到 14） */
+  --text-sm: 32rpx;   /* 14 → 16（正文） */
+  --text-base: 36rpx; /* 16 → 18（区块标题） */
+  --text-lg: 40rpx;   /* 18 → 20 */
+  --text-xl: 46rpx;   /* 20 → 23（页面标题） */
+  --text-2xl: 54rpx;  /* 24 → 27 */
+  --text-xs--line-height: 1.4;
+  --text-sm--line-height: 1.5;
+  --text-base--line-height: 1.5;
+}

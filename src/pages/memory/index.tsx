@@ -3,7 +3,7 @@ import { View, Text } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { Plus, Trash2, ChevronRight, NotebookPen } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
+import { SkeletonList } from '@/components/ui/skeleton-variants'
 import MemoryCard from '@/components/memory-card'
 import SelectionBar from '@/components/selection-bar'
 import { useSelection } from '@/lib/use-selection'
@@ -13,6 +13,7 @@ import {
 } from '@/services/memory'
 import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /**
  * 时间筛选（思傅 2026-11-04；思傅 2026-11-17：科目/分类筛选已整体移除，只留时间+关键词）。
@@ -33,6 +34,7 @@ type TimeValue = (typeof TIME_OPTIONS)[number]['value']
 const daysOf = (v: TimeValue) => TIME_OPTIONS.find((o) => o.value === v)?.days ?? 0
 
 export default function MemoryHomePage() {
+  const fontClass = useFontScaleClass()
   const [timeRange, setTimeRange] = useState<TimeValue>('all')
   const [keyword, setKeyword] = useState('')
   const [activeKeyword, setActiveKeyword] = useState('')
@@ -202,7 +204,7 @@ export default function MemoryHomePage() {
   }, [])
 
   return (
-    <View className="flex flex-col min-h-full pb-24">
+    <View className={`flex flex-col min-h-full pb-24 ${fontClass}`}>
       {/* 时间筛选（思傅 2026-11-04；科目/分类筛选 2026-11-17 移除） */}
       <View className="px-4 pt-2">
         <View className="flex flex-row items-center gap-2">
@@ -300,11 +302,7 @@ export default function MemoryHomePage() {
 
       {/* 列表 */}
       {loading ? (
-        <View className="flex flex-col gap-3 px-4 pt-2">
-          <Skeleton className="h-32 w-full rounded-2xl" />
-          <Skeleton className="h-24 w-full rounded-2xl" />
-          <Skeleton className="h-32 w-full rounded-2xl" />
-        </View>
+        <SkeletonList rows={3} variant="card" />
       ) : errorMsg ? (
         <View className="px-4 pt-8 flex flex-col items-center">
           <Text className="block text-sm text-muted-foreground">加载失败：{errorMsg}</Text>

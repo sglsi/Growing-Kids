@@ -27,6 +27,10 @@ import { INK, BRAND_FOREGROUND } from '@/lib/theme'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
 import { hideLoadingSafe } from '@/lib/loading'
+// D-144：底部抽屉最后一个操作项要让开 iOS 安全区（安卓恒 0）
+import { getSafeAreaInsets } from '@/lib/safe-area'
+import { getWindowSize } from '@/lib/device-info'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /** 按 mime 推断资料类型标签（思傅 2026-10-24：图片入库后需要区分） */
 function getTypeLabel(mime: string | null, name: string): string {
@@ -42,6 +46,30 @@ function getTypeLabel(mime: string | null, name: string): string {
 function isImageDoc(mime: string | null): boolean {
   return (mime || '').toLowerCase().startsWith('image/')
 }
+
+/**
+ * D-133 明示状态：检索只走「文件名/路径 + 已抽好的 text_content」。
+ * 图片（以及没有文字层的扫描件）正文永远进不了检索，不能让用户以为「搜内容坏了」。
+ * text_status === 'ok' 才是可按内容匹配；其余状态如实说明，不承诺「正在处理中」。
+ */
+function contentIndexHint(d: LibraryDoc): string | null {
+  const st = (d.text_status || '').toLowerCase()
+  // D-133/P-046：机器补的 OCR 只用于检索、前端不展示，也不能冒充「文字内容准确」。
+  if (d.ocr_status === 'indexed' && d.ocr_source === 'reviewed') {
+    return '内容已按你校对的结果建立检索'
+  }
+  if (d.ocr_status === 'indexed') {
+    return '内容由机器识别，仅供检索；如需准确文字请用识别功能校对'
+  }
+  if (st === 'ok') return null
+  if (isImageDoc(d.mime_type)) return '图片内容没有文字，暂不能按内容搜索'
+  if (st === 'none' || st === 'skipped' || st === 'too_big') return '扫描件内容没有文字，暂不能按内容搜索'
+  return '内容还没有文字索引，暂不能按内容搜索'
+}
+
+/** D-133：搜索无结果时说清「搜不到」的边界，别把索引缺口说成「资料不在」。 */
+const SEARCH_NO_RESULT_HINT =
+  '目前只按资料名称和已抽取的文字匹配；图片、扫描件的内容没有文字，暂时无法按内容匹配。换个名称关键词试试。'
 
 /** 生成图片默认名（chooseImage 不返回原始文件名，微信只给临时路径） */
 function genImageName(): string {
@@ -82,9 +110,7 @@ interface TouchLike {
 }
 
 /** 预览层 Swiper 在小程序里必须有确定高度；取一次视口高度即可（数字值 = 真实 px） */
-const SCREEN_H = (() => {
-  try { return Taro.getSystemInfoSync().windowHeight } catch { return 667 }
-})()
+const SCREEN_H = getWindowSize().height
 
 /** 拖到哪个格子就占哪个格子；纯函数，便于守卫与实证断言 */
 function moveItem<T>(list: T[], from: number, to: number): T[] {
@@ -235,6 +261,7 @@ function PreviewTool({ icon, label, disabled, onClick }: {
  * v4 新增页面，对应后端 GET /api/library
  */
 export default function LibraryPage() {
+  const fontClass = useFontScaleClass()
   const [docs, setDocs] = useState<LibraryDoc[]>([])
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [loading, setLoading] = useState(true)
@@ -793,18 +820,29 @@ export default function LibraryPage() {
   /** D3：把这个闭包交给 useDidShow 消费「从首页带着存资料意图跳过来」的一次性标记 */
   importOpenerRef.current = handleUpload
 
-  /** 卡片「⋯」→ 重命名 / 归属学科 / 删除 */
+  /** 卡片「⋯」→ 编辑内容 / 重命名 / 归属学科 / 删除 */
   const handleMore = (d: LibraryDoc) => {
     if (sel.selecting) return
+    // P-042：只有 PDF/Word 能编辑内容（图片/TXT 走原流程）
+    const mime = (d.mime_type || '').toLowerCase()
+    const editable = isPdfFile(mime || d.name) || mime.includes('word') || /\.docx?$/i.test(d.name)
+    const editKind: 'pdf' | 'docx' = isPdfFile(mime || d.name) ? 'pdf' : 'docx'
     // D-068：旧后端没有文件夹能力时不显示这一项（能力探测见 useDidShow）
-    const items = ['重命名', '归属学科', ...(folderSupported ? ['移动到文件夹…'] : []), '删除']
+    const items = [
+      ...(editable ? ['编辑内容'] : []),
+      '重命名', '归属学科', ...(folderSupported ? ['移动到文件夹…'] : []), '删除',
+    ]
     Taro.showActionSheet({ itemList: items })
       .then((res) => {
-        if (res.tapIndex === 0) setRenameTarget(d)
-        else if (res.tapIndex === 1) setAssignTarget(d)
-        else if (folderSupported && res.tapIndex === 2) {
-          setFolderPicker({ kind: 'doc', id: d.id, name: d.name })
-        } else if (res.tapIndex === items.length - 1) handleSingleDelete(d)
+        const name = items[res.tapIndex]
+        if (name === '编辑内容') {
+          void Taro.navigateTo({
+            url: `/pages/doc-editor/index?source=library&doc_id=${d.id}&kind=${editKind}&name=${encodeURIComponent(d.name)}`,
+          })
+        } else if (name === '重命名') setRenameTarget(d)
+        else if (name === '归属学科') setAssignTarget(d)
+        else if (name === '移动到文件夹…') setFolderPicker({ kind: 'doc', id: d.id, name: d.name })
+        else if (name === '删除') handleSingleDelete(d)
       })
       .catch(() => { /* 取消 */ })
   }
@@ -1033,7 +1071,7 @@ export default function LibraryPage() {
   const getSubjectName = (id: string | null) => (id ? subjects.find((s) => s.id === id)?.name || '' : '')
 
   return (
-    <View className="bg-background" style={{ position: 'relative', height: '100vh' }}>
+    <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       {/* 固定顶部 */}
       <View style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50, backgroundColor: '#fff', borderBottom: '1px solid #ecefe3', padding: '12px 16px 0' }}>
         {/* 本页已是 tabBar 页（导航栏标题「资料」），页内不再重复写标题 */}
@@ -1140,8 +1178,8 @@ export default function LibraryPage() {
                       >
                         <Text style={{ fontSize: 16 }}>📁</Text>
                         <Text className="flex-1 block text-sm text-foreground truncate">{f.name}</Text>
-                        <View className="p-1" onClick={(e) => { e.stopPropagation?.(); handleFolderActions(f) }}>
-                          <Ellipsis size={14} color="#bbb" />
+                        <View className="w-8 h-8 flex items-center justify-center rounded-lg" onClick={(e) => { e.stopPropagation?.(); handleFolderActions(f) }}>
+                          <Ellipsis size={16} color="#bbb" />
                         </View>
                       </View>
                     ))}
@@ -1181,6 +1219,7 @@ export default function LibraryPage() {
               {docs.map((d) => {
                 const checked = sel.selected.has(d.id)
                 const isImg = isImageDoc(d.mime_type)
+                const indexHint = contentIndexHint(d)
                 return (
                   <Card
                     key={d.id}
@@ -1191,15 +1230,16 @@ export default function LibraryPage() {
                     {sel.selecting && (
                       <CheckDot checked={checked} size={20} />
                     )}
-                    <View className="w-11 h-11 flex-shrink-0 flex items-center justify-center rounded-lg bg-muted overflow-hidden">
+                    {/* P-040/D-119：资料库是长期归档主入口，图片资料缩略图放大（原 44px 等同普通列表项） */}
+                    <View className="w-16 h-16 flex-shrink-0 flex items-center justify-center rounded-lg bg-muted overflow-hidden">
                       {isImg && (d.thumb_url || d.url) ? (
                         <Image
                           src={d.thumb_url || d.url || ''}
                           mode="aspectFill"
-                          className="w-11 h-11"
+                          className="w-16 h-16"
                         />
                       ) : (
-                        <FileText size={20} color={INK} />
+                        <FileText size={22} color={INK} />
                       )}
                     </View>
                     <View className="flex-1 min-w-0">
@@ -1215,6 +1255,10 @@ export default function LibraryPage() {
                         {/* 扩散时标出「不是本年级」的那份来自哪一档，避免用户以为是标错了 */}
                         {gradeScope?.spread && d.grade && d.grade !== gradeScope.requested ? ` · ${gradeLabel(d.grade)}` : ''}
                       </Text>
+                      {/* D-133：明示「内容未进检索」，免得家长以为按内容搜坏了 */}
+                      {indexHint ? (
+                        <Text className="block text-sm mt-1" style={{ color: '#8A5A12' }}>{indexHint}</Text>
+                      ) : null}
                     </View>
                     {!sel.selecting && (
                       <View className="p-2" onClick={(e) => { e.stopPropagation?.(); handleMore(d) }}>
@@ -1225,6 +1269,14 @@ export default function LibraryPage() {
                 )
               })}
             </View>
+          ) : keyword ? (
+            // D-133：搜索无结果≠资料不在。图片/扫描件没有文字层，按内容搜本来就不命中。
+            <EmptyCard
+              title="没有匹配的资料"
+              hint={SEARCH_NO_RESULT_HINT}
+              actionLabel="清空搜索"
+              onAction={() => { setKeyword(''); void load({ keyword: '' }) }}
+            />
           ) : (
             // D3：原文案说「识别页导入文档会自动归档到这里」与实现不符——
             // 识别页导入只上传拿 URL（purpose=temp），不写 library_docs。改为指路新意图入口。
@@ -1303,7 +1355,7 @@ export default function LibraryPage() {
         <View
           style={{
             position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100,
-            backgroundColor: '#fff', display: 'flex', flexDirection: 'column',
+            height: '100vh', backgroundColor: '#fff', display: 'flex', flexDirection: 'column',
           }}
           onTouchStart={() => { measureCells() }}
           onTouchMove={updateDragTarget}
@@ -1359,7 +1411,7 @@ export default function LibraryPage() {
           {/* 拖拽期间锁滚动，落点用视口矩形命中，不赌 Taro 的 movable-view 手势 */}
           <ScrollView
             scrollY={!dragging}
-            style={{ flex: 1, padding: '12px 16px' }}
+            style={{ flex: 1, minHeight: 0, padding: '12px 16px' }}
             onTouchMove={updateDragTarget}
             onTouchEnd={endDrag}
             onTouchCancel={endDrag}
@@ -1445,23 +1497,30 @@ export default function LibraryPage() {
           {/* D-064：页面下部临时框——删除只是暂存，点 ＋ 加回原位，防误删 */}
           <View style={{ margin: '0 16px 8px', padding: '8px 10px', border: '1px dashed #d8ddd0', borderRadius: 12, flexShrink: 0 }}>
             <Text className="block text-xs text-muted-foreground">
-              已移除 {removedItems.length} 张{removedItems.length ? ' · 点 ＋ 加回原位' : ' · 删除的图片暂存这里，可随时加回'}
+              已移除 {removedItems.length} 张{removedItems.length ? ' · 点图片加回原位' : ' · 删除的图片暂存这里，可随时加回'}
             </Text>
             {removedItems.length > 0 && (
               <ScrollView scrollX style={{ marginTop: 8, whiteSpace: 'nowrap' }}>
                 <View style={{ display: 'inline-flex', flexDirection: 'row' }}>
                   {removedItems.map((it) => (
-                    <View key={it.id} style={{ position: 'relative', width: 44, height: 44, borderRadius: 8, overflow: 'hidden', marginRight: 8, flexShrink: 0 }}>
+                    <View
+                      key={it.id}
+                      style={{ position: 'relative', width: 56, height: 56, borderRadius: 8, overflow: 'hidden', marginRight: 8, flexShrink: 0 }}
+                      onClick={() => restoreCompose(it.id)}
+                    >
                       <Image src={it.path} mode="aspectFill" style={{ width: '100%', height: '100%' }} />
+                      {/* D-120：「＋」是纯视觉角标，不再单独绑 onClick——
+                          整块 56×56 热区由父 View 统一处理，避免角标+父级双触发把同一张图加回两次。
+                          旧版仅 18×18 角标可点，远低于 44px 触控标准，真机点不中故"没反应"。 */}
                       <View
                         style={{
-                          position: 'absolute', right: 0, bottom: 0, width: 18, height: 18,
-                          borderRadius: 9, backgroundColor: 'rgba(0,0,0,0.6)',
+                          position: 'absolute', right: 0, bottom: 0, width: 22, height: 22,
+                          borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.6)',
                           display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          pointerEvents: 'none',
                         }}
-                        onClick={() => restoreCompose(it.id)}
                       >
-                        <Text style={{ color: '#fff', fontSize: 12, lineHeight: '12px' }}>＋</Text>
+                        <Text style={{ color: '#fff', fontSize: 14, lineHeight: '14px' }}>＋</Text>
                       </View>
                     </View>
                   ))}
@@ -1609,6 +1668,8 @@ export default function LibraryPage() {
             style={{
               position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#fff',
               borderRadius: '16px 16px 0 0', padding: 16,
+              // D-144：抽屉最后一行避开 iPhone 安全区（安卓恒 0）
+              paddingBottom: 16 + getSafeAreaInsets().bottom,
             }}
             onClick={(e) => e.stopPropagation?.()}
           >

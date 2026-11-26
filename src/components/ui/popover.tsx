@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils"
 import { Portal } from "@/components/ui/portal"
 import { useKeyboardOffset } from "@/lib/hooks/use-keyboard-offset"
 import { isH5 } from "@/lib/platform"
+import { getWindowSize } from "@/lib/device-info"
 
 const PopoverContext = React.createContext<{
   open?: boolean
@@ -115,12 +116,8 @@ const PopoverContent = React.forwardRef<
             if (isH5() && typeof window !== "undefined") {
                 return { width: window.innerWidth, height: window.innerHeight }
             }
-            try {
-                const info = Taro.getSystemInfoSync()
-                return { width: info.windowWidth, height: info.windowHeight }
-            } catch {
-                return { width: 375, height: 667 }
-            }
+            // D-146：统一走 getWindowInfo，避免每次打开弹层打一条弃用黄警
+            return getWindowSize()
         }
 
         const getRectH5 = (id: string) => {
