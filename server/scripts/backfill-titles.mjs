@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * 存量题目标题回填：把老数据的 title 改成新版命名口径「科目 日期 第N题」
+ * 存量题目标题回填：把老数据的 title 改成新版命名口径「日期 第N题」
  *
- * 背景（思傅 2026-11-03）：服务端已把**新**条目的标题改成「科目 2026-11-03 第3题」，
- * 但库里老条目的 title 还是「题干前 40 字」，同一张卷子十道题看起来几乎一样。
- * 本脚本按 created_at 顺序重排一遍，让老数据也符合新口径。
+ * 背景（思傅 2026-11-03 首版 / D-113 2026-11-20 改版）：
+ *   首版口径「科目 日期 第N题」是入库快照，改学科后不刷新 ⇒ 同一张卡出现
+ *   「数学 ›」徽章 +「未分类 2026-11-20 第1题」标题两个口径（思傅截图反馈）。
+ *   D-113 去掉学科前缀：标题只留「日期 第N题」，学科交给徽章实时表达，
+ *   标题与学科彻底解耦。本脚本按 created_at 顺序重排，让存量也符合新口径。
  *
  * 用法（在 server/ 下）：
  *   node scripts/backfill-titles.mjs            # 干跑，只打印样本与统计
@@ -12,15 +14,17 @@
  *   node scripts/backfill-titles.mjs --apply --user <uuid>   # 只处理某个用户
  *
  * 口径（必须与 timeline.service.ts 的 nextTitle 一致，改一处要改两处）：
- *   - 序号按「用户 + 学科 + 东八区自然日」分组，组内按 created_at 升序 1,2,3…
- *   - 未分类（subject_id 为空）单独一档，标题前缀「未分类」
- *   - 软删条目也参与编号（否则恢复回收站里的条目时会撞号）
- *   - kind=image 的整页照片也算（它在复习本里同样是一条目，标题同样要能区分）
+ *   - 🔴 D-113：标题 = `YYYY-MM-DD 第N题`，**不带学科前缀**；
+ *   - 序号按「用户 + 东八区自然日」分组（不再按学科），组内按 created_at 升序 1,2,3…
+ *     ——标题不带学科后若仍按学科编号，同日数学/语文各出「第1题」会撞号、失去指认作用；
+ *   - 软删条目也参与编号（否则恢复回收站里的条目时会撞号）；
+ *   - kind=image 的整页照片也算（它在复习本里同样是一条目，标题同样要能区分）。
  *
  * 安全：
  *   - 默认干跑，必须显式 --apply 才写库；
- *   - 只改 title 一列，不动 updated_at / content；
- *   - 整个写入在一个事务里，任何一步报错全部回滚。
+ *   - 只改 title 一列，不动 updated_at / content / subject_id；
+ *   - 整个写入在一个事务里，任何一步报错全部回滚；
+ *   - 🔴 生产真跑前须先备份该表（见 GK-OPS 数据红线），本脚本不自动备份。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -56,9 +60,8 @@ await client.connect()
 try {
   const params = ONLY_USER ? [ONLY_USER] : []
   const { rows } = await client.query(
-    `select t.id, t.user_id, t.subject_id, t.title, t.created_at, coalesce(s.name, '') as subject_name
+    `select t.id, t.user_id, t.title, t.created_at
        from timeline_items t
-       left join subjects s on s.id = t.subject_id
       where t.kind in ('question', 'image')${ONLY_USER ? ' and t.user_id = $1' : ''}
       order by t.user_id, t.created_at, t.id`,
     params,
@@ -68,10 +71,11 @@ try {
   const changes = []
   for (const r of rows) {
     const day = localDay(r.created_at)
-    const key = `${r.user_id}|${r.subject_id || ''}|${day}`
+    // D-113：全局按「用户 + 日」编号，不再按学科（标题已不带学科前缀）
+    const key = `${r.user_id}|${day}`
     const seq = (counters.get(key) || 0) + 1
     counters.set(key, seq)
-    const title = `${r.subject_name || '未分类'} ${day} 第${seq}题`
+    const title = `${day} 第${seq}题`
     if (title !== r.title) changes.push({ id: r.id, title, old: r.title })
   }
 

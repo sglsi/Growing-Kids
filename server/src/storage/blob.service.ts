@@ -210,6 +210,43 @@ export class BlobService {
     return { shouldDelete: remaining === 0, remaining }
   }
 
+  /**
+   * 批量释放引用（P2 N+1 修复，0040 迁移提供 SQL 函数）。
+   *
+   * 单条 release() 是「find + CAS update」两次往返；删除 N 条资料时逐条调用
+   * 就是 2N 次跨境往返（境外库单程 1.5~5s，最容易把请求拖过 60s 超时）。
+   * 这里用一次 `gk_blob_release_many` 完成同样的 CAS 语义：
+   *   · 只有 ref_count 仍等于读到的旧值才减 1（并发安全方向与单条一致）；
+   *   · 未命中的 hash 不出现在返回映射里，调用方按「未释放」处理，**绝不删文件**。
+   *
+   * 0040 未应用时自动回退到逐条 release()，功能不回退、只是慢。
+   */
+  async releaseMany(
+    contentHashes: string[],
+  ): Promise<Record<string, { shouldDelete: boolean; remaining: number }>> {
+    const unique = Array.from(new Set(contentHashes.filter(Boolean)))
+    const result: Record<string, { shouldDelete: boolean; remaining: number }> = {}
+    if (!unique.length) return result
+
+    try {
+      const client = getSupabaseClient()
+      const { data, error } = await client.rpc('gk_blob_release_many', { p_hashes: unique })
+      if (error) throw new Error(error.message)
+      const rows = (data || {}) as Record<string, { remaining: number; shouldDelete: boolean }>
+      for (const h of unique) {
+        const r = rows[h]
+        if (r) result[h] = { shouldDelete: !!r.shouldDelete, remaining: Number(r.remaining || 0) }
+      }
+      return result
+    } catch {
+      // 回退：迁移未应用 / RPC 失败时保持旧行为，不阻断删除主流程
+      for (const h of unique) {
+        result[h] = await this.release(h)
+      }
+      return result
+    }
+  }
+
   /** 彻底移除登记行（GC 删完文件后调用） */
   async removeRecord(contentHash: string): Promise<void> {
     const client = getSupabaseClient()

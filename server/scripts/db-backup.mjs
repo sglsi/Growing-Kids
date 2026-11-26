@@ -26,7 +26,12 @@
  *                                              显式 --keep-local/--keep-remote 优先
  *   node scripts/db-backup.mjs --out D:/bk     自定义本地目录
  *   node scripts/db-backup.mjs --quiet         只输出一行 JSON（计划任务用）
+ *   node scripts/db-backup.mjs --no-purge      跳过「备份前软删残留清理」（排障对照用）
+ *   node scripts/db-backup.mjs --purge-dry-run 只打印待清理清单、不真删
  *   node scripts/db-backup.mjs --new-passphrase  已有备份但口令丢了时才用：确认弃旧就新
+ *
+ * D-156（2026-11-26）：备份前会先执行 `gk_purge_soft_deleted`（0044）把历史软删行物理清掉，
+ * 保证「备份里不含用户早已删除的数据」。清理失败只告警、不阻断备份。
  *
  * ⚠️ 两道硬守卫（2026-10-31 服务器上真实踩到，别删）：
  *    1) RLS 守卫：备份角色若没有 BYPASSRLS，开了 RLS 的表会被**静默导出 0 行**
@@ -284,6 +289,36 @@ async function main() {
       )
     }
     if (rlsTables.length) log(`[backup] RLS 表 ${rlsTables.length} 张已确认可读（角色具备 BYPASSRLS）`)
+
+    // ⓪-b 备份前清理软删残留（D-156 / 2026-11-26 思傅指令）
+    //     「既然用户选择删除，那就从库里真正删除，或者在每天备份的时候统一进行清理，
+    //       完成后再备份。」
+    //   · 应用层六处 remove/removeMany 已改物理删除；03:00 的 gk-api 定时任务跑同一个
+    //     SQL 函数（0044）做兜底。这里在快照**之前**再兜一次：即使 gk-api 挂了、
+    //     定时任务没跑，备份里也不该混着用户早就删掉的垃圾行。
+    //   · 必须放在 begin（REPEATABLE READ）**之前**：快照事务是 read only，写不进去。
+    //   · 失败只告警不中止 —— 清理是「让备份更干净」，不是「能备份」的前置条件；
+    //     备份角色若只有 SELECT 权限，这里会因权限不足跳过，属预期降级。
+    if (!flag('no-purge')) {
+      try {
+        const purgeRow = await client.query('select public.gk_purge_soft_deleted($1, $2) as r', [
+          Number(opt('purge-grace-days', '7')) || 7,
+          flag('purge-dry-run'),
+        ])
+        const pr = purgeRow.rows[0]?.r || {}
+        const prRows = pr.rowsDeleted || {}
+        const prTotal = Object.values(prRows).reduce((s, n) => s + (Number(n) || 0), 0)
+        if (flag('purge-dry-run')) {
+          log(`[backup] 软删清理（dry-run 未执行）：待删 ${JSON.stringify(pr.rowsToDelete || {})}`)
+        } else if (prTotal) {
+          log(`[backup] 备份前软删清理：删 ${prTotal} 行 ${JSON.stringify(prRows)}，释放引用 ${pr.hashesReleased ?? 0} 个`)
+        } else {
+          log('[backup] 备份前软删清理：无残留')
+        }
+      } catch (e) {
+        log(`[backup] ⚠️ 备份前软删清理跳过（${e.message}）；备份照常进行`)
+      }
+    }
 
     // ① 一致性快照：所有表必须同一时间点，否则会导出"有订单没用户"这种不可恢复的中间态
     await client.query('begin isolation level repeatable read read only')

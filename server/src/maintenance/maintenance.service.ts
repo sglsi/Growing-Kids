@@ -7,8 +7,8 @@ import { UsersService } from '../users/users.service'
 import { StorageService } from '../storage/storage.service'
 import { BlobService } from '../storage/blob.service'
 
-/** 软删后保留多久才真正回收文件（给误删恢复留窗口） */
-const SOFT_DELETE_GRACE_MS = 7 * 24 * 3600 * 1000
+/** 软删残留清理的兜底宽限期（天）：宽限期外的行只删行不释放引用，理由见 0044 迁移头部 */
+const SOFT_DELETE_GRACE_DAYS = Number(process.env.SOFT_DELETE_GRACE_DAYS ?? 7)
 /** blob ref_count 归零后静止多久才回收（防止上传中途的短暂 0） */
 const BLOB_GRACE_MS = 24 * 3600 * 1000
 
@@ -40,7 +40,8 @@ const GC_HEARTBEAT_FILE = path.join(process.cwd(), 'logs', 'maintenance-heartbea
  * 四类任务：
  *  1) cleanupExpiredAnonymous —— 过期匿名用户，走**引用计数释放**（不再直接删文件，
  *     避免误删与其他用户共享的 blob）；匿名 30 天，正式用户长期存储
- *  2) releaseSoftDeleted —— 软删超过宽限期的条目，释放其引用的 blob
+ *  2) purgeSoftDeleted —— 历史软删残留的**物理删除**（D-156：应用层已改真删，
+ *     这里每天 03:00 兜底清残留，且排在 03:30 备份之前，备份不含垃圾）
  *  3) collectOrphanBlobs —— 回收 ref_count=0 且已静止的 blob（真删对象存储 + 清登记）
  *  4) weeklyCacheAndDerivedGc —— 周级缓存/派生表孤儿 GC + ANALYZE（0040 迁移的 SQL 函数）
  *
@@ -118,36 +119,53 @@ export class MaintenanceService {
   }
 
   /**
-   * 软删回收：条目 deleted_at 超过宽限期 → 释放其 blob 引用。
-   * 用「已释放过的条目标记」避免重复释放：释放后把 file_hash 置空不好（丢失溯源），
-   * 因此这里按「blob_objects.last_ref_at 早于软删时间」间接判断，配合 ref_count 幂等。
+   * 软删残留清理（D-156）：每天 03:00，**排在 03:30 数据库备份之前**。
+   *
+   * 背景：思傅 2026-11-26 定调「既然用户选择删除，那就从库里真正删除，
+   * 或者在每天备份的时候统一进行清理，完成后再备份」。应用层六处 remove/removeMany
+   * 已全部改为物理删除，本任务负责清历史遗留的 `deleted_at` 行，
+   * 保证「备份里不含垃圾数据、恢复出来就是干净库」。
+   *
+   * 实现放在 SQL 函数里（0044 `gk_purge_soft_deleted`）而不是在这里拼 JS，原因：
+   *   ① `db-backup.mjs` 走裸 pg、不依赖 dist，两边必须是同一套删除+释放逻辑；
+   *   ② 释放引用与删行在同一事务内完成，杜绝「行删了引用没释放」（文件永泄漏）
+   *      与「释放两次」（ref_count 虚低 ⇒ 别人的图被当孤儿删）两种中间态。
+   *
+   * ⚠️ 与旧实现的本质区别：旧的 `releaseSoftDeleted` 每天对 `deleted_at < now-7d`
+   *    的行**重复**调用 releaseMany（没有已释放标记），同一行的引用会被一天减一次，
+   *    与别人共享同一内容的 blob 会因此被误判归零并删文件。新实现删行即消失，
+   *    天然只释放一次；宽限期外的行干脆不释放（它们早已被旧任务减到 0）。
+   *
+   * `STORAGE_GC_DRY_RUN=true` 时以 dry-run 调用：只返回待删清单，不动数据。
    */
   @Cron(CronExpression.EVERY_DAY_AT_3AM)
-  async releaseSoftDeleted(): Promise<void> {
+  async purgeSoftDeleted(): Promise<void> {
     try {
-      const before = new Date(Date.now() - SOFT_DELETE_GRACE_MS).toISOString()
       const client = getSupabaseClient()
-
-      const [timeline, library, docs] = await Promise.all([
-        client.from('timeline_items').select('file_hash').not('deleted_at', 'is', null).lt('deleted_at', before).not('file_hash', 'is', null),
-        client.from('library_docs').select('file_hash').not('deleted_at', 'is', null).lt('deleted_at', before).not('file_hash', 'is', null),
-        client.from('documents').select('file_hash').not('deleted_at', 'is', null).lt('deleted_at', before).not('file_hash', 'is', null),
-      ])
-
-      const hashes = [
-        ...((timeline.data || []) as { file_hash: string }[]),
-        ...((library.data || []) as { file_hash: string }[]),
-        ...((docs.data || []) as { file_hash: string }[]),
-      ].map((r) => r.file_hash).filter(Boolean)
-
-      // 去重：同一条目可能被多次扫到，但 release 是幂等降计数的，
-      // 这里按「每个业务行释放一次」的语义，用 Set 去掉同一 hash 的重复扫描
-      const unique = Array.from(new Set(hashes))
-      if (!unique.length) return
-      this.logger.log(`[maintenance] 软删回收：${unique.length} 个内容待释放引用`)
-      await this.releaseHashes(unique, '软删回收')
+      const { data, error } = await client.rpc('gk_purge_soft_deleted', {
+        p_grace_days: SOFT_DELETE_GRACE_DAYS,
+        p_dry_run: this.dryRun,
+      })
+      if (error) {
+        this.logger.warn(`[maintenance] 软删残留清理失败：${error.message}（0044 未应用？）`)
+        return
+      }
+      if (this.dryRun) {
+        this.logger.log(`[maintenance][dry-run] 软删残留待清理：${JSON.stringify(data ?? {})}`)
+        return
+      }
+      const rows = ((data as { rowsDeleted?: Record<string, number> })?.rowsDeleted || {}) as Record<string, number>
+      const total = Object.values(rows).reduce((s, n) => s + (Number(n) || 0), 0)
+      if (!total) {
+        this.logger.log('[maintenance] 软删残留清理：无残留（应用层已物理删除）')
+        return
+      }
+      this.logger.log(
+        `[maintenance] 软删残留清理：共删 ${total} 行 ${JSON.stringify(rows)}` +
+          `，释放引用 ${(data as { hashesReleased?: number })?.hashesReleased ?? 0} 个`,
+      )
     } catch (e) {
-      this.logger.error(`[maintenance] 软删回收异常 ${e}`)
+      this.logger.error(`[maintenance] 软删残留清理异常 ${e}`)
     }
   }
 
