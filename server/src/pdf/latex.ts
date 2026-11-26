@@ -776,6 +776,21 @@ export function latexToReadable(src: string): string {
   out = out.replace(/\$([^$\n]+?)\$|\\\(([\s\S]+?)\\\)/g, (_m, a, b) => convert(a ?? b ?? ''))
   // ② 裸 LaTeX 段：同一行里凡含 \命令 的都按公式转换（幂等：已转换的可读形式不含反斜杠）
   out = out.replace(/[^$\n]*\\[a-zA-Z]+[^$\n]*/g, (seg) => convert(seg))
+  // ③ 裸上下标：OCR 题干常把公式写成 x^2 / a_1（无 $ 包裹、无反斜杠命令）。
+  //    旧实现只在同段发现 \命令 时才 convert ⇒ "已知 $\frac{1}{2}$，求 x^2"
+  //    处理完分数后剩下的 x^2 原样出卷（M115/F1 实测捕获）。这里只转
+  //    「单字符基元 + 明确指数/下标」的窄模式，普通文字里的 ^/_ 不动；
+  //    convert 已转成 x² 的文本不再命中本规则，幂等。
+  //    ⚠️ 基元只认字母/数学符号，不认数字：`1_2` 这类编号是普通文本，
+  //    误转会破坏原文且回转 readableToLatex 时变成 1_{2}。
+  out = out.replace(/([A-Za-z√→←∑∫π∆Ω])\^\{?([0-9a-zA-Z+\-n]+)\}?/g, (whole, base, exp) => {
+    const sup = supToReadable(exp)
+    return sup ? base + sup : whole
+  })
+  out = out.replace(/([A-Za-z√→←∑∫π∆Ω])_\{?([0-9a-zA-Z]+)\}?/g, (whole, base, idx) => {
+    const sub = subToReadable(idx)
+    return sub ? base + sub : whole
+  })
   return out
 }
 
