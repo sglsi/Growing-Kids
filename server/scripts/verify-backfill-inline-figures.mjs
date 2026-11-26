@@ -55,15 +55,26 @@ async function main() {
   const storage = new StorageService()
   const { data: rows, error } = await client
     .from('timeline_items')
-    .select('id, user_id, content, updated_at')
+    .select('id, user_id, content, updated_at, deleted_at')
     .eq('user_id', userId)
     .eq('kind', 'question')
   if (error) { console.error('查询失败', error.message); process.exit(1) }
 
   const fail = []
-  const stat = { total: 0, inline: 0, none: 0, whole: 0, textChanged: 0, badKey: 0, halfState: 0, missingBefore: 0 }
+  const stat = { total: 0, active: 0, deleted: 0, inline: 0, none: 0, whole: 0, textChanged: 0, badKey: 0, halfState: 0, missingBefore: 0 }
 
   for (const row of rows || []) {
+    // 软删条目（回收站）不在补跑范围：它们不得带本轮新增的图字段，否则会把回收站也污染
+    if (row.deleted_at) {
+      stat.deleted += 1
+      const c = row.content || {}
+      if (c.figure_mode !== undefined || (Array.isArray(c.question_inline_figures) && c.question_inline_figures.length)) {
+        stat.halfState += 1
+        fail.push(`${String(row.id).slice(0, 8)} 软删条目仍带图字段 figure_mode=${c.figure_mode} inline=${(c.question_inline_figures || []).length}`)
+      }
+      continue
+    }
+    stat.active += 1
     stat.total += 1
     const now = row.content || {}
     const old = before[row.id]

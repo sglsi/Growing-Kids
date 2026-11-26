@@ -58,6 +58,9 @@ function parseArgs() {
     apply: argv.includes('--apply'),
     limit: Number(get('limit') || 30),
     onlyId: get('only-id'),
+    // 🔴 默认只处理「用户能看到的」条目（deleted_at IS NULL）。
+    // 软删条目在回收站里、列表不展示，补跑它们等于白跑并污染回收站；必须显式 --include-deleted 才纳入。
+    includeDeleted: argv.includes('--include-deleted'),
   }
 }
 
@@ -142,16 +145,20 @@ async function main() {
 
   console.log(
     `[backfill-fig] user=${args.userId.slice(0, 8)} limit=${args.limit} ` +
-      `onlyId=${args.onlyId?.slice(0, 8) || '-'} ${args.apply ? '【真实写入】' : '【DRY-RUN 不改数据】'}`,
+      `onlyId=${args.onlyId?.slice(0, 8) || '-'} ` +
+      `scope=${args.includeDeleted ? '含软删' : '仅有效(排除回收站)'} ` +
+      `${args.apply ? '【真实写入】' : '【DRY-RUN 不改数据】'}`,
   )
 
   let q = client
     .from('timeline_items')
-    .select('id, content, updated_at')
+    .select('id, content, updated_at, deleted_at')
     .eq('user_id', args.userId)
     .eq('kind', 'question')
     .order('created_at', { ascending: true })
     .limit(args.limit)
+  // 默认排除软删（回收站）：deleted_at IS NULL 是列表可见性的唯一判据
+  if (!args.includeDeleted) q = q.is('deleted_at', null)
   if (args.onlyId) q = q.eq('id', args.onlyId)
 
   const { data: rows, error } = await q

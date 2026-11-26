@@ -34,6 +34,7 @@ async function main() {
     .select('id, content')
     .eq('user_id', userId)
     .eq('kind', 'question')
+    .is('deleted_at', null) // 只修用户能看到的条目；回收站不动
   if (error) { console.error(error.message); process.exit(1) }
 
   const targets = (rows || []).filter((r) => {
