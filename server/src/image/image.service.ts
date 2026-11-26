@@ -1238,6 +1238,14 @@ export class ImageService {
             .png()
             .toBuffer()
           const figIng = await this.ingestService.ingest(figBuf, 'image/png')
+          // 🔴 落盘回读校验（2026-11-26 实拍：生产有一张内嵌图的 blob 登记还在、
+          //    文件目录已经不存在，用户看到的是一张裂图）。ingest 返回 key 不等于文件真能读，
+          //    这里读回一次；读不到就抛错 → 整题降 whole（整题裁块一定在，图不会丢）。
+          const back = await this.storageService.readLocalObject(figIng.key)
+          // 仅 local 驱动做这一步（readLocalObject 在其它驱动恒返回 null，不能当失败）
+          if (String(process.env.STORAGE_DRIVER || 'local') === 'local' && (!back || back.length === 0)) {
+            throw new Error(`内嵌图落盘校验失败：${figIng.key}`)
+          }
           built.push({ slot: f.slot, file_key: figIng.key, width: f.width, height: f.height, kind: 'figure' })
         }
         if (built.length === plan.figures.length) {

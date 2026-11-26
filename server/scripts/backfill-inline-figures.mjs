@@ -61,6 +61,13 @@ function parseArgs() {
     // 🔴 默认只处理「用户能看到的」条目（deleted_at IS NULL）。
     // 软删条目在回收站里、列表不展示，补跑它们等于白跑并污染回收站；必须显式 --include-deleted 才纳入。
     includeDeleted: argv.includes('--include-deleted'),
+    // 🔴 --force：已有 inline 图也重裁。
+    //    为什么需要（2026-11-26 思傅实拍）：切图算法修好后（槽位顺序、图注并入），
+    //    存量题里那些「已切过但切错」的图必须重切，否则幂等分支会把它们永远跳过。
+    force: argv.includes('--force'),
+    // --ids a,b,c：只处理指定题目（体检清单点名的题）。
+    // 给了 --ids 就不再要求 --user-id；更新语句仍按该行自己的 user_id 收口（隔离红线不破）。
+    ids: (get('ids') || '').split(',').map((s) => s.trim()).filter(Boolean),
   }
 }
 
@@ -132,8 +139,8 @@ async function ocrSidecar(imageBase64, sidecarUrl) {
 async function main() {
   loadEnv()
   const args = parseArgs()
-  if (!args.userId) {
-    console.error('[backfill-fig] 必须指定 --user-id（隔离红线）')
+  if (!args.userId && !args.ids.length) {
+    console.error('[backfill-fig] 必须指定 --user-id 或 --ids（隔离红线）')
     process.exit(1)
   }
   const { planFigureInline } = loadPlanner()
@@ -144,19 +151,24 @@ async function main() {
   const sidecarUrl = process.env.PPSV3_URL || 'http://127.0.0.1:9301'
 
   console.log(
-    `[backfill-fig] user=${args.userId.slice(0, 8)} limit=${args.limit} ` +
-      `onlyId=${args.onlyId?.slice(0, 8) || '-'} ` +
+    `[backfill-fig] user=${args.userId ? args.userId.slice(0, 8) : '(按 --ids)'} limit=${args.limit} ` +
+      `ids=${args.ids.length || '-'} onlyId=${args.onlyId?.slice(0, 8) || '-'} ` +
+      `force=${args.force ? 'Y(重裁)' : 'N'} ` +
       `scope=${args.includeDeleted ? '含软删' : '仅有效(排除回收站)'} ` +
       `${args.apply ? '【真实写入】' : '【DRY-RUN 不改数据】'}`,
   )
 
   let q = client
     .from('timeline_items')
-    .select('id, content, updated_at, deleted_at')
-    .eq('user_id', args.userId)
+    // user_id 一并取回：--ids 模式下按每行自己的 user_id 收口更新（隔离红线不破）
+    .select('id, user_id, content, updated_at, deleted_at')
     .eq('kind', 'question')
     .order('created_at', { ascending: true })
-    .limit(args.limit)
+  if (args.ids.length) {
+    q = q.in('id', args.ids).limit(args.ids.length)
+  } else {
+    q = q.eq('user_id', args.userId).limit(args.limit)
+  }
   // 默认排除软删（回收站）：deleted_at IS NULL 是列表可见性的唯一判据
   if (!args.includeDeleted) q = q.is('deleted_at', null)
   if (args.onlyId) q = q.eq('id', args.onlyId)
@@ -173,11 +185,11 @@ async function main() {
     const content = (row.content || {}) || {}
     const id = row.id
 
-    // 幂等：已有真实 inline 图跳过
+    // 幂等：已有真实 inline 图跳过（--force 时重裁，用于算法修复后的存量返工）
     const existing = content.question_inline_figures
-    if (Array.isArray(existing) && existing.length > 0) {
+    if (Array.isArray(existing) && existing.length > 0 && !args.force) {
       stat.skipped += 1
-      console.log(`[skip] ${id.slice(0, 8)} 已有 ${existing.length} 张 inline 图`)
+      console.log(`[skip] ${id.slice(0, 8)} 已有 ${existing.length} 张 inline 图（--force 可重裁）`)
       continue
     }
 
@@ -234,17 +246,26 @@ async function main() {
 
       if (plan.figureMode !== 'inline' || !plan.figures.length) {
         // none = 无图形块（纯文字题）；whole = 定位不可靠（fail-closed）
-        stat[plan.figureMode] = (stat[plan.figureMode] || 0) + 1
+        //
+        // 🔴 分块题兜底（2026-11-26 实拍：数学 11-18 第8题「雁塔晨钟」）：
+        //   一道题被切成「文字块 + 图块」两张整题图时，文字块自己确实没有图形块，
+        //   planner 判 none ⇒ 出卷只出文字 ⇒ 那张几何图**再也看不到**。
+        //   判据：整题图 ≥2 张（说明题被拆成多块，其中一块就是图）⇒ 降 whole 保图。
+        const imgCount = Array.isArray(content.question_images) ? content.question_images.length : 0
+        const nextMode =
+          plan.figureMode === 'none' ? (imgCount >= 2 ? 'whole' : 'none') : 'whole'
+        stat[nextMode] = (stat[nextMode] || 0) + 1
         console.log(
-          `[${plan.figureMode}] ${id.slice(0, 8)} ${plan.reason} blocks=${figCount}`,
+          `[${plan.figureMode}${nextMode !== plan.figureMode ? `→${nextMode}` : ''}] ` +
+            `${id.slice(0, 8)} ${plan.reason} blocks=${figCount} imgs=${imgCount}`,
         )
         if (args.apply) {
-          const patch = { ...content, figure_mode: plan.figureMode === 'none' ? 'none' : 'whole' }
+          const patch = { ...content, figure_mode: nextMode }
           const { error: upErr } = await client
             .from('timeline_items')
             .update({ content: patch, updated_at: new Date().toISOString() })
             .eq('id', id)
-            .eq('user_id', args.userId)
+            .eq('user_id', row.user_id)
             .select('id')
           if (upErr) {
             stat.failed += 1
@@ -254,7 +275,7 @@ async function main() {
         continue
       }
 
-      // inline：裁出每个图形块（只裁图形本身），ingest 入库
+      // inline：裁出每个图形块（图形本体 + 图注），ingest 入库
       const built = []
       let cropFailed = false
       for (const f of plan.figures) {
@@ -264,6 +285,14 @@ async function main() {
             .png()
             .toBuffer()
           const ing = await ingest.ingest(figBuf, 'image/png')
+          // 🔴 落盘回读校验（2026-11-26 实拍：生产有一张 inline 图的 blob 登记在、
+          //    目录却不存在，用户看到的是裂图）。ingest 返回 key 不代表文件真能读出来，
+          //    这里必须读回一次；读不到就整题跳过，绝不写半截数据。
+          const back = await storage.readLocalObject(ing.key)
+          // 仅 local 驱动校验（其它驱动 readLocalObject 恒返回 null）
+          if (String(process.env.STORAGE_DRIVER || 'local') === 'local' && (!back || back.length === 0)) {
+            throw new Error(`落盘校验失败（读不到 ${ing.key}）`)
+          }
           built.push({ slot: f.slot, file_key: ing.key, width: f.width, height: f.height, kind: 'figure' })
         } catch (e) {
           cropFailed = true
@@ -291,7 +320,7 @@ async function main() {
           .from('timeline_items')
           .update({ content: patch, updated_at: new Date().toISOString() })
           .eq('id', id)
-          .eq('user_id', args.userId)
+          .eq('user_id', row.user_id)
           .select('id')
         if (upErr || !(updated || []).length) {
           stat.failed += 1
