@@ -5,7 +5,7 @@ let envLoaded = false;
 
 interface SupabaseCredentials {
   url: string;
-  anonKey: string;
+  serviceRoleKey: string;
 }
 
 /**
@@ -37,6 +37,16 @@ function envAny(...names: string[]): string | undefined {
   return undefined;
 }
 
+function getSupabaseServiceRoleKey(): string | undefined {
+  loadEnv();
+  return envAny('SUPABASE_SERVICE_ROLE_KEY', 'COZE_SUPABASE_SERVICE_ROLE_KEY');
+}
+
+/**
+ * P1-2（2026-11-26）：只接受 service_role key。
+ * 旧实现允许 `SUPABASE_ANON_KEY` 兜底，且带 token 时改走 anon —— 全仓无此类调用点，
+ * 却让已删除的游客角色成为潜在回落路径。这里 fail-closed：没有 service role key 直接抛错。
+ */
 function getSupabaseCredentials(): SupabaseCredentials {
   loadEnv();
 
@@ -45,42 +55,27 @@ function getSupabaseCredentials(): SupabaseCredentials {
   installSupabaseDnsPin();
 
   const url = envAny('SUPABASE_URL', 'COZE_SUPABASE_URL');
-  const anonKey = envAny('SUPABASE_ANON_KEY', 'COZE_SUPABASE_ANON_KEY');
+  const serviceRoleKey = getSupabaseServiceRoleKey();
 
   if (!url) {
     throw new Error('SUPABASE_URL is not set（旧名 COZE_SUPABASE_URL 亦可）');
   }
-  if (!anonKey) {
-    throw new Error('SUPABASE_ANON_KEY is not set（旧名 COZE_SUPABASE_ANON_KEY 亦可）');
+  if (!serviceRoleKey) {
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set（游客 anon 兜底已按 P1-2 移除）');
   }
 
-  return { url, anonKey };
+  return { url, serviceRoleKey };
 }
 
-function getSupabaseServiceRoleKey(): string | undefined {
-  loadEnv();
-  return envAny('SUPABASE_SERVICE_ROLE_KEY', 'COZE_SUPABASE_SERVICE_ROLE_KEY');
-}
+function getSupabaseClient(): SupabaseClient {
+  const { url, serviceRoleKey } = getSupabaseCredentials();
 
-function getSupabaseClient(token?: string): SupabaseClient {
-  const { url, anonKey } = getSupabaseCredentials();
-
-  let key: string;
-  if (token) {
-    key = anonKey;
-  } else {
-    const serviceRoleKey = getSupabaseServiceRoleKey();
-    key = serviceRoleKey ?? anonKey;
-  }
-
-  return createClient(url, key, {
-    ...(token ? { global: { headers: { Authorization: `Bearer ${token}` } } } : {}),
+  return createClient(url, serviceRoleKey, {
     // 网络韧性（2026-10-22）：GFW 间歇封锁 Cloudflare/AWS-SG 时，GET 类请求
     // （含中间件 findById——它一挂全部接口 500「用户上下文缺失」）连接失败后
     // 立即强制重探一轮 IP 排名；只有「排名确实变了」才重试，避免封锁持续时
     // 每个请求都白等两倍超时。仅 GET 重试（幂等），写操作不重试防重复写入。
     global: {
-      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
       fetch: (input: RequestInfo | URL, init?: RequestInit) => {
         const method = (init?.method || 'GET').toUpperCase();
         return fetch(input as any, init).catch(async (err) => {

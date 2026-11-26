@@ -93,11 +93,13 @@ REVOKE migrator FROM postgres;
 -- 以下须以 migrator 身份连接执行（见文件头说明）。默认特权按角色记忆，
 -- 设一次永久生效，之后 migrator 建的任何表/序列/函数都自动带授权。
 
--- ④ 未来对象：migrator 建的表/序列/函数自动授权给 API 三角色
+-- ④ 未来对象：migrator 建的表/序列/函数自动授权给 API 角色
 --    （Supabase 的默认特权挂在 postgres 上，migrator 建表不继承，必须显式设）
+-- 🔴 P1-2（2026-11-26）：anon / authenticated 已按迁移 0043 删除，
+--    这里只授权 service_role；不要再把游客加回来（PostgREST 匿名入口用零权限 gk_rest_anon）。
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public
-  GRANT ALL ON TABLES TO anon, authenticated, service_role;
+  GRANT ALL ON TABLES TO service_role;
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public
-  GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
+  GRANT ALL ON SEQUENCES TO service_role;
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public
-  GRANT EXECUTE ON ROUTINES TO anon, authenticated, service_role;
+  GRANT EXECUTE ON ROUTINES TO service_role;

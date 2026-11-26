@@ -11,7 +11,10 @@
  * 用法（在项目根 D:/AI/Growing-Kids 执行）：
  *   node server/scripts/deploy-pack.mjs pack      部署前：挪走本地专属文件
  *   node server/scripts/deploy-pack.mjs restore   部署后：挪回原位
- *   node server/scripts/deploy-pack.mjs status    查看当前在架/挪出状态
+ *   node server/scripts/deploy-pack.mjs status    查看当前在架/挪出状态 + 密文一致性
+ *
+ * 🔴 P1-3：pack 前必过密钥硬闸（密文解密后与 .env.secrets 逐字节一致且不过期），
+ *    防止把 10-25 的旧密文发上生产。设 GK_REQUIRE_V2=1 可额外拒绝 v1 弱保护密文。
  *
  * 挪移目标：<项目根>/.deploy-staging/（不在部署根 server/ 内，不会进包；
  * 已加入 .gitignore）。跨盘 rename 失败时自动退回复制+删除。
@@ -19,6 +22,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { maybeDeployPassphrase } from './lib/env-cipher.mjs'
+import { assertDeploySecretsFresh, describeGate } from './lib/env-cipher-gate.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SERVER_ROOT = path.resolve(__dirname, '..')
@@ -76,7 +81,25 @@ function cleanupCopyIn() {
   }
 }
 
+/** P1-3 硬闸：挪走任何文件之前，先确认密文与明文同一份且够新 */
+function gateOptions() {
+  return {
+    plainPath: path.join(SERVER_ROOT, '.env.secrets'),
+    encPath: path.join(SERVER_ROOT, '.env.secrets.enc'),
+    passphrase: maybeDeployPassphrase(),
+    requireV2: process.env.GK_REQUIRE_V2 === '1',
+  }
+}
+
 function pack() {
+  try {
+    const r = assertDeploySecretsFresh(gateOptions())
+    console.log(`[deploy-pack] ✓ 密钥硬闸通过（v${r.version}，指纹 ${r.fingerprint}）`)
+  } catch (e) {
+    console.error(`[deploy-pack] ✗ 密钥硬闸失败：${e.message}`)
+    console.error('[deploy-pack]   请先运行 node server/scripts/encrypt-env.mjs，再 pack。')
+    process.exit(1)
+  }
   fs.mkdirSync(STAGING, { recursive: true })
   const moved = []
   for (const item of ITEMS) {
@@ -144,6 +167,7 @@ function status() {
   }
   const encExists = fs.existsSync(path.join(SERVER_ROOT, '.env.secrets.enc'))
   console.log(`  .env.secrets.enc  ${encExists ? 'server/（在架，随包上传）' : '缺失！请运行 node server/scripts/encrypt-env.mjs'}`)
+  console.log(`  密钥一致性       ${describeGate(gateOptions()).text}`)
 }
 
 const cmd = process.argv[2]
