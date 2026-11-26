@@ -47,8 +47,23 @@ const argv = process.argv.slice(2)
 const DRY = argv.includes('--dry')
 const FORCE = argv.includes('--force')
 const PING = argv.includes('--ping')
+/**
+ * D-152：严格校验模式。默认只警告「已执行但文件内容变更」，会导致开发与生产
+ * 无声漂移；加 --strict-checksum 后这类漂移直接非零退出（fail-closed），发版
+ * 脚本必须带此参数。开发期确实需要修订历史迁移时才不带，属于显式例外。
+ */
+const STRICT_CHECKSUM = argv.includes('--strict-checksum')
 const onlyIdx = argv.indexOf('--only')
 const ONLY = onlyIdx >= 0 ? argv[onlyIdx + 1] : null
+
+/**
+ * 并发发版保护：会话级 advisory lock（固定 bigint 常量）。
+ * 2026-11-24 审查发现：两人同时发版时，两个进程都读到「还没执行」的同一批迁移，
+ * 会并发跑同一段 DDL（create table 还好，alter/insert 会重复或撞唯一键）。
+ * pg_try_advisory_lock 让后来者**立即失败而不是排队**，失败即安全退出；
+ * 进程结束连接断开时锁自动释放，脚本幂等，重跑即可。
+ */
+const MIGRATION_LOCK_KEY = 7410000000000001
 
 /** 极简 .env 加载：不覆盖已有环境变量（.env.migrate 放 DATABASE_URL，本地专用） */
 function loadEnv() {
@@ -246,6 +261,18 @@ async function main() {
       return
     }
 
+    // 抢迁移锁必须在读 schema_migrations **之前**：否则两个进程同时读到的都是「未执行」。
+    // 不用 $1 占位符（Transaction pooler 不支持 prepared statement），常量已写死为安全 bigint。
+    const { rows: lockRows } = await client.query(
+      `select pg_try_advisory_lock(${MIGRATION_LOCK_KEY}) as ok`,
+    )
+    if (!lockRows[0]?.ok) {
+      console.error('\n[migrate] ✗ 已有另一个迁移进程持有发版锁，本次安全退出（未执行任何 DDL）。')
+      console.error('   等对方跑完再重试；脚本幂等，已执行过的迁移会自动跳过。')
+      process.exit(5)
+    }
+    console.log('[migrate] 已获取发版锁（advisory lock），并发发版不会重复执行建表语句')
+
     await client.query(`
       create table if not exists schema_migrations (
         id          serial primary key,
@@ -266,7 +293,15 @@ async function main() {
 
       if (!FORCE && doneMap.has(file)) {
         if (doneMap.get(file) !== sum) {
-          console.log(`\n[migrate] ⚠ 跳过 ${file}（已执行，但文件内容已变更；如需重跑请加 --force）`)
+          const drift =
+            `\n[migrate] ⚠ 跳过 ${file}（已执行，但文件内容已变更；如需重跑请加 --force）` +
+            '\n   同一迁移在不同环境内容不一致 = schema 静默漂移。发版请用 --strict-checksum 阻断。'
+          if (STRICT_CHECKSUM) {
+            console.error(drift)
+            console.error('\n[migrate] ✗ 严格校验模式：checksum 漂移，中止发版（未执行任何新 DDL）。')
+            process.exit(6)
+          }
+          console.log(drift)
         } else {
           console.log(`\n[migrate] ⊘ 跳过 ${file}（已执行过）`)
         }
@@ -318,6 +353,8 @@ async function main() {
 
     console.log(`\n[migrate] 完成：新增 ${applied} 个，跳过 ${skipped} 个。`)
   } finally {
+    // 无论成功/失败都释放会话锁；即便这里异常，进程退出时连接断开也会自动释放
+    await client.query(`select pg_advisory_unlock(${MIGRATION_LOCK_KEY})`).catch(() => {})
     await client.end().catch(() => {})
   }
 }
