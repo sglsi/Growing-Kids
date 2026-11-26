@@ -8,6 +8,8 @@ import { getSupabaseClient } from '../storage/database/supabase-client'
 import { StorageService } from '../storage/storage.service'
 import { cleanStr, cleanDate } from '../shared/query-param'
 import { splitQuestionRuns, hasInlineFigure } from '../shared/inline-figure-runs'
+import { resolveFigureMode } from '../shared/question-figure-mode'
+import { latexToReadable } from '../pdf/latex'
 import { reviewHintFor } from '../shared/review-hint'
 
 /**
@@ -71,6 +73,8 @@ interface RawRow {
      * 而不是像 question_images 那样统一堆在题干之后。
      */
     question_inline_figures?: Array<{ slot: number; file_key: string }>
+    /** D-155：出卷定档（inline/whole/none/page）；老数据缺失按 resolveFigureMode 推断 */
+    figure_mode?: string
     /** 答案图只在 include_answers=true 时导出，避免练习卷泄答案 */
     answer_images?: string[]
     error_analysis?: { type?: string; label?: string; reason?: string; suggestion?: string } | null
@@ -250,7 +254,12 @@ export class DocumentService {
   }
 
   private textParagraphs(text: string, opts: { bold?: boolean; color?: string; size?: number; spacing?: number } = {}) {
-    const lines = (text || '').split('\n')
+    // D-155 / P3：与 PDF 链（pdf.service.ts renderTextPng 的 readable）同源。
+    // 库存的是 LaTeX 源码，Word 里必须输出认识的符号（1/2、√3、x²），不是 \frac{1}{2}。
+    // latexToReadable 会把 $$…$$ 行间公式展开成 \n，整体转换后再按行切段，
+    // 不能先按原文本 \n 切——否则跨行公式会被拦腰截断。
+    const readable = latexToReadable(text || '')
+    const lines = readable ? readable.split('\n') : ['']
     return lines.map(
       (line) =>
         new Paragraph({
@@ -333,17 +342,23 @@ export class DocumentService {
             children: [new TextRun({ text: `${questionNo}. `, bold: true, size: 24, font: '宋体' })],
           }),
         )
-        children.push(...(await this.questionParagraphs(c.question || '', Array.isArray(c.question_inline_figures) ? c.question_inline_figures : [])))
+        // D-155 / P0：与 pdf.service 共用同一份定档判据。
+        // 旧实现这里无条件「题干文字 + 题面图后置全放」⇒ 同一段话印两遍；
+        // 现按档位二选一：inline/none 用文字（含 [图N] 原位图），whole/page 用整题裁块。
+        const decision = resolveFigureMode(c)
+        if (decision.withStem) {
+          children.push(...(await this.questionParagraphs(c.question || '', Array.isArray(c.question_inline_figures) ? c.question_inline_figures : [])))
+        }
 
-        // 题面配图：OCR 只把题干转成了文字，几何图/图表/示意图留在题块照片里。
-        // 旧实现 100% 纯文本，打印出来孩子看不到图、题目没法作答。
-        // 这里把已落库的题面图按序嵌回题干之后（同一 storage key 去重）。
+        // B/D 档才输出整题裁块，且此时题干文字不进卷（避免重复）。
         // 兼收 content.images（历史条目把附图放在这个字段）。
-        const questionImageKeys = [
-          ...(Array.isArray(c.question_images) ? c.question_images : []),
-          ...(Array.isArray(c.images) ? c.images : []),
-        ]
-        children.push(...(await this.imageParagraphs(questionImageKeys)))
+        if (decision.withWhole) {
+          const questionImageKeys = [
+            ...(Array.isArray(c.question_images) ? c.question_images : []),
+            ...(Array.isArray(c.images) ? c.images : []),
+          ]
+          children.push(...(await this.imageParagraphs(questionImageKeys)))
+        }
 
         // 答案区块（2026-10-28 语义统一）：只有显式 include_answers === true 才输出，
         // 不传 = 打印练习卷。与 pdf/combine 保持一致，避免同一产品两种默认。

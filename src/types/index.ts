@@ -77,6 +77,10 @@ export interface QuestionContent {
    * 与 question_images（整张题面照片）语义独立，删题面图不影响内嵌图。
    */
   question_inline_figures?: QuestionInlineFigure[]
+  /** D-155：出卷定档（inline=文字+原位图 / whole=整题裁块 / none=纯文字） */
+  figure_mode?: 'inline' | 'whole' | 'none' | 'page'
+  /** D-155 / P2：首次识别原文快照（只写一次，可一键恢复） */
+  raw_ocr_text?: string
   /** 层级：1=大题/父题，2=小题/子题 */
   level?: number
   /** 所属父题下标；顶层为 null */

@@ -75,6 +75,16 @@ export interface QuestionContent {
    * content 是 jsonb 浅合并 ⇒ 新字段免迁移；老数据没有此字段 = 纯文本渲染。
    */
   question_inline_figures?: QuestionInlineFigure[]
+  /**
+   * D-155 / P1：出卷定档（inline=题干文字+[图N]原位图 / whole=整题裁块 / none=纯文字。
+   * page 为将来「整页保留」预留）。缺失时由 pdf/document 共用的 resolveFigureMode 推断。
+   */
+  figure_mode?: 'inline' | 'whole' | 'none' | 'page'
+  /**
+   * D-155 / P2：首次识别原文（只写一次，不被用户编辑覆盖）。
+   * 老数据无此字段；有值时详情页可一键「恢复识别原文」。
+   */
+  raw_ocr_text?: string
   /** 层级：1=大题/父题，2=小题/子题 */
   level?: number
   /** 所属父题在识别结果数组中的下标；顶层题为 null */

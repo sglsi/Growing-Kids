@@ -74,6 +74,29 @@ export interface RecognizedItem {
    * 作 wrong_answer 的兜底源与人工核对材料；未开启/失败时不存在该字段。
    */
   vl_full_text?: string
+  /**
+   * D-155 / P1：出卷定档（inline=文字+原位图 / whole=整题图 / none=纯文字）。
+   * 由 recognizeBlockRegion 依据 local.layout 的图形块定位质量决定；
+   * 定位不可靠一律 whole（整题裁块始终在 question_image_keys 里兜底）。
+   */
+  figure_mode?: 'inline' | 'whole' | 'none'
+  /**
+   * D-155 / P1：从整题裁块里只裁出图形本身的内嵌图，按 slot 与题干 [图N] 对应。
+   * 与 Manual 插图共用 content.question_inline_figures 结构，出卷链无需分家。
+   */
+  question_inline_figures?: Array<{
+    slot: number
+    file_key: string
+    width?: number
+    height?: number
+    kind?: 'figure' | 'formula'
+  }>
+  /**
+   * D-155 / P2：首次识别原文快照（只写一次，不被用户编辑覆盖）。
+   * content.question 是覆盖式，原始 OCR 只在按文件 hash 的全局缓存里、无法按题回溯；
+   * 留这份快照才能「改坏了回原文」、AI 校对才有基准。
+   */
+  raw_ocr_text?: string
 }
 
 /**

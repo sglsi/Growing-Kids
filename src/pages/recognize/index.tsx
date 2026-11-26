@@ -736,6 +736,9 @@ export default function RecognizePage() {
                   ...d,
                   question_content: rc.item.question_content,
                   question_image_keys: rc.item.question_image_keys,
+                  // D-155：改框重识会重新定档/重新裁图，图文必须一起换，不能只换题干留旧图。
+                  figure_mode: rc.item.figure_mode,
+                  question_inline_figures: rc.item.question_inline_figures || [],
                   wrong_answer: rc.item.wrong_answer || d.wrong_answer,
                   solution: rc.item.solution || d.solution,
                   stem: rc.item.stem || d.stem,
@@ -1686,6 +1689,12 @@ export default function RecognizePage() {
           // 不再双写 images[]（P1-15：前端只读 question_images/answer_images，images[] 已无消费者）。
           question_images: d.question_image_keys || [],
           answer_images: d.answer_image_keys || [],
+          // D-155 / P1：定档 + 元素级内嵌图一起落库；老识别结果无此字段时留空，
+          // 出卷侧 resolveFigureMode 会按「有整题图 → whole」推断，不会重复、不会丢图。
+          figure_mode: d.figure_mode,
+          question_inline_figures: d.question_inline_figures || [],
+          // P2：首次识别原文只随入库写一次，后续用户编辑不覆盖（详情页可一键恢复）
+          raw_ocr_text: d.raw_ocr_text,
           level: typeof d.level === 'number' ? d.level : undefined,
           parent_index: d.parent_index != null && remap.has(d.parent_index) ? remap.get(d.parent_index)! : null,
           stem: d.stem || '',

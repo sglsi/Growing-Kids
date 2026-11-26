@@ -9,7 +9,7 @@ import {
   fetchTimelineDetail, fetchSubjects, updateQuestion, updateTimeline, exportDocument,
   addToReviewBook, removeFromReviewBook, deleteTimeline,
   fetchSimilar, markReviewed, uploadImage, ocrPage, warmupQuiet,
-  type Subject, type TimelineItem, type PageTextSegment,
+  type Subject, type TimelineItem, type PageTextSegment, type CropUploaded,
 } from '@/services/api'
 import { cacheGet, cacheSet } from '@/services/cache'
 import ImageEditor from '@/components/image-editor'
@@ -127,6 +127,13 @@ export default function DetailPage() {
   const [inlineFigures, setInlineFigures] = useState<InlineFigView[]>([])
   const [figEditorSrc, setFigEditorSrc] = useState('')     // 「从题面图裁图」正在编辑的源图 URL
   const [figAdding, setFigAdding] = useState(false)        // 加图上传中
+  /**
+   * D-155 / P2：重框与新增共用同一个 ImageEditor。非 null = 正在重框该 slot
+   * （确认后原位替换 file_key，不新增标记）；null = 新增内嵌图（插新 [图N]）。
+   */
+  const [reframeSlot, setReframeSlot] = useState<number | null>(null)
+  /** D-155：出卷定档。null = 沿用库里/推断值，用户显式切换后才随保存覆盖。 */
+  const [figureMode, setFigureMode] = useState<'inline' | 'whole' | 'none' | 'page' | null>(null)
 
   // 输入框光标庇护所（思傅 2026-10-26 修「光标跳到末尾」）：位置记在 ref 里，
   // 只有程序化插入符号时才一次性定位，绝不逐字干预原生光标（详见 utils/use-caret.ts）
@@ -153,6 +160,9 @@ export default function DetailPage() {
     const figs = Array.isArray(it.content?.question_inline_figures) ? it.content!.question_inline_figures! : []
     const urls = it.question_inline_figure_urls || []
     setInlineFigures(figs.map((f, i) => ({ ...f, _url: urls[i] })))
+    // D-155：载入出卷档位（老数据无此字段 ⇒ null ⇒ 出卷侧按 resolveFigureMode 推断）
+    setFigureMode(it.content?.figure_mode ?? null)
+    setReframeSlot(null)
     setMastered(it.mastered)
     setPlan(it.review_plan || null)
   }
@@ -217,6 +227,12 @@ export default function DetailPage() {
       const solutionLatex = parts.solution === baseSolution
         ? (item?.content?.solution || '')
         : readableToLatex(parts.solution)
+      const stemNow = qDraftRef.current
+      // D-155 / P2：手删 [图N] 标记时同步清掉对应图记录，避免留下永不显示的孤儿图。
+      // 标记是位置真相（用户随手增删文字会让 charOffset 漂，标记不会）。
+      const usedSlots = new Set<number>()
+      for (const m of stemNow.matchAll(/\[图(\d+)\]/g)) usedSlots.add(Number(m[1]))
+      const figsToSave = inlineFigures.filter((f) => usedSlots.has(f.slot))
       const updated = await updateQuestion(id, {
         /**
          * ⚠️ 必须是 null 而不是 ''（思傅 2026-10-29 修「保存失败：
@@ -226,18 +242,22 @@ export default function DetailPage() {
          * 用户刚改的题干/答案全丢。空串在这里一律翻译成「未分类」。
          */
         subject_id: subjectId || null,
-        question_content: qDraftRef.current,
+        question_content: stemNow,
         // P-034：图文一次事务提交——题干文本（含 [图N] 标记）与内嵌图字段同时写。
         // 剥掉视图态的 _url（临时签名，不入 content；重新加载时后端按 file_key 补）。
-        question_inline_figures: inlineFigures.map(({ slot, file_key, width, height }) => ({
+        question_inline_figures: figsToSave.map(({ slot, file_key, width, height }) => ({
           slot, file_key, width, height,
         })),
+        ...(figureMode ? { figure_mode: figureMode } : {}),
         answer_content: answerLatex,
         solution: solutionLatex,
         status: answerLatex || solutionLatex ? 'answered' : 'pending',
         mastered,
       })
       setItem(updated)
+      if (figsToSave.length !== inlineFigures.length) {
+        setInlineFigures((prev) => prev.filter((f) => usedSlots.has(f.slot)))
+      }
       // 后端可能把无效学科降级成 null，这里跟库对齐，避免界面还显示旧学科
       setSubjectId(updated.subject_id || '')
       dirtyRef.current = false
@@ -507,30 +527,58 @@ export default function DetailPage() {
       Taro.showToast({ title: '本题没有题面图，请用相册/拍照加图', icon: 'none', duration: 2500 })
       return
     }
-    if (urls.length === 1) { setFigEditorSrc(urls[0]); return }
+    if (urls.length === 1) { setReframeSlot(null); setFigEditorSrc(urls[0]); return }
     Taro.showActionSheet({
       itemList: urls.map((_, i) => `题面图 ${i + 1}`),
-      success: (r) => { const u = urls[r.tapIndex]; if (u) setFigEditorSrc(u) },
+      success: (r) => { const u = urls[r.tapIndex]; if (u) { setReframeSlot(null); setFigEditorSrc(u) } },
       fail: () => {},
     })
   }
 
   /**
-   * ImageEditor 确认：无论来源是相册还是题面图，结果统一 attach 上传并登记。
-   * attach = 只持久化文件、不建条目；内嵌图生命周期随本题 content，删题走孤儿 GC。
+   * 裁剪结果统一登记（D-155 / P2）：
+   * - reframeSlot 非空 = 重框，原位替换 file_key、题干标记不动；
+   * - 否则 = 新增，插一个新 [图N]。
+   * onConfirmUploaded（后端高分直裁）与 onConfirm（本地 Canvas 回退）都汇到这里，
+   * 避免两条裁剪路径又分出两套登记逻辑。
    */
-  const handleFigureCropConfirm = async (tempPath: string) => {
+  const handleFigureUploaded = (up: CropUploaded) => {
     setFigEditorSrc('')
+    const slot = reframeSlot
+    setReframeSlot(null)
+    if (slot !== null) {
+      setInlineFigures((prev) => prev.map((f) => (f.slot === slot ? { ...f, file_key: up.key, _url: up.url } : f)))
+      Taro.showToast({ title: `已重框 [图${slot}]，记得点保存`, icon: 'none' })
+    } else {
+      attachInlineFigure(up.key, up.url)
+    }
+    dirtyRef.current = true
+  }
+
+  /** 本地 Canvas 回退路径：先 attach 上传，再走统一登记。 */
+  const handleFigureCropConfirm = async (tempPath: string) => {
     setFigAdding(true)
     try {
       const up = await uploadImage(tempPath, { purpose: 'attach' })
-      attachInlineFigure(up.key, up.url)
+      handleFigureUploaded({ key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url })
     } catch (e) {
+      setFigEditorSrc('')
+      setReframeSlot(null)
       console.error('内嵌图上传失败', e)
       Taro.showToast({ title: e instanceof Error ? e.message : '加图失败，请重试', icon: 'none', duration: 2500 })
     } finally {
       setFigAdding(false)
     }
+  }
+
+  /** 「重框这张图」：拿已入库图的签名 URL 作源，走后端高分直裁（绕开 Canvas 1365 墙）。 */
+  const handleReframeInlineFigure = (f: InlineFigView) => {
+    if (!f._url) {
+      Taro.showToast({ title: '图片链接尚未就绪，请稍后再试', icon: 'none' })
+      return
+    }
+    setReframeSlot(f.slot)
+    setFigEditorSrc(f._url)
   }
 
   /** 删除一个内嵌图槽位：从 state 移除 + 从题干文本移除对应 `[图N]` 标记（图文一起删，不留孤儿标记） */
@@ -710,6 +758,58 @@ export default function DetailPage() {
         >
           <Text className="block text-xs" style={{ color: BRAND_TEXT }}>＋ 从题面图裁图</Text>
         </View>
+        {item?.content?.raw_ocr_text && item.content.raw_ocr_text !== qContent ? (
+          <View
+            className="px-3 rounded-lg"
+            style={{ backgroundColor: 'rgba(16, 185, 129,0.08)' }}
+            onClick={() => {
+              const raw = item.content!.raw_ocr_text!
+              Taro.showModal({
+                title: '恢复识别原文',
+                content: '用首次识别的文字替换当前题干。已插入的内嵌图会一并移除，确定吗？',
+                success: (r) => {
+                  if (!r.confirm) return
+                  qDraftRef.current = raw
+                  setQContent(raw)
+                  setInlineFigures([])
+                  dirtyRef.current = true
+                  Taro.showToast({ title: '已恢复原文，记得点保存', icon: 'none' })
+                },
+              })
+            }}
+          >
+            <Text className="block text-sm" style={{ color: BRAND_TEXT }}>↺ 恢复识别原文</Text>
+          </View>
+        ) : null}
+      </View>
+      {/* D-155 / P2：出卷档位人工兜底。定位切坏、图被裁歪时一键退回整题原图。 */}
+      <View className="flex flex-row flex-wrap gap-2 mt-2">
+        <View
+          className="px-3 rounded-lg"
+          style={{ backgroundColor: figureMode === 'whole' ? 'rgba(16,185,129,0.22)' : 'rgba(16,185,129,0.08)' }}
+          onClick={() => { if (figureMode !== 'whole') { setFigureMode('whole'); dirtyRef.current = true } }}
+        >
+          <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
+            {figureMode === 'whole' ? '✓ ' : ''}出卷用整题原图
+          </Text>
+        </View>
+        <View
+          className="px-3 rounded-lg"
+          style={{ backgroundColor: figureMode === 'inline' ? 'rgba(16,185,129,0.22)' : 'rgba(16,185,129,0.08)' }}
+          onClick={() => {
+            if (figureMode === 'inline') return
+            if (!inlineFigures.length) {
+              Taro.showToast({ title: '还没有内嵌图，请先加图，否则打印会缺图', icon: 'none', duration: 2500 })
+              return
+            }
+            setFigureMode('inline')
+            dirtyRef.current = true
+          }}
+        >
+          <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
+            {figureMode === 'inline' ? '✓ ' : ''}出卷用文字＋内嵌图
+          </Text>
+        </View>
       </View>
       {inlineFigures.length > 0 ? (
         <View className="flex flex-row flex-wrap gap-3 mt-3">
@@ -722,6 +822,9 @@ export default function DetailPage() {
                   <Text className="block text-xs text-muted-foreground">[图{f.slot}]</Text>
                 </View>
               )}
+              <View className="mt-1" onClick={() => handleReframeInlineFigure(f)}>
+                <Text className="block text-sm" style={{ color: BRAND_TEXT }}>重框图{f.slot}</Text>
+              </View>
               <View className="mt-1" onClick={() => handleRemoveInlineFigure(f.slot)}>
                 <Text className="block text-xs" style={{ color: DANGER }}>移除图{f.slot}</Text>
               </View>
@@ -907,15 +1010,18 @@ export default function DetailPage() {
           onConfirm={(p) => void handleEditorConfirm(p)}
         />
 
-        {/* P-034：题干内嵌图裁剪（相册/题面图来源共用），确认后 attach 上传并插入 [图N] */}
+        {/* P-034 / D-155：内嵌图新增与重框共用。远程图（题面图/已入库内嵌图）走后端高分直裁，
+            本地拍照图自动回退 Canvas；两条结果都汇入 handleFigureUploaded 统一登记。 */}
         <ImageEditor
           visible={!!figEditorSrc}
           src={figEditorSrc}
           cropOnly
+          highResCrop
           enableSaveToInbox={false}
-          confirmText="插入题干"
-          onCancel={() => setFigEditorSrc('')}
+          confirmText={reframeSlot !== null ? '确认重框' : '插入题干'}
+          onCancel={() => { setFigEditorSrc(''); setReframeSlot(null) }}
           onConfirm={(p) => void handleFigureCropConfirm(p)}
+          onConfirmUploaded={(r) => handleFigureUploaded(r)}
         />
 
         {/* 识别结果面板（D4 收敛：与识别页同一个 OCR 面板；图片条目分支同样挂载，
@@ -1209,7 +1315,7 @@ export default function DetailPage() {
               <View className="flex flex-col gap-2">
                 {similar.map((s) => (
                   <View key={s.id} className="rounded-xl border border-border p-3">
-                    <Text className="block text-xs text-foreground mb-1">{truncate(latexToReadable(s.question || '（无题面文本）'), 80)}</Text>
+                    <Text className="block text-sm text-foreground mb-1">{truncate(latexToReadable(s.question || '（无题面文本）'), 80)}</Text>
                     <View className="flex flex-row items-center justify-between">
                       <View className="flex flex-row gap-1 flex-wrap">
                         {s.shared_tags.map((t) => (

@@ -45,6 +45,7 @@ import { estimateSharpness, sharpnessHint } from './image-sharpness'
 import type { WrongqBlock } from './wrongq.types'
 import { structureLocalItems } from '../ocr/ocr-struct'
 import { buildSegments, extractFigures, type SegmentFigure } from '../ocr/ocr-segment'
+import { planFigureInline, isFormulaBlockType } from '../shared/figure-inline-layout'
 import type { Ppsv3Block } from '../ocr/ppsv3.client'
 import { parseQuestionNumber, inferHierarchy, linkHierarchy } from '../ocr/ocr-hierarchy'
 import { attachKeywordTags, dedupItems } from '../ocr/ocr-dedup'
@@ -1157,12 +1158,70 @@ export class ImageService {
 
     // 一次本地 OCR 同时取回「整块文本 + 带坐标区域」：文本作 full text，区域用于 P1-9 语义分离。
     const local = await this.ocrService.recognizeBlockFull(cropUrl)
-    const regionText = local?.raw_text?.trim() ?? ''
+    let regionText = local?.raw_text?.trim() ?? ''
+
+    // D-155 / P3：纯公式题块（例：一整块只有 "x²+1=0"）在 PP-OCRv5 下 raw_text
+    // 可能为空，但 ppsv3 layout 里带着公式元素及其 text。旧实现在这里直接 return null，
+    // 整道题被静默丢掉。只取**本块 layout** 的公式元素文本按阅读序拼回，
+    // 不跨块借字、不拿邻题顶替；仍取不到才跳过。
+    if (!regionText) {
+      const formulaText = (local?.layout ?? [])
+        .filter((b) => isFormulaBlockType(b?.type) && typeof b?.text === 'string' && b.text.trim())
+        .sort((a, b) => (a.box?.[1] ?? 0) - (b.box?.[1] ?? 0) || (a.box?.[0] ?? 0) - (b.box?.[0] ?? 0))
+        .map((b) => b.text.trim())
+        .join('\n')
+      if (formulaText) {
+        regionText = formulaText
+        console.warn(`[recognize-block] 块#${opts.blockId ?? '-'} raw_text 为空，改用本块 layout 公式文本`)
+      }
+    }
 
     // 区域无文字（OCR 侧车不可用/切块为空）：返回 null，调用方跳过该块
     if (!regionText) {
       console.warn(`[recognize-block] 块#${opts.blockId ?? '-'} 区域文本为空，跳过`)
       return null
+    }
+
+    // D-155 / P1 元素级图文：local.layout 里就有图形块（ppsv3ToLocal 不过滤无文字块），
+    // 旧实现只取了 raw_text / text_regions，图形坐标在手里没被用。现在只裁图形那一小块、
+    // 按阅读序插回题干 [图N]，并给出 figure_mode。裁图/规划任何异常一律降 whole
+    // （整题裁块 cropKey 还在，绝不丢图、绝不把图插到错误位置、绝不拿邻图顶）。
+    let questionText = regionText
+    let figureMode: 'inline' | 'whole' | 'none' = 'none'
+    let inlineFigures: Array<{ slot: number; file_key: string; width?: number; height?: number; kind?: 'figure' }> = []
+    try {
+      const plan = planFigureInline({
+        rawText: regionText,
+        textRegions: local?.text_regions ?? [],
+        layoutBlocks: local?.layout ?? [],
+        cropW,
+        cropH,
+      })
+      if (plan.figureMode === 'inline' && plan.figures.length) {
+        const built: typeof inlineFigures = []
+        for (const f of plan.figures) {
+          // 框坐标是裁块局部坐标（recognizeBlockFull 直接把 cropUrl 送侧车，不缩放），
+          // 因此这里 extract 不需要再加 x0/y0 页图偏移。
+          const figBuf = await sharp(cropBuf)
+            .extract({ left: f.box[0], top: f.box[1], width: f.width, height: f.height })
+            .png()
+            .toBuffer()
+          const figIng = await this.ingestService.ingest(figBuf, 'image/png')
+          built.push({ slot: f.slot, file_key: figIng.key, width: f.width, height: f.height, kind: 'figure' })
+        }
+        if (built.length === plan.figures.length) {
+          questionText = plan.questionText
+          figureMode = 'inline'
+          inlineFigures = built
+        }
+      } else {
+        figureMode = plan.figureMode
+      }
+    } catch (e) {
+      console.warn(`[recognize-block] 块#${opts.blockId ?? '-'} 图形内联规划失败，降整题图：`, (e as Error)?.message ?? e)
+      figureMode = 'whole'
+      questionText = regionText
+      inlineFigures = []
     }
 
     // 题号扫描式取号（P1-16 实测定序）：
@@ -1226,18 +1285,24 @@ export class ImageService {
     }
 
     return {
-      question_content: regionText,
+      // D-155：inline 档题干带 [图N]（用户改字才进卷），whole/none 档保持 OCR 原文。
+      question_content: questionText,
       wrong_answer: wrongAnswer,
       answer_content: answerContent,
       solution,
       source: '',
       // 匹配到答案即视为"已作答/有正确答案"，否则待用户联网搜题
       status: answerContent ? 'answered' : 'pending',
+      // 整题裁块始终保留（whole 档出卷用它；inline 档不进卷但留作人工切换兜底）
       question_image_keys: [cropKey],
       answer_image_keys: ansImgKeys,
       level: 1,
       parent_index: null,
       stem,
+      figure_mode: figureMode,
+      question_inline_figures: inlineFigures,
+      // P2：原始识别快照（questionText 可能已插入 [图N]，这里必须存未改写的 regionText）
+      raw_ocr_text: regionText,
       ...(vlFullText ? { vl_full_text: vlFullText } : {}),
     } as RecognizedItem
   }

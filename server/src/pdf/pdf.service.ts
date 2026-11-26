@@ -168,41 +168,42 @@ export class PdfService {
       if (it.kind === 'image' && it.url) {
         units.push({ id: it.id, url: it.url, groupKey, role: 'question', label, spacePt })
       } else if (it.kind === 'question') {
-        const qImages = (it.question_image_urls || []).filter(Boolean)
-        if (qImages.length) {
-          // 题面图里含题干中的几何图/图表/示意图，是「孩子能作答」的关键素材
-          qImages.forEach((u, i) => units.push({ id: `${it.id}#q${i}`, url: u, groupKey, role: 'question', label, spacePt }))
-        } else {
-          // 纯 OCR 文字题（用户只存了识别文字、没有题块照片）：
-          // 旧逻辑会一路走到「所选素材中没有可合成的图片」直接 400，练习卷出不来。
-          // 改为把题干渲染成文本块，至少保证题目可打印、可作答。
-          const content = (it.content || {}) as {
-            question?: string
-            question_inline_figures?: Array<{ slot: number; file_key: string }>
-          }
-          const stem = (content.question || '').trim()
-          if (stem) {
-            const inlineFigs = Array.isArray(content.question_inline_figures) ? content.question_inline_figures : []
-            const urls = it.question_inline_figure_urls || []
-            const keyBySlot = new Map<number, string>()
-            // 槽位 → 签名 URL：按 content 里的顺序对齐（与 withUrls 派生顺序一致）
-            inlineFigs.forEach((f, i) => {
-              if (f && typeof f.slot === 'number' && urls[i] && !keyBySlot.has(f.slot)) keyBySlot.set(f.slot, urls[i]!)
+        // D-155 / P0：PDF 与 DOCX 共用同一份定档判据，不再各自猜「有图就用图」。
+        // inline/none ⇒ 题干文字（含 [图N]）进卷；whole/page ⇒ 整题裁块进卷。
+        // 两条路径互斥：整题裁块里本来就含题干文字，同时放必然重复。
+        const decision = resolveFigureMode(it.content)
+        const content = (it.content || {}) as {
+          question?: string
+          question_inline_figures?: Array<{ slot: number; file_key: string }>
+        }
+        const stem = (content.question || '').trim()
+        if (decision.withStem && stem) {
+          // A/C 档：用户修改后的题干必须进卷（旧 PDF 在有整题图时整段丢掉，是本次修复的核心缺陷）。
+          const inlineFigs = Array.isArray(content.question_inline_figures) ? content.question_inline_figures : []
+          const urls = it.question_inline_figure_urls || []
+          const keyBySlot = new Map<number, string>()
+          // 槽位 → 签名 URL：按 content 里的顺序对齐（与 withUrls 派生顺序一致）
+          inlineFigs.forEach((f, i) => {
+            if (f && typeof f.slot === 'number' && urls[i] && !keyBySlot.has(f.slot)) keyBySlot.set(f.slot, urls[i]!)
+          })
+          if (hasInlineFigure(stem)) {
+            // D-075：题干里的 [图N] 原位切成文字块 + 图片单元，避免图统一堆到末尾。
+            // 无对应 URL 的标记由 splitQuestionRuns 原样留成文字（fail-closed，不拿邻图顶）。
+            splitQuestionRuns(stem, (slot) => keyBySlot.get(slot)).forEach((run, i) => {
+              if (run.kind === 'text') {
+                if (run.text.trim()) units.push({ id: `${it.id}#t-stem-${i}`, text: { lines: run.text.split('\n') }, groupKey, role: 'question', label, spacePt })
+              } else {
+                units.push({ id: `${it.id}#inline-${run.slot}`, url: run.ref, groupKey, role: 'question', label, spacePt })
+              }
             })
-            if (hasInlineFigure(stem)) {
-              // D-075：题干里的 [图N] 原位切成文字块 + 图片单元，避免图统一堆到末尾。
-              // 无对应 URL 的标记由 splitQuestionRuns 原样留成文字（fail-closed，不拿邻图顶）。
-              splitQuestionRuns(stem, (slot) => keyBySlot.get(slot)).forEach((run, i) => {
-                if (run.kind === 'text') {
-                  if (run.text.trim()) units.push({ id: `${it.id}#t-stem-${i}`, text: { lines: run.text.split('\n') }, groupKey, role: 'question', label, spacePt })
-                } else {
-                  units.push({ id: `${it.id}#inline-${run.slot}`, url: run.ref, groupKey, role: 'question', label, spacePt })
-                }
-              })
-            } else {
-              units.push({ id: `${it.id}#t-stem`, text: { lines: stem.split('\n') }, groupKey, role: 'question', label, spacePt })
-            }
+          } else {
+            units.push({ id: `${it.id}#t-stem`, text: { lines: stem.split('\n') }, groupKey, role: 'question', label, spacePt })
           }
+        }
+        if (decision.withWhole) {
+          // B/D 档：整题裁块是唯一题干载体，绝不叠加 content.question（否则同一段话印两遍）。
+          const qImages = (it.question_image_urls || []).filter(Boolean)
+          qImages.forEach((u, i) => units.push({ id: `${it.id}#q${i}`, url: u, groupKey, role: 'question', label, spacePt }))
         }
 
         // B2 / P-034 §3.5：练习卷按复习档位附辅助（0 纯题 / 1–2 提示 / ≥3 错因详解）。

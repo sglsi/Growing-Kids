@@ -558,6 +558,8 @@ export function updateQuestion(
     question_images?: string[]
     /** 题干内嵌图全量替换（P-034 图文混排；slot 与题干 [图N] 对应） */
     question_inline_figures?: import('@/types').QuestionInlineFigure[]
+    /** D-155：出卷定档切换（整题原图 ↔ 文字+原位图）；不传＝沿用当前档位 */
+    figure_mode?: 'inline' | 'whole' | 'none' | 'page'
     /** 答题卡/答案图 file_key 全量替换（思傅 2026-10-23：详情页支持删除答案图） */
     answer_images?: string[]
     /** 旧版图片 file_key 全量替换（content.images 兜底渲染路径，思傅 2026-10-23） */
@@ -584,6 +586,7 @@ export function updateQuestion(
     payload.status !== undefined ||
     payload.question_images !== undefined ||
     payload.question_inline_figures !== undefined ||
+    payload.figure_mode !== undefined ||
     payload.answer_images !== undefined ||
     payload.images !== undefined ||
     payload.answer_attachments !== undefined ||
@@ -599,6 +602,7 @@ export function updateQuestion(
       status: payload.status,
       ...(payload.question_images !== undefined ? { question_images: payload.question_images } : {}),
       ...(payload.question_inline_figures !== undefined ? { question_inline_figures: payload.question_inline_figures } : {}),
+      ...(payload.figure_mode !== undefined ? { figure_mode: payload.figure_mode } : {}),
       // 答题卡/答案图、旧版图片的全量替换（后端按 content 字段合并，未传的字段不受影响）
       ...(payload.answer_images !== undefined ? { answer_images: payload.answer_images } : {}),
       ...(payload.images !== undefined ? { images: payload.images } : {}),
@@ -1079,6 +1083,18 @@ export interface RecognizeResult {
   verdict?: 'wrong' | 'correct' | 'blank' | 'unknown'
   /** P1：规范题号标签（如 "预习案·Ⅱ.汉译英 18"） */
   question_label?: string
+  /** D-155 / P1：出卷定档（inline=文字+原位图 / whole=整题图 / none=纯文字） */
+  figure_mode?: 'inline' | 'whole' | 'none'
+  /** D-155 / P1：只裁图形本身的内嵌图，与题干 [图N] 按 slot 对应 */
+  question_inline_figures?: Array<{
+    slot: number
+    file_key: string
+    width?: number
+    height?: number
+    kind?: 'figure' | 'formula'
+  }>
+  /** D-155 / P2：首次识别原文快照（不被编辑覆盖，可一键恢复） */
+  raw_ocr_text?: string
 }
 
 function normalizeItem(raw: RecognizeResult): RecognizeResult {
@@ -1099,6 +1115,9 @@ function normalizeItem(raw: RecognizeResult): RecognizeResult {
     box: raw.box,
     verdict: raw.verdict,
     question_label: raw.question_label,
+    figure_mode: raw.figure_mode,
+    question_inline_figures: raw.question_inline_figures,
+    raw_ocr_text: raw.raw_ocr_text,
   }
 }
 

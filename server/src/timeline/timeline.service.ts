@@ -790,6 +790,11 @@ export class TimelineService {
         // 题面图 / 答题卡图区分存储（避免混在 images[] 里分不清哪张是答案）
         question_images: c.question_images || [],
         answer_images: c.answer_images || [],
+        // D-155 / P1：图文定档与元素级内嵌图（jsonb 浅合并，老数据无此字段按旧逻辑推断）
+        figure_mode: c.figure_mode ?? null,
+        question_inline_figures: Array.isArray(c.question_inline_figures) ? c.question_inline_figures : [],
+        // P2：原始识别快照只写一次；后续 update 的 content 浅合并不带此字段 ⇒ 不会被编辑覆盖。
+        ...(typeof c.raw_ocr_text === 'string' && c.raw_ocr_text ? { raw_ocr_text: c.raw_ocr_text } : {}),
         level: typeof c.level === 'number' ? c.level : null,
         parent_index: c.parent_index ?? null,
         stem: c.stem || '',
