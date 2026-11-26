@@ -300,6 +300,64 @@ m.test('C6 定位不可靠降整题图，不硬凑', async (c) => {
   c.eq(mismatch.figureMode, 'whole', '行数不匹配必须降 whole')
 })
 
+m.test('C6 几何图形内字母标注（完全落在图形框内）不得误判为重叠', async (c) => {
+  // D-155 补跑实证：△ABC 几何图的顶点字母 E、图题「第16题图」被 OCR 当成文字区域，
+  // 但它们完全落在 image 框内，是图形组成而非被压住的题干——必须判 inline 可切。
+  // 同时保留一条真正压住题干的行（四边不全在图形内），验证豁免没有放水。
+  const F = await load('shared/figure-inline-layout.js')
+  const plan = F.planFigureInline({
+    rawText: '题干首行\n图内标注\n顶点E\n题末行',
+    textRegions: [
+      { text: '题干首行', box: [50, 10, 600, 40] },     // 图形外，题干
+      { text: '图内标注', box: [90, 150, 120, 170] },   // 完全在图形框内 = 标注
+      { text: '顶点E', box: [236, 286, 264, 318] },     // 底边比图形框(316)溢出 2px = OCR 抖动，仍属标注
+      { text: '题末行', box: [50, 340, 300, 370] },     // 图形外，题干
+    ],
+    layoutBlocks: [{ type: 'image', box: [84, 129, 402, 316], text: '' }],
+    cropW: 990,
+    cropH: 377,
+  })
+  c.eq(plan.figureMode, 'inline', '图形内标注不应误降 whole')
+  c.eq(plan.figures.length, 1, '应切出 1 张图')
+})
+
+m.test('C6b 真实几何题：图题标注底边溢出 10px（图宽 1004）仍应切图', async (c) => {
+  // D-155 补跑 b900f33d 实证：容差必须按图宽比例（1.2%），固定 6px 会漏切、
+  // 固定 12px 又会在小图上误放行真重叠。此用例锁死相对容差 + 真实坐标。
+  const F = await load('shared/figure-inline-layout.js')
+  const regions = [
+    { text: '题干行', box: [74, 318, 364, 339] },   // 图形上方题干，距图形顶 27px
+    { text: 'P', box: [229, 500, 248, 524] },        // 图内标注
+    { text: '國', box: [463, 496, 500, 558] },       // 溢出 7px
+    { text: 'E', box: [835, 492, 855, 513] },        // 图内标注
+    { text: '图5', box: [232, 503, 307, 561] },      // 溢出 10px
+    { text: '图3', box: [707, 524, 742, 551] },      // 图内标注
+  ]
+  const plan = F.planFigureInline({
+    rawText: regions.map((r) => r.text).join('\n'),
+    textRegions: regions,
+    layoutBlocks: [{ type: 'image', box: [162, 366, 948, 551], text: '' }],
+    cropW: 1004,
+    cropH: 585,
+  })
+  c.eq(plan.figureMode, 'inline', '真实几何题的图题标注溢出不应误降 whole')
+  c.eq(plan.figures.length, 1)
+})
+
+m.test('C7 图形压住框外题干行仍必须降 whole（豁免不放水）', async (c) => {
+  // 题干行四边不全在图形框内且被大面积覆盖 ⇒ 真重叠，仍降 whole。
+  const F = await load('shared/figure-inline-layout.js')
+  const plan = F.planFigureInline({
+    rawText: '被压住的题干',
+    textRegions: [{ text: '被压住的题干', box: [10, 5, 190, 40] }],
+    layoutBlocks: [{ type: 'figure', box: [0, 0, 120, 60], text: '' }],
+    cropW: 200,
+    cropH: 80,
+  })
+  c.eq(plan.figureMode, 'whole', '真重叠仍须降 whole')
+  c.eq(plan.reason, 'whole-overlap')
+})
+
 // ---------------- D 组：四档互斥 ----------------
 
 m.test('D1 inline/none 只进题干文字', async (c) => {

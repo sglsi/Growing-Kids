@@ -132,9 +132,23 @@ export function planFigureInline(input: FigurePlanInput): FigurePlan {
     }
     // 与文字区域大面积重叠 ⇒ 图形块框住了题干，插回会重复/错位 ⇒ 整题图。
     // 双判据：IoU 抓「差不多大且重合」；覆盖率抓「框住整行但还往下延伸」（实测 IoU 0.4 会漏）。
+    // ⚠️ D-155 补跑实证：几何图形内部的字母标注（顶点 A/B/C/E、图题「第N题图」）会被 OCR
+    // 当成文字区域，它们**落在图形框内**，是图形的组成部分而非被压住的题干。
+    // 这类区域不参与「重叠」判定（否则所有带字母标注的几何图都会被误降 whole）。
+    // 判据收窄：只有「四边都落在图形框内（含小容差）」的小区域才豁免；
+    // 框住整行题干（大范围在外）照样降 whole。
+    // 容差来源：OCR 标注框相对版面图形框有边界抖动——实测顶点 E 溢出 2px、
+    // 图题「图3/图5」底边溢出 10px（图宽 1004）。取图宽的 1.2%：1004px 图≈12px 吸收抖动，
+    // 120px 小图≈1.4px 不放行「部分压住整行」的重叠（固定像素容差在小图上会误放行）。
+    // 仍远小于题干行与图形的间距（实测最近题干底边距图形顶边 27px），不会放行被压住的整行题干。
+    const EDGE_TOLERANCE = Math.max(2, cropW * 0.012)
     const figBox: OcrBoxLike = [x0, y0, x1, y1]
+    const insideFigure = (rb: OcrBoxLike) =>
+      rb[0] >= x0 - EDGE_TOLERANCE && rb[1] >= y0 - EDGE_TOLERANCE &&
+      rb[2] <= x1 + EDGE_TOLERANCE && rb[3] <= y1 + EDGE_TOLERANCE
     if (regions.some((r) => {
       if (!Array.isArray(r.box) || r.box.length < 4) return false
+      if (insideFigure(r.box as OcrBoxLike)) return false  // 图形内标注，不算重叠
       if (iou(figBox, r.box) > MAX_OVERLAP) return true
       const rArea = area(r.box)
       return rArea > 0 && intersectArea(figBox, r.box) / rArea > MAX_LINE_COVERAGE
