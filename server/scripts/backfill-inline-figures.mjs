@@ -1,0 +1,310 @@
+/**
+ * 存量题目「元素级切图」补跑脚本（通用，手动触发，不进定时任务）
+ *
+ * 背景（D-155 / 2026-11-26）：
+ *   D-155 上线前入库的题目只有整题裁块（question_images），题干没有 [图N] 锚点，
+ *   也从未切过元素级图形。本脚本把这些存量题里的**图形块**切出来，
+ *   存入 content.question_inline_figures，供将来出卷/人工切档使用。
+ *
+ * 🔴 安全契约（思傅 2026-11-26 拍板「只存图不改文字」）：
+ *   - **绝不改题干文字**：content.question / answer / solution / wrong_answer / raw_ocr_text
+ *     一律原样保留，不插 [图N]、不覆盖校对结果。
+ *   - 只写两个字段：content.question_inline_figures（切出的图形）、content.figure_mode。
+ *   - 🔴 figure_mode 绝不能写 'inline'！因为存量题题干没有 [图N] 锚点，
+ *     显式 inline 档会让出卷 withStem=true/withWhole=false ⇒ 题干输出纯文字、inline 图无处插
+ *     ⇒ 整题图又不进卷 ⇒ **题目丢图**。所以：
+ *       · 切出图的题 figure_mode 写 'whole'（整题图照常出卷，inline 图仅作数据预留）
+ *       · 无图形块写 'none'；定位不可靠写 'whole'
+ *     将来用户若要用内联图，需在详情页手动切档并补 [图N]（P2 人工兜底链）。
+ *   - fail-closed：OCR 失败 / 定位不可靠 / 裁图失败 ⇒ 跳过，不写半截数据。
+ *   - 幂等：已有真实 inline 图（数组非空）的题跳过，可反复执行。
+ *   - --user-id 必填（隔离红线）；**默认 DRY-RUN，必须显式 --apply 才写库**。
+ *
+ * 规则同源：planFigureInline 从 src/shared/figure-inline-layout.ts 用 tsc 单编加载，
+ * 不重写图形判据（标签白名单 / fail-closed / 插入位置判定全在真相源）。
+ * 服务复用：StorageService/BlobService/IngestService 直接 require dist（生产已编译产物）。
+ *
+ * 用法（生产机 /opt/gk/server 下，需先 source .env.migrate 拿 DATABASE_URL）：
+ *   sudo -u gk -H bash -c 'set -a; . /opt/gk/server/.env.migrate; set +a; \
+ *     cd /opt/gk/server && node scripts/backfill-inline-figures.mjs --user-id <uid> --apply --limit 30'
+ */
+import fs from 'fs'
+import path from 'path'
+import { execFileSync } from 'child_process'
+import { fileURLToPath } from 'url'
+import { createRequire } from 'module'
+
+const require = createRequire(import.meta.url)
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(__dirname, '..')          // server/
+const REPO = path.resolve(ROOT, '..')               // repo root
+const TMP = path.join(ROOT, '.tmp', 'backfill-figure-compile')
+
+const DIST = path.join(ROOT, 'dist')
+const { loadEnv, getSupabaseClient } = require(path.join(DIST, 'storage/database/supabase-client.js'))
+const { StorageService } = require(path.join(DIST, 'storage/storage.service.js'))
+const { BlobService } = require(path.join(DIST, 'storage/blob.service.js'))
+const { IngestService } = require(path.join(DIST, 'storage/ingest.service.js'))
+const sharp = require(path.join(ROOT, 'node_modules/sharp'))
+
+function parseArgs() {
+  const argv = process.argv.slice(2)
+  const get = (name) => {
+    const i = argv.indexOf(`--${name}`)
+    return i >= 0 && argv[i + 1] ? argv[i + 1] : null
+  }
+  return {
+    userId: get('user-id') || '',
+    apply: argv.includes('--apply'),
+    limit: Number(get('limit') || 30),
+    onlyId: get('only-id'),
+  }
+}
+
+let planner = null
+function loadPlanner() {
+  if (planner) return planner
+  const out = path.join(TMP, 'figure-inline-layout.js')
+  const srcTs = path.join(REPO, 'server/src/shared/figure-inline-layout.ts')
+  const tsc = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
+  // 优先从本轮源码单编（规则真相源）；生产 dist 未含该模块时，用随脚本带去的预编译 JS。
+  if (fs.existsSync(srcTs) && fs.existsSync(tsc)) {
+    fs.mkdirSync(TMP, { recursive: true })
+    execFileSync(
+      process.execPath,
+      [
+        tsc,
+        'server/src/shared/figure-inline-layout.ts',
+        '--outDir', TMP,
+        '--module', 'commonjs',
+        '--target', 'es2019',
+        '--skipLibCheck',
+        '--lib', 'es2019,dom',
+      ],
+      { cwd: REPO, stdio: 'pipe', encoding: 'utf8' },
+    )
+  } else if (!fs.existsSync(out)) {
+    throw new Error(`规则模块缺失：源码与预编译 JS 都不存在（${out}）`)
+  }
+  planner = require(out)
+  return planner
+}
+
+/** 与 ocr.service.ts 的 ppsv3ToLocal 同源转换（只取图形规划需要的三样） */
+function ppsv3ToLayout(d) {
+  const regions = (d?.text_regions ?? [])
+    .filter((t) => (t?.text || '').trim().length > 0)
+    .map((t) => {
+      const box = Array.isArray(t.box) ? t.box : null
+      if (!box || box.length < 4) return null
+      const x0 = Math.min(box[0], box[2])
+      const y0 = Math.min(box[1], box[3])
+      const x1 = Math.max(box[0], box[2])
+      const y1 = Math.max(box[1], box[3])
+      return { text: t.text, box: [x0, y0, x1, y1] }
+    })
+    .filter(Boolean)
+  const rawText = regions.map((x) => x.text).join('\n')
+  const layout = (d?.blocks ?? []).map((b) => ({
+    type: b.label ?? 'text',
+    box: Array.isArray(b.bbox) && b.bbox.length >= 4 ? b.bbox : [0, 0, 0, 0],
+    text: b.content ?? '',
+  }))
+  return { rawText, regions, layout }
+}
+
+async function ocrSidecar(imageBase64, sidecarUrl) {
+  const res = await fetch(`${sidecarUrl}/ppsv3`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image_base64: imageBase64, return_image: false }),
+    signal: AbortSignal.timeout(180_000),
+  })
+  if (!res.ok) return null
+  const data = await res.json()
+  if (!data || !Array.isArray(data.blocks)) return null
+  return data
+}
+
+async function main() {
+  loadEnv()
+  const args = parseArgs()
+  if (!args.userId) {
+    console.error('[backfill-fig] 必须指定 --user-id（隔离红线）')
+    process.exit(1)
+  }
+  const { planFigureInline } = loadPlanner()
+  const storage = new StorageService()
+  const blobs = new BlobService()
+  const ingest = new IngestService(storage, blobs)
+  const client = getSupabaseClient()
+  const sidecarUrl = process.env.PPSV3_URL || 'http://127.0.0.1:9301'
+
+  console.log(
+    `[backfill-fig] user=${args.userId.slice(0, 8)} limit=${args.limit} ` +
+      `onlyId=${args.onlyId?.slice(0, 8) || '-'} ${args.apply ? '【真实写入】' : '【DRY-RUN 不改数据】'}`,
+  )
+
+  let q = client
+    .from('timeline_items')
+    .select('id, content, updated_at')
+    .eq('user_id', args.userId)
+    .eq('kind', 'question')
+    .order('created_at', { ascending: true })
+    .limit(args.limit)
+  if (args.onlyId) q = q.eq('id', args.onlyId)
+
+  const { data: rows, error } = await q
+  if (error) {
+    console.error('[backfill-fig] 查询失败', error.message)
+    process.exit(1)
+  }
+
+  const stat = { total: 0, skipped: 0, inline: 0, none: 0, whole: 0, failed: 0 }
+  for (const row of rows || []) {
+    stat.total += 1
+    const content = (row.content || {}) || {}
+    const id = row.id
+
+    // 幂等：已有真实 inline 图跳过
+    const existing = content.question_inline_figures
+    if (Array.isArray(existing) && existing.length > 0) {
+      stat.skipped += 1
+      console.log(`[skip] ${id.slice(0, 8)} 已有 ${existing.length} 张 inline 图`)
+      continue
+    }
+
+    const imgKeys = Array.isArray(content.question_images) ? content.question_images : []
+    if (!imgKeys.length) {
+      stat.skipped += 1
+      console.log(`[skip] ${id.slice(0, 8)} 无整题图`)
+      continue
+    }
+
+    try {
+      // 优先整题「原图」（分辨率最高、bbox 与侧车坐标一致），回退 display
+      const displayKey = String(imgKeys[0])
+      const dir = path.posix.dirname(displayKey)
+      let srcKey = displayKey
+      for (const ext of ['png', 'jpg', 'jpeg', 'webp']) {
+        const cand = path.posix.join(dir, `original.${ext}`)
+        const buf = await storage.readLocalObject(cand)
+        if (buf) { srcKey = cand; break }
+      }
+      const imgBuf = await storage.readLocalObject(srcKey)
+      if (!imgBuf) {
+        stat.failed += 1
+        console.warn(`[fail] ${id.slice(0, 8)} 读图失败 key=${srcKey}`)
+        continue
+      }
+
+      const m = await sharp(imgBuf).metadata()
+      const cropW = Number(m.width) || 0
+      const cropH = Number(m.height) || 0
+      if (!cropW || !cropH) {
+        stat.failed += 1
+        console.warn(`[fail] ${id.slice(0, 8)} 图尺寸无效`)
+        continue
+      }
+
+      const ocr = await ocrSidecar(imgBuf.toString('base64'), sidecarUrl)
+      if (!ocr) {
+        stat.failed += 1
+        console.warn(`[fail] ${id.slice(0, 8)} OCR 侧车无结果`)
+        continue
+      }
+      const { rawText, regions, layout } = ppsv3ToLayout(ocr)
+
+      const plan = planFigureInline({
+        rawText,
+        textRegions: regions,
+        layoutBlocks: layout,
+        cropW,
+        cropH,
+      })
+
+      const figCount = layout.filter((b) => /^(image|figure|chart)$/i.test(b.type)).length
+
+      if (plan.figureMode !== 'inline' || !plan.figures.length) {
+        // none = 无图形块（纯文字题）；whole = 定位不可靠（fail-closed）
+        stat[plan.figureMode] = (stat[plan.figureMode] || 0) + 1
+        console.log(
+          `[${plan.figureMode}] ${id.slice(0, 8)} ${plan.reason} blocks=${figCount}`,
+        )
+        if (args.apply) {
+          const patch = { ...content, figure_mode: plan.figureMode === 'none' ? 'none' : 'whole' }
+          const { error: upErr } = await client
+            .from('timeline_items')
+            .update({ content: patch, updated_at: new Date().toISOString() })
+            .eq('id', id)
+            .eq('user_id', args.userId)
+            .select('id')
+          if (upErr) {
+            stat.failed += 1
+            console.warn(`[fail] ${id.slice(0, 8)} 写回失败 ${upErr.message}`)
+          }
+        }
+        continue
+      }
+
+      // inline：裁出每个图形块（只裁图形本身），ingest 入库
+      const built = []
+      let cropFailed = false
+      for (const f of plan.figures) {
+        try {
+          const figBuf = await sharp(imgBuf)
+            .extract({ left: f.box[0], top: f.box[1], width: f.width, height: f.height })
+            .png()
+            .toBuffer()
+          const ing = await ingest.ingest(figBuf, 'image/png')
+          built.push({ slot: f.slot, file_key: ing.key, width: f.width, height: f.height, kind: 'figure' })
+        } catch (e) {
+          cropFailed = true
+          console.warn(`[fail] ${id.slice(0, 8)} 裁图失败 slot=${f.slot}: ${e.message}`)
+          break
+        }
+      }
+      if (cropFailed || built.length !== plan.figures.length) {
+        stat.failed += 1
+        console.warn(`[fail] ${id.slice(0, 8)} 裁图不完整，整题跳过（不写半截）`)
+        continue
+      }
+
+      stat.inline += 1
+      const boxes = plan.figures.map((f) => f.box.join(',')).join(' | ')
+      console.log(
+        `[cut→whole] ${id.slice(0, 8)} 切出 ${built.length} 张图(预留) 出卷档=whole ` +
+          `slots=${built.map((b) => b.slot).join(',')} src=${path.posix.basename(srcKey)} ` +
+          `boxes=${boxes} keys=${built.map((b) => b.file_key).join(',')}`,
+      )
+      if (args.apply) {
+        // 题干无 [图N] 锚点 ⇒ 必须保持 whole 档出卷，否则出卷丢图（见文件头说明）。
+        const patch = { ...content, question_inline_figures: built, figure_mode: 'whole' }
+        const { data: updated, error: upErr } = await client
+          .from('timeline_items')
+          .update({ content: patch, updated_at: new Date().toISOString() })
+          .eq('id', id)
+          .eq('user_id', args.userId)
+          .select('id')
+        if (upErr || !(updated || []).length) {
+          stat.failed += 1
+          console.warn(`[fail] ${id.slice(0, 8)} 写回失败 ${upErr?.message || '0 行'}`)
+        }
+      }
+    } catch (e) {
+      stat.failed += 1
+      console.warn(`[fail] ${id.slice(0, 8)} 异常 ${e.message}`)
+    }
+  }
+
+  console.log(
+    `[backfill-fig] 完成 total=${stat.total} inline=${stat.inline} none=${stat.none} ` +
+      `whole=${stat.whole} skipped=${stat.skipped} failed=${stat.failed} ${args.apply ? '' : '(DRY-RUN)'}`,
+  )
+  void blobs
+}
+
+main().catch((e) => {
+  console.error('[backfill-fig] 致命错误', e)
+  process.exit(1)
+})
