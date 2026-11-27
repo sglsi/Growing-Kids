@@ -5238,3 +5238,26 @@ ui:check 全绿（新按钮用 text-sm，V3 text-xs 计数不增加）。
   用途标识（练习卷/答疑解惑）只留在按钮与生成后的 toast 里，不再进归档名。
 - M101 C3 改断言、新增 C3b 真编译验证四种边界（单科/多科/回退/空列表）。
 
+## D-167 · 生产用户盘点与闲置测试账号清理（2026-11-27）
+
+**触发**：思傅问「84 个用户是不是开发时的测试用户、能不能删」，要求先看活动日志，一直未活动可直接删。
+
+- **口径纠正**：84 是 D-105（11-19）旧快照；本次实查 `users`=**45**（`gk_backup` 与 superuser 双读一致）。
+  差额 39 无用户级删除审计可精确归因，机制上来自 `gk-api` 每小时 `cleanupExpiredAnonymous`
+  按 `expire_at`（匿名 30 天）回收；⛔ 不要把 84 当成当前用户数。
+- **身份划分**：45 = 正式 2（admin `cc6d7b10…` 昵称 Si/`dev_mvzdi…`；user `ef0db026…` 昵称 Si/`dev_mwq5…`，
+  open_id 均 `oHEk0x…`）+ 匿名 43。43 个匿名设备号**全部**是 `verify-*` / `dev_*` / `test-*` /
+  `netdisk-probe-*` 测试标识，无真实用户设备号。
+- **活动口径**：只认 `timeline_items / questions / review_events / documents / library_docs /
+  memories / materials / netdisk_files / login_tickets` 九表；`subjects` 是建号默认 10 条，不算活动。
+  23 个账号九表全 0（真·从未活动）；20 个有数据，其中 9 个 `verify-*-main` 的 `timeline.updated_at`
+  集中在今日 09:09:15~09:09:39（2~3 秒间隔）＝验证脚本批量写入，非真人。
+- **备份**：`pg_dump --data-only --inserts --table=users/subjects/user_quota`
+  → `/var/lib/gk/backups/manual-users-cleanup-20261127-220656.sql`，466 行 / 77,019 B，
+  sha256 `377172c1a219212bdf73bad249a0d5d184451f3490662b12113f5a48ae7096be`。
+- **删除**：superuser 单事务 + DO 守卫（`expected 23, got %`），`DELETE 23`；`users` 45→22
+  （正式 2 + 有数据匿名 20）。`gk_backup` 只有读权限，删必须 `sudo -u postgres psql -d gk`。
+  级联仅清 20 个账号的 200 条默认 `subjects`，未触碰任何业务行。
+- **核验**：本机 `:3000/api/health` 与公网 `https://deep-root.cn/api/health` 均 200；
+  删除后构成复核 `f/admin 1 + f/user 1 + t/user 20`。
+
