@@ -16,6 +16,7 @@ import {
 import { cacheGet, cacheSet, cacheDel, cacheListKey } from '@/services/cache'
 import { openStorageFile } from '@/services/net'
 import { useFontScaleClass } from '@/services/font-scale'
+import { buildDocumentTitle } from '@/utils/document-title'
 
 /**
  * 汇总生成（本页现在只做一件事）
@@ -182,9 +183,10 @@ export default function SummaryPage() {
     }
     if (exporting) return
     setExporting(true)
-    // D-139：归档标题跟着「用户实际点的用途」走。旧实现不传 ⇒ 后端固定写
-    // 「复习资料-2026/11/23.pdf」，家长在「我的文档」按「练习卷」找永远翻不到。
-    const title = `${withAnswers ? '答疑解惑' : '练习卷'} · ${new Date().toLocaleDateString('zh-CN')}`
+    // 思傅 2026-11-27：归档标题改为「科目 · N题 · 日期」。
+    // 旧口径「练习卷 / 答疑解惑 · 日期」只说用途、不说哪科多少题，家长在「我的文档」难找。
+    // 手动勾选与条件收题共用同一口径（两者都经这里生成 title 再透传后端归档）。
+    const title = buildDocumentTitle(questions, subjects, activeSubject)
     try {
       const { start, end } = getDateRange(range, latestTimestamp)
       let url = ''

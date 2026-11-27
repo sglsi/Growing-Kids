@@ -13,8 +13,11 @@
 
 import fs from 'fs'
 import path from 'path'
+import { createRequire } from 'module'
+import { pathToFileURL } from 'url'
 import { Module } from '../lib/harness.mjs'
 
+const require = createRequire(import.meta.url)
 const m = new Module('M101', 'D-142 混合勾选与保存后离开守卫')
 const ROOT = path.resolve(process.cwd(), '..')
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
@@ -22,6 +25,18 @@ const slice = (s, from, to) => {
   const a = s.indexOf(from)
   const b = a < 0 ? -1 : s.indexOf(to, a + from.length)
   return a >= 0 && b > a ? s.slice(a, b) : ''
+}
+
+/** 零依赖纯函数真编译加载（与 M69 loadTs 同款，不走 Taro/React） */
+async function loadDocumentTitle() {
+  const ts = require(path.join(ROOT, 'server/node_modules/typescript'))
+  const js = ts.transpileModule(read('src/utils/document-title.ts'), {
+    compilerOptions: { module: 99, target: 4, isolatedModules: true },
+  }).outputText
+  const out = path.join(ROOT, '.tmp', 'verify-m101-document-title.mjs')
+  fs.mkdirSync(path.dirname(out), { recursive: true })
+  fs.writeFileSync(out, js)
+  return import(pathToFileURL(out).href)
 }
 
 m.test('C1 复习本勾选不再被 kind 二次过滤', (c) => {
@@ -53,9 +68,25 @@ m.test('C3 手工模式两种格式都走合成，归档名与条件收题一致
   c.ok(/if \(manualIds\) \{[\s\S]{0,400}combineToPdf\(manualIds, format, withAnswers, title\)/.test(fn),
     '🔴 手工模式必须走 /api/pdf/combine（document/export 的 SQL 写死 question，会丢图片）')
   c.ok(/exportDocument\(\{/.test(fn), '条件收题模式仍走 document/export')
-  c.ok(/const title = `\$\{withAnswers \? '答疑解惑' : '练习卷'\} · /.test(fn),
-    '归档名仍按用途写「练习卷 / 答疑解惑 · 日期」，防止我的文档找不到')
+  c.ok(/const title = buildDocumentTitle\(questions, subjects, activeSubject\)/.test(fn),
+    '归档名改为「科目 · N题 · 日期」纯函数（D-164 后新命名口径），两条路径共用')
+  c.ok(/import \{ buildDocumentTitle \} from '@\/utils\/document-title'/.test(s),
+    '标题规则须复用零依赖 helper，不许在页面内另写一份')
   c.ok(/\.file_key \|\| res\.key/.test(fn), '合成返回 key 而非 file_key，打开文件时两者都要兼容')
+})
+
+m.test('C3b 归档标题真编译：科目 · N题 · 日期（思傅 2026-11-27）', async (c) => {
+  const { buildDocumentTitle } = await loadDocumentTitle()
+  const subs = [{ id: 's1', name: '数学' }, { id: 's2', name: '英语' }]
+  const now = new Date(2026, 10, 27) // 本地时间 2026-11-27
+  c.eq(buildDocumentTitle([{ subject_id: 's1' }, { subject_id: 's1' }], subs, '', now),
+    '数学 · 2题 · 2026-11-27', '单科按学科名 + 实际题数')
+  c.eq(buildDocumentTitle([{ subject_id: 's1' }, { subject_id: 's2' }], subs, '', now),
+    '多科 · 2题 · 2026-11-27', '手动勾选跨学科写「多科」，不胡乱选一科当代表')
+  c.eq(buildDocumentTitle([{ subject_id: null }], subs, 's2', now),
+    '英语 · 1题 · 2026-11-27', '无学科信息时回退当前筛选学科')
+  c.eq(buildDocumentTitle([], subs, '', now),
+    '未分类 · 0题 · 2026-11-27', '边界：空列表不炸，日期走本地时间不跨日')
 })
 
 m.test('C4 前后端链条支持 title 透传', (c) => {
