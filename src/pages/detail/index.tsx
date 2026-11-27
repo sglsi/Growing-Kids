@@ -115,8 +115,15 @@ export default function DetailPage() {
   const [similarLoading, setSimilarLoading] = useState(false)
   // 题面图操作（思傅 2026-10-21：详情页支持对图片做模式转换/裁剪/旋转/黑白/高清 + 文字识别）
   const [editorImg, setEditorImg] = useState('')           // 正在编辑的图片签名 URL
+  /**
+   * D-165：编辑目标区。题面图与解答图共用同一个 ImageEditor，必须记住点「编辑」时
+   * 是哪一边的图，确认后原位替换对应的数组——否则编辑答题卡会误改题目区图片。
+   */
+  const [editorTarget, setEditorTarget] = useState<'question' | 'answer'>('question')
   const [editorBusy, setEditorBusy] = useState(false)      // 编辑结果上传/替换中
   const [ocrBusy, setOcrBusy] = useState(false)            // 图片文字识别中
+  /** D-165：识别目标区——题面图进题干，解答图（答题卡）进答案与解题过程 */
+  const [ocrTarget, setOcrTarget] = useState<'question' | 'answer'>('question')
   /**
    * D4（P-036）：识别结果不再存"一整段纯文本 + 详情页自建弹层"，改为**段落列表**，
    * 复用识别页那个 `wrongq-ocr-panel`（勾选 / 复制 / 追加 / 替换同一套交互）。
@@ -383,12 +390,17 @@ export default function DetailPage() {
   // ---------- 题面图操作（思傅 2026-10-21） ----------
 
   /** 「编辑」：打开 ImageEditor——裁剪 / 旋转 / 黑白灰度 / 智能高清 / 去手写全在里面 */
-  const handleEditImage = (url: string) => setEditorImg(url)
+  const handleEditImage = (url: string, target: 'question' | 'answer' = 'question') => {
+    setEditorTarget(target)
+    setEditorImg(url)
+  }
 
   /**
    * 编辑完成：结果以 attach 上传（持久化、不建条目）→ 原位替换。
    *  - kind=image 条目：替换条目自身的 file_key（PUT /timeline/:id）
-   *  - 题目条目：替换 content.question_images[index]（题面图）
+   *  - 题目条目 + editorTarget=question：替换 content.question_images[index]
+   *  - 题目条目 + editorTarget=answer：替换 content.answer_images[index]（D-165 答题卡编辑）
+   * 🔴 两个区共用同一个 ImageEditor，靠 editorTarget 分流，绝不按图片内容猜测归属。
    */
   const handleEditorConfirm = async (tempPath: string) => {
     if (!item || !editorImg) { setEditorImg(''); return }
@@ -399,6 +411,13 @@ export default function DetailPage() {
         // ⚠️ thumb_key 必须同步换：列表卡片渲染 thumb_url || url，而 thumb_url 来自
         //    另一列 thumb_key。只换 file_key 会让列表/点开仍显示旧图（思傅 2026-10-21 反馈）。
         await updateTimeline(item.id, { file_key: up.key, thumb_key: up.thumb_key || null })
+      } else if (editorTarget === 'answer') {
+        const urls = item.answer_image_urls || []
+        const keys = item.content?.answer_images || []
+        const idx = urls.indexOf(editorImg)
+        if (idx < 0 || idx >= keys.length) throw new Error('未找到要替换的解答图')
+        const nextKeys = keys.map((k, i) => (i === idx ? up.key : k))
+        await updateQuestion(item.id, { answer_images: nextKeys })
       } else {
         const urls = item.question_image_urls || []
         const keys = item.content?.question_images || []
@@ -418,8 +437,12 @@ export default function DetailPage() {
     }
   }
 
-  /** 「识别文字」：对该题面图跑快速 OCR（小图局部识别，快 1~3s），结果进面板供追加/替换题干 */
-  const handleOcrImage = async (url: string) => {
+  /**
+   * 「识别文字」：对该图跑快速 OCR（小图局部识别，快 1~3s），结果进面板供追加/替换。
+   * D-165：题面图 target=question（写题干），解答图 target=answer（写答案与解题过程）。
+   */
+  const handleOcrImage = async (url: string, target: 'question' | 'answer' = 'question') => {
+    setOcrTarget(target)
     setOcrBusy(true)
     setOcrError('')
     setOcrSegments([])
@@ -443,13 +466,28 @@ export default function DetailPage() {
   }
 
   /**
-   * 把识别文字写进题干：mode=append 追加 / replace 替换。
-   * 🔴 目标永远是本页这一题的 `qDraftRef`（D4 falsifier：防串写）。
-   *    面板里勾选的是"本题这张图"的段落，写入点不存在第二个题目，故不需题目选择器。
+   * 把识别文字写进本题正文：mode=append 追加 / replace 替换。
+   * 🔴 目标永远是本页这一题，绝不写进别的题（D4 falsifier：防串写）。
+   *    ocrTarget=question → qDraftRef（题干）；=answer → aDraftRef（答案与解题过程）。
+   *    两条都走各自的 caret 庇护所：整段写入后一次性定位末尾，之后打字不干预原生光标。
    */
   const applyOcrText = (text: string, mode: 'append' | 'replace') => {
     const t = (text || '').trim()
     if (!t) return
+    if (ocrTarget === 'answer') {
+      const cur = aDraftRef.current
+      const next = mode === 'replace' ? t : cur.trim() ? `${cur.trim()}\n${t}` : t
+      aDraftRef.current = next
+      setAnswerDraft(next)
+      // 文字框默认收起 ⇒ 写进去必须同时展开，否则「识别成功」却看不到字
+      setATextOpen(true)
+      aCaret.request(next.length, next)
+      dirtyRef.current = true
+      setOcrSegments([])
+      setOcrError('')
+      Taro.showToast({ title: mode === 'replace' ? '已替换答案' : '已追加到答案', icon: 'success' })
+      return
+    }
     const cur = qDraftRef.current
     const next = mode === 'replace' ? t : cur.trim() ? `${cur.trim()}\n${t}` : t
     qDraftRef.current = next
@@ -489,7 +527,9 @@ export default function DetailPage() {
           onClick={(e) => e.stopPropagation?.()}
         >
           <View className="flex flex-row items-center justify-between px-4 pt-3 pb-1">
-            <Text className="block text-base font-semibold text-foreground">识别文字（本题）</Text>
+            <Text className="block text-base font-semibold text-foreground">
+              {ocrTarget === 'answer' ? '识别文字（解答图）' : '识别文字（本题）'}
+            </Text>
             <View className="block text-xs text-muted-foreground" onClick={() => { setOcrSegments([]); setOcrError('') }}>
               关闭
             </View>
@@ -497,11 +537,11 @@ export default function DetailPage() {
           <View className="flex-1" style={{ minHeight: 0 }}>
             <WrongqOcrPanel
               segments={ocrSegments}
-              title="本题文字"
+              title={ocrTarget === 'answer' ? '解答图文字' : '本题文字'}
               busy={ocrBusy}
               error={ocrError || undefined}
-              saveLabel="追加到题干"
-              replaceLabel="替换"
+              saveLabel={ocrTarget === 'answer' ? '追加到答案' : '追加到题干'}
+              replaceLabel={ocrTarget === 'answer' ? '替换答案' : '替换'}
               onPasteToEntry={(t) => applyOcrText(t, 'append')}
               onReplaceToEntry={(t) => applyOcrText(t, 'replace')}
             />
@@ -1116,7 +1156,7 @@ export default function DetailPage() {
           src={editorImg}
           enableSaveToInbox={false}
           confirmText="保存并替换原图"
-          onCancel={() => setEditorImg('')}
+          onCancel={() => { setEditorImg(''); setEditorTarget('question') }}
           onConfirm={(p) => void handleEditorConfirm(p)}
         />
 
@@ -1427,7 +1467,7 @@ export default function DetailPage() {
           <View className="mb-4">
             <View className="flex flex-row items-center justify-between mb-2">
               <Text className="block text-sm font-medium text-foreground">解答图（答题卡）</Text>
-              <Text className="block text-xs text-muted-foreground">点图看大图 ·「删除」移除该图</Text>
+              <Text className="block text-xs text-muted-foreground">点图看大图 ·「编辑」裁剪/旋转/黑白/高清 ·「识别」提取文字 ·「删除」移除</Text>
             </View>
             {item.answer_image_urls.map((u) => (
               <View key={u} className="mb-2">
@@ -1440,6 +1480,22 @@ export default function DetailPage() {
                   />
                 </View>
                 <View className="flex flex-row items-center justify-end gap-2 mt-2">
+                  {/* D-165：解答图与题面图同款编辑/识别能力——编辑原位替换 answer_images[index]，
+                      识别结果进「答案与解题过程」（不是题干）。显式传 target，不靠图片内容猜归属。 */}
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => handleEditImage(u, 'answer')}
+                  >
+                    <Text className="block text-sm" style={{ color: BRAND_TEXT }}>编辑</Text>
+                  </View>
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => void handleOcrImage(u, 'answer')}
+                  >
+                    <Text className="block text-sm" style={{ color: BRAND_TEXT }}>识别</Text>
+                  </View>
                   <View
                     className="px-3 rounded-lg"
                     style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
