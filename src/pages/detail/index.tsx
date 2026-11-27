@@ -928,6 +928,12 @@ export default function DetailPage() {
               <Text className="block text-xs text-muted-foreground">{formatTime(item.created_at)}</Text>
           </View>
 
+          {/* D-162：图片条目也按「题目区 → 解答区」分段，和其他题目同一套读法 */}
+          <View className="flex flex-row items-center justify-between mb-2">
+            <Text className="block text-base font-semibold text-foreground">题目区</Text>
+            <Text className="block text-sm text-muted-foreground">图片 / 文字 / 切图</Text>
+          </View>
+
           <Card className="rounded-2xl border-border overflow-hidden mb-4">
             <Image
               src={item.url || ''}
@@ -977,7 +983,7 @@ export default function DetailPage() {
           {qTextVisible ? (
             <>
               <View className="flex flex-row items-center justify-between mb-2">
-                <Text className="block text-base font-semibold text-foreground">题目</Text>
+                <Text className="block text-sm font-medium text-foreground">题干文字</Text>
                 <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
               </View>
               <MathSymbolBar onInsert={insertQuestionSymbol} />
@@ -1052,6 +1058,11 @@ export default function DetailPage() {
             <Button variant="outline" className="flex-1 h-11 rounded-xl" onClick={handleDelete}>
               <Text className="block text-sm" style={{ color: BRAND_TEXT }}>删除</Text>
             </Button>
+          </View>
+
+          <View className="flex flex-row items-center justify-between mb-2">
+            <Text className="block text-base font-semibold text-foreground">解答区</Text>
+            <Text className="block text-sm text-muted-foreground">图片或文字，可同时存在</Text>
           </View>
 
           {/* 思傅 2026-10-22 / 2026-10-26：图片类题目也要支持答案输入与联网搜题。
@@ -1182,8 +1193,10 @@ export default function DetailPage() {
           </Text>
         )}
 
+        {/* D-162：三段式第一段。原图 + 题干文字 + 切图预览都归题目区，
+            解答图/文字解析一律不插在这一段里。 */}
         <View className="flex flex-row items-center justify-between mb-2">
-          <Text className="block text-base font-semibold text-foreground">题目</Text>
+          <Text className="block text-base font-semibold text-foreground">题目区</Text>
           {item?.content?.question_label ? (
             <View style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', borderRadius: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}>
               <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{item.content.question_label}</Text>
@@ -1234,45 +1247,6 @@ export default function DetailPage() {
                     className="px-3 rounded-lg"
                     style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
                     onClick={() => void handleDeleteImage('question', u)}
-                  >
-                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>删除</Text>
-                  </View>
-                </View>
-              </View>
-            ))}
-          </View>
-        ) : null}
-
-        {item?.answer_image_urls?.length ? (
-          <View className="mb-4">
-            <View className="flex flex-row items-center justify-between mb-2">
-              <Text className="block text-sm font-medium text-foreground">解答图（答题卡）</Text>
-              <Text className="block text-xs text-muted-foreground">点图看大图 ·「删除」移除该图</Text>
-            </View>
-            {item.answer_image_urls.map((u) => (
-              <View key={u} className="mb-2">
-                {/* P-040/D-124：解答图紧跟题目原图、同样全宽——它就是"答案的图片形态"，
-                    再在几十行之后摆一个空文字框，等于要求把图里的答案手抄一遍。 */}
-                <View className="rounded-2xl border border-border overflow-hidden" style={{ backgroundColor: '#FCFBF8' }}>
-                  <Image
-                    src={u}
-                    mode="widthFix"
-                    style={{ width: '100%' }}
-                    onClick={() => Taro.previewImage({ current: u, urls: item.answer_image_urls || [u] })}
-                  />
-                </View>
-                <View className="flex flex-row items-center justify-end gap-2 mt-2">
-                  <View
-                    className="px-3 rounded-lg"
-                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
-                    onClick={() => void handleMoveImage('answer', u)}
-                  >
-                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>转到题目</Text>
-                  </View>
-                  <View
-                    className="px-3 rounded-lg"
-                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
-                    onClick={() => void handleDeleteImage('answer', u)}
                   >
                     <Text className="block text-xs" style={{ color: BRAND_TEXT }}>删除</Text>
                   </View>
@@ -1438,37 +1412,51 @@ export default function DetailPage() {
           </Card>
         )}
 
-        {/* P2-17 相似 / 变式题（基于用户自建错题历史） */}
-        <View className="mb-4">
-          <View className="block text-base font-semibold text-foreground mb-2" onClick={toggleSimilar}>
-            相似 / 变式题 {similarOpen ? '▾' : '▸'}
-          </View>
-          {similarOpen && (
-            similarLoading ? (
-              <Text className="block text-xs text-muted-foreground">加载中…</Text>
-            ) : similar.length ? (
-              <View className="flex flex-col gap-2">
-                {similar.map((s) => (
-                  <View key={s.id} className="rounded-xl border border-border p-3">
-                    <Text className="block text-sm text-foreground mb-1">{truncate(latexToReadable(s.question || '（无题面文本）'), 80)}</Text>
-                    <View className="flex flex-row items-center justify-between">
-                      <View className="flex flex-row gap-1 flex-wrap">
-                        {s.shared_tags.map((t) => (
-                          <Text key={t} className="block text-xs" style={{ color: BRAND_TEXT, backgroundColor: 'rgba(16, 185, 129, 0.08)' }}>
-                            {t}
-                          </Text>
-                        ))}
-                      </View>
-                      <Text className="block text-xs text-muted-foreground">相似度 {Math.round(s.score * 100)}%</Text>
-                    </View>
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <Text className="block text-xs text-muted-foreground">暂无相似错题（多在「最近题目」里多攒几道同知识点题后会显现）</Text>
-            )
-          )}
+        {/* D-162（思傅 2026-11-27）：详情页三段式「题目区 → 解答区 → 相似/变式题区」。
+            解答图就是答案的图片形态（content.answer_images），必须排在题干与切图之后；
+            D-124 早期把它插在题目原图和题干文字之间，家长读到一半突然出现解题过程，
+            下一屏又是空题干，误以为那张图是题目的一部分。 */}
+        <View className="flex flex-row items-center justify-between mb-2">
+          <Text className="block text-base font-semibold text-foreground">解答区</Text>
+          <Text className="block text-sm text-muted-foreground">图片或文字，可同时存在</Text>
         </View>
+
+        {item?.answer_image_urls?.length ? (
+          <View className="mb-4">
+            <View className="flex flex-row items-center justify-between mb-2">
+              <Text className="block text-sm font-medium text-foreground">解答图（答题卡）</Text>
+              <Text className="block text-xs text-muted-foreground">点图看大图 ·「删除」移除该图</Text>
+            </View>
+            {item.answer_image_urls.map((u) => (
+              <View key={u} className="mb-2">
+                <View className="rounded-2xl border border-border overflow-hidden" style={{ backgroundColor: '#FCFBF8' }}>
+                  <Image
+                    src={u}
+                    mode="widthFix"
+                    style={{ width: '100%' }}
+                    onClick={() => Taro.previewImage({ current: u, urls: item.answer_image_urls || [u] })}
+                  />
+                </View>
+                <View className="flex flex-row items-center justify-end gap-2 mt-2">
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => void handleMoveImage('answer', u)}
+                  >
+                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>转到题目</Text>
+                  </View>
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => void handleDeleteImage('answer', u)}
+                  >
+                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>删除</Text>
+                  </View>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         {/* 答案区（思傅 2026-10-21 / 2026-10-26）：答案与解题过程合并成一个框，
             内容由页面 state（answerDraft）统管，底部「保存修改」一次写入 answer+solution；
@@ -1521,6 +1509,41 @@ export default function DetailPage() {
             }}
           />
         )}
+
+        {/* D-162：相似/变式题移到整页最末（仍默认收起、按需拉取）。
+            思傅 2026-11-27 确认保留：算法只搜 kind=question，当前命中质量一般，
+            但零成本且题库攒够后仍有用；关键是别让它把「答案与解题过程」挤到视觉子项。 */}
+        <View className="mb-4">
+          <View className="flex flex-row items-center justify-between mb-2" onClick={toggleSimilar}>
+            <Text className="block text-base font-semibold text-foreground">相似 / 变式题</Text>
+            <Text className="block text-xs text-muted-foreground">{similarOpen ? '收起 ▾' : '展开 ▸'}</Text>
+          </View>
+          {similarOpen && (
+            similarLoading ? (
+              <Text className="block text-xs text-muted-foreground">加载中…</Text>
+            ) : similar.length ? (
+              <View className="flex flex-col gap-2">
+                {similar.map((s) => (
+                  <View key={s.id} className="rounded-xl border border-border p-3">
+                    <Text className="block text-sm text-foreground mb-1">{truncate(latexToReadable(s.question || '（无题面文本）'), 80)}</Text>
+                    <View className="flex flex-row items-center justify-between">
+                      <View className="flex flex-row gap-1 flex-wrap">
+                        {s.shared_tags.map((t) => (
+                          <Text key={t} className="block text-xs" style={{ color: BRAND_TEXT, backgroundColor: 'rgba(16, 185, 129, 0.08)' }}>
+                            {t}
+                          </Text>
+                        ))}
+                      </View>
+                      <Text className="block text-xs text-muted-foreground">相似度 {Math.round(s.score * 100)}%</Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <Text className="block text-xs text-muted-foreground">暂无相似错题（多在「最近题目」里多攒几道同知识点题后会显现）</Text>
+            )
+          )}
+        </View>
 
         <View className="mt-6">
           <View className="block text-xs text-muted-foreground" onClick={handleDelete} style={{ color: BRAND_TEXT }}>
