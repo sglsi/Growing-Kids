@@ -16,6 +16,8 @@
  *       · 切出图的题 figure_mode 写 'whole'（整题图照常出卷，inline 图仅作数据预留）
  *       · 无图形块写 'none'；定位不可靠写 'whole'
  *     将来用户若要用内联图，需在详情页手动切档并补 [图N]（P2 人工兜底链）。
+ *   - 🟢 前端兜底（D-158）：`questionRichHtml()` 会把「没被 [图N] 消费掉的图」按 slot 升序
+ *     追加到题干预览末尾 ⇒ 存量题没有锚点也能看到切出的图。**不要**为了显示效果去改题干。
  *   - fail-closed：OCR 失败 / 定位不可靠 / 裁图失败 ⇒ 跳过，不写半截数据。
  *   - 幂等：已有真实 inline 图（数组非空）的题跳过，可反复执行。
  *   - --user-id 必填（隔离红线）；**默认 DRY-RUN，必须显式 --apply 才写库**。
@@ -161,8 +163,13 @@ async function main() {
   let q = client
     .from('timeline_items')
     // user_id 一并取回：--ids 模式下按每行自己的 user_id 收口更新（隔离红线不破）
-    .select('id, user_id, content, updated_at, deleted_at')
-    .eq('kind', 'question')
+    // file_key 一并取回：kind=image（图片资料）没有 content.question_images，图在列上
+    .select('id, user_id, kind, file_key, content, updated_at, deleted_at')
+    // 🔴 kind 必须两种都收（2026-11-27 思傅实拍）：用户「上传整页照片 → 识别 → 存为图片」
+    //    的条目是 kind=image，图片在 file_key 列、题干写在 content.question 里。
+    //    只筛 kind=question ⇒ 这类题的图形**从来没被切过**（生产实测 47 条 kind=image
+    //    里 0 条有 figure_mode，三河口 / 休闲广场 / 周长之和都是这种）。
+    .in('kind', ['question', 'image'])
     .order('created_at', { ascending: true })
   if (args.ids.length) {
     q = q.in('id', args.ids).limit(args.ids.length)
@@ -193,10 +200,21 @@ async function main() {
       continue
     }
 
-    const imgKeys = Array.isArray(content.question_images) ? content.question_images : []
+    // 整题图：kind=question 在 content.question_images；kind=image 没有 content，
+    // 原图就在 file_key 列（同为 blobs/xx/<hash>/display.webp 形态，读法与之一致）。
+    const imgKeys = Array.isArray(content.question_images) && content.question_images.length
+      ? content.question_images
+      : (row.file_key ? [row.file_key] : [])
     if (!imgKeys.length) {
       stat.skipped += 1
       console.log(`[skip] ${id.slice(0, 8)} 无整题图`)
+      continue
+    }
+    // 图片资料没有题干时切图无从判断位置（planner 只会回 whole-no-region），
+    // 写档位也没有意义 —— 直接跳过，别刷一堆假进度。
+    if (row.kind === 'image' && !String(content.question || '').trim()) {
+      stat.skipped += 1
+      console.log(`[skip] ${id.slice(0, 8)} 图片资料尚未识别题干`)
       continue
     }
 
@@ -314,7 +332,14 @@ async function main() {
           `boxes=${boxes} keys=${built.map((b) => b.file_key).join(',')}`,
       )
       if (args.apply) {
-        // 题干无 [图N] 锚点 ⇒ 必须保持 whole 档出卷，否则出卷丢图（见文件头说明）。
+        // 🔴 不碰题干文字（D-155 安全契约：只存图不改文字）。
+        //    2026-11-27 曾试过「末尾追加 [图N] 锚点」来解决「切了却看不到」，
+        //    结果把 2 道空题干题写成了纯 `[图1]`（凭空造文字）、另外 9 道被塞进
+        //    用户校对过的题干里 —— 已全部撤销（备份 /tmp/gk-anchor-before-20261127.jsonl）。
+        //    正确解法在前端：`questionRichHtml()` 会把「没被 [图N] 消费掉的图」按 slot
+        //    顺序追加到预览末尾，前端自己兜，数据一个字都不动。
+        // figure_mode 仍保持 whole：出卷继续用整题原图（老题题干是 OCR 抄的，
+        //    直接切 inline 出卷质量反而更差）。inline 图只服务详情页预览。
         const patch = { ...content, question_inline_figures: built, figure_mode: 'whole' }
         const { data: updated, error: upErr } = await client
           .from('timeline_items')
