@@ -151,7 +151,16 @@ export default function DetailPage() {
    */
   const [qTextOpen, setQTextOpen] = useState<boolean | null>(null)
   const [aTextOpen, setATextOpen] = useState<boolean | null>(null)
-  const qTextVisible = qTextOpen === null ? qContent.trim().length > 0 : qTextOpen
+  /**
+   * D-161（思傅 2026-11-27 更正）：题干文字默认**只在下方带图预览里出现一次**。
+   *   旧规则「有字就展开」让 OCR 题干在 Textarea 和预览 RichText 里各显示一遍，
+   *   家长看着像两套题干。有切图时先收成一行入口（点开仍可识别/校对/编辑）；
+   *   没有切图时维持旧行为（文字就是唯一正文，必须展开）。
+   *   用户手动点过「收起/展开」后仍以用户为准。
+   */
+  const qTextVisible = qTextOpen === null
+    ? qContent.trim().length > 0 && inlineFigures.length === 0
+    : qTextOpen
   const aTextVisible = aTextOpen === null ? answerDraft.trim().length > 0 : aTextOpen
 
   // 输入框光标庇护所（思傅 2026-10-26 修「光标跳到末尾」）：位置记在 ref 里，
@@ -962,35 +971,49 @@ export default function DetailPage() {
           {/* 题干（思傅 2026-10-23）：图片条目此前没有题干区——识别出的文字无处可存。
               这里补上题目编辑卡片（与题目条目同款：符号栏 + Textarea），
               识别结果面板「追加/替换」写入 qContent，底部「保存修改」统一入库
-              （handleSave 早已带 question_content）。 */}
-          <View className="flex flex-row items-center justify-between mb-2">
-            <Text className="block text-base font-semibold text-foreground">题目</Text>
-            <Text className="block text-xs text-muted-foreground">识别或手动输入题干</Text>
-          </View>
-          <MathSymbolBar onInsert={insertQuestionSymbol} />
-          <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
-            <Textarea
-              className="border-0 ring-0 focus-within:ring-0 rounded-xl"
-              // autoHeight + 同一个 minHeight 写给内层：框随内容长高（长按选文字不用在
-              // 小框里内部滚动），内容少时也不会塌成一行（见 ui/textarea.tsx 注释）
-              autoHeight
-              style={{ minHeight: 96 }}
-              value={qContent}
-              placeholder="题目内容（可点「识别」从图片提取）"
-              maxlength={-1}
-              cursor={qCaret.cursor}
-              focus={qCaret.focus}
-              // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
-              //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
-              //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
-              onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
-              // 失焦/聚焦补记光标：手指点选位置没有 input 事件，只有 blur/focus 的
-              // detail 带 cursor（否则符号会插到上一次打字的位置，思傅 2026-10-29）
-              // 失焦还要把受控 focus 一起落下，否则状态与原生不一致，用户会收不起键盘
-              onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
-              onFocus={(e) => { qCaret.track((e.detail as { cursor?: number } | undefined)?.cursor); kb.reveal('#question-box') }}
-            />
-          </Card>
+              （handleSave 早已带 question_content）。
+              🔴 D-161：两个分支统一走 qTextVisible——有切图时默认收起，避免 OCR 文字
+              在 Textarea 与下方带图预览里各出现一遍。点入口展开照旧可识别/校对。 */}
+          {qTextVisible ? (
+            <>
+              <View className="flex flex-row items-center justify-between mb-2">
+                <Text className="block text-base font-semibold text-foreground">题目</Text>
+                <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
+              </View>
+              <MathSymbolBar onInsert={insertQuestionSymbol} />
+              <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
+                <Textarea
+                  className="border-0 ring-0 focus-within:ring-0 rounded-xl"
+                  // autoHeight + 同一个 minHeight 写给内层：框随内容长高（长按选文字不用在
+                  // 小框里内部滚动），内容少时也不会塌成一行（见 ui/textarea.tsx 注释）
+                  autoHeight
+                  style={{ minHeight: 96 }}
+                  value={qContent}
+                  placeholder="题目内容（可点「识别」从图片提取）"
+                  maxlength={-1}
+                  cursor={qCaret.cursor}
+                  focus={qCaret.focus}
+                  // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
+                  //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
+                  //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
+                  onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                  // 失焦/聚焦补记光标：手指点选位置没有 input 事件，只有 blur/focus 的
+                  // detail 带 cursor（否则符号会插到上一次打字的位置，思傅 2026-10-29）
+                  // 失焦还要把受控 focus 一起落下，否则状态与原生不一致，用户会收不起键盘
+                  onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
+                  onFocus={(e) => { qCaret.track((e.detail as { cursor?: number } | undefined)?.cursor); kb.reveal('#question-box') }}
+                />
+              </Card>
+            </>
+          ) : (
+            <View
+              className="rounded-2xl border border-dashed border-border px-4 py-3 mb-4"
+              id="question-box"
+              onClick={() => setQTextOpen(true)}
+            >
+              <Text className="block text-sm text-muted-foreground">＋ 补充/校对题干文字（可选）· 图上点「识别」可直接提取</Text>
+            </View>
+          )}
 
           {figureSection}
 
