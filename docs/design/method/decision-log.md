@@ -5199,3 +5199,42 @@ M118 A5、M86 C3、M55 A3 从 D-161 的「有切图即收起」契约改回 D-16
 配图区只渲染图、双分支符号栏/锚点仍在。NOTE：本轮验证套件执行被本机敏感审批拦截，
 静态 `git diff --check` 通过，套件与 tsc/lint/ui:check 待环境放行后补跑。
 
+**补跑（20:16）**：定向 21/21、M114 15/15 + M118 5/5、tsc/lint/ui:check 全绿；
+全量 914 例中 167 例因本机 API 未启动（非回归），12 条非连接失败中 M114「usedSlots」是 D-160
+遗留假失败、已修断言（`e8f6b76`），其余 11 条为既有断言过期/环境差异，与本轮无关。
+
+## D-165 · 解答图（答题卡）支持编辑与识别（2026-11-27）
+
+**思傅原话**：「支持对存入答案中的图片也能够进行编辑、识别操作」。
+
+### 1. 定法：与题面图同款能力，但显式区分归属
+
+- 解答区每张 `answer_image_urls` 下加「编辑 / 识别」两个入口，与既有「转到题目 / 删除」并列。
+- **编辑**：复用 `ImageEditor`（裁剪/旋转/黑白/高清/去手写），确认后 `uploadImage(purpose:'attach')`
+  → **原位替换 `content.answer_images[index]`**，题目区图一律不动。题面图与解答图共用同一个
+  ImageEditor，靠新增 `editorTarget` state 显式分流，不按图片内容猜归属。
+- **识别**：复用快速 OCR + 同一个 WrongqOcrPanel，结果写进「答案与解题过程」
+  （`aDraftRef` + `setAnswerDraft` + `aCaret.request` + `setATextOpen(true)`），**不写题干**。
+  `ocrTarget` state 决定面板标题/按钮文案「追加到答案 / 替换答案」，家长看得出写到哪。
+- 两条写链都保留各自经过多轮调试的 caret 庇护所；底部门「保存修改」统一入库，无新增写接口。
+- 题面图原调用不传 target（默认 question），原功能一行不动。
+
+### 2. 门禁
+
+新增 **M120** 4 条源码断言（入口显式传 answer、answer_images 原位替换、答案写链与光标、
+面板文案随目标切换）；M120 + M101 + M55 + M118 + M119 = **25/25**。tsc / lint:build /
+ui:check 全绿（新按钮用 text-sm，V3 text-xs 计数不增加）。
+
+## D-166 · 复习资料命名改为「科目 · N题 · 日期」（2026-11-27）
+
+**思傅原话**：「将当前生成复习资料的命名修改为科目+数量+日期的格式」；
+逐题确认后选「科目 · N题 · 日期」（不加用途标识）、日期用 `YYYY-MM-DD`。
+
+- 抽出零依赖纯函数 `src/utils/document-title.ts` 的 `buildDocumentTitle()`：
+  单科取学科名、手动勾选跨学科写「多科」、无学科信息回退当前筛选或「未分类」；
+  `questions.length` 即题数；日期用本地 `getFullYear/getMonth/getDate` 拼装（不解析日期字符串）。
+- `src/pages/summary/index.tsx` 的 `handleExport()` 两条路径（条件收题 `exportDocument` /
+  手动勾选 `combineToPdf`）共用这个函数生成 title，仍透传后端归档进「我的文档」。
+  用途标识（练习卷/答疑解惑）只留在按钮与生成后的 toast 里，不再进归档名。
+- M101 C3 改断言、新增 C3b 真编译验证四种边界（单科/多科/回退/空列表）。
+
