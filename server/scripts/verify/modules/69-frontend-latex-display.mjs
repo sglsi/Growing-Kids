@@ -45,8 +45,10 @@ m.test('A1 题目卡：题干/答案摘要渲染前均过 latexToReadable', asyn
 
 m.test('A2 详情页：题干预览与相似题题干转可读', async (c) => {
   const detail = read(DETAIL)
-  c.ok(/questionRichHtml\(latexToReadable\(qContent\)/.test(detail),
-    '题干预览 questionRichHtml 前须 latexToReadable(qContent)')
+  // D-164：题干文字只由 Textarea 显示一遍，详情_fetch 的配图区 RichText 只渲染切图，
+  // 不再渲染 qContent；列表卡片的题干摘要仍走 latexToReadable（见 A1）。
+  c.ok(/questionRichHtml\('', inlineFigures\.map/.test(detail),
+    '详情配图区只渲染切图，不再重复渲染 OCR 题干文字')
   c.ok(/truncate\(latexToReadable\(s\.question/.test(detail),
     '相似题题干摘要须 latexToReadable(s.question)')
 })

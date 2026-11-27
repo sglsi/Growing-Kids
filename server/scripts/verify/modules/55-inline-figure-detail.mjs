@@ -76,7 +76,10 @@ m.test('A2 前后端契约：字段对齐 + jsonb 免迁移 + 签名 URL', (c) =
 m.test('A3 详情页：图文一次事务 + 两种来源 + 编辑态不碰光标补丁', (c) => {
   const s = read(DETAIL)
   c.ok(/import \{ questionRichHtml, removeFigureMarker \} from '@\/lib\/question-inline-figure'/.test(s), '详情页须复用零依赖 helper（不许在页面内复制一份）')
-  c.ok(/questionRichHtml\(latexToReadable\(qContent/.test(s), '展示态须先过 latexToReadable 再用 RichText 渲染题干（D-091~094 LaTeX 红线）')
+  // D-164：题干文字回到那套经过光标调试的 Textarea 独占；配图区 RichText 只渲染切图，
+  // 不再渲染 qContent，杜绝同一段 OCR 文字显示两遍。答案展示仍走 latexToReadable。
+  c.ok(/questionRichHtml\('', inlineFigures\.map/.test(s), '配图区只渲染切图，题干文字只在 Textarea 出现一遍')
+  c.ok(/latexToReadable\(/.test(s), '答案/摘要展示仍走 latexToReadable（D-091~094 LaTeX 红线）')
   // 红线：textarea 保持纯文本；不许换成富文本编辑器（会踩坏 qCaret 一堆补丁）
   c.ok(!/contentEditable/.test(s) && !/editor\/rich/.test(s), '题干仍是原生 textarea，禁止改成富文本编辑器（光标补丁红线）')
   c.ok(/qCaret\.request/.test(s) && /qCaret\.refocus\(\)/.test(s), '插标记仍走 qCaret 程序化写入（与插符号同款）')

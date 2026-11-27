@@ -56,17 +56,23 @@ m.test('A4 补跑脚本仍不写 [图N]（D-155 契约）', (c) => {
   c.ok(/question_inline_figures:\s*built/.test(code), '补跑脚本须写入切图数组')
 })
 
-m.test('A5 题干文字不重复显示（D-161：两个分支都默认收起）', (c) => {
+m.test('A5 题干文字不重复显示（D-164：恢复原编辑器 + 配图区只显示图）', (c) => {
   const src = read('src/pages/detail/index.tsx')
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split(/\r?\n/).filter((l) => !l.trim().startsWith('//')).join('\n')
   const rule = code.match(/const qTextVisible = qTextOpen === null[\s\S]{0,180}/)
   c.ok(!!rule, '须能定位 qTextVisible 默认规则')
-  c.ok(/qContent\.trim\(\)\.length > 0 && inlineFigures\.length === 0/.test(rule ? rule[0] : ''),
-    '有切图时题干文字框默认收起，只留下方带图预览')
+  c.ok(/const qTextVisible = qTextOpen === null \? qContent\.trim\(\)\.length > 0 : qTextOpen/.test(code),
+    'D-164：恢复 D-124「有字就展开」，不再因有切图而收起经过光标调试的编辑器')
+  c.ok(!/qContent\.trim\(\)\.length > 0 && inlineFigures\.length === 0/.test(code),
+    '不得再按 inlineFigures 关掉题干文字框')
+  c.ok(/questionRichHtml\('', inlineFigures\.map/.test(code),
+    '配图区 RichText 只渲染切出的图，题干文字只由 Textarea 显示一遍')
   c.ok((code.match(/\{qTextVisible \? \(/g) || []).length >= 2,
     '题目条目(kind=question)与图片条目(kind=image)两个分支都须受同一折叠状态控制')
   c.ok((code.match(/id="question-box"/g) || []).length >= 4,
     '两个分支的展开/收起态都须保留 question-box 锚点（键盘避让依赖）')
+  c.ok((code.match(/<MathSymbolBar onInsert=\{insertQuestionSymbol\} \/>/g) || []).length >= 2,
+    '两个分支的题干编辑器都须保留数学符号栏')
 })
 
 export default m

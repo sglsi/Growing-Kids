@@ -48,12 +48,14 @@ m.test('C3 其它页显示重点', async (c) => {
   c.ok(/解答图（答题卡）/.test(detail), 'detail 解答图须有明确标题，与图片形态的答案对上')
   c.ok(/解答图（答题卡）[\s\S]{0,700}mode="widthFix"/.test(detail), 'detail 解答图同样须全宽')
   c.ok(/const \[qTextOpen/.test(detail) && /const \[aTextOpen/.test(detail), '题干/答案文字须有收起 state')
-  // D-161（2026-11-27 思傅更正）：有切图时题干文字改由下方带图预览单独呈现，
-  //   文字框默认收起，避免同一份 OCR 文字显示两遍；无切图时仍「有字必展开」。
+  // D-164（2026-11-27 思傅更正）：恢复原来的题干显示/编辑/符号栏（光标多轮调试已完备），
+  //   「有字必展开」照旧；「两套题干」改由配图区只渲染图来根治，文字只在 Textarea 出现一遍。
   c.ok(
-    /qTextOpen === null\s*\? qContent\.trim\(\)\.length > 0 && inlineFigures\.length === 0/.test(detail),
-    '题干默认收起：有切图时不重复展开（D-161），无切图时有字必展开',
+    /qTextOpen === null \? qContent\.trim\(\)\.length > 0 : qTextOpen/.test(detail),
+    '题干有字必展开（D-164 恢复原编辑器），不再因有切图而隐藏',
   )
+  c.ok(/questionRichHtml\('', inlineFigures\.map/.test(detail),
+    '配图区只渲染图，不重复渲染 OCR 题干文字')
   c.ok(
     /aTextOpen === null \? answerDraft\.trim\(\)\.length > 0/.test(detail),
     '答案默认收起，但有字必展开',

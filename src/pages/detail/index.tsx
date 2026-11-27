@@ -152,15 +152,14 @@ export default function DetailPage() {
   const [qTextOpen, setQTextOpen] = useState<boolean | null>(null)
   const [aTextOpen, setATextOpen] = useState<boolean | null>(null)
   /**
-   * D-161（思傅 2026-11-27 更正）：题干文字默认**只在下方带图预览里出现一次**。
-   *   旧规则「有字就展开」让 OCR 题干在 Textarea 和预览 RichText 里各显示一遍，
-   *   家长看着像两套题干。有切图时先收成一行入口（点开仍可识别/校对/编辑）；
-   *   没有切图时维持旧行为（文字就是唯一正文，必须展开）。
-   *   用户手动点过「收起/展开」后仍以用户为准。
+   * D-164（思傅 2026-11-27 更正）：恢复 D-161 之前那套题干显示/编辑/数学符号栏——
+   * 那套编辑器经过多轮光标调试（useCaret / 符号插入后回焦 / 键盘避让），功能完备，
+   * 不再另造预览内编辑器。规则回到 D-124「有字就展开、无字收成入口」，
+   * 用户手动点过「收起/展开」后仍以用户为准。
+   * 「两套题干」的根因是下方带图预览把 OCR 文字又渲染了一遍：
+   * D-164 让 figureSection 的 RichText 只渲染切出的图形，文字由 Textarea 独占。
    */
-  const qTextVisible = qTextOpen === null
-    ? qContent.trim().length > 0 && inlineFigures.length === 0
-    : qTextOpen
+  const qTextVisible = qTextOpen === null ? qContent.trim().length > 0 : qTextOpen
   const aTextVisible = aTextOpen === null ? answerDraft.trim().length > 0 : aTextOpen
 
   // 输入框光标庇护所（思傅 2026-10-26 修「光标跳到末尾」）：位置记在 ref 里，
@@ -814,8 +813,11 @@ export default function DetailPage() {
     <View className="mb-4">
       {inlineFigures.length > 0 ? (
         <View className="rounded-2xl border border-border p-3 mb-3" style={{ backgroundColor: '#FCFBF8' }}>
-          <Text className="block text-xs text-muted-foreground mb-2">题干预览（已带切出的图形）</Text>
-          <RichText nodes={questionRichHtml(latexToReadable(qContent), inlineFigures.map((f) => ({ slot: f.slot, url: f._url })))} />
+          <Text className="block text-xs text-muted-foreground mb-2">题干配图（文字在上方输入框校对）</Text>
+          {/* D-164：这里只渲染切出的图形，不再渲染 OCR 题干文字——
+              题干文字由上方那套经过光标调试的 Textarea + 数学符号栏独占，
+              避免同一段文字在 Textarea 与 RichText 里各出现一遍。 */}
+          <RichText nodes={questionRichHtml('', inlineFigures.map((f) => ({ slot: f.slot, url: f._url })))} />
         </View>
       ) : null}
       <View className="flex flex-row items-center justify-between mb-2">
@@ -978,8 +980,8 @@ export default function DetailPage() {
               这里补上题目编辑卡片（与题目条目同款：符号栏 + Textarea），
               识别结果面板「追加/替换」写入 qContent，底部「保存修改」统一入库
               （handleSave 早已带 question_content）。
-              🔴 D-161：两个分支统一走 qTextVisible——有切图时默认收起，避免 OCR 文字
-              在 Textarea 与下方带图预览里各出现一遍。点入口展开照旧可识别/校对。 */}
+              🔴 D-164：两个分支统一走 qTextVisible，恢复 D-124「有字就展开」；
+              文字只在这套 Textarea 里出现一遍，下方配图区只显示图。 */}
           {qTextVisible ? (
             <>
               <View className="flex flex-row items-center justify-between mb-2">
