@@ -260,7 +260,10 @@ m.test('P2 人工兜底：重框复用高分直裁、整题原图可切、手删
     'reframeSlot', 'handleFigureUploaded', 'handleReframeInlineFigure',
     'highResCrop', 'onConfirmUploaded', '确认重框',
     'figureMode', '出卷用整题原图', '出卷用文字＋内嵌图',
-    'usedSlots', '恢复识别原文',
+    // D-160 起 handleSave 不再用 usedSlots 过滤切图（否则一保存就丢无锚点图），
+    // 该变量已从代码移除、只在注释里留事故说明；本断言随之去掉 usedSlots。
+    // 写链正确性改由 M118 A1/A4 锁死（figsToSave = inlineFigures、禁旧过滤变量）。
+    '恢复识别原文',
   ]) {
     c.ok(d.includes(token), `详情页缺人工兜底要素 ${token}`)
   }
