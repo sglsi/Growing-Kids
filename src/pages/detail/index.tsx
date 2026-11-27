@@ -663,6 +663,48 @@ export default function DetailPage() {
     }
   }
 
+  /**
+   * 图片转存：题目原图 ↔ 解答图（答题卡）。
+   *
+   * 思傅 2026-11-27：「11.17 上传的数学16，菱形ABCD 那道题，之前把题目中的图形
+   * 上传到答案中了，现在没有从答案里直接转存到题目的功能。」
+   * 识别时把题面图错传进答案区是常见误操作，以前只能删掉重传 —— 重传会生成新 blob、
+   * 丢掉原图，还会让「题目原图」空着。这里原地搬家：**同一次请求提交两个数组**，
+   * 不做「先删后加」，避免中途失败造成两边都没有。
+   */
+  const handleMoveImage = async (from: 'question' | 'answer', url: string) => {
+    if (!item) return
+    const to = from === 'question' ? 'answer' : 'question'
+    const srcUrls = from === 'question' ? item.question_image_urls || [] : item.answer_image_urls || []
+    const srcKeys = from === 'question' ? item.content?.question_images || [] : item.content?.answer_images || []
+    const dstKeys = to === 'question' ? item.content?.question_images || [] : item.content?.answer_images || []
+    const idx = srcUrls.indexOf(url)
+    if (idx < 0 || idx >= srcKeys.length) {
+      Taro.showToast({ title: '未找到该图片，请刷新后重试', icon: 'none' })
+      return
+    }
+    const key = srcKeys[idx]!
+    if (dstKeys.includes(key)) {
+      Taro.showToast({ title: to === 'question' ? '题目里已有这张图' : '解答里已有这张图', icon: 'none' })
+      return
+    }
+    const nextSrc = srcKeys.filter((_, i) => i !== idx)
+    const nextDst = [...dstKeys, key]
+    try {
+      await updateQuestion(
+        item.id,
+        from === 'question'
+          ? { question_images: nextSrc, answer_images: nextDst }
+          : { answer_images: nextSrc, question_images: nextDst },
+      )
+      Taro.showToast({ title: to === 'question' ? '已转到题目原图' : '已转到解答图', icon: 'success' })
+      await load()
+    } catch (e) {
+      console.error('转存图片失败', e)
+      Taro.showToast({ title: e instanceof Error ? e.message : '转存失败，请重试', icon: 'none' })
+    }
+  }
+
   // 加入 / 移出复习本
   const toggleReviewBook = async () => {
     if (!item) return
@@ -764,7 +806,7 @@ export default function DetailPage() {
     <View className="mb-4">
       {inlineFigures.length > 0 ? (
         <View className="rounded-2xl border border-border p-3 mb-3" style={{ backgroundColor: '#FCFBF8' }}>
-          <Text className="block text-xs text-muted-foreground mb-2">题干预览（图形已嵌入文字对应位置）</Text>
+          <Text className="block text-xs text-muted-foreground mb-2">题干预览（已带切出的图形）</Text>
           <RichText nodes={questionRichHtml(latexToReadable(qContent), inlineFigures.map((f) => ({ slot: f.slot, url: f._url })))} />
         </View>
       ) : null}
@@ -1155,6 +1197,13 @@ export default function DetailPage() {
                   <View
                     className="px-3 rounded-lg"
                     style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => void handleMoveImage('question', u)}
+                  >
+                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>转到解答</Text>
+                  </View>
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
                     onClick={() => { if (!ocrBusy) void handleOcrImage(u) }}
                   >
                     <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{ocrBusy ? '识别中' : '识别'}</Text>
@@ -1191,6 +1240,13 @@ export default function DetailPage() {
                   />
                 </View>
                 <View className="flex flex-row items-center justify-end gap-2 mt-2">
+                  <View
+                    className="px-3 rounded-lg"
+                    style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+                    onClick={() => void handleMoveImage('answer', u)}
+                  >
+                    <Text className="block text-xs" style={{ color: BRAND_TEXT }}>转到题目</Text>
+                  </View>
                   <View
                     className="px-3 rounded-lg"
                     style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}

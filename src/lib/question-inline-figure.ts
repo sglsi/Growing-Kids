@@ -39,20 +39,32 @@ export function questionRichHtml(text: string, figs: InlineFigForRender[]): stri
   for (const f of figs || []) {
     if (f?.url && !urlBySlot.has(f.slot)) urlBySlot.set(f.slot, f.url)
   }
+  const img = (url: string) =>
+    `<img src="${url.replace(/"/g, '%22').replace(/\s/g, '')}" style="display:block;max-width:100%;margin:8px 0;" />`
   const re = /\[图(\d+)\]/g
   const src = String(text ?? '')
   let out = ''
   let last = 0
   let m: RegExpExecArray | null
+  const consumed = new Set<number>()
   while ((m = re.exec(src)) !== null) {
     out += escapeRichHtml(src.slice(last, m.index))
-    const url = urlBySlot.get(Number(m[1]))
-    out += url
-      ? `<img src="${url.replace(/"/g, '%22').replace(/\s/g, '')}" style="display:block;max-width:100%;margin:8px 0;" />`
-      : escapeRichHtml(m[0])
+    const slot = Number(m[1])
+    const url = urlBySlot.get(slot)
+    if (url) {
+      out += img(url)
+      consumed.add(slot)
+    } else {
+      out += escapeRichHtml(m[0])
+    }
     last = m.index + m[0].length
   }
   out += escapeRichHtml(src.slice(last))
+  // D-158：切出来的图**没有对应 `[图N]` 锚点**时也必须显示（生产 433 道题 0 条带锚点，
+  // 这就是「切了却看不到」的真正原因）。这里按 slot 顺序追加到末尾 —— 只在渲染层补，
+  // 绝不回写题干（D-155 安全契约：只存图不改文字；用户校对过的题干一个字都不能动）。
+  const rest = [...urlBySlot.entries()].filter(([s]) => !consumed.has(s)).sort((a, b) => a[0] - b[0])
+  if (rest.length) out += rest.map(([, url]) => img(url)).join('')
   return out
 }
 

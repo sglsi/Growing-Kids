@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { View, Text, Image as TaroImage, RichText } from '@tarojs/components'
 import Taro from '@tarojs/taro'
-import { Plus, Trash2, Crop, FileText, Check, X, BookOpen } from 'lucide-react-taro'
+import { Plus, Trash2, Crop, FileText, Check, X, BookOpen, ArrowUpLeft } from 'lucide-react-taro'
 import ImageEditor from '@/components/image-editor'
 import MaterialPicker from '@/components/material-picker'
 import PdfPagePicker, { type PdfPageItem, type PdfPageHit } from '@/components/pdf-page-picker'
@@ -14,7 +14,7 @@ import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { useCaret } from '@/utils/use-caret'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
-import { uploadImage, uploadFile, fetchDocPages, ocrPage, warmupQuiet, searchAnswer, saveAnswer } from '@/services/api'
+import { uploadImage, uploadFile, fetchDocPages, ocrPage, warmupQuiet, searchAnswer, saveAnswer, updateQuestion } from '@/services/api'
 import { locateQuestions, type Rect01 } from '@/lib/question-locate'
 import { isJobAborted } from '@/services/jobs'
 import { AI_DISABLED_HINT, ensureAiSetting } from '@/services/ai-settings'
@@ -342,6 +342,40 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
     const next = atts.filter((x) => x.id !== id)
     setAtts(next)
     await persistAtts(next)
+  }
+
+  /**
+   * 把答案里的图片**转存到题目原图**（思傅 2026-11-27）。
+   *
+   * 场景：识别时把「题目里的几何图」误传到答案区（11.17 数学16 菱形ABCD 就是这样）。
+   * 以前只能删掉再重新上传 —— 重传生成新 blob、丢原图，题目原图还空着。
+   * 这里原地搬家：一次请求同时写 question_images（追加）与 answer_attachments（移除），
+   * 不做「先删后加」，中途失败也不会两边都没有。
+   */
+  const moveAttachmentToQuestion = async (a: AnswerAttachment) => {
+    const key = (a as AnswerAttachment & { file_key?: string }).file_key
+    if (!item || !key) {
+      Taro.showToast({ title: '这张图没有可复用的原图，请重新上传', icon: 'none' })
+      return
+    }
+    const qKeys = item.content?.question_images || []
+    if (qKeys.includes(key)) {
+      Taro.showToast({ title: '题目原图里已经有这张了', icon: 'none' })
+      return
+    }
+    const nextAtts = atts.filter((x) => x.id !== a.id)
+    try {
+      const updated = await updateQuestion(item.id, {
+        question_images: [...qKeys, key],
+        answer_attachments: nextAtts,
+      })
+      setAtts(nextAtts)
+      Taro.showToast({ title: '已转到题目原图', icon: 'success' })
+      onSaved?.(updated)
+    } catch (e) {
+      console.error('转存到题目失败', e)
+      Taro.showToast({ title: e instanceof Error ? e.message : '转存失败，请重试', icon: 'none' })
+    }
   }
 
   // ---------- 图片：拍照/相册 → 裁剪 → 上传 ----------
@@ -897,6 +931,18 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
                 >
                   <Trash2 size={14} color={DANGER} />
                 </View>
+                {/* 图片附件：一键转存到「题目原图」（思傅 2026-11-27）——
+                    识别时把题面图误传到答案区很常见，以前只能删了重传。
+                    只对 image 且带 file_key 的附件显示（其它类型没有可复用的原图）。 */}
+                {a.type === 'image' && (a as AnswerAttachment & { file_key?: string }).file_key ? (
+                  <View
+                    className="absolute rounded-full"
+                    style={{ left: -4, top: -4, backgroundColor: 'rgba(16,185,129,0.92)', padding: 3 }}
+                    onClick={() => void moveAttachmentToQuestion(a)}
+                  >
+                    <ArrowUpLeft size={12} color="#fff" />
+                  </View>
+                ) : null}
               </View>
             )
           })}
