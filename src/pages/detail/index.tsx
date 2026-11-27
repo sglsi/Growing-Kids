@@ -247,11 +247,13 @@ export default function DetailPage() {
         ? (item?.content?.solution || '')
         : readableToLatex(parts.solution)
       const stemNow = qDraftRef.current
-      // D-155 / P2：手删 [图N] 标记时同步清掉对应图记录，避免留下永不显示的孤儿图。
-      // 标记是位置真相（用户随手增删文字会让 charOffset 漂，标记不会）。
-      const usedSlots = new Set<number>()
-      for (const m of stemNow.matchAll(/\[图(\d+)\]/g)) usedSlots.add(Number(m[1]))
-      const figsToSave = inlineFigures.filter((f) => usedSlots.has(f.slot))
+      // 🔴 D-158/D-160（2026-11-27 事故）：**绝不能按 [图N] 标记过滤要保存的图**。
+      //   补跑脚本按 D-155「只存图不改文字」把切图写进 question_inline_figures，
+      //   但**不往题干里写标记**；前端 questionRichHtml 会把未消费的图追加到预览末尾。
+      //   旧代码在这里用 `usedSlots` 过滤 ⇒ 只要用户「识别文字 → 追加到题干 → 保存修改」
+      //   或手工改一下题干，全部切图就被写成 []（生产 3b30d2e5 / b410966d 已实际丢失）。
+      //   图的删除只有一条入口：图下方「移除」按钮（handleRemoveInlineFigure 同步删 state）。
+      const figsToSave = inlineFigures
       const updated = await updateQuestion(id, {
         /**
          * ⚠️ 必须是 null 而不是 ''（思傅 2026-10-29 修「保存失败：
@@ -274,9 +276,6 @@ export default function DetailPage() {
         mastered,
       })
       setItem(updated)
-      if (figsToSave.length !== inlineFigures.length) {
-        setInlineFigures((prev) => prev.filter((f) => usedSlots.has(f.slot)))
-      }
       // 后端可能把无效学科降级成 null，这里跟库对齐，避免界面还显示旧学科
       setSubjectId(updated.subject_id || '')
       dirtyRef.current = false

@@ -32,7 +32,7 @@ m.test('A1 纯函数零依赖 + fail-closed 降级', (c) => {
   c.ok(/export function questionRichHtml/.test(s), '须导出 questionRichHtml')
   c.ok(s.includes('\\[图(\\d+)\\]'), '占位符正则须认 [图N]')
   // 无 URL / 无槽位 ⇒ 原样显示标记，绝不拿别图顶替（D-020「错图比没图更糟」）
-  c.ok(/: escapeRichHtml\(m\[0\]\)/.test(s), '没 URL 时须把 [图N] 原样输出成文字（fail-closed）')
+  c.ok(/escapeRichHtml\(m\[0\]\)/.test(s), '没 URL 时须把 [图N] 原样输出成文字（fail-closed）')
   c.ok(/const slot = Number\(m\[1\]\)/.test(s) && /urlBySlot\.get\(slot\)/.test(s), '须按槽位数字严格取图，禁止模糊匹配')
   c.ok(/escapeRichHtml\(s: string\)/.test(s) && /\.replace\(\/&\/g/.test(s), '须转义题干 HTML 特殊字符')
   c.ok(/\.replace\(\/"\/g, '%22'\)/.test(s) && /\.replace\(\/\\s\/g, ''\)/.test(s), 'URL 须剥引号/空白，防属性注入')
@@ -89,7 +89,9 @@ m.test('A3 详情页：图文一次事务 + 两种来源 + 编辑态不碰光标
   c.ok((s.match(/cropOnly/g) || []).length >= 2, '两个分支都须挂 cropOnly 裁剪器（图片条目/题目条目）')
 
   // 图文一次提交；剥掉临时 URL；删除图文同步
-  c.ok(/question_inline_figures: inlineFigures\.map/.test(s), 'handleSave 须把内嵌图与文字一起提交（不能存文丢图）')
+  // D-160：figsToSave 现在等于完整 inlineFigures（无锚点图也必须保存）；
+  //        旧名 inlineFigures.map 已废弃，不要再按 [图N] 过滤。
+  c.ok(/question_inline_figures: figsToSave\.map/.test(s), 'handleSave 须把内嵌图与文字一起提交（不能存文丢图）')
   c.ok(/\{ slot, file_key, width, height \}/.test(s), '落库前须剥掉 _url 临时签名（不写进 content）')
   c.ok(/removeFigureMarker\(qDraftRef\.current, slot\)/.test(s), '删图须同时删题干标记（不留孤儿 [图N]）')
   c.ok(/nextFigSlot = \(\) => inlineFigures\.reduce/.test(s), 'slot 取最大+1，删除留空洞不复用（防旧标记指向新图）')
