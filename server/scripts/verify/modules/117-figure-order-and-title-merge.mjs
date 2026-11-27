@@ -155,23 +155,72 @@ m.test('C2 图注「图1/图2/图3」必须并进裁图框', async (c) => {
   c.eq(plan.figures[0].box[2], 444, '并入图注不得改变右边界')
 })
 
-m.test('C3 只认出图注、没认出图块 ⇒ 降整题图（绝不写 none）', async (c) => {
+m.test('C3 只认出图注、没认出图块 ⇒ 按图注位置整条横切（不判 none，也不硬分三张）', async (c) => {
   const F = await load('figure-inline-layout.js')
   const plan = F.planFigureInline(
     realInput({
       layoutBlocks: REAL.blocks.filter((b) => b.type !== 'image'),
     }),
   )
-  c.eq(plan.figureMode, 'whole', '有图注说明图在，不能判 none')
+  // 2026-11-27 行为变更：图注在页面最底部、上方有题干 ⇒ 可以把「图区」整条切出来。
+  // 但**不能**按图注中心硬分成三张：图注中心 283/632/1000 而图中心 316/630/974，
+  // 图1 会被切在 457，而 D 点在 480 —— 平行四边形缺一个角（真实事故已验证）。
+  c.eq(plan.figureMode, 'inline', '有图注、位置可反推就切出来，绝不能判 none')
+  c.eq(plan.figures.length, 1, `无 image 块时应整条横切成 1 张，实际 ${plan.figures.length}`)
+  const box = plan.figures[0] ? plan.figures[0].box : null
+  c.ok(!!box && box[0] < 200 && box[2] > 1100, `整条框应横跨三幅图，实际 ${box ? box.join(',') : '(无)'}`)
+})
+
+m.test('C3b 图注下方还有正文 ⇒ 不是图注，仍降整题图', async (c) => {
+  const F = await load('figure-inline-layout.js')
+  const plan = F.planFigureInline({
+    rawText: '题\n图1\n还有文字在下面',
+    textRegions: [
+      { text: '题', box: [10, 10, 900, 40] },
+      { text: '图1', box: [300, 150, 345, 180] },
+      { text: '还有文字在下面', box: [10, 400, 900, 440] },
+    ],
+    layoutBlocks: [],
+    cropW: 1000,
+    cropH: 500,
+  })
+  c.eq(plan.figureMode, 'whole', '图注下方还有正文 ⇒ 竖切会把正文切进图里')
   c.eq(plan.reason, 'whole-title-only', `reason 应为 whole-title-only，实际 ${plan.reason}`)
 })
 
-m.test('C4 图注比图块多 ⇒ 至少一幅漏检，降整题图而不是只裁一半', async (c) => {
+m.test('C4 图注比图块多但位置可推断 ⇒ 补出漏检那幅，而不是降级', async (c) => {
   const F = await load('figure-inline-layout.js')
-  // 去掉中间那幅 image，剩两幅图 + 三个图注
+  // 去掉中间那幅 image，剩两幅图 + 三个图注。
+  // 2026-11-27 起行为变更：三幅并排等距时，用已检出两幅的尺寸 + 图注位置
+  // 能把中间那幅补回来（实测补出 [493,518,773,722]，真实是 [497,519,762,732]），
+  // 比「只裁两幅」和「整题图」都更贴近用户想要的结果。
   const blocks = REAL.blocks.filter((b) => !(b.type === 'image' && b.box[0] === 497))
   const plan = F.planFigureInline(realInput({ layoutBlocks: blocks }))
-  c.eq(plan.figureMode, 'whole', '少一幅图时只裁两幅会让用户以为裁全了')
+  c.eq(plan.figureMode, 'inline', '图2 漏检但三幅并排等距 ⇒ 应补出中间那幅')
+  c.eq(plan.figures.length, 3, `应补到 3 幅，实际 ${plan.figures.length}`)
+  const mid = plan.figures[1]
+  c.ok(
+    !!mid && Math.abs(mid.box[0] - 497) < 20 && Math.abs(mid.box[1] - 519) < 20,
+    `补出的图2 应落在真实位置 (497,519) 附近，实际 ${mid ? mid.box.join(',') : '(无)'}`,
+  )
+})
+
+m.test('C4b 图注位置无法推断 ⇒ 仍降整题图（宁整题图不裁错）', async (c) => {
+  const F = await load('figure-inline-layout.js')
+  // 图块在右侧、图注却在最左：按已检出图块宽度反推会越出左边界 ⇒ 必须降级，
+  // 不能为了「凑够张数」硬造一个框（那会把题干/邻图裁进来）。
+  const plan = F.planFigureInline({
+    rawText: '题\n图1\n图2',
+    textRegions: [
+      { text: '题', box: [10, 10, 900, 40] },
+      { text: '图1', box: [60, 300, 110, 330] },
+      { text: '图2', box: [700, 300, 750, 330] },
+    ],
+    layoutBlocks: [{ type: 'image', box: [600, 100, 900, 290], text: '' }],
+    cropW: 1000,
+    cropH: 400,
+  })
+  c.eq(plan.figureMode, 'whole', '推断不出来必须整题图')
   c.eq(plan.reason, 'whole-missing-figure', `reason 应为 whole-missing-figure，实际 ${plan.reason}`)
 })
 

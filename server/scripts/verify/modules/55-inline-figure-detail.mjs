@@ -33,11 +33,25 @@ m.test('A1 纯函数零依赖 + fail-closed 降级', (c) => {
   c.ok(s.includes('\\[图(\\d+)\\]'), '占位符正则须认 [图N]')
   // 无 URL / 无槽位 ⇒ 原样显示标记，绝不拿别图顶替（D-020「错图比没图更糟」）
   c.ok(/: escapeRichHtml\(m\[0\]\)/.test(s), '没 URL 时须把 [图N] 原样输出成文字（fail-closed）')
-  c.ok(/urlBySlot\.get\(Number\(m\[1\]\)\)/.test(s), '须按槽位数字严格取图，禁止模糊匹配')
+  c.ok(/const slot = Number\(m\[1\]\)/.test(s) && /urlBySlot\.get\(slot\)/.test(s), '须按槽位数字严格取图，禁止模糊匹配')
   c.ok(/escapeRichHtml\(s: string\)/.test(s) && /\.replace\(\/&\/g/.test(s), '须转义题干 HTML 特殊字符')
   c.ok(/\.replace\(\/"\/g, '%22'\)/.test(s) && /\.replace\(\/\\s\/g, ''\)/.test(s), 'URL 须剥引号/空白，防属性注入')
   c.ok(/export function removeFigureMarker/.test(s), '须能按槽位删标记（图文一起删）')
   c.ok(/export function hasFigureMarker/.test(s), '须能识别题干是否含图标记')
+})
+
+// D-158：切出的图**没有 [图N] 锚点**时也必须显示（生产实测 433 道题 0 条带锚点，
+// 这才是「切出来了却看不到」的真因）。兜底只做在渲染层，库里的题干一个字都不动。
+m.test('A1b 无锚点时未消费的图追加到末尾，且不许回写题干', (c) => {
+  const s = read(LIB)
+  c.ok(/const consumed = new Set<number>\(\)/.test(s), '须记录被 [图N] 消费掉的槽位')
+  c.ok(/consumed\.add\(slot\)/.test(s), '成功插图后须标记该槽位已消费')
+  c.ok(/filter\(\(\[s\]\) => !consumed\.has\(s\)\)/.test(s), '须挑出没被任何锚点消费的图')
+  c.ok(/sort\(\(a, b\) => a\[0\] - b\[0\]\)/.test(s), '追加顺序须按 slot 升序')
+  c.ok(/rest\.length\) out \+=/.test(s), '未消费的图须追加在 HTML 末尾')
+  // 红线：补跑脚本不许生成 [图N] 写进题干（D-155 只存图不改文字）
+  const bp = read('server/scripts/backfill-inline-figures.mjs')
+  c.ok(!/\[图\$\{/.test(bp), '补跑脚本禁止把 [图N] 锚点写进题干')
 })
 
 m.test('A2 前后端契约：字段对齐 + jsonb 免迁移 + 签名 URL', (c) => {
