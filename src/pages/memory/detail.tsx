@@ -10,7 +10,8 @@ import {
 } from '@/services/memory'
 import { cacheGet, cacheSet } from '@/services/cache'
 import { formatDate } from '@/types'
-import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
+import { BRAND, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
+import { confirmDelete } from '@/lib/use-selection'
 
 /** 秒 → "1:32" */
 function formatSec(sec: number): string {
@@ -141,44 +142,35 @@ export default function MemoryDetailPage() {
   }, [id])
 
   const onDelete = useCallback(() => {
-    Taro.showModal({
-      title: '删除记忆',
-      content: '确定要删除这条记忆吗？此操作无法撤销。',
-      confirmText: '删除',
-      confirmColor: BRAND_TEXT,
-      success: async (r) => {
-        if (r.confirm) {
-          try {
-            await deleteMemory(id)
-            Taro.showToast({ title: '已删除', icon: 'success' })
-            setTimeout(() => Taro.navigateBack(), 600)
-          } catch (e) {
-            Taro.showToast({ title: '删除失败', icon: 'none' })
-          }
-        }
-      },
+    void confirmDelete(1, '条记忆', {
+      labels: [memory?.title || memory?.content?.slice(0, 24) || '这条记忆'],
+    }).then(async (ok) => {
+      if (!ok) return
+      try {
+        await deleteMemory(id)
+        Taro.showToast({ title: '已删除', icon: 'success' })
+        setTimeout(() => Taro.navigateBack(), 600)
+      } catch (e) {
+        Taro.showToast({ title: '删除失败', icon: 'none' })
+      }
     })
-  }, [id])
+  }, [id, memory])
 
   const onRemoveMedia = useCallback((mid: string) => {
-    Taro.showModal({
-      title: '删除媒体',
-      content: '从记忆中删除此媒体？',
-      confirmText: '删除',
-      confirmColor: BRAND_TEXT,
-      success: async (r) => {
-        if (r.confirm) {
-          try {
-            // 正在播这条就先停掉，否则声音会继续响而卡片已消失
-            if (playingId === mid) stopAudio()
-            await deleteMemoryMedia(id, mid)
-            setMedia((prev) => prev.filter((m) => m.id !== mid))
-            Taro.showToast({ title: '已删除', icon: 'success' })
-          } catch (e) {
-            Taro.showToast({ title: '删除失败', icon: 'none' })
-          }
-        }
-      },
+    void confirmDelete(1, '个媒体', {
+      labels: ['这条记忆里的媒体'],
+      detail: '媒体会从这条记忆移除。',
+    }).then(async (ok) => {
+      if (!ok) return
+      try {
+        // 正在播这条就先停掉，否则声音会继续响而卡片已消失
+        if (playingId === mid) stopAudio()
+        await deleteMemoryMedia(id, mid)
+        setMedia((prev) => prev.filter((m) => m.id !== mid))
+        Taro.showToast({ title: '已删除', icon: 'success' })
+      } catch (e) {
+        Taro.showToast({ title: '删除失败', icon: 'none' })
+      }
     })
   }, [id, playingId, stopAudio])
 

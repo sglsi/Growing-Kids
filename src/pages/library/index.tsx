@@ -492,7 +492,9 @@ export default function LibraryPage() {
 
   const handleDelete = async () => {
     if (sel.isEmpty) return
-    const ok = await confirmDelete(sel.count, '份资料')
+    const ok = await confirmDelete(sel.count, '份资料', {
+      labels: docs.filter((d) => sel.selected.has(d.id)).map((d) => d.name),
+    })
     if (!ok) return
     setBusy(true)
     try {
@@ -509,7 +511,7 @@ export default function LibraryPage() {
   }
 
   const handleSingleDelete = async (d: LibraryDoc) => {
-    const ok = await confirmDelete(1, '份资料')
+    const ok = await confirmDelete(1, '份资料', { labels: [d.name] })
     if (!ok) return
     try {
       await deleteLibraryDoc(d.id)

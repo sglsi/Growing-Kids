@@ -75,12 +75,41 @@ export function useSelection(): Selection {
   )
 }
 
+/**
+ * P-063 P0-D：删除不可逆文案的**唯一出口**。
+ * 单条与批量共用，文案固定说清「数量 + 清单 + 后果」，避免各页各写一套。
+ * ⛔ D-156：删除即物理删除、无回收站；不得在本提示里暗示可恢复。
+ */
+export const DELETE_IRREVERSIBLE_HINT = '删除后无法恢复，占用的空间会释放。'
+
+export interface ConfirmDeleteOptions {
+  /** 批量删除的条目名称；最多列 5 条，超出写「等共 N 项」 */
+  labels?: string[]
+  /** 额外说明（如文件夹删除后里面的资料移到上一级） */
+  detail?: string
+  /** 非破坏性删除（只移除容器、内容不删）时不带不可逆提示 */
+  reversible?: boolean
+}
+
 /** 删除确认弹窗；返回用户是否确认 */
-export function confirmDelete(count: number, noun = '条'): Promise<boolean> {
+export function confirmDelete(
+  count: number,
+  noun = '条',
+  options: ConfirmDeleteOptions = {},
+): Promise<boolean> {
+  const { labels = [], detail, reversible = false } = options
+  const list = labels.length
+    ? `\n${labels.slice(0, 5).map((s, i) => `${i + 1}. ${s}`).join('\n')}` +
+      (labels.length > 5 ? `\n…等共 ${labels.length} ${noun}` : '')
+    : ''
+  const content =
+    `确定删除${count > 1 ? `选中的 ${count} ${noun}` : `这 1 ${noun}`}吗？` +
+    (detail ? `\n${detail}` : '') + list + (reversible ? '' : `\n${DELETE_IRREVERSIBLE_HINT}`)
   return new Promise((resolve) => {
     Taro.showModal({
       title: '确认删除',
-      content: `确定删除选中的 ${count} ${noun}吗？删除后无法恢复。`,
+      content,
+      confirmText: '删除',
       confirmColor: BRAND_TEXT,
       success: (r) => resolve(!!r.confirm),
       fail: () => resolve(false),

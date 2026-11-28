@@ -350,7 +350,11 @@ export default function SubjectPage() {
           setFolderDialog({ mode: 'rename', id: current.id, initial: current.name })
         } else if (tap === 2 && current) {
           try {
-            const ok = await confirmDelete(1, '个文件夹（里面的成品会移到上一级，不会删除）')
+            const ok = await confirmDelete(1, '个文件夹', {
+              labels: [current.name],
+              detail: '里面的成品会移到上一级，不会删除。',
+              reversible: true,
+            })
             if (!ok) return
             await deleteDocumentFolder(current.id)
             setActiveFolder('root')
@@ -703,7 +707,9 @@ export default function SubjectPage() {
     const item = moreItem
     closeMore()
     if (!item) return
-    const ok = await confirmDelete(1, '条')
+    const ok = await confirmDelete(1, '条', {
+      labels: [item.title || (item.content?.question || '').slice(0, 24) || '图片条目'],
+    })
     if (!ok) return
     setBusy(true)
     try {
@@ -797,7 +803,11 @@ export default function SubjectPage() {
 
   const handleDelete = async () => {
     if (sel.isEmpty) return
-    const ok = await confirmDelete(sel.count, '条')
+    const ok = await confirmDelete(sel.count, '条', {
+      labels: items
+        .filter((i) => sel.selected.has(i.id))
+        .map((i) => i.title || (i.content?.question || '').slice(0, 24) || '图片条目'),
+    })
     if (!ok) return
     setBusy(true)
     try {
@@ -888,7 +898,7 @@ export default function SubjectPage() {
   const docFolderName = (d: DocItem): string => docFolders.find((f) => f.id === d.folder_id)?.name || ''
 
   const handleDocSingleDelete = async (d: DocItem) => {
-    const ok = await confirmDelete(1, '份资料')
+    const ok = await confirmDelete(1, '份资料', { labels: [d.title] })
     if (!ok) return
     try {
       await deleteDocument(d.id)
@@ -916,7 +926,9 @@ export default function SubjectPage() {
 
   const handleDocsBatchDelete = async () => {
     if (selDocs.isEmpty) { Taro.showToast({ title: '请先选择资料', icon: 'none' }); return }
-    const ok = await confirmDelete(selDocs.count, '份资料')
+    const ok = await confirmDelete(selDocs.count, '份资料', {
+      labels: docs.filter((d) => selDocs.selected.has(d.id)).map((d) => d.title),
+    })
     if (!ok) return
     setDocsBusy(true)
     try {

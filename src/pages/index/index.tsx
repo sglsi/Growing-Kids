@@ -656,7 +656,9 @@ export default function IndexPage() {
     const item = moreItem
     closeMore()
     if (!item) return
-    const ok = await confirmDelete(1, '条')
+    const ok = await confirmDelete(1, '条', {
+      labels: [item.title || (item.content?.question || '').slice(0, 24) || '图片条目'],
+    })
     if (!ok) return
     // 删除前先量高度：删后列表少一项会整体上移，凭这段高度把视口拉回原位
     const px = await measureDeletedHeight([item.id])
@@ -729,7 +731,11 @@ export default function IndexPage() {
 
   const handleDelete = async () => {
     if (sel.isEmpty) return
-    const ok = await confirmDelete(sel.count, '条')
+    const ok = await confirmDelete(sel.count, '条', {
+      labels: inbox
+        .filter((i) => sel.selected.has(i.id))
+        .map((i) => i.title || (i.content?.question || '').slice(0, 24) || '图片条目'),
+    })
     if (!ok) return
     // 删除前先量高度（只对当前页可见的被选项量得到；跨页选的项量不到则不计，不硬凑）
     const px = await measureDeletedHeight(Array.from(sel.selected))

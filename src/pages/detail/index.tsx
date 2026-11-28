@@ -21,6 +21,7 @@ import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
 import { useCaret } from '@/utils/use-caret'
 import { questionRichHtml, removeFigureMarker } from '@/lib/question-inline-figure'
+import { confirmDelete } from '@/lib/use-selection'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 // D-144：贴底固定条要让开 iOS 安全区（Home Indicator / 圆角），安卓上恒为 0
 import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
@@ -677,14 +678,10 @@ export default function DetailPage() {
    */
   const handleDeleteImage = async (which: 'question' | 'answer' | 'legacy', url: string) => {
     if (!item) return
-    const ok = await new Promise<boolean>((resolve) =>
-      Taro.showModal({
-        title: '确认删除',
-        content: '删除后不可恢复，是否继续？',
-        success: (r) => resolve(!!r.confirm),
-        fail: () => resolve(false),
-      }),
-    )
+    const ok = await confirmDelete(1, '张图片', {
+      labels: ['这道题里的图片'],
+      detail: '图片会从这道题移除。',
+    })
     if (!ok) return
     const urls = which === 'question' ? item.question_image_urls || []
       : which === 'answer' ? item.answer_image_urls || []
@@ -770,14 +767,9 @@ export default function DetailPage() {
   }
 
   const handleDelete = async () => {
-    const ok = await new Promise<boolean>((resolve) =>
-      Taro.showModal({
-        title: '确认删除',
-        content: '删除后不可恢复，是否继续？',
-        success: (r) => resolve(!!r.confirm),
-        fail: () => resolve(false),
-      }),
-    )
+    const ok = await confirmDelete(1, '条', {
+      labels: [item?.title || (item?.content?.question || '').slice(0, 24) || '这条记录'],
+    })
     if (!ok) return
     try {
       await deleteTimeline(id)

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { SkeletonList } from '@/components/ui/skeleton-variants'
 import MemoryCard from '@/components/memory-card'
 import SelectionBar from '@/components/selection-bar'
-import { useSelection } from '@/lib/use-selection'
+import { useSelection, confirmDelete } from '@/lib/use-selection'
 import {
   fetchMemories, batchDeleteMemories,
   type Memory,
@@ -145,22 +145,17 @@ export default function MemoryHomePage() {
       success: (r) => {
         if (r.tapIndex === 0) Taro.navigateTo({ url: `/pages/memory/edit?id=${m.id}` })
         else if (r.tapIndex === 1) {
-          Taro.showModal({
-            title: '确认删除',
-            content: `确定删除「${m.title || m.content?.slice(0, 20) || '该记忆'}」吗？`,
-            confirmText: '删除',
-            confirmColor: BRAND_TEXT,
-            success: async (rs) => {
-              if (rs.confirm) {
-                try {
-                  await batchDeleteMemories([m.id])
-                  Taro.showToast({ title: '已删除', icon: 'success' })
-                  load({ silent: true })
-                } catch (e) {
-                  Taro.showToast({ title: '删除失败', icon: 'none' })
-                }
-              }
-            },
+          void confirmDelete(1, '条记忆', {
+            labels: [m.title || m.content?.slice(0, 24) || '该记忆'],
+          }).then(async (ok) => {
+            if (!ok) return
+            try {
+              await batchDeleteMemories([m.id])
+              Taro.showToast({ title: '已删除', icon: 'success' })
+              load({ silent: true })
+            } catch (e) {
+              Taro.showToast({ title: '删除失败', icon: 'none' })
+            }
           })
         }
       },
@@ -170,23 +165,18 @@ export default function MemoryHomePage() {
   const onBatchDelete = useCallback(async () => {
     const ids = Array.from(sel.selected)
     if (!ids.length) return
-    Taro.showModal({
-      title: '批量删除',
-      content: `确定删除选中的 ${ids.length} 条记忆？`,
-      confirmText: '删除',
-      confirmColor: BRAND_TEXT,
-      success: async (rs) => {
-        if (rs.confirm) {
-          try {
-                  await batchDeleteMemories(ids)
-                  Taro.showToast({ title: `已删除 ${ids.length} 条`, icon: 'success' })
-                  sel.exit()
-                  load({ silent: true })
-          } catch (e) {
-            Taro.showToast({ title: '删除失败', icon: 'none' })
-          }
-        }
-      },
+    void confirmDelete(ids.length, '条记忆', {
+      labels: list.filter((m) => sel.selected.has(m.id)).map((m) => m.title || m.content?.slice(0, 24) || '该记忆'),
+    }).then(async (ok) => {
+      if (!ok) return
+      try {
+        await batchDeleteMemories(ids)
+        Taro.showToast({ title: `已删除 ${ids.length} 条`, icon: 'success' })
+        sel.exit()
+        load({ silent: true })
+      } catch (e) {
+        Taro.showToast({ title: '删除失败', icon: 'none' })
+      }
     })
   }, [sel, load])
 
