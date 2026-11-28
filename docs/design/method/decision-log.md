@@ -5389,3 +5389,59 @@ ui:check 全绿（新按钮用 text-sm，V3 text-xs 计数不增加）。
 不改判定层、不写 `[图N]`（D-155）、不重造回收站（D-156）。
 **发货**：`pnpm build:weapp` 成功（30.00s）；`release-check --dev` 11 通过 / 2 警告 / **0 阻断**（角标 `d60fb76` = HEAD）；CLI 上传开发版 **2026.11.28.2**（**1,187,747 Byte**，`√ upload`）。仅开发版，未提审、未发正式版。
 **状态**：本地拆分提交、未 push（push 等思傅指示）。
+
+
+---
+
+## D-172 · P-065 资料「建立索引」入口 + 符号常用阈值下调（2026-11-28）
+
+**触发**：思傅上传 PDF 后看到「内容还没有文字索引，暂不能按内容搜索」，但界面上找不到任何能建索引的按钮；
+另要求「插 1 个、2 个符号时也支持多出我常用」；并确认「杀掉重进在首页、点复习本仍是上次筛选」是否正常。
+**档位**：L1（新增用户入口 + 一处状态回写），不动判定层、不改 OCR 模型、不加数据库迁移。
+**立项**：`P-065`。
+
+**根因（生产实测，不是猜测）**
+- 用户那条 PDF：16:49 上传、16:51 被「追加页」编辑 ⇒ `edit-pdf` 把 `text_status` 重置为 `pending`（有意：不同步抽，怕拖慢编辑响应），
+  而**没有任何入口能再抽一次**。补抽接口 `POST /api/library/index-text` 是批量、面向运维的（一次 50 条、只补 pending），前端从未调用。
+- 生产同一文件实测 `extractDocContent({textOnly:true})`：`ok`、5 页、21,093 字、**231ms** ⇒ 抽取能力正常，缺的只是触发方。
+- `library_docs` 状态分布：`pending/pending` 35、`ok/pending` 19；OCR 任务 `failed` 34 / `done` 6。
+  且 worker 彻底失败**只改 job 表不改 doc**，前端一直显示 `pending`——用户以为在排队，其实已放弃。
+
+**① 单条索引接口 `POST /api/library/:id/index-text`（`library.service.reindexOne`）**
+- 查这条资料必须同时限 `user_id` + `id` + `deleted_at is null`（无 RLS），查不到 404。
+- 分支：`ocr_status='indexed'` ⇒ already（含 reviewed，不覆盖可信层、不白烧配额）；
+  图片 ⇒ 直接入队；非 `TEXT_EXTS` ⇒ skipped；其余 `indexText(force=true)`：
+  `ok` ⇒ ok；`too_big`/`skipped` ⇒ 原样；`none` 且是 PDF ⇒ 入队；`pending`（环境失败）⇒ 不排队，让用户稍后重试。
+- 🔴 队列开关关闭时 `enqueueOcrIfEnabled` 返回 false，调用方落成 `none`——**不许给「已排队」的假承诺**。
+- 窗口文案由后端读 `LIBRARY_OCR_WINDOW_START/END`（与 worker 同一组 env），前端只用返回值。
+- 批量入口 `index-text` 原样保留（运维补历史存量），两者不互相顶替。
+
+**② 资料库列表入口（`src/utils/library-index-entry.ts` + 列表）**
+- 判定与文案抽到纯函数层（`canBuildIndex` / `describeIndexOutcome`），M125 可真编译真跑；散在 JSX 里没法测。
+- 只在「真能推进」时给按钮：`ok` 不给、`ocr_status='indexed'` 不给（reviewed 与 machine 都已能搜）、
+  `skipped`/`too_big` 不给（重试还是同一堵墙）；类型不认识就不给，不猜。
+- 按钮在提示同一行右侧，`onClick` 掐冒泡（否则点索引会顺带打开文件）、`indexingId` 挡并发、完成后静默刷新。
+- 文案从「暂不能按内容搜索」改为指向动作：「图片没有文字层，建立索引后可识别出文字供搜索」「上次识别没有认出文字，可以再试一次」等。
+
+**③ OCR 失败回写（`library-ocr-index.service`）**
+- 重试 2 次后 `finish('failed')` 时同时把 `library_docs.ocr_status` 写 `failed`，且 `.or('ocr_source.is.null,ocr_source.neq.reviewed')`
+  不盖用户校对层。前端据此显示「上次识别没有认出文字，可以再试一次」——既说明试过了，也说明还能再试。
+
+**④ 符号「我常用」阈值 3 → 1（`SYMBOL_FAV_MIN`）**
+- 思傅明确：插过 1 个、2 个都该出现。固定四页签一个没动，默认仍停在「常用符号」——
+  阈值降到 1 后如果默认跳「我常用」，找别的符号反而多一步。页签仍按**标签**定位，不因动态页签跳页。
+
+**复习本筛选记忆的语义确认（不改代码）**
+- 「杀掉小程序重进后在首页，点复习本仍是上次筛选」＝**正常且刻意**：记忆决定「进去看什么范围」，不决定「打开进哪一页」。
+- 微信冷启动只能落 `app.json` 的 `pages[0]`（首页），要「回到上次停留页」只能在首页 `onLoad` 里 `switchTab`，
+  会先闪一下首页、tab 高亮跳变，观感更像 bug；收益不成比例，不做（写进 P-065 §6 不做清单）。
+
+**验证**
+- 新增 **M125 8/8**：路由与越权三条件、状态机五分支、入口判定 12 个边界、七种结果文案（含禁用词）、
+  接线（冒泡/并发/刷新/复位）、failed 回写、符号阈值 1 与 2、手册口径。
+- M124 同步：原「少于 3 个不显示」改为「1 个就显示、0 个不显示」，断言随实现改。
+- 回归 **83/83**；`tsc`（前端+后端）0 错、`lint:build` 0 warning、`ui:check` V1–V6 违规 0（基线/预算未放宽）。
+
+**已知未解**：OCR 队列历史 34 条失败（「未识别到任何文字」28、「PDF 渲染失败：nonzero-exit」6，多为 10-30 的 webp）。
+本轮只让失败状态可见、可重试，**没有改识别质量**；重试仍可能失败，属另案。
+**状态**：本地拆分提交、未 push；未重建上传小程序包。

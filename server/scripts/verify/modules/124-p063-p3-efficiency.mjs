@@ -6,7 +6,7 @@
 //        **关键词与标签不记**（临时意图 + 标签池随列表变化，记住了只会空页）。
 //     ② 批量命名模板：一叠扫描件按 `{日期}/{序号}/{科目}/{原名}` 一次改齐，
 //        扩展名永远保留，模板缺区分位时禁止提交。
-//     ③ 常用符号个性化：按本机插入频次自动置顶「我常用」页签，够 3 个才出现。
+//     ③ 常用符号个性化：按本机插入频次自动置顶「我常用」页签（D-172 起插过 1 个就出现）。
 //
 // 🔴 本模块不宣称任何学习效果；只锁「少点几下」的契约与三条安全边界：
 //    失效记忆自动回落、扩展名不被吃掉、符号栏页签不因动态出现而跳页。
@@ -233,8 +233,14 @@ m.test('C1 频次记录：脏数据丢弃、同符号合并、次数优先最近
   )
   c.eq(capped.length, 3, '按上限截断，storage 不无限膨胀')
 
-  c.eq(rankSymbolUsage([{ label: 'a', insert: 'a', count: 1, at: 1 }]).length, 0,
-    `少于 ${SYMBOL_FAV_MIN} 个不同符号不显示「我常用」（省一次点击）`)
+  c.eq(SYMBOL_FAV_MIN, 1, '阈值＝1（D-172 按思傅要求从 3 下调：插过一个就该能直接点到）')
+  c.eq(rankSymbolUsage([]).length, 0, '一个都没插过时不显示「我常用」，页签与旧版完全一致')
+  c.eq(rankSymbolUsage([{ label: 'a', insert: 'a', count: 1, at: 1 }]).length, 1,
+    '插过 1 个不同符号就出现「我常用」')
+  c.eq(rankSymbolUsage([
+    { label: 'a', insert: 'a', count: 1, at: 2 },
+    { label: 'b', insert: 'b', count: 1, at: 1 },
+  ]).length, 2, '插过 2 个更该出现')
   const ranked = rankSymbolUsage([
     { label: 'a', insert: 'a', count: 1, at: 9 },
     { label: 'b', insert: 'b', count: 7, at: 1 },
