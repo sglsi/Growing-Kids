@@ -1,7 +1,7 @@
 import { View, Text, ScrollView, Image, Swiper, SwiperItem, Canvas } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useRef, useState, type ReactNode } from 'react'
-import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput } from 'lucide-react-taro'
+import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput, Pencil } from 'lucide-react-taro'
 import ImageEditor from '@/components/image-editor'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import SelectionBar, { CheckDot } from '@/components/selection-bar'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
 import RenameDialog from '@/components/rename-dialog'
+import BatchRenameDialog from '@/components/batch-rename-dialog'
 import SubjectPickerSheet from '@/components/subject-picker-sheet'
 import { openStorageFile, isPdfFile } from '@/services/net'
 import {
@@ -24,6 +25,8 @@ import { rotateImageFile } from '@/lib/rotate-image'
 import { gradeLabel } from '@/constants/grades'
 import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
 import { getSubjectColor, formatTime } from '@/types'
+// P-063 P3（D-171）：只记「显示全部年级」这一条容器类口径
+import { FILTER_KEYS, recallFlag, rememberFilter } from '@/lib/filter-memory'
 import { INK, BRAND_FOREGROUND } from '@/lib/theme'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
@@ -277,6 +280,11 @@ export default function LibraryPage() {
   const [keyword, setKeyword] = useState('')
   const [busy, setBusy] = useState(false)
   const [renameTarget, setRenameTarget] = useState<LibraryDoc | null>(null)
+  /**
+   * P-063 P3（D-171）：批量命名的目标快照。
+   * 存整条而不是 id 列表——模板里的「{科目}」要用学科名，改名前也要能显示「已选 N 份」。
+   */
+  const [batchRenameTargets, setBatchRenameTargets] = useState<LibraryDoc[] | null>(null)
   const [assignTarget, setAssignTarget] = useState<LibraryDoc | null>(null)
   /**
    * 年级口径（P-005，与首页题目检索完全一致）：
@@ -468,8 +476,14 @@ export default function LibraryPage() {
         .then((s) => {
           const g = s.grade ?? null
           setUserGrade(g)
-          setGradeFilter(g)
-          void load({ grade: g })
+          /**
+           * P-063 P3：上次主动选了「显示全部年级」，这次就不要又缩回本年级。
+           * 只记这一个开关——它是「我一贯想看多少」；文件夹位置不记（进哪个目录是当次任务）。
+           */
+          const allGrades = recallFlag(FILTER_KEYS.libraryAllGrades, false)
+          const effective = allGrades ? null : g
+          setGradeFilter(effective)
+          void load({ grade: effective })
         })
         .catch((e) => {
           // 取不到年级不能让资料库打不开：退回"不加年级条件"的全量列表
@@ -888,6 +902,38 @@ export default function LibraryPage() {
     }
   }
 
+  /**
+   * P-063 P3：批量改名落地。
+   *
+   * 口径与「批量移动」一致：逐条 PATCH、个别失败不掩盖已成功的、不回滚——
+   * 半成功也要如实告知（「已改 N 份，M 份失败」），不假装全成功也不把已改的退回。
+   * 名字由弹层按同一模板生成后传进来，这里不再重算（避免跨零点时日期/序号错位）。
+   */
+  const handleBatchRenameConfirm = async (template: string, names: string[]) => {
+    const targets = batchRenameTargets
+    if (!targets || targets.length !== names.length) return
+    setBusy(true)
+    let ok = 0
+    let failed = 0
+    for (let i = 0; i < targets.length; i++) {
+      try {
+        await renameLibraryDoc(targets[i].id, names[i])
+        ok += 1
+      } catch (e) {
+        failed += 1
+        console.error('[library] 批量改名单条失败', targets[i].id, template, e)
+      }
+    }
+    setBusy(false)
+    setBatchRenameTargets(null)
+    sel.exit()
+    Taro.showToast({
+      title: failed ? `已改 ${ok} 份，${failed} 份失败（可再试一次）` : `已改 ${ok} 份名字`,
+      icon: 'none',
+    })
+    load({ silent: true })
+  }
+
   // ============================================================
   // D-068：预览页放大 / 左右转 90° / 裁剪
   // ============================================================
@@ -1203,6 +1249,8 @@ export default function LibraryPage() {
                 onClick={() => {
                   const next = gradeFilter === null ? userGrade : null
                   setGradeFilter(next)
+                  // P-063 P3：把「这次看全量还是只看本年级」记下来，下次进页沿用
+                  rememberFilter(FILTER_KEYS.libraryAllGrades, next === null)
                   void load({ grade: next })
                 }}
               >
@@ -1324,6 +1372,15 @@ export default function LibraryPage() {
               />
             </View>
           )}
+          {/* P-063 P3（D-171）：批量命名——一叠扫描件按模板一次改齐，扩展名自动保留 */}
+          <View style={{ flex: 1 }}>
+            <ActionBtn
+              icon={<Pencil size={16} color="#9A948A" />}
+              label="批量命名"
+              disabled={sel.isEmpty || busy}
+              onClick={() => setBatchRenameTargets(docs.filter((d) => sel.selected.has(d.id)))}
+            />
+          </View>
           <View style={{ flex: 1 }}>
             <ActionBtn
               icon={<Trash2 size={16} color="#fff" />}
@@ -1342,6 +1399,15 @@ export default function LibraryPage() {
           initialValue={renameTarget.name}
           onCancel={() => setRenameTarget(null)}
           onConfirm={handleRenameConfirm}
+        />
+      )}
+
+      {/* P-063 P3：批量命名（模板 + 前三条预览；缺序号/原名直接禁用提交） */}
+      {batchRenameTargets && batchRenameTargets.length > 0 && (
+        <BatchRenameDialog
+          items={batchRenameTargets.map((d) => ({ name: d.name, subjectName: getSubjectName(d.subject_id) }))}
+          onCancel={() => setBatchRenameTargets(null)}
+          onConfirm={handleBatchRenameConfirm}
         />
       )}
 
