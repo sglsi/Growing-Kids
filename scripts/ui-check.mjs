@@ -171,6 +171,18 @@ for (const f of business) {
 }
 if (!v6) pass('V6 长动效/全属性过渡', '业务层 0 处（骨架 pulse 与光标 blink 不在此列）')
 
+// ── V7 编辑器浅底白图标：bg-muted 圆底上的未激活图标不得再写白色（D-177） ──
+// P-068 把圆底从「深色半透明白」换成 bg-muted(#F1EDE4) 后漏改图标色，
+// 白图标在浅米底上对比度约 1.2:1，几乎看不见。墨底舞台上的白裁剪框是合法例外，
+// 不写三元 BRAND_FOREGROUND:'#ffffff'，故不在此列。
+const EDITOR = path.join(SRC, 'components', 'image-editor.tsx')
+let v7 = 0
+if (fs.existsSync(EDITOR)) {
+  const n = count(fs.readFileSync(EDITOR, 'utf8'), /color=\{[^}]*BRAND_FOREGROUND\s*:\s*'#ffffff'\}/g)
+  if (n) { violation('V7 编辑器浅底白图标', rel(EDITOR), `${n} 处未激活态白图标落在 bg-muted 上，改用 INK`); v7 += n }
+}
+if (!v7) pass('V7 编辑器浅底白图标', '0 处（墨底裁剪框白线属合法例外）')
+
 // ── R5 危险色令牌检查：内联 style 里的 red 十六进制（V2 已覆盖常见值） ──
 // 与 V2 合并报数，不重复计违规。
 
