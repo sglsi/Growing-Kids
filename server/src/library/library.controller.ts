@@ -131,6 +131,24 @@ export class LibraryController {
   }
 
   /**
+   * P-065 / D-172：单条资料「现在建索引」。
+   *
+   * 与上面批量 `index-text` 的分工：批量是运维补历史存量（一次 50 条、只补 pending），
+   * 这个是**用户在列表上按的那一下**——必须带 docId、必须 force（用户不接受「上次判过了」）。
+   * 扫描件/图片不会在这里硬跑 OCR，只入夜间队列并返回窗口，让前端能说清「什么时候能好」。
+   */
+  @Post(':id/index-text')
+  @HttpCode(200)
+  async reindexOne(
+    @Req() req: RequestWithUser,
+    @Param('id') id: string,
+  ) {
+    const userId = requireUserId(req)
+    const data = await this.libraryService.reindexOne(userId, id)
+    return { code: 200, msg: 'success', data }
+  }
+
+  /**
    * D-133 / P-046 Q4①：识别功能里用户校对接受后回写隐藏检索层。
    * 只写用户自己的 library_docs；传的是**用户校对后的文本**，不是机器 OCR。
    */

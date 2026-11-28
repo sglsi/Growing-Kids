@@ -16,6 +16,7 @@ import SubjectPickerSheet from '@/components/subject-picker-sheet'
 import { openStorageFile, isPdfFile } from '@/services/net'
 import {
   fetchLibrary, deleteLibraryDoc, batchDeleteLibrary, fetchSubjects, uploadFile, renameLibraryDoc, updateLibraryDoc,
+  reindexLibraryDoc,
   combineLibraryImages, getSettings,
   fetchLibraryFolders, createLibraryFolder, renameLibraryFolder, moveLibraryFolder,
   deleteLibraryFolder, moveLibraryDocToFolder,
@@ -27,7 +28,9 @@ import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
 import { getSubjectColor, formatTime } from '@/types'
 // P-063 P3（D-171）：只记「显示全部年级」这一条容器类口径
 import { FILTER_KEYS, recallFlag, rememberFilter } from '@/lib/filter-memory'
-import { INK, BRAND_FOREGROUND } from '@/lib/theme'
+// P-065 / D-172：判定与文案放纯函数层，M125 才能真跑（散在 JSX 里没法测）
+import { canBuildIndex, describeIndexOutcome } from '@/utils/library-index-entry'
+import { INK, BRAND, BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
 import { hideLoadingSafe } from '@/lib/loading'
@@ -66,14 +69,19 @@ function contentIndexHint(d: LibraryDoc): string | null {
     return '内容由机器识别，仅供检索；如需准确文字请用识别功能校对'
   }
   if (st === 'ok') return null
-  if (isImageDoc(d.mime_type)) return '图片内容没有文字，暂不能按内容搜索'
-  if (st === 'none' || st === 'skipped' || st === 'too_big') return '扫描件内容没有文字，暂不能按内容搜索'
-  return '内容还没有文字索引，暂不能按内容搜索'
+  // P-065：识别过但没认出字（如整页模糊/纯图表），要如实说「试过了」，别让用户以为还没轮到
+  if (d.ocr_status === 'failed') return '上次识别没有认出文字，可以再试一次'
+  // P-065：不再只说「暂不能」——旁边就有按钮，文案要指向那个动作
+  if (st === 'skipped') return '这种格式不支持按内容搜索'
+  if (st === 'too_big') return '文件超过 40MB，暂不抽取文字（只能按文件名搜）'
+  if (isImageDoc(d.mime_type)) return '图片没有文字层，建立索引后可识别出文字供搜索'
+  if (st === 'none') return '扫描件没有文字层，建立索引后可识别出文字供搜索'
+  return '内容还没有文字索引，建立索引后可按内容搜'
 }
 
 /** D-133：搜索无结果时说清「搜不到」的边界，别把索引缺口说成「资料不在」。 */
 const SEARCH_NO_RESULT_HINT =
-  '目前只按资料名称和已抽取的文字匹配；图片、扫描件的内容没有文字，暂时无法按内容匹配。换个名称关键词试试。'
+  '目前只按资料名称和已抽取的文字匹配；图片、扫描件的正文要先在资料上点「建立索引」才会进检索。换个名称关键词，或先建索引再搜。'
 
 /** 生成图片默认名（chooseImage 不返回原始文件名，微信只给临时路径） */
 function genImageName(): string {
@@ -279,6 +287,11 @@ export default function LibraryPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [keyword, setKeyword] = useState('')
   const [busy, setBusy] = useState(false)
+  /**
+   * P-065 / D-172：正在建索引的那一条。
+   * 一次只允许一个——抽取是重活（PDF 解包 / 图片渲染），并发点会让服务端排队更难看清。
+   */
+  const [indexingId, setIndexingId] = useState<string | null>(null)
   const [renameTarget, setRenameTarget] = useState<LibraryDoc | null>(null)
   /**
    * P-063 P3（D-171）：批量命名的目标快照。
@@ -903,6 +916,43 @@ export default function LibraryPage() {
   }
 
   /**
+   * P-065 / D-172：给某一条资料建文字索引。
+   *
+   * 同一件事两种结果，必须分开说：
+   *   · 有文字层的（PDF/Word/TXT）当场抽完，可以直接说「现在能搜了」；
+   *   · 扫描件/图片要走夜间队列，只能如实说「今晚几点后自动处理」——
+   *     🔴 不许说成「正在识别」，用户会盯着刷新半小时。
+   */
+  const handleBuildIndex = async (d: LibraryDoc, ev?: { stopPropagation?: () => void }) => {
+    // 卡片本身是「打开资料」，按钮必须掐掉冒泡，否则点索引会顺带打开文件
+    ev?.stopPropagation?.()
+    if (indexingId) return
+    setIndexingId(d.id)
+    try {
+      const r = await reindexLibraryDoc(d.id)
+      const copy = describeIndexOutcome(r.status, r.window)
+      if (copy.detail) {
+        // 要解释「什么时候能好」的时候才弹层，其余一句 Toast 就够
+        await Taro.showModal({
+          title: copy.toast,
+          content: copy.detail,
+          showCancel: false,
+          confirmText: '知道了',
+        })
+      } else {
+        Taro.showToast({ title: copy.toast, icon: 'none' })
+      }
+      // 状态变了（text_status 可能从 pending 变 ok），静默刷一次让提示跟着变
+      void load({ silent: true })
+    } catch (e) {
+      console.error('[library] 建立索引失败', d.id, e)
+      Taro.showToast({ title: '建立索引失败，请稍后再试', icon: 'none' })
+    } finally {
+      setIndexingId(null)
+    }
+  }
+
+  /**
    * P-063 P3：批量改名落地。
    *
    * 口径与「批量移动」一致：逐条 PATCH、个别失败不掩盖已成功的、不回滚——
@@ -1310,7 +1360,25 @@ export default function LibraryPage() {
                       </Text>
                       {/* D-133：明示「内容未进检索」，免得家长以为按内容搜坏了 */}
                       {indexHint ? (
-                        <Text className="block text-sm mt-1" style={{ color: '#8A5A12' }}>{indexHint}</Text>
+                        <View className="flex flex-row items-center gap-2 mt-1">
+                          <Text className="block text-sm flex-1" style={{ color: '#8A5A12' }}>{indexHint}</Text>
+                          {/* P-065：提示旁边就必须有动作——只说「暂不能」不给出口，等于告诉用户没救 */}
+                          {canBuildIndex(d) ? (
+                            <View
+                              className="px-2 py-1 rounded-md border flex-shrink-0"
+                              style={{
+                                borderColor: BRAND,
+                                backgroundColor: '#fff',
+                                opacity: indexingId === d.id ? 0.45 : 1,
+                              }}
+                              onClick={(e) => void handleBuildIndex(d, e)}
+                            >
+                              <Text className="block text-sm" style={{ color: BRAND_TEXT }}>
+                                {indexingId === d.id ? '建立中…' : '建立索引'}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
                       ) : null}
                     </View>
                     {!sel.selecting && (

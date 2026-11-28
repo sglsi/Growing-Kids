@@ -190,6 +190,19 @@ export class LibraryOcrIndexService implements OnModuleInit, OnModuleDestroy {
         error: error ?? null,
         updated_at: new Date().toISOString(),
       }).eq('id', job.id)
+      /**
+       * D-172：彻底失败要把 doc 的 ocr_status 标成 failed。
+       *
+       * 原来只改 job 表，doc 永远停在 `pending`——前端看到的是「还没处理」，
+       * 实际是「已经放弃了」，用户一直等一个不会来的索引。
+       * 用户校对过的（reviewed）不能盖：那是可信层。
+       */
+      if (status === 'failed') {
+        await client.from(DOCS).update({ ocr_status: 'failed' })
+          .eq('id', job.library_doc_id)
+          .eq('user_id', job.user_id)
+          .or('ocr_source.is.null,ocr_source.neq.reviewed')
+      }
     }
 
     const { data: doc, error: docErr } = await client

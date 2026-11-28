@@ -1086,6 +1086,28 @@ export function markLibraryOcrReviewed(id: string, text: string) {
   )
 }
 
+/**
+ * P-065 / D-172：单条资料「现在建索引」。
+ *
+ * 后端会先同步抽文字层；抽不到（扫描件 / 图片）才转夜间 OCR 队列，
+ * 并回 `window`（如 `22:00–06:00`）——文案必须用后端给的窗口，不在前端写死。
+ */
+export type LibraryIndexStatus =
+  | 'already' | 'ok' | 'queued' | 'none' | 'skipped' | 'too_big' | 'pending'
+
+export function reindexLibraryDoc(id: string) {
+  return invalidateAfter(
+    unwrap<{ status: LibraryIndexStatus; ocr_queued: boolean; window: string }>(
+      Network.request({
+        url: `/api/library/${encodeURIComponent(id)}/index-text`,
+        method: 'POST',
+        header: authHeaders(),
+      }),
+    ),
+    'lib',
+  )
+}
+
 export function fetchLibraryFolders() {
   return unwrap<LibraryFolder[]>(
     Network.request({ url: '/api/library/folders', method: 'GET', header: authHeaders() }),

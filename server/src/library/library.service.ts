@@ -24,6 +24,16 @@ const MAX_TEXT_CHARS = Number(process.env.LIBRARY_TEXT_MAX_CHARS ?? 200_000)
  */
 const OCR_INDEX_ENABLED = process.env.LIBRARY_OCR_INDEX_ENABLED === '1'
 const OCR_TEXT_LIMIT = Number(process.env.LIBRARY_OCR_TEXT_MAX_CHARS ?? 200_000)
+/**
+ * P-065 / D-172：OCR 补索引只在低峰窗口跑（与 `library-ocr-index.service` 同一组 env）。
+ * 前端要说「什么时候能好」，必须读同一份配置，不能在前端写死 22:00。
+ */
+const OCR_WINDOW = (() => {
+  const p = (n: number) => String(n).padStart(2, '0')
+  const from = p(Number(process.env.LIBRARY_OCR_WINDOW_START ?? 22))
+  const to = p(Number(process.env.LIBRARY_OCR_WINDOW_END ?? 6))
+  return `${from}:00–${to}:00`
+})()
 
 /** 网盘文件名非法字符（百度网盘不接受，且 Windows 端同步时也会炸） */
 function sanitizeFileName(name: string): string {
@@ -236,8 +246,11 @@ export class LibraryService {
     return doc
   }
 
-  /** 入队一份自有资料的低峰 OCR 补索引；唯一索引保证同一份资料不会重复排队。 */
-  async enqueueOcr(userId: string, docId: string): Promise<void> {
+  /**
+   * 入队一份自有资料的低峰 OCR 补索引；唯一索引保证同一份资料不会重复排队。
+   * 返回「队列里确实有一条」——重复入队（已有 pending/running）也算 true。
+   */
+  async enqueueOcr(userId: string, docId: string): Promise<boolean> {
     const client = getSupabaseClient()
     const { error } = await client.from('library_ocr_jobs').insert({
       user_id: userId,
@@ -248,9 +261,10 @@ export class LibraryService {
       updated_at: new Date().toISOString(),
     })
     // 唯一索引 pending/running 去重；重复入队报错即「已有任务」，不是故障。
-    if (error && !/duplicate key|unique constraint/i.test(error.message)) {
-      this.logger.warn(`[library] OCR 补索引入队失败：${docId} — ${error.message}`)
-    }
+    if (!error) return true
+    if (/duplicate key|unique constraint/i.test(error.message)) return true
+    this.logger.warn(`[library] OCR 补索引入队失败：${docId} — ${error.message}`)
+    return false
   }
 
   /**
@@ -418,6 +432,84 @@ export class LibraryService {
       .eq('text_status', 'pending')
 
     return { processed: rows.length, ok, none, skipped, remaining: count ?? 0 }
+  }
+
+  /**
+   * 单条资料「现在就给我建索引」（P-065 / D-172）。
+   *
+   * 为什么要有：`indexText` 只在入库时跑一次。用户上传完看到「内容还没有文字索引」
+   * 却没有任何按钮能推动它，只能等工程侧手工调批量接口——把「补索引」做成用户能力。
+   *
+   * 两条路分工（差别是耗时，不能混）：
+   *   · 文字层（PDF/Word/TXT）：同步抽，几秒出结果，抽到当场能搜；
+   *   · 图片 / 没有文字层的扫描件：26s/页，**绝不能挂在 HTTP 请求里**，转夜间 OCR 队列。
+   *
+   * 返回结构化状态，文案由前端决定（不在后端拼中文，免得同一件事两处维护）。
+   */
+  async reindexOne(userId: string, docId: string): Promise<{
+    status: 'already' | 'ok' | 'queued' | 'none' | 'skipped' | 'too_big' | 'pending'
+    ocr_queued: boolean
+    window: string
+  }> {
+    const client = getSupabaseClient()
+    const { data, error } = await client
+      .from(TABLE)
+      .select('id, name, file_key, mime_type, text_status, ocr_status, ocr_source')
+      .eq('user_id', userId)
+      .eq('id', docId)
+      .is('deleted_at', null)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) throw new NotFoundException('资料不存在或已删除')
+    const doc = data as {
+      id: string; name: string; file_key: string; mime_type: string | null
+      text_status: string | null; ocr_status: string | null; ocr_source: string | null
+    }
+
+    // OCR 文本已经落库（reviewed 是用户校对的可信层，machine 也能搜）⇒ 没有可做的，
+    // 重跑只会覆盖已有文本、白烧一夜的识别配额
+    if (doc.ocr_status === 'indexed') {
+      return { status: 'already', ocr_queued: false, window: OCR_WINDOW }
+    }
+
+    const mime = String(doc.mime_type || '').toLowerCase()
+    const ext = ((doc.name.match(/\.([A-Za-z0-9]{1,8})$/) || [, ''])[1] || '').toLowerCase()
+    const isImage = mime.startsWith('image/')
+    const isPdf = mime.includes('pdf') || ext === 'pdf'
+
+    // 图片没有文字层可抽，直接排队
+    if (isImage) {
+      const queued = await this.enqueueOcrIfEnabled(userId, docId)
+      return { status: queued ? 'queued' : 'none', ocr_queued: queued, window: OCR_WINDOW }
+    }
+    if (!TEXT_EXTS.has(ext)) {
+      return { status: 'skipped', ocr_queued: false, window: OCR_WINDOW }
+    }
+
+    // 用户按下这个按钮 = 「不管上次什么状态，再来一次」，所以 force
+    const st = await this.indexText(userId, docId, doc.file_key, doc.name, doc.mime_type ?? undefined)
+    if (st === 'ok') return { status: 'ok', ocr_queued: false, window: OCR_WINDOW }
+    if (st === 'too_big' || st === 'skipped') {
+      return { status: st as 'too_big' | 'skipped', ocr_queued: false, window: OCR_WINDOW }
+    }
+    // none = 已确认没有文字层（扫描件）⇒ 只有 PDF 值得再走 OCR
+    if (st === 'none') {
+      const queued = isPdf ? await this.enqueueOcrIfEnabled(userId, docId) : false
+      return { status: queued ? 'queued' : 'none', ocr_queued: queued, window: OCR_WINDOW }
+    }
+    // pending = 抽取环境出问题（没装 python / 超时），排队也没用，让用户稍后重试
+    return { status: 'pending', ocr_queued: false, window: OCR_WINDOW }
+  }
+
+  /** 队列开关关掉时不要给出「已排队」的假承诺——那会让用户白等一夜。 */
+  private async enqueueOcrIfEnabled(userId: string, docId: string): Promise<boolean> {
+    if (!OCR_INDEX_ENABLED) return false
+    try {
+      return await this.enqueueOcr(userId, docId)
+    } catch (e) {
+      this.logger.warn(`[library] OCR 入队异常：${docId} — ${e instanceof Error ? e.message : e}`)
+      return false
+    }
   }
 
   /**
