@@ -84,11 +84,16 @@ m.test('C3 大字模式：CSS 变量 + 服务 + 开关 + 页面挂载', async (c
   c.ok(/大字模式/.test(prof), 'profile 须有大字模式开关文案')
   c.ok(/setLargeText\(/.test(prof) && /<Switch/.test(prof), 'profile 须接 Switch 与 setLargeText')
 
-  // 11 个主页面根挂 fontClass（scan-login 非主流程不强制）
+  // 11 个主页面根挂 fontClass（scan-login 是 H5 扫码落地页，非小程序流程不强制）
   const pages = ['index','detail','subject','library','profile','summary','memory','recognize','agreement','guide','privacy']
   for (const p of pages) {
     const s = read(`src/pages/${p}/index.tsx`)
     c.ok(/useFontScaleClass/.test(s) && /fontClass/.test(s), `${p} 页须挂 fontClass`)
+  }
+  // P-063 P2（2026-11-28）：子目录页面此前漏挂大字模式，本轮补齐
+  for (const f of ['src/pages/doc-editor/index.tsx', 'src/pages/memory/detail.tsx', 'src/pages/memory/edit.tsx']) {
+    const s = read(f)
+    c.ok(/useFontScaleClass/.test(s) && /fontClass/.test(s), `${f} 须挂 fontClass`)
   }
 })
 
