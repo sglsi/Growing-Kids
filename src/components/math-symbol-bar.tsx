@@ -129,7 +129,7 @@ export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Pr
   const [pageKey, setPageKey] = useState('常用符号')
   const [usage, setUsage] = useState<SymbolUseRecord[]>(() => readSymbolUsage())
 
-  /** 够 3 个不同符号才置顶「我常用」，否则页签数量与顺序完全同旧版 */
+  /** 插过 1 个不同符号就置顶「我常用」（D-172）；一个都没插过时页签与顺序完全同旧版 */
   const fav = rankSymbolUsage(usage)
   const pages: Group[] = fav.length
     ? [{ label: '我常用', wrap: true, chips: fav.map((r) => ({ label: r.label, insert: r.insert })) }, ...PAGES]
