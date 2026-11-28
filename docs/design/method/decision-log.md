@@ -5444,4 +5444,10 @@ ui:check 全绿（新按钮用 text-sm，V3 text-xs 计数不增加）。
 
 **已知未解**：OCR 队列历史 34 条失败（「未识别到任何文字」28、「PDF 渲染失败：nonzero-exit」6，多为 10-30 的 webp）。
 本轮只让失败状态可见、可重试，**没有改识别质量**；重试仍可能失败，属另案。
-**状态**：本地拆分提交、未 push；未重建上传小程序包。
+**发货**
+- 后端：`npx nest build` → 只覆盖 3 个 `.js`（`library.service` / `library.controller` / `library-ocr-index.service`），
+  备份 `/var/lib/gk/backups/dist-D172-20261128-192251`，`chown gk:gk` + `chmod 644`，覆盖后 sha256 与本地逐一一致；
+  `systemctl restart gk-api` → `:3000/api/health` **200**；启动日志 `Mapped {/api/library/:id/index-text, POST}` 已注册。
+- 前端：`pnpm build:weapp` 成功（31.07s）；`release-check --dev` 11 通过 / 2 警告 / **0 阻断**（角标 `bebea68` = HEAD）；
+  CLI 上传开发版 **2026.11.28.3**（**1,190,728 Byte**，`√ upload`）。仅开发版，未提审、未发正式版。
+**状态**：本地拆分提交、未 push（push 等思傅指示）。
