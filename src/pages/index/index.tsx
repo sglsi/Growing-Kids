@@ -847,20 +847,25 @@ export default function IndexPage() {
             </View>
           </View>
 
-          {/* 识别主操作区（D-127 / 思傅 2026-11-21 15:3x：三个次操作键已删，只留主操作） */}
+          {/* 识别主操作区（D-127 / 思傅 2026-11-21 15:3x：三个次操作键已删，只留主操作）。
+              D-173（思傅 2026-11-28）：这是首页第一动作，原来品牌色块只有 ~52px 高，
+              比下方统计卡（~82px）矮一截，视觉上像「一个小入口」而不是主操作。
+              这里把品牌色块本身提到与统计卡等高（py-4 + 48px 图标 ≈ 80px），
+              标题升到 16px、副标题错开一行——不新增入口，只让原来的主操作有自己的分量。 */}
           <Card className="rounded-2xl border-border p-4 mb-4">
             <View
-              className="flex flex-row items-center gap-3 rounded-xl bg-brand px-2 py-2"
+              className="flex flex-row items-center gap-3 rounded-xl bg-brand px-3 py-4"
               onClick={goRecognize}
             >
-              <View className="flex flex-row items-center justify-center w-9 h-9 rounded-full bg-background">
-                <Camera size={18} color={INK} />
+              {/* 图标与箭头 shrink-0：D-145 的 flex 压缩会让它们在窄屏被挤成竖条 */}
+              <View className="flex flex-row items-center justify-center w-12 h-12 rounded-full bg-background flex-shrink-0">
+                <Camera size={22} color={INK} />
               </View>
-              <View className="flex-1">
-                <Text className="block text-sm font-medium text-brand-foreground">拍照 / 相册识别</Text>
-                <Text className="block text-xs text-brand-foreground opacity-70">拍下一道错题，自动整理到收件箱</Text>
+              <View className="flex-1 min-w-0">
+                <Text className="block text-base font-semibold text-brand-foreground">拍照 / 相册识别</Text>
+                <Text className="block text-xs text-brand-foreground opacity-70 mt-1">拍下一道错题，自动整理到收件箱</Text>
               </View>
-              <Text className="block text-brand-foreground opacity-70 text-xl">›</Text>
+              <Text className="block text-brand-foreground opacity-70 text-2xl flex-shrink-0">›</Text>
             </View>
             {/* D-127（思傅 2026-11-21 拍板删）：「题答分传 / 导入 / 资料库」三个次操作键移除。
                 · 「导入」与「资料库」都涉及"导入"，落点却不同（识别页→收件箱 vs 资料库→library_docs），
