@@ -60,7 +60,13 @@ m.test('A2 答案图只在 include_answers 卷里出现', (c) => {
 m.test('A3 复习本合成：纯文字题不再 400，题干作为文本块入列', (c) => {
   const p = read(PDF_SVC)
   c.ok(p.includes('#t-stem'), '无题面图时必须有题干文本块')
-  c.ok(p.includes('qImages.length'), '有题面图时优先嵌图')
+  // 🔴 D-155 起「文字 or 整题图」由 resolveFigureMode 档位互斥决定，PDF 不再写
+  //   「有图就整题用图」（那样会丢用户改过的题干）。旧断言要字面量 qImages.length，
+  //   实现改成 forEach 后该字面量消失 ⇒ 改守语义：档位驱动 + 题面图逐张入列。
+  //   档位本身的行为由 M114（tsc 单编真执行）守，这里只守 PDF 侧的接线。
+  c.ok(/if \(decision\.withStem && stem\)/.test(p), '题干文字须受 withStem 档控制才进卷')
+  c.ok(/if \(decision\.withWhole\)/.test(p), '整题裁块须受 withWhole 档控制才进卷')
+  c.ok(/qImages\.forEach/.test(p), '整题裁块档须把题面图逐张入列')
   c.ok(p.includes('aImages'), '含答案卷须带答案图')
   c.ok(p.includes('练习卷不带') || p.includes('答疑解惑'), '答案图不得进纯练习卷')
 })
