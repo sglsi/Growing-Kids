@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import ReviewItemCard from '@/components/review-item-card'
 import { EmptyCard } from '@/components/filter-header'
+import { HelpEntry } from '@/components/help-entry'
 import SubjectBadge from '@/components/subject-badge'
 import RangePicker, { getSinceFromRange, RANGE_OPTIONS, type RangeValue } from '@/components/range-picker'
 import {
@@ -240,6 +241,8 @@ export default function SummaryPage() {
     <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       <ScrollView scrollY style={{ height: '100vh' }}>
         <View className="px-4 pt-4 pb-32">
+          {/* P-063 P1：页内问号直达「组卷与打印」帮助（用途/格式/去哪找） */}
+          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="export" compact /></View>
           {/* P-036 D1：手动选中模式（从复习本带 ids 过来） */}
           {manualIds && (
             <View className="bg-muted rounded-xl px-4 py-3 mb-5">
@@ -309,7 +312,12 @@ export default function SummaryPage() {
                 </View>
               </>
             ) : (
-              <EmptyCard title="这个条件下没有题目" hint={emptyHint} />
+              <EmptyCard
+                title="这个条件下没有题目"
+                hint={emptyHint}
+                actionLabel="去录入题目"
+                onAction={() => Taro.navigateTo({ url: '/pages/recognize/index' })}
+              />
             )
           )}
         </View>

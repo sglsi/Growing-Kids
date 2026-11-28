@@ -4,6 +4,7 @@ import { useEffect, useState, useRef } from 'react'
 import { FileSearch, FileText, Trash2, FolderMinus, BookmarkMinus, Crop, Wand, Sparkles, Tag, Ellipsis, CirclePause, CircleAlert, RefreshCw } from 'lucide-react-taro'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
+import { HelpEntry } from '@/components/help-entry'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import ReviewItemCard from '@/components/review-item-card'
@@ -1108,6 +1109,8 @@ export default function SubjectPage() {
           }}
         >
           <View className="px-4 pb-28 pt-3">
+            {/* P-063 P1：页内问号直达「组卷与打印」帮助 */}
+            <View className="flex flex-row justify-end mb-2"><HelpEntry topic="export" compact /></View>
             {/**
               * C4 复习排程横幅：「今天该复习 N 题」是分散练习唯一需要推动用户行动的数字。
               * 只在复习本非空时出现；due_today = 0 时给一句明确的「今天没有到期的题」，

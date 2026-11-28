@@ -6,6 +6,7 @@ import ImageEditor from '@/components/image-editor'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyCard, BottomActionBar, ActionBtn } from '@/components/filter-header'
+import { HelpEntry } from '@/components/help-entry'
 import { Input } from '@/components/ui/input'
 import SelectionBar, { CheckDot } from '@/components/selection-bar'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
@@ -1114,6 +1115,8 @@ export default function LibraryPage() {
 
       <ScrollView scrollY style={{ height: '100vh', paddingTop: 92 }} onScrollToLower={loadMore} lowerThreshold={120}>
         <View className="px-4 pb-28 pt-3">
+          {/* P-063 P1：页内问号直达「录入题目」帮助（导入文件 / 资料库边界） */}
+          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="input" compact /></View>
           {/* D-068：探测成功 ⇒ 完整目录树；失败 ⇒ 下方降级块给可见入口，不静默隐藏入口 */}
           {!folderSupported && (
             <View style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 12, backgroundColor: '#f6f7f4', display: 'flex', flexDirection: 'row', alignItems: 'center' }}>

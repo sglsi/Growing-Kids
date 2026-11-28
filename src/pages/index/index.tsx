@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
+import { HelpEntry } from '@/components/help-entry'
 import ReviewItemCard from '@/components/review-item-card'
 import ImageEditor from '@/components/image-editor'
 import AnswerSheet from '@/components/answer-sheet'
@@ -799,6 +800,8 @@ export default function IndexPage() {
         style={{ height: '100vh' }}
       >
         <View className="px-4 pt-4 pb-32">
+          {/* P-063 P1：页内问号直达「录入题目」帮助，与「我的 → 帮助中心」同源 */}
+          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="input" compact /></View>
           {/* 顶部标题 + 登录入口 */}
           <View className="mb-4 flex flex-row items-start justify-between">
             <View className="flex-1">

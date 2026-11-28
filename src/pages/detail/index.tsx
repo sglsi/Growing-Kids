@@ -22,6 +22,7 @@ import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
 import { useCaret } from '@/utils/use-caret'
 import { questionRichHtml, removeFigureMarker } from '@/lib/question-inline-figure'
 import { confirmDelete } from '@/lib/use-selection'
+import { HelpEntry } from '@/components/help-entry'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 // D-144：贴底固定条要让开 iOS 安全区（Home Indicator / 圆角），安卓上恒为 0
 import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
@@ -454,13 +455,15 @@ export default function DetailPage() {
       const segs = (r.page_text || []).filter((s) => (s.text || '').trim())
       if (!segs.length) {
         // 不弹 toast 就完事：面板空态会把「没认到字」和「怎么继续」一起说清楚
-        setOcrError('未识别到文字，可手动输入，或先把图片裁清晰再试')
+        setOcrError('文字不易识别，已保留原图；可手动输入，或把图片裁清晰后再试')
         return
       }
       setOcrSegments(segs)
     } catch (e) {
       console.error('图片识别失败', e)
-      setOcrError(e instanceof Error ? e.message : '识别失败，请重试')
+      // P-063 P1-B：错误面板只说「发生了什么 + 你可以怎么做」，
+      // 不把底层错误（阈值 / 一致性 / 分数）暴露给家长（D-131）。
+      setOcrError('文字不易识别，已保留原图；可手动输入，或把图片裁清晰后再试')
     } finally {
       setOcrBusy(false)
     }
@@ -954,6 +957,8 @@ export default function DetailPage() {
     return (
       <ScrollView scrollY className="h-full bg-background" scrollTop={kb.scrollTop} onScroll={kb.onScroll}>
         <View className="px-4 pt-4 pb-32" style={{ paddingBottom: kb.bottomPadding }}>
+          {/* P-063 P1：页内问号直达「编辑与校对」帮助（题干/答案/图在同一页） */}
+          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="edit" compact /></View>
           <View className="flex flex-row items-center gap-2 mb-4">
               <View className={`flex flex-row items-center gap-2 rounded-full border px-3 py-1 ${color.badge}`}>
                 <View className={`w-2 h-2 rounded-full ${color.dot}`} />

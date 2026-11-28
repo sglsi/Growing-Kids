@@ -9,6 +9,7 @@ import { useState, useEffect, useRef } from 'react'
 import { Crop, Wand, Sparkles, Camera } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { HelpEntry } from '@/components/help-entry'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import SegmentedTabs from '@/components/segmented-tabs'
@@ -53,6 +54,13 @@ import {
 } from '@/lib/question-locate'
 import { hideLoadingSafe } from '@/lib/loading'
 import { useFontScaleClass } from '@/services/font-scale'
+
+/**
+ * P-063 P1-B：识别失败只说「发生了什么 + 你可以怎么做」。
+ * ⛔ 不把底层错误（阈值 / 一致性 / 分数 / error code）暴露给家长（D-131）。
+ */
+const OCR_FAIL_HINT = '文字不易识别，已保留原图；可只存图，或重拍一张更清楚的再试'
+const OCR_FAIL_TOAST = '文字不易识别，可只存图或重拍'
 
 type Mode = 'paper' | 'split' | 'doc'
 
@@ -566,7 +574,7 @@ export default function RecognizePage() {
       Taro.showToast({ title: `识别到 ${result.length} 道题`, icon: 'none' })
     } catch (e) {
       console.error('识别失败', e)
-      Taro.showToast({ title: e instanceof Error ? e.message : '识别失败，请重试', icon: 'none' })
+      Taro.showToast({ title: OCR_FAIL_TOAST, icon: 'none' })
     } finally {
       setLoading(false)
     }
@@ -744,7 +752,7 @@ export default function RecognizePage() {
       console.error('文档识别失败', e)
       hideLoadingSafe()
       Taro.showToast({
-        title: e instanceof Error ? e.message : '文档识别失败，请确认内容为文字',
+        title: OCR_FAIL_TOAST,
         icon: 'none',
       })
     } finally {
@@ -972,7 +980,7 @@ export default function RecognizePage() {
       }
     } catch (e) {
       console.error('改框重识失败', e)
-      Taro.showToast({ title: e instanceof Error ? e.message : '重新识别失败，请重试', icon: 'none' })
+      Taro.showToast({ title: OCR_FAIL_TOAST, icon: 'none' })
     } finally {
       setRecropBusy(false)
     }
@@ -1248,7 +1256,7 @@ export default function RecognizePage() {
     } catch (e) {
       // 用户已离开本页：不是失败，别把它写成 error 态（也没人看得见）
       if (isJobAborted(e) || unmountedRef.current) return null
-      const msg = e instanceof Error ? e.message : '识别失败，请重试'
+      const msg = OCR_FAIL_HINT
       console.error('全页 OCR 失败', e)
       setBoardPages((prev) => prev.map((x) => (x.id === p.id ? { ...x, ocr: 'error' as const, err: msg, lastMode: ocrMode } : x)))
       return null
@@ -1441,11 +1449,11 @@ export default function RecognizePage() {
       }
     } catch (err) {
       if (isJobAborted(err) || unmountedRef.current) return
-      const msg = err instanceof Error ? err.message : '识别失败，请重试'
+      const msg = OCR_FAIL_HINT
       console.error('题目图 OCR 失败', err)
       setBoard((prev) => prev.map((x, i) => (i === entryIdx ? { ...x, ocr: 'error', err: msg, lastMode: ocrMode } : x)))
       if (precise) hideLoadingSafe()
-      Taro.showToast({ title: msg.slice(0, 30), icon: 'none', duration: 2500 })
+      Taro.showToast({ title: OCR_FAIL_TOAST, icon: 'none', duration: 2500 })
     } finally {
       if (precise) hideLoadingSafe()
     }
@@ -2278,6 +2286,8 @@ export default function RecognizePage() {
       onTouchEnd={edgeSwipe.onTouchEnd}
     >
       <View className="px-4 pt-4 pb-40" style={{ paddingBottom: kb.bottomPadding }}>
+        {/* P-063 P1：页内问号直达录入帮助；识别失败就地给「只存图 / 重拍」两条路 */}
+        <View className="flex flex-row justify-end mb-2"><HelpEntry topic="input" compact /></View>
         {/* D-125：恢复了上次未完成的录入。明说「恢复了什么、什么时候的」，不搞悄悄恢复；
             不想接着做就点「丢弃」——一键清本地快照，不影响任何已入库的数据。 */}
         {restoredAt ? (
