@@ -208,4 +208,11 @@ image {
   --text-xs--line-height: 1.4;
   --text-sm--line-height: 1.5;
   --text-base--line-height: 1.5;
+  /*
+   * P-063 P2：大字模式下标题三档原本没有行高覆盖，字号放大后仍按原比例撑行，
+   * 多行标题会挤在一起。按「字号越大行距越紧但不低于 1.3」补齐，与正文同口径。
+   */
+  --text-lg--line-height: 1.5;
+  --text-xl--line-height: 1.4;
+  --text-2xl--line-height: 1.35;
 }

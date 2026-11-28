@@ -17,6 +17,7 @@ import {
   type DocEditOpPayload,
 } from '@/services/api'
 import { copyToClipboard, peekClipboard, takeClipboard } from '@/lib/doc-clipboard'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /**
  * P-042：资料文件内容编辑页（PDF 加/删页 + Word 保真改写）。
@@ -38,6 +39,8 @@ interface AddedImage {
 }
 
 export default function DocEditorPage() {
+  // P-063 P2：文档编辑页也挂大字模式（此前漏挂，年长家长在这里看正文最小）
+  const fontClass = useFontScaleClass()
   const router = useRouter()
   const source = (router.params.source === 'document' ? 'document' : 'library') as EditSource
   const docId = router.params.doc_id || ''
@@ -195,7 +198,7 @@ export default function DocEditorPage() {
   }
 
   return (
-    <View className="min-h-screen bg-background flex flex-col" style={{ height: '100vh' }}>
+    <View className={`min-h-screen bg-background flex flex-col ${fontClass}`} style={{ height: '100vh' }}>
       <View className="flex flex-row items-center px-4 py-3" style={{ borderBottom: '1px solid #ece8e0' }}>
         <View className="px-2 py-1" onClick={() => Taro.navigateBack()}>
           <Text className="block text-base" style={{ color: BRAND_TEXT }}>返回</Text>

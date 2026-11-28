@@ -12,6 +12,7 @@ import { cacheGet, cacheSet } from '@/services/cache'
 import { formatDate } from '@/types'
 import { BRAND, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
 import { confirmDelete } from '@/lib/use-selection'
+import { useFontScaleClass } from '@/services/font-scale'
 
 /** 秒 → "1:32" */
 function formatSec(sec: number): string {
@@ -31,6 +32,8 @@ function videoHeight(m: MemoryMedia): number {
 }
 
 export default function MemoryDetailPage() {
+  // P-063 P2：记忆详情页挂大字模式（此前漏挂）
+  const fontClass = useFontScaleClass()
   const [params] = useState(() => Taro.getCurrentInstance().router?.params || {})
   const id = (params.id as string) || ''
   const [memory, setMemory] = useState<Memory | null>(null)
@@ -199,7 +202,7 @@ export default function MemoryDetailPage() {
   const dateLabel = formatDate(memory.occurredAt || memory.createdAt)
 
   return (
-    <ScrollView scrollY className="flex-1 bg-background" enhanced>
+    <ScrollView scrollY className={`flex-1 bg-background ${fontClass}`} enhanced>
       {/* 顶部操作区 */}
       <View className="flex flex-row items-center justify-end gap-2 px-4 pt-3">
         <Button variant="outline" className="rounded-xl h-9 px-3" onClick={onEdit}>

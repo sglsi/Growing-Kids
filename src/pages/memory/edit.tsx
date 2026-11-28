@@ -25,6 +25,7 @@ import { getPlatform } from '@/lib/device-info'
 import { INK, BRAND_FOREGROUND } from '@/lib/theme'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
+import { useFontScaleClass } from '@/services/font-scale'
 
 interface DraftMedia {
   /** 临时标识（用于本地 key + 上传后映射） */
@@ -165,6 +166,8 @@ function sniffFileType(path: string): Promise<SniffedFile | null> {
 }
 
 export default function MemoryEditPage() {
+  // P-063 P2：记忆编辑页挂大字模式（此前漏挂）
+  const fontClass = useFontScaleClass()
   /**
    * 键盘避让（思傅 2026-11-02）：本页是固定高度 ScrollView 内部滚动，
    * 微信 textarea 的 adjustPosition 只上推页面、对 scroll-view 无效，
@@ -710,7 +713,7 @@ export default function MemoryEditPage() {
   const canPickVideo = videoMedia.length < 3
 
   return (
-    <ScrollView scrollY className="flex-1 bg-background" enhanced scrollTop={kb.scrollTop} onScroll={kb.onScroll} style={{ paddingBottom: kb.bottomPadding }}>
+    <ScrollView scrollY className={`flex-1 bg-background ${fontClass}`} enhanced scrollTop={kb.scrollTop} onScroll={kb.onScroll} style={{ paddingBottom: kb.bottomPadding }}>
       {/* 时间 + 分类 + 心情 */}
       <View className="px-4 pt-4">
         <Text className="block text-xs text-muted-foreground mb-1">发生时间</Text>
