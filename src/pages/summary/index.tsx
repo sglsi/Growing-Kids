@@ -9,7 +9,7 @@ import ReviewItemCard from '@/components/review-item-card'
 import { EmptyCard } from '@/components/filter-header'
 import { HelpEntry } from '@/components/help-entry'
 import SubjectBadge from '@/components/subject-badge'
-import RangePicker, { getSinceFromRange, RANGE_OPTIONS, type RangeValue } from '@/components/range-picker'
+import RangePicker, { getSinceFromRange, RANGE_VALUES, RANGE_OPTIONS, type RangeValue } from '@/components/range-picker'
 import {
   fetchTimeline, fetchTimelineDetail, fetchSubjects, exportDocument, combineToPdf,
   type Subject, type TimelineItem, type Paged,
@@ -18,6 +18,8 @@ import { cacheGet, cacheSet, cacheDel, cacheListKey } from '@/services/cache'
 import { openStorageFile } from '@/services/net'
 import { useFontScaleClass } from '@/services/font-scale'
 import { buildDocumentTitle } from '@/utils/document-title'
+// P-063 P3（D-171）：组卷的三个条件都是「一贯怎么看」，按下次进页恢复
+import { FILTER_KEYS, recallFilter, recallFlag, rememberFilter } from '@/lib/filter-memory'
 
 /**
  * 汇总生成（本页现在只做一件事）
@@ -50,10 +52,19 @@ const RANGE_LABEL: Record<RangeValue, string> = RANGE_OPTIONS.reduce(
 export default function SummaryPage() {
   const fontClass = useFontScaleClass()
   // —— 生成相关 ——
-  const [range, setRange] = useState<RangeValue>('week')
+  /**
+   * P-063 P3（D-171）：时间段 / 学科 / 是否含已掌握按上次恢复。
+   * 只恢复这三个「容器类」条件——它们是「我一贯怎么看题」；不带关键词（本页也没有）。
+   * 学科 id 属于服务端数据，`fetchSubjects` 拿到列表后还会校验一次（见下）。
+   */
+  const [range, setRange] = useState<RangeValue>(
+    () => recallFilter<RangeValue>(FILTER_KEYS.summaryRange, 'week', RANGE_VALUES),
+  )
   const [latestTimestamp, setLatestTimestamp] = useState<string | undefined>(undefined)
   const [subjects, setSubjects] = useState<Subject[]>([])
-  const [activeSubject, setActiveSubject] = useState('')
+  const [activeSubject, setActiveSubject] = useState(
+    () => recallFilter<string>(FILTER_KEYS.summarySubject, ''),
+  )
   const [questions, setQuestions] = useState<TimelineItem[]>([])
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -65,7 +76,12 @@ export default function SummaryPage() {
    * 范围恒为复习本内（in_review_book=true），毕业/暂停移出的题不在范围内；
    * 参数名 include_mastered 保留仅为兼容 /api/document/export 的外部契约。
    */
-  const [includeMastered, setIncludeMastered] = useState(false)
+  const [includeMastered, setIncludeMastered] = useState(() => recallFlag(FILTER_KEYS.summaryMastered, false))
+
+  /** P-063 P3：改条件即写记忆（三者都只影响「怎么收题」，不影响任何题目内容） */
+  const pickRange = (v: RangeValue) => { setRange(v); rememberFilter(FILTER_KEYS.summaryRange, v) }
+  const pickSubject = (id: string) => { setActiveSubject(id); rememberFilter(FILTER_KEYS.summarySubject, id) }
+  const pickIncludeMastered = (v: boolean) => { setIncludeMastered(v); rememberFilter(FILTER_KEYS.summaryMastered, v) }
   /**
    * P-036 D1：手动选中模式。null=条件收题（本页原逻辑）；
    * string[]=从复习本带来的勾选题目 ids，只对这些题预览与导出。
@@ -153,6 +169,10 @@ export default function SummaryPage() {
       .then((s) => {
         setSubjects(s)
         if (s.length) cacheSet('subj:list', s)
+        // P-063 P3：上次筛的学科若已不存在，回落「全部」并改掉记忆（否则永远 0 题）
+        if (activeSubject && s.length > 0 && !s.some((x) => x.id === activeSubject)) {
+          pickSubject('')
+        }
       })
       // ⚠️ best-effort 的 catch 必须打全错（工程规范第 7 章第 2 条）
       .catch((e) => console.error('[summary] 学科列表加载失败', e))
@@ -258,21 +278,21 @@ export default function SummaryPage() {
             <>
               <Text className="block text-base font-semibold text-foreground mb-2">汇总时间段</Text>
               <View className="mb-4">
-                <RangePicker value={range} onChange={setRange} />
+                <RangePicker value={range} onChange={pickRange} />
               </View>
 
               <View className="mb-2">
                 <Text className="block text-base font-semibold text-foreground">选择学科（不选为全部学科）</Text>
               </View>
               <View className="flex flex-row flex-wrap gap-2 mb-5">
-                <SubjectBadge name="全部" active={activeSubject === ''} onClick={() => setActiveSubject('')} />
+                <SubjectBadge name="全部" active={activeSubject === ''} onClick={() => pickSubject('')} />
                 {subjects.map((s) => (
                   <SubjectBadge
                     key={s.id}
                     name={s.name}
                     color={s.color}
                     active={activeSubject === s.id}
-                    onClick={() => setActiveSubject(s.id)}
+                    onClick={() => pickSubject(s.id)}
                   />
                 ))}
               </View>
@@ -282,7 +302,7 @@ export default function SummaryPage() {
                   <Text className="block text-sm font-medium text-foreground">包含已掌握题目</Text>
                   <Text className="block text-xs text-muted-foreground">只汇总仍在复习本的题目；默认不含你手标「已掌握」的，开启后一并纳入。毕业移出复习本的题需重新加入才会汇总。</Text>
                 </View>
-                <Switch checked={includeMastered} onCheckedChange={(v) => setIncludeMastered(v)} />
+                <Switch checked={includeMastered} onCheckedChange={pickIncludeMastered} />
               </View>
 
               <Button variant="outline" className="w-full h-11 rounded-xl mb-5" disabled={loading} onClick={() => void preview()}>

@@ -55,6 +55,12 @@ export function getSinceFromRange(
   return new Date(Date.now() - days * 24 * 3600 * 1000).toISOString()
 }
 
+/**
+ * 全部档位值（P-063 P3）：恢复「上次用的时间段」时用它做白名单校验，
+ * 存量/脏值（例如以后删掉某一档）不会被原样恢复成无效筛选。
+ */
+export const RANGE_VALUES: readonly RangeValue[] = RANGE_OPTIONS.map((o) => o.value)
+
 interface Props {
   value: RangeValue
   onChange: (v: RangeValue) => void

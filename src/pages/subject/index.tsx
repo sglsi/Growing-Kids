@@ -18,8 +18,10 @@ import SelectionBar, { CheckDot } from '@/components/selection-bar'
 import SubjectBadge from '@/components/subject-badge'
 import SegmentedTabs from '@/components/segmented-tabs'
 import RenameDialog from '@/components/rename-dialog'
-import RangePicker, { getSinceFromRange, type RangeValue } from '@/components/range-picker'
+import RangePicker, { getSinceFromRange, RANGE_VALUES, type RangeValue } from '@/components/range-picker'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
+// P-063 P3（D-171）：记住上次筛选——只记学科与时间段，不记关键词/标签
+import { FILTER_KEYS, recallFilter, rememberFilter } from '@/lib/filter-memory'
 import {
   fetchSubjects, fetchTimeline, batchDeleteTimeline, removeFromReviewBook,
   updateTimeline, updateQuestion, uploadImage, replaceTimelineImage, fetchReviewSummary, saveQuestionAsImage,
@@ -245,12 +247,17 @@ export default function SubjectPage() {
   }
 
   const init = async () => {
-    const preset = Taro.getStorageSync('filter_subject_id') || ''
-    if (preset) Taro.removeStorageSync('filter_subject_id')
+    // P-063 P3（D-171）：导航带过来的学科（首页点学科进来）是一次性明确意图，
+    // 优先于「上次筛选」；没有导航意图才用记忆值。
+    const navSubject = Taro.getStorageSync('filter_subject_id') || ''
+    if (navSubject) Taro.removeStorageSync('filter_subject_id')
+    const preset = navSubject || recallFilter<string>(FILTER_KEYS.reviewSubject, '')
+    // 时间段按记忆恢复；关键词与标签**不记**（临时意图 / 标签池随列表变化，记住了只会空页）
+    const rememberedRange = recallFilter<RangeValue>(FILTER_KEYS.reviewRange, 'all', RANGE_VALUES)
     setActiveSubject(preset)
     setKeyword('')
     setActiveTag('')
-    setRange('all')
+    setRange(rememberedRange)
     setLatestTimestamp(undefined)
     sel.exit()
 
@@ -266,6 +273,16 @@ export default function SubjectPage() {
       const subs = await fetchSubjects()
       setSubjects(subs)
       if (subs.length) cacheSet('subj:list', subs)
+      /**
+       * P-063 P3：上次筛的学科可能已被删除（或换了账号）。
+       * 原样恢复 ⇒ 永久空列表，用户只会以为「题目丢了」。这里校验一次：
+       * 不在学科列表里就回落「全部」并静默重查，同时把记忆也改掉。
+       */
+      if (preset && subs.length > 0 && !subs.some((s) => s.id === preset)) {
+        rememberFilter(FILTER_KEYS.reviewSubject, '')
+        setActiveSubject('')
+        void load({ subjectId: '', keyword: '', tag: '', page: 1, since: getSinceFromRange(rememberedRange) })
+      }
     })().catch((e) => console.error('加载学科失败', e))
     const sumTask = fetchReviewSummary()
       .then(setSum)
@@ -274,7 +291,11 @@ export default function SubjectPage() {
     const stagesTask = fetchGraduateStages()
       .then((r) => setGraduateStagesState(r.stages))
       .catch((e) => console.error('加载复习档数失败', e))
-    const listTask = load({ subjectId: preset, keyword: '', tag: '', page: 1 })
+    const listTask = load({
+      subjectId: preset, keyword: '', tag: '', page: 1,
+      // 恢复的时间段必须同步进首屏请求，否则会先按「全部」拉一遍再被筛（列表闪一下）
+      since: getSinceFromRange(rememberedRange),
+    })
     await Promise.all([subsTask, sumTask, stagesTask, listTask])
   }
 
@@ -498,6 +519,12 @@ export default function SubjectPage() {
       // 切到自动时清空锚点，由下次请求首条重新确定
       if (patch.range !== 'auto') setLatestTimestamp(undefined)
     }
+    /**
+     * P-063 P3：只把「容器类」条件写进记忆——学科与时间段。
+     * 关键词/标签即便这里变了也不记（见 `lib/filter-memory.ts` 口径说明）。
+     */
+    if (patch.subjectId !== undefined) rememberFilter(FILTER_KEYS.reviewSubject, patch.subjectId)
+    if (patch.range !== undefined) rememberFilter(FILTER_KEYS.reviewRange, patch.range)
     sel.exit()
     load({ ...next, page: 1, since, due: nextDue })
   }
