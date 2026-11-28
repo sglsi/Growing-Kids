@@ -2075,70 +2075,81 @@ export default function ImageEditor({
           现改为：操作区可滚动（内容多时不挤压），主按钮独立钉在最底部始终可见可点。 */}
       <ScrollView scrollY className="px-4 pt-4 bg-card rounded-t-2xl border-t border-border" style={{ maxHeight: '42vh', paddingBottom: 88 + getSafeAreaInsets().bottom }}>
         {/* D-177：AI 与几何操作并为一组，3 列对齐。去手写入口下线后 AI 行只剩 2 个，
-            历史「2 个分散 + 4 个居中」两行对齐方式相反，看起来不像同一组操作。 */}
-        <View className="flex flex-row flex-wrap mb-2">
-          {!cropOnly && AI_ACTIONS.map(({ action, label, icon: Icon }) => (
-            <View key={action} className="w-1/3 flex flex-col items-center mb-3" onClick={() => dispatchAi(action, label)}>
-              <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
-                <Icon size={20} color={INK} />
+            历史「2 个分散 + 4 个居中」两行对齐方式相反，看起来不像同一组操作。
+            🔴 P-070 按思傅给的图示重排：裁剪必须是行 1 第 3 格（自动调正/智能高清/裁剪），
+            左转+右转紧随其后占行 2 第 1、2 格（左转/右转/四角拉框），两转同排。旧顺序把裁剪
+            放在两转之后 ⇒ w-1/3 换行后左转掉到行 1 末尾、右转掉到行 2 开头，被拆成两排，
+            与图示不符。竖向顺序即渲染顺序，改动时勿再把裁剪移回两转之后。 */}
+        {!srPanelOpen && (
+          <View className="flex flex-row flex-wrap mb-2">
+            {!cropOnly && AI_ACTIONS.map(({ action, label, icon: Icon }) => (
+              <View key={action} className="w-1/3 flex flex-col items-center mb-3" onClick={() => dispatchAi(action, label)}>
+                <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
+                  <Icon size={20} color={INK} />
+                </View>
+                <Text className="block text-muted-foreground text-xs">{label}</Text>
               </View>
-              <Text className="block text-muted-foreground text-xs">{label}</Text>
+            ))}
+            {/* 矩形裁剪：仅矩形模式出现（四角模式专做透视压平，隐藏矩形裁剪）。
+                未启用时显示「裁剪」（点击进入裁剪框），启用后变为「确定裁剪」（点击应用）。
+                ⭐ 位置固定在 AI 动作之后、两转之前——图示行 1 第 3 格。 */}
+            {cornerMode !== 'quad' && (
+              <View className="w-1/3 flex flex-col items-center mb-3" onClick={framing ? handleConfirmCrop : enterFraming}>
+                <View
+                  className={`w-10 h-10 rounded-full flex items-center justify-center mb-1 ${
+                    framing ? 'bg-brand' : 'bg-muted'
+                  }`}
+                >
+                  <Crop size={20} color={framing ? BRAND_FOREGROUND : INK} />
+                </View>
+                <Text className="block text-muted-foreground text-xs">{framing ? '确定裁剪' : '裁剪'}</Text>
+              </View>
+            )}
+            {/* D-068：新增「左转90°」。两个方向共用同一套烘焙导出，不产生第二份坐标系换算。
+                ⭐ 左转、右转是同类操作，必须紧邻同排（图示行 2 第 1、2 格），中间不插任何按钮。 */}
+            <View className="w-1/3 flex flex-col items-center mb-3" onClick={() => void handleRotate(-1)}>
+              <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
+                <RotateCcw size={20} color={INK} />
+              </View>
+              <Text className="block text-muted-foreground text-xs">左转90°</Text>
             </View>
-          ))}
-          {/* D-068：新增「左转90°」。两个方向共用同一套烘焙导出，不产生第二份坐标系换算。 */}
-          <View className="w-1/3 flex flex-col items-center mb-3" onClick={() => void handleRotate(-1)}>
-            <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
-              <RotateCcw size={20} color={INK} />
+            <View className="w-1/3 flex flex-col items-center mb-3" onClick={() => void handleRotate(1)}>
+              <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
+                <RotateCw size={20} color={INK} />
+              </View>
+              <Text className="block text-muted-foreground text-xs">右转90°</Text>
             </View>
-            <Text className="block text-muted-foreground text-xs">左转90°</Text>
-          </View>
-          <View className="w-1/3 flex flex-col items-center mb-3" onClick={() => void handleRotate(1)}>
-            <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
-              <RotateCw size={20} color={INK} />
-            </View>
-            <Text className="block text-muted-foreground text-xs">右转90°</Text>
-          </View>
-          {/* 矩形裁剪：仅矩形模式出现（四角模式专做透视压平，隐藏矩形裁剪）。
-              未启用时显示「裁剪」（点击进入裁剪框），启用后变为「确定裁剪」（点击应用）。 */}
-          {cornerMode !== 'quad' && (
-            <View className="w-1/3 flex flex-col items-center mb-3" onClick={framing ? handleConfirmCrop : enterFraming}>
+            {/* 合并键：同一按键的两种状态——
+                矩形模式=「四角拉框」(点击进入四角透视，可拉试卷四角)；
+                四角模式=「确认四角」(拉完四角后提交透视压平，确认后自动回到矩形态)。 */}
+            <View
+              className="w-1/3 flex flex-col items-center mb-3"
+              onClick={cornerMode === 'quad' ? confirmQuad : toggleCornerMode}
+            >
               <View
                 className={`w-10 h-10 rounded-full flex items-center justify-center mb-1 ${
-                  framing ? 'bg-brand' : 'bg-muted'
+                  cornerMode === 'quad' ? 'bg-brand' : 'bg-muted'
                 }`}
               >
-                <Crop size={20} color={framing ? BRAND_FOREGROUND : INK} />
+                <Maximize2 size={20} color={cornerMode === 'quad' ? BRAND_FOREGROUND : INK} />
               </View>
-              <Text className="block text-muted-foreground text-xs">{framing ? '确定裁剪' : '裁剪'}</Text>
+              <Text className="block text-muted-foreground text-xs">
+                {cornerMode === 'quad' ? '确认四角' : '四角拉框'}
+              </Text>
             </View>
-          )}
-          {/* 合并键：同一按键的两种状态——
-              矩形模式=「四角拉框」(点击进入四角透视，可拉试卷四角)；
-              四角模式=「确认四角」(拉完四角后提交透视压平，确认后自动回到矩形态)。 */}
-          <View
-            className="w-1/3 flex flex-col items-center mb-3"
-            onClick={cornerMode === 'quad' ? confirmQuad : toggleCornerMode}
-          >
-            <View
-              className={`w-10 h-10 rounded-full flex items-center justify-center mb-1 ${
-                cornerMode === 'quad' ? 'bg-brand' : 'bg-muted'
-              }`}
-            >
-              <Maximize2 size={20} color={cornerMode === 'quad' ? BRAND_FOREGROUND : INK} />
-            </View>
-            <Text className="block text-muted-foreground text-xs">
-              {cornerMode === 'quad' ? '确认四角' : '四角拉框'}
-            </Text>
+            {enableSaveToInbox && (
+              <View className="w-1/3 flex flex-col items-center mb-3" onClick={handleSave}>
+                <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
+                  <Database size={20} color={INK} />
+                </View>
+                <Text className="block text-muted-foreground text-xs">保存图片</Text>
+              </View>
+            )}
           </View>
-          {enableSaveToInbox && (
-            <View className="w-1/3 flex flex-col items-center mb-3" onClick={handleSave}>
-              <View className="w-10 h-10 rounded-full bg-muted flex items-center justify-center mb-1">
-                <Database size={20} color={INK} />
-              </View>
-              <Text className="block text-muted-foreground text-xs">保存图片</Text>
-            </View>
-          )}
-        </View>
+        )}
+        {/* P-070：智能高清面板（srPanelOpen）打开期间，上一级这组裁剪/左转/右转/自动调正
+            全部让位——面板自身已有画面模式/倍率/强度/取消确定，两组同屏既重复又挤占视口。
+            取消/确定关闭面板后本组自动回来。 */}
 
         {/* 去手写模式开关：红/蓝笔批改卷开启「仅彩笔+保印刷」（v18.2 实测误删降 52%~99%）。
             D-128（思傅 2026-11-21）：去手写入口已全线下线 ⇒ 这个开关只在「真做过去手写」
