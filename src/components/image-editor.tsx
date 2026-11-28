@@ -6,7 +6,7 @@ import { Network } from '@/network'
 import { RotateCw, RotateCcw, Crop, Undo2, X, Wand, Sparkles, Database, Maximize2 } from 'lucide-react-taro'
 import { isRemoteImageUrl } from '@/utils/url'
 import { buildHeaders } from '@/services/net'
-import { BRAND, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
+import { BRAND, BRAND_FOREGROUND, BRAND_TEXT, DANGER, INK, INK_MUTED } from '@/lib/theme'
 import { processImage, uploadImage, fetchImageCapabilities, cropBoxHighRes, ApiError, type ImageAction, type CropUploaded } from '@/services/api'
 import { hideLoadingSafe } from '@/lib/loading'
 // D-144：贴底主按钮/底部抽屉避开 iOS 安全区（安卓恒 0，布局不变）
@@ -576,6 +576,20 @@ export default function ImageEditor({
     cand.sort((a, b) => a.d - b.d)
     const best = cand[0]
     if (best && best.d <= hit) return best.key
+    /**
+     * D-176：Word 内嵌图常是「宽而矮」的截图（实测 868×55），imgH 只有十几像素，
+     * 上面按短边收缩的 hit 会把上/下边的命中区压到最小；手指在中间横向一带按下去
+     * 先命中了「移动」，看起来就是「左右能调、上下选不中」。
+     * 中间 60% 横向带优先给上下边一个独立命中区（仍不覆盖四角），窄图也能抓到边。
+     */
+    const midBand = touchX > left + crop.w * imgW * 0.2 && touchX < right - crop.w * imgW * 0.2
+    if (midBand) {
+      const vHit = Math.max(16, Math.min(HANDLE_HIT, imgH / 3))
+      const dTop = dist(touchY, top)
+      const dBottom = dist(touchY, bottom)
+      if (dTop <= vHit && dTop <= dBottom) return 't'
+      if (dBottom <= vHit) return 'b'
+    }
     // 框内平移
     if (touchX > left + hit && touchX < right - hit &&
         touchY > top + hit && touchY < bottom - hit) return 'move'
@@ -1839,16 +1853,16 @@ export default function ImageEditor({
   }
 
   return (
-    <View className="fixed inset-0 bg-black z-[200] flex flex-col">
+    <View className="fixed inset-0 bg-background z-[200] flex flex-col">
       {/* 顶部栏 */}
-      <View className="flex flex-row items-center justify-between px-4 h-14">
+      <View className="flex flex-row items-center justify-between px-4 h-14 bg-card border-b border-border">
         <View className="flex items-center gap-1" onClick={handleForceExit}>
-          <X size={22} color="#ffffff" />
-          <Text className="block text-white text-sm">退出</Text>
+          <X size={22} color={INK} />
+          <Text className="block text-foreground text-sm">退出</Text>
         </View>
-        <Text className="block text-white text-sm font-medium">裁剪与调整</Text>
+        <Text className="block text-foreground text-sm font-medium">裁剪与调整</Text>
         <View className="w-8 flex items-center justify-end" onClick={handleReset}>
-          <Undo2 size={19} color="#ffffff" />
+          <Undo2 size={19} color={INK} />
         </View>
       </View>
 
@@ -1856,7 +1870,7 @@ export default function ImageEditor({
       {/* D-126：左右留 EDGE_SAFE_PADDING 手势安全带（图片内移），裁剪框才能框到图边却不贴屏幕边 */}
       <View
         id="imgEditorPreview"
-        className="flex-1 flex items-center justify-center"
+        className="flex-1 flex items-center justify-center bg-foreground"
         style={{ paddingLeft: EDGE_SAFE_PADDING, paddingRight: EDGE_SAFE_PADDING }}
       >
         <View
@@ -1903,17 +1917,20 @@ export default function ImageEditor({
             </>
           )}
 
-          {/* ── 去手写框选补擦层：触摸层 + 已圈区域 + 跟随手指的虚框 ── */}
+          {/* ── 去手写框选补擦层：触摸层 + 已圈区域 + 跟随手指的虚框 ──
+              D-176：catchtouchmove 阻止外层 ScrollView 吞掉纵向手势（Taro 类型未声明，走展开 Cast） */}
           {eraseMode && (
             <>
               <View
                 id="eraseTouchLayer"
                 className="absolute"
                 style={{ left: 0, top: 0, right: 0, bottom: 0 }}
+                {...({ catchTouchMove: true } as any)}
                 onClick={(e: any) => e?.stopPropagation?.()}
                 onTouchStart={onEraseTouchStart}
                 onTouchMove={onEraseTouchMove}
                 onTouchEnd={onEraseTouchEnd}
+                onTouchCancel={onEraseTouchEnd}
               />
               {eraseRects.map((r, i) => (
                 <View
@@ -1998,15 +2015,19 @@ export default function ImageEditor({
             <QuadOverlay quad={quad} imgW={imgW} imgH={imgH} activeCorner={activeCorner} />
           )}
 
-          {/* 触摸层：仅捕获裁剪框拖动；向四周外扩 24px，确保画在边框外的手柄也能被抓住 */}
+          {/* 触摸层：仅捕获裁剪框拖动；向四周外扩 24px，确保画在边框外的手柄也能被抓住。
+              D-176：纵向拖动会被页面/底部 ScrollView 当成滚动吞掉，左右却不会——
+              用 catchtouchmove 在本层终结手势（Taro 类型未声明，走展开 Cast）。 */}
           {showFrame && (
             <View
               id="cropTouchLayer"
               className="absolute"
               style={{ left: -24, top: -24, right: -24, bottom: -24 }}
+              {...({ catchTouchMove: true } as any)}
               onTouchStart={onTouchStart}
               onTouchMove={onTouchMove}
               onTouchEnd={onTouchEnd}
+              onTouchCancel={onTouchEnd}
             />
           )}
 
@@ -2032,35 +2053,35 @@ export default function ImageEditor({
       {/* 对比滑杆：拖动即可在「擦除前 / 擦除后」之间扫（P3 对标夸克） */}
       {compareMode && beforeSrc && (
         <View className="px-6 pb-1 flex flex-row items-center gap-3">
-          <Text className="block text-white text-opacity-70 text-xs">前</Text>
+          <Text className="block text-muted-foreground text-xs">前</Text>
           <Slider
             className="flex-1"
             min={0}
             max={100}
             value={Math.round(compareRatio * 100)}
-            activeColor="#3b82f6"
-            backgroundColor="rgba(255,255,255,0.25)"
-            blockColor="#ffffff"
+            activeColor={BRAND}
+            backgroundColor="#E4DED1"
+            blockColor={BRAND}
             blockSize={18}
             onChange={(e: any) => setCompareRatio(clamp((e?.detail?.value ?? 50) / 100, 0, 1))}
           />
-          <Text className="block text-white text-opacity-70 text-xs">后</Text>
+          <Text className="block text-muted-foreground text-xs">后</Text>
         </View>
       )}
 
       {/* 底部操作 ⭐ 思傅 2026-10-21 修：智能高清「确定」后 modeThumbs「选择效果」栏出现，
           底部操作块内容变高，在 fixed inset-0 不滚动的 flex 布局里把主按钮挤出视口、不可点。
           现改为：操作区可滚动（内容多时不挤压），主按钮独立钉在最底部始终可见可点。 */}
-      <ScrollView scrollY className="px-4 pt-3" style={{ maxHeight: '42vh', paddingBottom: 88 + getSafeAreaInsets().bottom }}>
+      <ScrollView scrollY className="px-4 pt-4 bg-card rounded-t-2xl border-t border-border" style={{ maxHeight: '42vh', paddingBottom: 88 + getSafeAreaInsets().bottom }}>
         {/* AI 处理行（cropOnly 模式隐藏：只做裁剪） */}
         {!cropOnly && (
           <View className="flex flex-row items-center justify-around mb-4">
             {AI_ACTIONS.map(({ action, label, icon: Icon }) => (
               <View key={action} className="flex flex-col items-center" onClick={() => dispatchAi(action, label)}>
-                <View className="w-11 h-11 rounded-full bg-white bg-opacity-15 flex items-center justify-center mb-1">
-                  <Icon size={20} color="#ffffff" />
+                <View className="w-11 h-11 rounded-full bg-muted flex items-center justify-center mb-1">
+                  <Icon size={20} color={INK} />
                 </View>
-                <Text className="block text-white text-opacity-80 text-xs">{label}</Text>
+                <Text className="block text-muted-foreground text-xs">{label}</Text>
               </View>
             ))}
           </View>
@@ -2069,12 +2090,12 @@ export default function ImageEditor({
         <View className="flex flex-row items-center justify-center gap-8 mb-5">
           {/* D-068：新增「左转90°」。两个方向共用同一套烘焙导出，不产生第二份坐标系换算。 */}
           <View className="flex flex-col items-center" onClick={() => void handleRotate(-1)}>
-            <RotateCcw size={24} color="#ffffff" />
-            <Text className="block text-white text-opacity-80 text-xs mt-1">左转90°</Text>
+            <RotateCcw size={24} color={INK} />
+            <Text className="block text-muted-foreground text-xs mt-1">左转90°</Text>
           </View>
           <View className="flex flex-col items-center" onClick={() => void handleRotate(1)}>
-            <RotateCw size={24} color="#ffffff" />
-            <Text className="block text-white text-opacity-80 text-xs mt-1">右转90°</Text>
+            <RotateCw size={24} color={INK} />
+            <Text className="block text-muted-foreground text-xs mt-1">右转90°</Text>
           </View>
           {/* 矩形裁剪：仅矩形模式出现（四角模式专做透视压平，隐藏矩形裁剪）。
               未启用时显示「裁剪」（点击进入裁剪框），启用后变为「确定裁剪」（点击应用）。 */}
@@ -2082,12 +2103,12 @@ export default function ImageEditor({
             <View className="flex flex-col items-center" onClick={framing ? handleConfirmCrop : enterFraming}>
               <View
                 className={`w-11 h-11 rounded-full flex items-center justify-center mb-1 ${
-                  framing ? 'bg-brand' : 'bg-white bg-opacity-15'
+                  framing ? 'bg-brand' : 'bg-muted'
                 }`}
               >
                 <Crop size={20} color={framing ? BRAND_FOREGROUND : '#ffffff'} />
               </View>
-              <Text className="block text-white text-opacity-80 text-xs">{framing ? '确定裁剪' : '裁剪'}</Text>
+              <Text className="block text-muted-foreground text-xs">{framing ? '确定裁剪' : '裁剪'}</Text>
             </View>
           )}
           {/* 合并键：同一按键的两种状态——
@@ -2099,19 +2120,19 @@ export default function ImageEditor({
           >
             <View
               className={`w-11 h-11 rounded-full flex items-center justify-center mb-1 ${
-                cornerMode === 'quad' ? 'bg-brand' : 'bg-white bg-opacity-15'
+                cornerMode === 'quad' ? 'bg-brand' : 'bg-muted'
               }`}
             >
               <Maximize2 size={20} color={cornerMode === 'quad' ? BRAND_FOREGROUND : '#ffffff'} />
             </View>
-            <Text className="block text-white text-opacity-80 text-xs">
+            <Text className="block text-muted-foreground text-xs">
               {cornerMode === 'quad' ? '确认四角' : '四角拉框'}
             </Text>
           </View>
           {enableSaveToInbox && (
             <View className="flex flex-col items-center" onClick={handleSave}>
-              <Database size={24} color="#ffffff" />
-              <Text className="block text-white text-opacity-80 text-xs mt-1">保存图片</Text>
+              <Database size={24} color={INK} />
+              <Text className="block text-muted-foreground text-xs mt-1">保存图片</Text>
             </View>
           )}
         </View>
@@ -2122,13 +2143,13 @@ export default function ImageEditor({
         {!cropOnly && (eraseMode || eraseStack.length > 0) && (
           <View className="flex flex-row items-center justify-center mb-4" onClick={() => setColorPenMode((v) => !v)}>
             <View
-              className={`w-10 h-5 rounded-full mr-2 relative ${colorPenMode ? 'bg-brand' : 'bg-white bg-opacity-15'}`}
+              className={`w-10 h-5 rounded-full mr-2 relative ${colorPenMode ? 'bg-brand' : 'bg-muted'}`}
             >
               <View
                 className={`w-4 h-4 rounded-full bg-white absolute top-0 ${colorPenMode ? 'right-0' : 'left-0'}`}
               />
             </View>
-            <Text className="block text-white text-opacity-80 text-xs">
+            <Text className="block text-muted-foreground text-xs">
               {colorPenMode ? '红/蓝笔卷模式（保印刷）已开' : '红/蓝笔卷模式（保印刷）'}
             </Text>
           </View>
@@ -2137,7 +2158,7 @@ export default function ImageEditor({
         {/* D-149：原图副本切回入口（GB/T 33870「保留原始图像」）——iOS 增亮确认后仍可回到原始底稿 */}
         {shouldUseBrightenFullRes(activePreset) && (
           <View className="mb-3" onClick={() => pickEnhanceModeLocal('original')}>
-            <Text className="block text-white text-sm" style={{ textDecorationLine: 'underline' }}>
+            <Text className="block text-foreground text-sm" style={{ textDecorationLine: 'underline' }}>
               切回原图（原始底稿已保留）
             </Text>
           </View>
@@ -2146,7 +2167,7 @@ export default function ImageEditor({
         {/* 基础画面模式实时预览：缩略图来自前端本地渲染缓存（点击即出主图），高亮当前选中模式 */}
         {Object.keys(modeThumbs).length > 0 && (
           <View className="mb-4">
-            <Text className="block text-white text-opacity-70 text-xs mb-2">
+            <Text className="block text-muted-foreground text-xs mb-2">
               选择效果（点击切换{activePreset ? ` · 当前：${ENHANCE_PRESETS.find((p) => p.value === activePreset)?.label ?? activePreset}` : ''}）
             </Text>
             <View className="flex flex-row justify-between">
@@ -2163,15 +2184,15 @@ export default function ImageEditor({
                       style={{
                         borderWidth: active ? 2 : 1,
                         borderStyle: 'solid',
-                        borderColor: active ? '#3b82f6' : 'rgba(255,255,255,0.25)',
-                        backgroundColor: '#000',
+                        borderColor: active ? BRAND : '#E4DED1',
+                        backgroundColor: '#FFFFFF',
                       }}
                     >
                       <TaroImage src={thumb.url} mode="aspectFill" style={{ width: '100%', height: '100%' }} />
                     </View>
                     <Text
                       className="block text-xs mt-1"
-                      style={{ color: active ? '#3b82f6' : 'rgba(255,255,255,0.6)' }}
+                      style={{ color: active ? BRAND_TEXT : INK_MUTED }}
                     >
                       {p.label}
                     </Text>
@@ -2184,35 +2205,35 @@ export default function ImageEditor({
             {activePreset && activePreset !== 'original' && activePreset !== 'hd' ? (
               <View className="mt-3">
                 <View className="flex flex-row items-center justify-between mb-1">
-                  <Text className="block text-white text-opacity-70 text-xs">
+                  <Text className="block text-muted-foreground text-xs">
                     {(SLIDER_HINT[activePreset] || SLIDER_HINT.enhance).title}
                   </Text>
-                  <Text className="block text-white text-xs">{Math.round(presetSlider * 100)}</Text>
+                  <Text className="block text-foreground text-xs">{Math.round(presetSlider * 100)}</Text>
                 </View>
                 <Slider
                   min={0}
                   max={100}
                   step={1}
                   value={Math.round(presetSlider * 100)}
-                  activeColor="#3b82f6"
-                  backgroundColor="rgba(255,255,255,0.18)"
-                  block-size={18}
-                  block-color="#3b82f6"
+                  activeColor={BRAND}
+                  backgroundColor="#E4DED1"
+                  blockSize={18}
+                  blockColor={BRAND}
                   style={{ margin: 0 }}
                   onChanging={(e: any) => onPresetSliderChange(Number(e.detail.value) / 100)}
                   onChange={(e: any) => onPresetSliderChange(Number(e.detail.value) / 100)}
                 />
                 <View className="flex flex-row items-center justify-between mt-1">
-                  <Text className="block text-white text-opacity-50 text-xs">
+                  <Text className="block text-muted-foreground text-xs">
                     {(SLIDER_HINT[activePreset] || SLIDER_HINT.enhance).left}
                   </Text>
                   <View
-                    className="block text-white text-opacity-70 text-xs"
+                    className="block text-muted-foreground text-xs"
                     onClick={() => onPresetSliderChange(PRESET_SLIDER_DEFAULT)}
                   >
                     恢复默认
                   </View>
-                  <Text className="block text-white text-opacity-50 text-xs">
+                  <Text className="block text-muted-foreground text-xs">
                     {(SLIDER_HINT[activePreset] || SLIDER_HINT.enhance).right}
                   </Text>
                 </View>
@@ -2227,26 +2248,26 @@ export default function ImageEditor({
             <View className="flex flex-col items-center" onClick={toggleEraseMode}>
               <View
                 className={`w-11 h-11 rounded-full flex items-center justify-center mb-1 ${
-                  eraseMode ? 'bg-brand' : 'bg-white bg-opacity-15'
+                  eraseMode ? 'bg-brand' : 'bg-muted'
                 }`}
               >
                 <Crop size={20} color={eraseMode ? BRAND_FOREGROUND : '#ffffff'} />
               </View>
-              <Text className="block text-white text-opacity-80 text-xs">框选补擦</Text>
+              <Text className="block text-muted-foreground text-xs">框选补擦</Text>
             </View>
             <View className="flex flex-col items-center" onClick={undoErase}>
-              <Undo2 size={24} color="#ffffff" />
-              <Text className="block text-white text-opacity-80 text-xs mt-1">撤销</Text>
+              <Undo2 size={24} color={INK} />
+              <Text className="block text-muted-foreground text-xs mt-1">撤销</Text>
             </View>
             <View className="flex flex-col items-center" onClick={toggleCompare}>
               <View
                 className={`w-11 h-11 rounded-full flex items-center justify-center mb-1 ${
-                  compareMode ? 'bg-brand' : 'bg-white bg-opacity-15'
+                  compareMode ? 'bg-brand' : 'bg-muted'
                 }`}
               >
                 <Wand size={20} color={compareMode ? BRAND_FOREGROUND : '#ffffff'} />
               </View>
-              <Text className="block text-white text-opacity-80 text-xs">对比</Text>
+              <Text className="block text-muted-foreground text-xs">对比</Text>
             </View>
           </View>
         )}
@@ -2255,20 +2276,20 @@ export default function ImageEditor({
         {eraseMode && (
           <View className="flex flex-row gap-3 mb-3">
             <Button
+              variant="secondary"
               className="flex-1 h-10 rounded-xl"
-              style={{ backgroundColor: 'rgba(255,255,255,0.12)' }}
               disabled={busy || aiBusy}
               onClick={clearEraseRects}
             >
-              <Text className="block text-sm text-white">清空重选</Text>
+              <Text className="block text-sm text-foreground">清空重选</Text>
             </Button>
             <Button
+              variant="secondary"
               className="flex-1 h-10 rounded-xl"
-              style={{ backgroundColor: 'rgba(255,255,255,0.12)' }}
               disabled={busy || aiBusy}
               onClick={toggleEraseMode}
             >
-              <Text className="block text-sm text-white">取消</Text>
+              <Text className="block text-sm text-foreground">取消</Text>
             </Button>
             <Button
               className="flex-1 h-10 rounded-xl"
@@ -2287,7 +2308,7 @@ export default function ImageEditor({
           <View
             className="flex flex-row items-center justify-center mb-2"
             style={{
-              backgroundColor: 'rgba(16, 185, 129, 0.25)',
+              backgroundColor: 'rgba(16, 185, 129, 0.08)',
               borderRadius: 999,
               paddingTop: 6,
               paddingBottom: 6,
@@ -2295,7 +2316,7 @@ export default function ImageEditor({
               borderColor: 'rgba(16, 185, 129, 0.25)',
             }}
           >
-            <Text className="block text-xs" style={{ color: '#FFD9CF' }}>
+            <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
               🎯 {cropTargetLabel}
             </Text>
           </View>
@@ -2304,8 +2325,8 @@ export default function ImageEditor({
 
       {/* ⭐ 主按钮独立钉在最底部（始终可见可点，不受上面操作区内容高度影响） */}
       <View
-        className="absolute left-0 right-0 z-[205] px-4 pt-2"
-        style={{ bottom: 0, backgroundColor: '#000', paddingBottom: bottomBarPadding() }}
+        className="absolute left-0 right-0 z-[205] px-4 pt-2 border-t border-border"
+        style={{ bottom: 0, backgroundColor: '#FFFFFF', paddingBottom: bottomBarPadding() }}
       >
         <Button className="w-full h-11 rounded-xl" disabled={busy || aiBusy} onClick={handleConfirm}>
           <Text className="block text-sm text-brand-foreground">{busy ? '处理中…' : (confirmText || '保存图片')}</Text>
@@ -2322,12 +2343,12 @@ export default function ImageEditor({
         <View className="absolute left-0 right-0 z-[210]" style={{ bottom: 0, paddingBottom: getSafeAreaInsets().bottom }}>
           <View
             className="rounded-t-2xl p-4"
-            style={{ backgroundColor: '#1c1c1e', boxShadow: '0 -4px 24px rgba(0,0,0,0.5)' }}
+            style={{ backgroundColor: '#FFFFFF', boxShadow: '0 -4px 24px rgba(42,40,37,0.12)' }}
           >
-            <Text className="block text-white text-base font-medium mb-3">智能高清</Text>
+            <Text className="block text-foreground text-base font-medium mb-3">智能高清</Text>
 
             {/* 画面模式 / 高清扩展：用户直接点选 */}
-            <Text className="block text-white text-opacity-70 text-xs mb-2">画面模式（点击选择）</Text>
+            <Text className="block text-muted-foreground text-xs mb-2">画面模式（点击选择）</Text>
             <View className="flex flex-row flex-wrap gap-2 mb-1">
               {[...ENHANCE_PRESETS, HD_EXTENSION].map((m) => {
                 const active = activeMode === m.value
@@ -2336,10 +2357,10 @@ export default function ImageEditor({
                     key={m.value}
                     className="flex-1 min-w-[30%] rounded-xl py-2 items-center"
                     style={{
-                      backgroundColor: active ? '#3b82f6' : 'rgba(255,255,255,0.08)',
+                      backgroundColor: active ? BRAND : '#F1EDE4',
                       borderWidth: 1,
                       borderStyle: 'solid',
-                      borderColor: active ? '#3b82f6' : 'rgba(255,255,255,0.15)',
+                      borderColor: active ? BRAND : '#E4DED1',
                     }}
                     onClick={() => {
                       setActiveMode(m.value as 'original' | 'enhance' | 'brighten' | 'gray' | 'bw' | 'hd')
@@ -2349,8 +2370,8 @@ export default function ImageEditor({
                       void pickEnhanceModeLocal(m.value)
                     }}
                   >
-                    <Text className="block text-white text-sm font-medium">{m.label}</Text>
-                    <Text className="block text-white text-opacity-60 text-xs mt-1">{m.hint}</Text>
+                    <Text className="block text-foreground text-sm font-medium">{m.label}</Text>
+                    <Text className="block text-muted-foreground text-xs mt-1">{m.hint}</Text>
                   </View>
                 )
               })}
@@ -2359,7 +2380,7 @@ export default function ImageEditor({
             {/* 高清扩展专属：放大倍率 + 处理模式（仅选中「高清扩展」时出现） */}
             {activeMode === 'hd' && (
               <View className="mb-1">
-                <Text className="block text-white text-opacity-70 text-xs mb-2 mt-3">放大倍率</Text>
+                <Text className="block text-muted-foreground text-xs mb-2 mt-3">放大倍率</Text>
                 <View className="flex flex-row gap-2 mb-3">
                   {SR_SCALES.map((s) => {
                     const active = srScale === s.value
@@ -2368,21 +2389,21 @@ export default function ImageEditor({
                         key={s.value}
                         className="flex-1 rounded-xl py-2 items-center"
                         style={{
-                          backgroundColor: active ? '#3b82f6' : 'rgba(255,255,255,0.08)',
+                          backgroundColor: active ? BRAND : '#F1EDE4',
                           borderWidth: 1,
                           borderStyle: 'solid',
-                          borderColor: active ? '#3b82f6' : 'rgba(255,255,255,0.15)',
+                          borderColor: active ? BRAND : '#E4DED1',
                         }}
                         onClick={() => setSrScale(s.value)}
                       >
-                        <Text className="block text-white text-sm font-medium">{s.label}</Text>
-                        <Text className="block text-white text-opacity-60 text-xs mt-1">{s.hint}</Text>
+                        <Text className="block text-foreground text-sm font-medium">{s.label}</Text>
+                        <Text className="block text-muted-foreground text-xs mt-1">{s.hint}</Text>
                       </View>
                     )
                   })}
                 </View>
 
-                <Text className="block text-white text-opacity-70 text-xs mb-2">处理模式</Text>
+                <Text className="block text-muted-foreground text-xs mb-2">处理模式</Text>
                 <View className="flex flex-row gap-2 mb-1">
                   {SR_MODES.map((m) => {
                     const active = srMode === m.value
@@ -2391,15 +2412,15 @@ export default function ImageEditor({
                         key={m.value}
                         className="flex-1 rounded-xl py-2 items-center"
                         style={{
-                          backgroundColor: active ? '#3b82f6' : 'rgba(255,255,255,0.08)',
+                          backgroundColor: active ? BRAND : '#F1EDE4',
                           borderWidth: 1,
                           borderStyle: 'solid',
-                          borderColor: active ? '#3b82f6' : 'rgba(255,255,255,0.15)',
+                          borderColor: active ? BRAND : '#E4DED1',
                         }}
                         onClick={() => setSrMode(m.value)}
                       >
-                        <Text className="block text-white text-sm font-medium">{m.label}</Text>
-                        <Text className="block text-white text-opacity-60 text-xs mt-1">{m.hint}</Text>
+                        <Text className="block text-foreground text-sm font-medium">{m.label}</Text>
+                        <Text className="block text-muted-foreground text-xs mt-1">{m.hint}</Text>
                       </View>
                     )
                   })}
@@ -2412,35 +2433,35 @@ export default function ImageEditor({
             {activeMode !== 'hd' && activeMode !== 'original' ? (
               <View className="mb-4 mt-3">
                 <View className="flex flex-row items-center justify-between mb-2">
-                  <Text className="block text-white text-opacity-70 text-xs">
+                  <Text className="block text-muted-foreground text-xs">
                     效果强度（{activeMode === 'bw' ? '黑白' : activeMode === 'gray' ? '灰度' : activeMode === 'brighten' ? '增亮' : '增强并锐化'}）
                   </Text>
-                  <Text className="block text-white text-xs">{Math.round(presetSlider * 100)}</Text>
+                  <Text className="block text-foreground text-xs">{Math.round(presetSlider * 100)}</Text>
                 </View>
                 <Slider
                   min={0}
                   max={100}
                   step={1}
                   value={Math.round(presetSlider * 100)}
-                  activeColor="#3b82f6"
-                  backgroundColor="rgba(255,255,255,0.18)"
-                  block-size={18}
-                  block-color="#3b82f6"
+                  activeColor={BRAND}
+                  backgroundColor="#E4DED1"
+                  blockSize={18}
+                  blockColor={BRAND}
                   style={{ margin: 0 }}
                   onChanging={(e: any) => onPresetSliderChange(Number(e.detail.value) / 100)}
                   onChange={(e: any) => onPresetSliderChange(Number(e.detail.value) / 100)}
                 />
                 <View className="flex flex-row items-center justify-between mt-1">
-                  <Text className="block text-white text-opacity-50 text-xs">
+                  <Text className="block text-muted-foreground text-xs">
                     {(SLIDER_HINT[activeMode] || SLIDER_HINT.enhance).left}
                   </Text>
                   <View
-                    className="block text-white text-opacity-70 text-xs"
+                    className="block text-muted-foreground text-xs"
                     onClick={() => onPresetSliderChange(PRESET_SLIDER_DEFAULT)}
                   >
                     恢复默认
                   </View>
-                  <Text className="block text-white text-opacity-50 text-xs">
+                  <Text className="block text-muted-foreground text-xs">
                     {(SLIDER_HINT[activeMode] || SLIDER_HINT.enhance).right}
                   </Text>
                 </View>
@@ -2450,7 +2471,7 @@ export default function ImageEditor({
             {/* 增强强度（P1）：把"是否过头"的把控权交给用户 */}
             {activeMode === 'hd' && (
               <>
-            <Text className="block text-white text-opacity-70 text-xs mb-2 mt-3">增强强度</Text>
+            <Text className="block text-muted-foreground text-xs mb-2 mt-3">增强强度</Text>
             <View className="flex flex-row gap-2 mb-4">
               {ENHANCE_STRENGTHS.map((s) => {
                 const active = enhanceStrength === s.value
@@ -2459,14 +2480,14 @@ export default function ImageEditor({
                     key={s.value}
                     className="flex-1 rounded-xl py-2 items-center"
                     style={{
-                      backgroundColor: active ? '#3b82f6' : 'rgba(255,255,255,0.08)',
+                      backgroundColor: active ? BRAND : '#F1EDE4',
                       borderWidth: 1,
                       borderStyle: 'solid',
-                      borderColor: active ? '#3b82f6' : 'rgba(255,255,255,0.15)',
+                      borderColor: active ? BRAND : '#E4DED1',
                     }}
                     onClick={() => setEnhanceStrength(s.value)}
                   >
-                    <Text className="block text-white text-sm font-medium">{s.label}</Text>
+                    <Text className="block text-foreground text-sm font-medium">{s.label}</Text>
                   </View>
                 )
               })}
@@ -2476,11 +2497,11 @@ export default function ImageEditor({
 
             <View className="flex flex-row gap-3">
               <Button
+                variant="secondary"
                 className="flex-1 h-10 rounded-xl"
-                style={{ backgroundColor: 'rgba(255,255,255,0.12)' }}
                 onClick={cancelEnhancePanel}
               >
-                <Text className="block text-sm text-white">取消</Text>
+                <Text className="block text-sm text-foreground">取消</Text>
               </Button>
               <Button className="flex-1 h-10 rounded-xl" disabled={busy || aiBusy} onClick={onConfirmEnhance}>
                 <Text className="block text-sm text-brand-foreground">确定</Text>
@@ -2576,7 +2597,7 @@ function QuadOverlay({
               top: p.y - (active ? 14 : 11),
               borderRadius: 999,
               borderWidth: 3, borderStyle: 'solid', borderColor: '#ffffff',
-              backgroundColor: active ? '#3b82f6' : 'rgba(16, 185, 129,0.92)',
+              backgroundColor: active ? BRAND : 'rgba(16, 185, 129,0.92)',
               boxShadow: '0 1px 4px rgba(0,0,0,0.5)',
             }}
           />

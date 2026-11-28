@@ -124,14 +124,15 @@ export class LibraryController {
   @HttpCode(200)
   async docxImagePages(
     @Req() req: RequestWithUser,
-    @Body() body: { source?: 'library' | 'document'; doc_id?: string; max_pages?: number },
+    @Body() body: { source?: 'library' | 'document'; doc_id?: string; max_pages?: number; offset?: number },
   ) {
     const userId = requireUserId(req)
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
     const source = body.source === 'document' ? 'document' : 'library'
-    const data = await this.docxEditService.imagePages(
-      userId, source, body.doc_id, Math.min(30, Number(body.max_pages) || 9),
-    )
+    // P-068：分批续加——一次最多 9 张（防上传洪峰），整篇最多 100 张由服务端抽图上限兜住。
+    const maxPages = Math.min(9, Math.max(1, Math.floor(Number(body.max_pages) || 9)))
+    const offset = Math.min(100, Math.max(0, Math.floor(Number(body.offset) || 0)))
+    const data = await this.docxEditService.imagePages(userId, source, body.doc_id, maxPages, offset)
     return { code: 200, msg: 'success', data }
   }
 

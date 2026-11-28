@@ -1059,12 +1059,12 @@ export interface DocxImagePage {
   ext: string
 }
 
-export function fetchDocxImagePages(docId: string, maxPages = 9) {
+export function fetchDocxImagePages(docId: string, maxPages = 9, offset = 0) {
   return unwrap<{ total: number; pages: DocxImagePage[] }>(
     Network.request({
       url: '/api/library/docx-image-pages',
       method: 'POST',
-      data: { source: 'library', doc_id: docId, max_pages: maxPages },
+      data: { source: 'library', doc_id: docId, max_pages: maxPages, offset },
       header: authHeaders(),
     }),
   )

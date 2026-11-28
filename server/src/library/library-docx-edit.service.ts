@@ -62,6 +62,7 @@ export class LibraryDocxEditService {
     source: Source,
     id: string,
     maxPages = 9,
+    offset = 0,
   ): Promise<{ total: number; pages: Array<{ index: number; url: string; width: number; height: number; ext: string }> }> {
     const owner = await this.loadOwner(userId, source, id)
     if (!/\.docx$/i.test(owner.name) && !/wordprocessingml|docx/.test(owner.mime)) {
@@ -69,21 +70,23 @@ export class LibraryDocxEditService {
     }
     const buf = await this.storage.readObject(owner.fileKey)
     if (!buf?.length) throw new BadRequestException('原文件读取失败')
-    const images = await extractDocxImageBytes(buf, 30)
+    const images = await extractDocxImageBytes(buf, 100)
     if (!images.length) {
       throw new BadRequestException('这份 Word 里没有可裁剪的图片，请改用「导入文档」识别文字，或另存为 PDF')
     }
-    const limit = Math.max(1, Math.min(Math.floor(Number(maxPages) || 9), 30))
+    const start = Math.max(0, Math.min(Math.floor(Number(offset) || 0), images.length))
+    if (start >= images.length) throw new BadRequestException('没有更多图片了')
+    const limit = Math.max(1, Math.min(Math.floor(Number(maxPages) || 9), 9, images.length - start))
     const pages: Array<{ index: number; url: string; width: number; height: number; ext: string }> = []
-    for (const [i, img] of images.slice(0, limit).entries()) {
+    for (const [i, img] of images.slice(start, start + limit).entries()) {
       let meta: sharp.Metadata | null = null
       try { meta = await sharp(img.data).metadata() } catch { meta = null }
       if (!meta?.width || !meta?.height) continue
       const ext = meta.format === 'jpeg' ? 'jpg' : (meta.format || img.ext || 'png')
       const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`
-      const key = await this.storage.uploadBuffer(img.data, `docx-image-${Date.now()}-${i}.${ext}`, mime)
+      const key = await this.storage.uploadBuffer(img.data, `docx-image-${Date.now()}-${start + i}.${ext}`, mime)
       pages.push({
-        index: i,
+        index: start + i,
         url: await this.storage.getPublicUrl(key),
         width: meta.width,
         height: meta.height,
@@ -93,7 +96,7 @@ export class LibraryDocxEditService {
     if (!pages.length) {
       throw new BadRequestException('Word 里的图片无法解析（可能是不支持的旧式图片），请另存为 PDF 后再选')
     }
-    this.logger.log(`[docx-image-pages] ${source}/${id} 提取 ${images.length} 张，返回 ${pages.length} 页`)
+    this.logger.log(`[docx-image-pages] ${source}/${id} 提取 ${images.length} 张，返回第 ${start + 1}-${start + pages.length} 张（共 ${pages.length} 页）`)
     return { total: images.length, pages }
   }
 

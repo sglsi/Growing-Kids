@@ -82,16 +82,16 @@ m.test('A3 加入题目：只在按题号提取区最下方出现一次', (c) =>
 
 m.test('A4 错题提取从资料库选文件：PDF 出页图 / 图片直用 / 其它格式不静默跳过', (c) => {
   const s = read(REC)
-  c.ok(/const addBoardPagesFromLibraryDoc = async \(d: LibraryDoc\)/.test(s), '须有资料库文件 → 来源页的处理函数')
+  c.ok(/const addBoardPagesFromLibraryDoc = async \(d: LibraryDoc, offset = 0\)/.test(s), '须有资料库文件 → 来源页的处理函数（带续加偏移）')
   c.ok(/await appendDocPageImages\(d\.url, room\)/.test(s), '资料库 PDF 须走与本地 PDF 相同的页图渲染链')
   c.ok(/const isPdf = [\s\S]{0,160}appendDocPageImages/.test(s), 'PDF 判定须在渲染前完成')
   c.ok(/const isImage = \/\^image\\\/\//.test(s), '图片按 mime 判定')
   c.ok(/url: d\.url,[\s\S]{0,80}w: d\.width \|\| 0/.test(s), '资料库图片直接用云端 URL 作来源页，不再二次上传')
   // P-067 / D-175：Word 已支持（抽内嵌图片作来源页），TXT 仍明确拒绝
   c.ok(s.includes("const isWord = /\\.docx?$/i"), 'Word 须单独判定，不再和 TXT 一起拒绝')
-  c.ok(/fetchDocxImagePages\(d\.id, room\)/.test(s), 'Word 须走服务端抽图接口，不能静默跳过')
+  c.ok(/fetchDocxImagePages\(d\.id, batch, offset\)/.test(s), 'Word 须走服务端抽图接口（分批+偏移），不能静默跳过')
   c.ok(/TXT 没有页图/.test(s), 'TXT 仍须明确告知不支持，不能静默跳过')
-  c.ok(/最多添加 \$\{MAX_BOARD_PAGES\} 页/.test(s), '资料库导入同样受页数上限约束')
+  c.ok(/const cap = wordDoc \? MAX_WORD_BOARD_PAGES : MAX_BOARD_PAGES/.test(s), '资料库导入按来源走页数上限（Word 可续加）')
 
   const picker = read(PICKER)
   c.ok(/export default function MaterialPicker\(/.test(picker), '复用现有资料库选择器，不另造一套')

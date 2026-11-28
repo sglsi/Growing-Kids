@@ -157,6 +157,12 @@ interface SeqRow {
 
 /** 人工整理流程的上限（防滥用 + 控导出体积） */
 const MAX_BOARD_PAGES = 9
+/**
+ * P-068：Word 来源页不受 9 张「一次导入」上限约束——整篇截图 Word 常有几十张，
+ * 每批仍只取 9 张（上传洪峰可控），但可以点「续加」直到 60 张。
+ */
+const MAX_WORD_BOARD_PAGES = 60
+const WORD_BATCH_SIZE = 9
 const MAX_BOARD_ENTRIES = 30
 const MAX_ENTRY_IMAGES = 9
 
@@ -321,6 +327,8 @@ export default function RecognizePage() {
   const [activePage, setActivePage] = useState(0)
   const [board, setBoard] = useState<BoardEntry[]>([])
   const [boardBusy, setBoardBusy] = useState(false)
+  /** P-068：Word 分批续加游标（doc + 下一张序号）；其它来源/保存后清空 */
+  const [wordBatch, setWordBatch] = useState<{ doc: LibraryDoc; total: number; next: number } | null>(null)
   /**
    * 页内裁剪编辑器（D-082）：
    *  - `entryIdx >= 0`：裁出的图进指定题（补图 / 裁答案）；
@@ -435,6 +443,7 @@ export default function RecognizePage() {
     setActivePage(0)
     setPageText([])
     setRecognizedLibraryId('')
+    setWordBatch(null)
   }
 
   /**
@@ -1158,13 +1167,17 @@ export default function RecognizePage() {
    * P-067（2026-11-28）：Word(.docx) → 服务端抽出内嵌图片作为来源页——像
    * 「数学改错题集」这种整篇截图 Word 终于能逐图裁剪；TXT 确无页图，明确拒绝。
    */
-  const addBoardPagesFromLibraryDoc = async (d: LibraryDoc) => {
+  const addBoardPagesFromLibraryDoc = async (d: LibraryDoc, offset = 0) => {
     if (boardBusy) return
-    const room = MAX_BOARD_PAGES - boardPages.length
+    const wordDoc = /\.docx?$/i.test(d.name || '') || /wordprocessingml|docx/i.test(d.mime_type || '')
+    const cap = wordDoc ? MAX_WORD_BOARD_PAGES : MAX_BOARD_PAGES
+    const room = cap - boardPages.length
     if (room <= 0) {
-      Taro.showToast({ title: `最多添加 ${MAX_BOARD_PAGES} 页`, icon: 'none' })
+      Taro.showToast({ title: `最多添加 ${cap} 页`, icon: 'none' })
       return
     }
+    // 换了别的来源，旧的 Word 续加游标不再对应当前来源页，直接清掉。
+    if (!wordDoc) setWordBatch(null)
     if (!d.url) {
       Taro.showToast({ title: '该文档暂无可用文件链接', icon: 'none' })
       return
@@ -1196,9 +1209,11 @@ export default function RecognizePage() {
         return
       }
       setBoardBusy(true)
-      Taro.showLoading({ title: '正在提取 Word 图片…', mask: true })
+      Taro.showLoading({ title: offset ? '正在提取后续图片…' : '正在提取 Word 图片…', mask: true })
       try {
-        const r = await fetchDocxImagePages(d.id, room)
+        // P-068：每批固定 9 张；offset 由上次返回的 total/next 驱动，绝不重复塞前面的图。
+        const batch = Math.min(WORD_BATCH_SIZE, room)
+        const r = await fetchDocxImagePages(d.id, batch, offset)
         const added: BoardPage[] = r.pages.map((p) => ({
           id: ++boardIdRef.current,
           url: p.url,
@@ -1207,13 +1222,20 @@ export default function RecognizePage() {
           segments: [],
           ocr: 'idle' as const,
         }))
-        if (!added.length) throw new Error('这份 Word 里没有可裁剪的图片')
+        if (!added.length) throw new Error(offset ? '没有更多图片了' : '这份 Word 里没有可裁剪的图片')
         setBoardPages((prev) => [...prev, ...added])
         setActivePage(boardPages.length)
+        const next = offset + added.length
+        setWordBatch(next < Math.min(r.total, MAX_WORD_BOARD_PAGES)
+          ? { doc: d, total: Math.min(r.total, MAX_WORD_BOARD_PAGES), next }
+          : null)
         hideLoadingSafe()
         Taro.showToast({
-          title: `已加入 ${added.length} 张图片，请先识别再按题号定位`,
+          title: next < Math.min(r.total, MAX_WORD_BOARD_PAGES)
+            ? `已加入第 ${offset + 1}-${next} 张（共 ${r.total} 张），可点「续加 Word 图」`
+            : `已加入 ${added.length} 张图片，请先识别再按题号定位`,
           icon: 'none',
+          duration: 2500,
         })
       } catch (e) {
         console.error('Word 图片提取失败', e)
@@ -2530,6 +2552,15 @@ export default function RecognizePage() {
                       >
                         <Text className="block text-xs text-primary">资料库</Text>
                       </View>
+                      {/* P-068：Word 内嵌图片分批取，续加入口只在还有后续图时出现 */}
+                      {wordBatch && wordBatch.next < wordBatch.total && boardPages.length < MAX_WORD_BOARD_PAGES ? (
+                        <View
+                          className="rounded-lg border border-brand-line bg-brand-soft px-2 py-1"
+                          onClick={() => { void addBoardPagesFromLibraryDoc(wordBatch.doc, wordBatch.next) }}
+                        >
+                          <Text className="block text-xs text-brand-text">续加 Word 图（{wordBatch.total - wordBatch.next}）</Text>
+                        </View>
+                      ) : null}
                     </View>
                   </View>
 
@@ -2574,9 +2605,17 @@ export default function RecognizePage() {
                 >
                   <Text className="block text-xs text-primary">从资料库选择</Text>
                 </View>
+                {wordBatch && wordBatch.next < wordBatch.total && boardPages.length < MAX_WORD_BOARD_PAGES ? (
+                  <View
+                    className="px-3 py-1 rounded-lg border border-brand-line bg-brand-soft"
+                    onClick={() => { void addBoardPagesFromLibraryDoc(wordBatch.doc, wordBatch.next) }}
+                  >
+                    <Text className="block text-xs text-brand-text">续加 Word 图（{wordBatch.total - wordBatch.next}）</Text>
+                  </View>
+                ) : null}
               </View>
               <Text className="block text-xs text-muted-foreground mb-3">
-                资料库里 PDF 生成页图、Word 提取内嵌图片、图片直接作来源页；TXT 没有页图
+                资料库里 PDF 生成页图、Word 提取内嵌图片（可分批续加）、图片直接作来源页；TXT 没有页图
               </Text>
               {/*
                 思傅 2026-11-17 二修：这里只做展示与「回到顶部输入框」的快捷入口，
