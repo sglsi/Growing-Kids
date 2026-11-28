@@ -1119,7 +1119,7 @@ export default function LibraryPage() {
           <View className="flex flex-row justify-end mb-2"><HelpEntry topic="input" compact /></View>
           {/* D-068：探测成功 ⇒ 完整目录树；失败 ⇒ 下方降级块给可见入口，不静默隐藏入口 */}
           {!folderSupported && (
-            <View style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 12, backgroundColor: '#f6f7f4', display: 'flex', flexDirection: 'row', alignItems: 'center' }}>
+            <View style={{ marginBottom: 12, padding: '12px', borderRadius: 12, backgroundColor: '#f6f7f4', display: 'flex', flexDirection: 'row', alignItems: 'center' }}>
               <View style={{ flex: 1, paddingRight: 8 }}>
                 <Text className="block text-xs text-foreground">📁 文件夹分类</Text>
                 <Text className="block text-xs text-muted-foreground" style={{ marginTop: 3 }}>需升级服务端后可用，当前按全部资料展示</Text>
@@ -1138,7 +1138,7 @@ export default function LibraryPage() {
                 <View style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center' }}>
                   <View
                     onClick={() => enterFolder(null)}
-                    style={{ padding: '6px 10px', borderRadius: 8, backgroundColor: !currentFolderId ? '#e8efe0' : '#f3f4f0' }}
+                    style={{ padding: '6px 12px', borderRadius: 8, backgroundColor: !currentFolderId ? '#e8efe0' : '#f3f4f0' }}
                   >
                     <Text className="block text-xs text-foreground">全部资料</Text>
                   </View>
@@ -1147,7 +1147,7 @@ export default function LibraryPage() {
                       <Text className="block text-xs text-muted-foreground" style={{ padding: '0 4px' }}>›</Text>
                       <View
                         onClick={() => enterFolder(f.id)}
-                        style={{ padding: '6px 10px', borderRadius: 8, backgroundColor: f.id === currentFolderId ? '#e8efe0' : '#f3f4f0' }}
+                        style={{ padding: '6px 12px', borderRadius: 8, backgroundColor: f.id === currentFolderId ? '#e8efe0' : '#f3f4f0' }}
                       >
                         <Text className="block text-xs text-foreground">{f.name}</Text>
                       </View>

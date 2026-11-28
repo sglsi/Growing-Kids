@@ -22,7 +22,11 @@ const Card = React.forwardRef<
       <View
         ref={ref}
         className={cn(
-          "rounded-lg border bg-card text-card-foreground shadow-sm",
+          // P-063 P2：默认圆角对齐实际卡片层级。业务侧的列表卡片/区块容器
+          // （review-item-card / memory-card / 资料库卡片）统一用 rounded-2xl，
+          // 原先默认 rounded-lg 会让「裸用 Card」的新页面比同类卡片小一号。
+          // 圆角三级：卡片 rounded-2xl > 控件块 rounded-xl > 芯片 rounded-lg > 徽标 rounded-full。
+          "rounded-2xl border bg-card text-card-foreground shadow-sm",
           className
         )}
         {...props}
