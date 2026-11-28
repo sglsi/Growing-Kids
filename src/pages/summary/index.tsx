@@ -217,7 +217,10 @@ export default function SummaryPage() {
         fileKey = res.file_key
       }
       openStorageFile(url, format === 'pdf', fileKey)
-      Taro.showToast({ title: `${withAnswers ? '答疑解惑' : '练习卷'}（${format === 'pdf' ? 'PDF' : 'Word'}）已生成`, icon: 'none' })
+      Taro.showToast({
+        title: `${withAnswers ? '答疑解惑' : '练习卷'}（${format === 'pdf' ? 'PDF' : 'Word'}）已生成 · 在复习本「我的文档」可再次打开`,
+        icon: 'none',
+      })
     } catch (e) {
       console.error('[summary] 导出失败', e)
       Taro.showToast({ title: '导出失败，请检查勾选内容', icon: 'none' })
@@ -289,6 +292,7 @@ export default function SummaryPage() {
             <Text className="block text-sm font-medium text-foreground">两种导出用途 × 两种格式</Text>
             <Text className="block text-xs text-muted-foreground mt-1">
               「打印练习卷」＝不含答案，打给孩子做；「答疑解惑」＝含答案/解析/错因，用于对答案。每种可选 PDF 或 Word。
+              成品自动存到复习本「我的文档」，名字是「科目 · N题 · 日期」。
             </Text>
           </View>
 

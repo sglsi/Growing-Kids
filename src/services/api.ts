@@ -1507,7 +1507,7 @@ export async function recognizeDocumentByUrl(
 
 /**
  * 把「识别结果」直接导出为一个 Word 文档。
- * 后端生成 docx → 上传存储 → 写入 documents 记录（「文档」页可见），返回可直接打开的地址。
+ * 后端生成 docx → 上传存储 → 写入 documents 记录（复习本 →「我的文档」可见），返回可直接打开的地址。
  */
 export async function exportRecognizedDocx(
   items: Array<RecognizeResult & { images?: string[] }>,
@@ -2061,7 +2061,7 @@ export function combineToPdf(
   ids: string[],
   format: CombineFormat = 'pdf',
   includeAnswers = false,
-  /** D-142：归档名由用途决定，与 document/export 的「练习卷 / 答疑解惑 · 日期」对齐 */
+  /** D-166：归档名＝科目 · N题 · 日期；练习卷/答疑解惑只是用途，不再进文件名 */
   title?: string,
 ) {
   return invalidateAfter(

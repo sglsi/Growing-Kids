@@ -3021,7 +3021,7 @@ export default function RecognizePage() {
 
         {unmatched.length > 0 && (
           <Card className="rounded-2xl border-border p-3 mb-3 bg-amber-50 border-amber-200">
-            <Text className="block text-xs text-amber-700">有 {unmatched.length} 道题目未匹配到答案，保存后可联网搜题</Text>
+            <Text className="block text-xs text-amber-700">有 {unmatched.length} 道题目还没填答案，保存后可在详情页用「资料库搜题」找参考</Text>
           </Card>
         )}
 
@@ -3141,7 +3141,7 @@ export default function RecognizePage() {
                     className="min-h-20 border-0 ring-0 focus-within:ring-0 rounded-lg"
                     onFocus={() => kb.reveal(`#ocr-a-${idx}`)}
                     value={d.answer_content}
-                    placeholder="正确答案（可手动修改，无则留空后联网搜题）"
+                    placeholder="正确答案（可手动修改；留空也没关系）"
                     maxlength={-1}
                     // 同上：实时同步 state
                     onInput={(e) => updateDraft(idx, { answer_content: e.detail.value, has_answer: !!e.detail.value })}

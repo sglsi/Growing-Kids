@@ -88,10 +88,12 @@ export default defineAppConfig({
         selectedIconPath: './assets/tabbar/notebook-pen-active.png'
       },
       {
-        // 2026-11-02：原「文档」tab 改为「资料」，落地页就是资料库本身
-        //（自己导入的 PDF/Word/TXT/图片）；汇总导出已移到复习本。
+        // 2026-11-02：原「文档」tab 改为资料库，落地页就是资料库本身
+        //（自己导入的 PDF/Word/TXT/图片）；汇总导出已移到复习本 →「我的文档」。
+        // P-063 P0-A：全站面客口径统一为「资料库」，与答案区/手册同名，
+        // 避免「资料 / 资料库 / 文档」被当成三个不同的地方。
         pagePath: 'pages/library/index',
-        text: '资料',
+        text: '资料库',
         iconPath: './assets/tabbar/file-text.png',
         selectedIconPath: './assets/tabbar/file-text-active.png'
       },
