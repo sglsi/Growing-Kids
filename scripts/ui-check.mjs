@@ -9,10 +9,19 @@
 // 用法：
 //   node scripts/ui-check.mjs               只读校验（可反复跑）
 //   node scripts/ui-check.mjs --update-baseline   刷新 text-xs 基线（上提正文后跑一次）
+//   node scripts/ui-check.mjs --update-budget     刷新内联字号下限预算（V4，仅上提后可跑）
 //
 // 退出码：0 通过｜1 有违规｜2 环境异常（基线缺失且非 --update-baseline）
 //
 // 刻意不并入 method:check（思傅要独立脚本）；不改任何源码。
+//
+// P-063 P2（2026-11-28）新增三条「视觉精修」护栏：
+//   V4 内联字号下限：style={{ fontSize: 9 }} 这类绕过 V1 的写法，<12px 存量入预算，
+//      只报「计数增加 / 新增文件」——践行 SRS-02 §9.2「8~11px 属既有例外，新增不得再降」。
+//   V5 业务层任意值圆角：rounded-[10px] 之类绕过圆角令牌，业务层必须 0
+//      （src/components/ui/ 是组件库，允许 calc(var(--radius)…) 派生的任意值）。
+//   V6 业务层动效克制：禁 duration-300/500/700/1000、transition-all、animate-bounce/ping；
+//      状态类 animate-pulse（骨架）与 animate-caret-blink（光标）不在此列。
 // ============================================================
 import fs from 'node:fs'
 import path from 'node:path'
@@ -21,8 +30,10 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SRC = path.join(ROOT, 'src')
 const BASELINE = path.join(ROOT, 'scripts', 'ui-baseline.json')
+const BUDGET = path.join(ROOT, 'scripts', 'ui-budget.json')
 const argv = process.argv.slice(2)
 const UPDATE_BASELINE = argv.includes('--update-baseline')
+const UPDATE_BUDGET = argv.includes('--update-budget')
 
 // ── 工具 ────────────────────────────────────────────────────
 function walk(dir, out = []) {
@@ -101,6 +112,64 @@ for (const f of Object.keys(current)) {
   }
 }
 if (!v3) pass('V3 text-xs 回归', `无文件计数增加（当前共 ${Object.values(current).reduce((a, b) => a + b, 0)} 处，均属 D4 控件/D5 角标）`)
+
+// ── V4 内联字号下限 <12px：只准减少，不准新增（P-063 P2） ──────
+// V1 只拦 text-[9px] 类名；`style={{ fontSize: 9 }}` 一直绕过门禁。
+// SRS-02 §9.2：正文与可点元素 ≥12px，8~11px 仅限装饰性徽标且「新增不得再降」。
+const RE_INLINE_FONT = /fontSize:\s*(?:'(\d+)px'|(\d+))/g
+const inlineCurrent = {}
+for (const f of files) {
+  const s = fs.readFileSync(f, 'utf8')
+  let n = 0
+  for (const mm of s.matchAll(RE_INLINE_FONT)) {
+    const v = Number(mm[1] ?? mm[2])
+    if (Number.isFinite(v) && v < 12) n += 1
+  }
+  if (n) inlineCurrent[rel(f)] = n
+}
+const inlineTotal = Object.values(inlineCurrent).reduce((a, b) => a + b, 0)
+
+if (UPDATE_BUDGET) {
+  fs.mkdirSync(path.dirname(BUDGET), { recursive: true })
+  fs.writeFileSync(BUDGET, JSON.stringify({ inlineFontPx: inlineCurrent }, null, 2) + '\n')
+  console.log(`[ui:check] 内联字号预算已刷新：${Object.keys(inlineCurrent).length} 个文件 / ${inlineTotal} 处 <12px`)
+  process.exit(0)
+}
+
+if (!fs.existsSync(BUDGET)) {
+  console.error('[ui:check] 缺少内联字号预算 scripts/ui-budget.json。先跑 `node scripts/ui-check.mjs --update-budget` 生成预算。')
+  process.exit(2)
+}
+const budget = JSON.parse(fs.readFileSync(BUDGET, 'utf8'))
+const inlineBase = budget.inlineFontPx || {}
+let v4 = 0
+for (const [f, n] of Object.entries(inlineCurrent)) {
+  const prev = inlineBase[f] || 0
+  if (n > prev) { violation('V4 内联字号下限', f, `${prev} → ${n}（新增 ${n - prev} 处 <12px；规范下限 12px，正文/可点元素请用 text-sm）`); v4 += n - prev }
+}
+if (!v4) pass('V4 内联字号下限', `无新增（存量 ${inlineTotal} 处属 8~11px 装饰徽标既有例外）`)
+
+// ── V5/V6：只约束业务层，src/components/ui/ 是组件库，允许其令牌派生写法 ──
+const business = files.filter((f) => !rel(f).includes('/components/ui/'))
+
+// ── V5 业务层任意值圆角：圆角必须走 rounded-2xl(卡片)/xl(控件块)/lg(芯片)/full(徽标) ──
+const RE_ARB_RADIUS = /rounded-\[[^\]]*\]/g
+let v5 = 0
+for (const f of business) {
+  const n = count(fs.readFileSync(f, 'utf8'), RE_ARB_RADIUS)
+  if (n) { violation('V5 任意值圆角', rel(f), `${n} 处 rounded-[…]，请改用令牌档位`); v5 += n }
+}
+if (!v5) pass('V5 任意值圆角', '业务层 0 处（组件库派生值不计）')
+
+// ── V6 业务层动效克制：只允许状态变化，禁止长过渡与装饰性弹跳 ──
+// 允许：animate-pulse（骨架）、animate-caret-blink（光标）、transition-colors/opacity/transform。
+const RE_HEAVY_MOTION = /duration-(?:300|500|700|1000)\b|transition-all|animate-bounce|animate-ping/g
+let v6 = 0
+for (const f of business) {
+  const n = count(fs.readFileSync(f, 'utf8'), RE_HEAVY_MOTION)
+  if (n) { violation('V6 长动效/全属性过渡', rel(f), `${n} 处（改用 transition-colors 等具体属性 + duration-200 以内）`); v6 += n }
+}
+if (!v6) pass('V6 长动效/全属性过渡', '业务层 0 处（骨架 pulse 与光标 blink 不在此列）')
 
 // ── R5 危险色令牌检查：内联 style 里的 red 十六进制（V2 已覆盖常见值） ──
 // 与 V2 合并报数，不重复计违规。
