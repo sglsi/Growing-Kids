@@ -5553,3 +5553,27 @@ CLI 上传开发版 **2026.11.28.4**（**1,190,828 Byte**，`√ upload`）。�
 - 后端 dist 三文件 diff 只含本轮改动；备份 `/var/lib/gk/backups/dist-P067-20261128-212045`；`chown gk:gk` + `chmod 644` + sha256 双向零差异后重启 `gk-api`；`:3000/api/health` 与公网 health 200，新路由已注册，无效 `doc_id` 返回 404。
 - `pnpm build:weapp` + `release-check --dev` 0 阻断；CLI 上传开发版 **2026.11.28.8**（真机请用这一版）。
 - 🔴 未真机验收（Word 逐图裁剪、iOS 光标位置）；未提审未发正式版；未 push。明细见 P-067。
+
+## D-176 · 裁剪上下手势、Word 分批续加与编辑器纸感布局（P-068 · 2026-11-28）
+
+**触发**：思傅三问——「裁剪左右正常，上下不能选择移动；Word 导入题答分传当前只支持 9 页，允许添加后续页面；调整图片编辑布局符合项目总体审美」。
+**档位**：L1（前端手势/布局 + 后端只读分页接口）；判定层、学习行为、数据库结构均不动。
+
+### 一、裁剪上下拖动
+- 根因与 D-084 不同：D-084 修的是命中半径/预览区高度；这次是**触摸层没有 `catchtouchmove`**，纵向手势被外层 ScrollView 当成页面滚动吞掉，横向不滚动故正常。
+- 修复：裁剪层与框选补擦层加 `{...({ catchTouchMove: true } as any)}`（Taro 类型未声明）＋ `onTouchCancel` 复位手势；同仓 `wrongq-box-editor.tsx` 已有同口径实证。
+- Word 宽矮截图（实测 868×55）显示高度仅十几像素：`hitTarget()` 在中间 60% 横向带给 `t`/`b` 独立命中区（≥16px），不覆盖四角；不改 1:1 坐标映射，不拉伸图片。
+
+### 二、Word 分批续加
+- 后端 `POST /api/library/docx-image-pages` 收 `offset`（0~100），`max_pages` 夹 1~9；服务层抽图上限 100、`slice(start, start+limit)`、页码与对象 key 用全局序号，越界返回 400「没有更多图片了」。
+- 前端 Word 来源页上限从 9 提到 60（`MAX_WORD_BOARD_PAGES`），每批仍 9 张（`WORD_BATCH_SIZE`）；`wordBatch` 记住 doc + 下一张序号，来源页卡与题号提取卡各有一处「续加 Word 图（N）」，换来源/保存后清空。PDF/拍照仍是 9 页口径。
+- 生产只读实测：该 docx `total=32`；`offset=0` → index 0–8 / 9 个唯一 URL；`offset=9` → index 9–17 / 9 个唯一 URL；`offset=100` → 400。不重复上传、不跳号。
+
+### 三、编辑器布局
+- 外壳回到 GK-SRS-02 §9 令牌：纸底 `bg-background`、顶栏白卡 + 分隔线、底部操作区 `bg-card rounded-t-2xl border-t`、墨字/`muted-foreground`、品牌滑块与强调态、次级按钮 `variant="secondary"`；圆角四档与 8pt 间距保持。
+- 图片舞台保留 `bg-foreground` 墨底（裁剪框/遮罩对比度需要），舞台内「图片加载失败」仍白字；不改任何坐标换算与高分直裁。
+
+### 四、验证与发货
+- M129 3/3；M128 4/4、M60 4/4、M127 4/4；相关回归 **104/104**；`tsc`/`lint:build`/`ui:check` V1–V6 全绿。
+- 后端 dist 两文件 diff 只含本轮改动；备份 `/var/lib/gk/backups/dist-P068-20261128-215613`；`gk:gk 644` + sha256 双向零差异后重启 `gk-api`；本地/公网 health 200。
+- 🔴 未真机验收（上下拖动手感、纸感布局观感、续加按钮路径）；未提审未发正式版；未 push。明细见 P-068。
