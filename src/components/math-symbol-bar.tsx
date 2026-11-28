@@ -1,6 +1,9 @@
 import { View, Text, ScrollView } from '@tarojs/components'
 import { useState } from 'react'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
+// P-063 P3（D-171）：按本机使用频次置顶「我常用」页签，不改四页签原语义
+import { readSymbolUsage, recordSymbolUse } from '@/lib/symbol-usage'
+import { rankSymbolUsage, type SymbolUseRecord } from '@/utils/symbol-usage'
 
 /**
  * 数学符号快捷输入栏（思傅 2026-10-22：答案/解题过程/题目栏对数学支持不友好，
@@ -118,7 +121,26 @@ interface Props {
 
 export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Props) {
   const [open, setOpen] = useState(false)
-  const [page, setPage] = useState(0)
+  /**
+   * 页签用「标签」而不是下标定位（P-063 P3）。
+   * 用下标的话，中途插了几个符号让「我常用」突然出现，当前页会整体往后错一位，
+   * 面板内容当场换页——用户只看到「我点的符号，插进去的是别的」。
+   */
+  const [pageKey, setPageKey] = useState('常用符号')
+  const [usage, setUsage] = useState<SymbolUseRecord[]>(() => readSymbolUsage())
+
+  /** 够 3 个不同符号才置顶「我常用」，否则页签数量与顺序完全同旧版 */
+  const fav = rankSymbolUsage(usage)
+  const pages: Group[] = fav.length
+    ? [{ label: '我常用', wrap: true, chips: fav.map((r) => ({ label: r.label, insert: r.insert })) }, ...PAGES]
+    : PAGES
+  const active = pages.find((g) => g.label === pageKey) || pages[0]
+
+  /** 插入 + 记一次频次（先插入：光标庇护所的时序不能被打断） */
+  const handleInsert = (c: Chip) => {
+    onInsert(c.insert)
+    setUsage(recordSymbolUse(c.label, c.insert))
+  }
 
   const chip = 'flex-shrink-0 px-[10px] h-8 rounded-lg border border-border bg-white flex items-center justify-center'
   const tab = 'flex-shrink-0 px-[10px] h-7 rounded-lg flex items-center justify-center'
@@ -159,38 +181,41 @@ export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Pr
           {/* 页签行：四个组一次只显示一组（思傅 2026-10-23） */}
           <ScrollView scrollX className="w-full whitespace-nowrap">
             <View className="flex flex-row gap-[6px] mb-2">
-              {PAGES.map((g, i) => (
-                <View
-                  key={g.label}
-                  className={tab}
-                  style={{
-                    backgroundColor: i === page ? BRAND : '#fff',
-                    borderWidth: 1,
-                    borderStyle: 'solid',
-                    borderColor: i === page ? BRAND : '#e5e0d8',
-                  }}
-                  onClick={() => setPage(i)}
-                >
-                  <Text className="block text-xs" style={{ color: i === page ? BRAND_FOREGROUND : '#8a7f72' }}>
-                    {g.label}
-                  </Text>
-                </View>
-              ))}
+              {pages.map((g) => {
+                const on = g.label === active.label
+                return (
+                  <View
+                    key={g.label}
+                    className={tab}
+                    style={{
+                      backgroundColor: on ? BRAND : '#fff',
+                      borderWidth: 1,
+                      borderStyle: 'solid',
+                      borderColor: on ? BRAND : '#e5e0d8',
+                    }}
+                    onClick={() => setPageKey(g.label)}
+                  >
+                    <Text className="block text-xs" style={{ color: on ? BRAND_FOREGROUND : '#8a7f72' }}>
+                      {g.label}
+                    </Text>
+                  </View>
+                )
+              })}
             </View>
           </ScrollView>
 
           {/* 当前页内容 */}
-          {PAGES[page].wrap ? (
+          {active.wrap ? (
             /* 网格页（常用符号/希腊字母/常用序号，思傅 2026-10-23 统一为序号同款排列）：
                最多展示三行（3×32px 芯片 + 2×6px 间距 = 108px），超出上下滑动。
                公式模板页仍是横滑——中文标签横滑更省纵向空间。 */
             <ScrollView scrollY style={{ height: 108 }} className="w-full">
               <View className="flex flex-row flex-wrap gap-[6px]">
-                {PAGES[page].chips.map((c) => (
+                {active.chips.map((c) => (
                   <View
                     key={c.label}
                     className="px-[10px] h-8 rounded-lg border border-border bg-white flex items-center justify-center"
-                    onClick={() => onInsert(c.insert)}
+                    onClick={() => handleInsert(c)}
                   >
                     <Text className="block text-xs text-foreground">{c.label}</Text>
                   </View>
@@ -200,8 +225,8 @@ export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Pr
           ) : (
             <ScrollView scrollX className="w-full whitespace-nowrap">
               <View className="flex flex-row gap-[6px]">
-                {PAGES[page].chips.map((c) => (
-                  <View key={c.label} className={chip} onClick={() => onInsert(c.insert)}>
+                {active.chips.map((c) => (
+                  <View key={c.label} className={chip} onClick={() => handleInsert(c)}>
                     <Text className="block text-xs text-foreground">{c.label}</Text>
                   </View>
                 ))}
