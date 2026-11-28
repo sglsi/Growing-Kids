@@ -5527,3 +5527,29 @@ CLI 上传开发版 **2026.11.28.4**（**1,190,828 Byte**，`√ upload`）。�
 - `pnpm build:weapp` 29.68s（提交前）/ 29.22s（提交后重打角标）；`release-check --dev` 11 通过 / 2 警告 / 0 阻断。
   CLI 上传开发版 **2026.11.28.5**（1,193,483 Byte，提交前构建、角标 `a2111cc`）；提交后重打包角标 = 最终 HEAD，再上传最终开发版（版本号见本轮发货记录）——**真机请用最终那一版**。
 - 手册 SRS-03 → v1.5；提案 P-066 六栏 + 后续工作登记。**未改后端、未部署 dist、未重启、未 push**；未提审未发版。
+
+## D-175 · Word 来源页与题号输入光标回归（P-067 · 2026-11-28）
+
+**触发**：思傅三问——「资料库中的『数学改错题集』为 Word 文档，里面都是截取的图片，不知道这份资料建索引了没有，如果建立，索引内容是否为空；题答分传时从资料库中选择文件的类型为 word 时不能导入，需也支持 word 格式；题号提取点输入框后光标与背景文字重叠，之前修过现在又失效」。
+**档位**：L1（只读后端接口 + 前端分流 + 原生 input 同层渲染）；判定层、学习行为、数据库结构均不动。
+
+### 一、索引状态（只读核实，先答用户第一问）
+- 生产 `library_docs` 命中 1 条：`98934175-d337-40e9-88f2-d9ad7dfd8f09`，Si 安卓号 `cc6d7b10`，`数学改错题集.docx`，2,425,160 Byte。
+- `text_status='ok'`、`text_content` **61 字**，全文只有「（一）…（十二）／因式分解」这类分节标题——**文字索引建了，但实质正文为空**；`ocr_status='pending'` 且该 doc 在 `library_ocr_jobs` 中 **0 条记录**，图片里的题目没有 OCR 索引，按内容搜基本搜不到。
+- 本轮**不自动补索引**：此前思傅对识别质量缺陷已决定暂缓；要补走资料库「建立索引」入夜间队列。
+
+### 二、Word 作为题答分传来源页
+- 根因：`addBoardPagesFromLibraryDoc()` 只认 PDF/图片，其余一律 toast「Word/TXT 没有页图」；而 `docPages()` 明确拒绝 docx，且生产 soffice 有红线，不能拿 LibreOffice 整页渲染当兜底。
+- 改动：新增只读接口 `POST /api/library/docx-image-pages`（`doc_id` + user 隔离 `getForEdit`）→ `extractDocxImageBytes()` 按 rels 出现序取内嵌图片 → sharp 读尺寸 → 上传为独立对象返回 URL；前端 Word 分支把返回图片加入来源页，TXT 仍明确拒绝。原 docx 零改写，WMF 等读不了的跳过不顶替。
+- 🔴 前端只传 `doc_id`，不传 `file_key`；静态路由声明在 `:id/index-text` 之前；页数受 `MAX_BOARD_PAGES=9` 与服务端 cap 30 双重约束（本份 32 张图一次取前 9 张）。
+
+### 三、题号光标回归
+- 根因不是输入逻辑回退（D-080 的 `flushSync`/受控 value 都在），而是**原生层与 WebView 不同层**：iOS 上 input 聚焦切非同层，D-132 的 `kb.reveal()` 滚受控 ScrollView 后，原生光标留在旧屏幕坐标，视觉上压到背景文字。
+- 修复：题号 `Input` 加 `alwaysEmbed`（强制同层，光标随 WebView 滚）；`focus` 改为条件展开 `{...(seqTopFocus ? { focus: true } : {})}`——微信里 `focus={false}` 是**强制失焦**不是「不指定」（`fce5703` 实证）。D-132 的 reveal、D-081 的 flushSync/丢非字符串回抛全部保留。
+
+### 四、验证与发货
+- M128 4/4；M60 4/4（A4 随 Word 支持更新，并修 P-066 后 `fetchLibrary({` 换行的旧正则）；相关回归 **101/101**；`tsc`/`lint:build`/`ui:check` 全绿。
+- 真实资料只读实测：下载生产 docx（2,425,160 B）到本地，33 个 `word/media` 条目，抽前 30 张 sharp **30/30 可读**（首 5 张 780×90／831×76／868×55／253×151／690×855）。
+- 后端 dist 三文件 diff 只含本轮改动；备份 `/var/lib/gk/backups/dist-P067-20261128-212045`；`chown gk:gk` + `chmod 644` + sha256 双向零差异后重启 `gk-api`；`:3000/api/health` 与公网 health 200，新路由已注册，无效 `doc_id` 返回 404。
+- `pnpm build:weapp` + `release-check --dev` 0 阻断；CLI 上传开发版 **2026.11.28.8**（真机请用这一版）。
+- 🔴 未真机验收（Word 逐图裁剪、iOS 光标位置）；未提审未发正式版；未 push。明细见 P-067。
