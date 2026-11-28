@@ -33,7 +33,7 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   const cardStart = s.indexOf('P-031：按题号提取 ——')
   const cardEnd = s.indexOf('题目清单：每题', cardStart)
   const card = s.slice(cardStart, cardEnd)
-  c.ok(/<Input[\s\S]{0,400}value=\{seqInput\}/.test(card), '原生输入须在「题号提取」卡片内（唯一打字处）')
+  c.ok(/<Input[\s\S]{0,900}value=\{seqInput\}/.test(card), '原生输入须在「题号提取」卡片内（唯一打字处）')
   c.ok(/placeholder="输入题号/.test(card), '输入框须自带占位说明')
   c.ok(!/scrollTo\(0\)/.test(card), 'D-130：不再「跳回页顶再输入」，输入框就在本卡')
   // D-132：搬进靠下的卡片后必须补键盘避让——adjustPosition=false 关掉了原生上推，
@@ -87,12 +87,15 @@ m.test('A4 错题提取从资料库选文件：PDF 出页图 / 图片直用 / �
   c.ok(/const isPdf = [\s\S]{0,160}appendDocPageImages/.test(s), 'PDF 判定须在渲染前完成')
   c.ok(/const isImage = \/\^image\\\/\//.test(s), '图片按 mime 判定')
   c.ok(/url: d\.url,[\s\S]{0,80}w: d\.width \|\| 0/.test(s), '资料库图片直接用云端 URL 作来源页，不再二次上传')
-  c.ok(/Word\/TXT 没有页图/.test(s), 'Word/TXT 须明确告知不支持，不能静默跳过')
+  // P-067 / D-175：Word 已支持（抽内嵌图片作来源页），TXT 仍明确拒绝
+  c.ok(s.includes("const isWord = /\\.docx?$/i"), 'Word 须单独判定，不再和 TXT 一起拒绝')
+  c.ok(/fetchDocxImagePages\(d\.id, room\)/.test(s), 'Word 须走服务端抽图接口，不能静默跳过')
+  c.ok(/TXT 没有页图/.test(s), 'TXT 仍须明确告知不支持，不能静默跳过')
   c.ok(/最多添加 \$\{MAX_BOARD_PAGES\} 页/.test(s), '资料库导入同样受页数上限约束')
 
   const picker = read(PICKER)
   c.ok(/export default function MaterialPicker\(/.test(picker), '复用现有资料库选择器，不另造一套')
-  c.ok(/fetchLibrary\(\{ pageSize: 100[,}]/.test(picker), '选择器须从 /api/library 拉真实资料')
+  c.ok(/fetchLibrary\(\{\s*pageSize: 100,/.test(picker), '选择器须从 /api/library 拉真实资料')
   c.ok(/pickerForBoard \? '从资料库选择来源文件' : '从资料库选择文档'/.test(s), '同一弹窗按场景切换标题')
   c.ok(/if \(pickerForBoard\) void addBoardPagesFromLibraryDoc\(d\)/.test(s), '选中后须按场景分派到错题提取')
   const entries = (s.match(/setPickerForBoard\(true\); setPicker\(true\)/g) || []).length

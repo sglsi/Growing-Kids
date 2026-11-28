@@ -116,6 +116,25 @@ export class LibraryController {
     return { code: 200, msg: 'success', data }
   }
 
+  /**
+   * P-067：Word(docx) 内嵌图片 → 题答分传的来源页（只读，不改写原文件）。
+   * 静态路由必须声明在 `:id/index-text` 之前，否则会被参数路由吃掉。
+   */
+  @Post('docx-image-pages')
+  @HttpCode(200)
+  async docxImagePages(
+    @Req() req: RequestWithUser,
+    @Body() body: { source?: 'library' | 'document'; doc_id?: string; max_pages?: number },
+  ) {
+    const userId = requireUserId(req)
+    if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
+    const source = body.source === 'document' ? 'document' : 'library'
+    const data = await this.docxEditService.imagePages(
+      userId, source, body.doc_id, Math.min(30, Number(body.max_pages) || 9),
+    )
+    return { code: 200, msg: 'success', data }
+  }
+
   @Post('index-text')
   @HttpCode(200)
   async indexText(

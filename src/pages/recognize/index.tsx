@@ -29,7 +29,7 @@ import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import {
   fetchSubjects, recognizePaper, recognizeSeparate,
   recognizeDocumentByUrl, uploadFile, uploadImage, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
-  recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages,
+  recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
   warmupOcr, warmupQuiet,
   type Subject, type RecognizeResult, type LibraryDoc, type ImageAction, type WrongBlockSummary, type PageTextSegment, type BoardExportItem, type CreateTimelinePayload, type PageFigure, type CropUploaded,
 } from '@/services/api'
@@ -1152,9 +1152,11 @@ export default function RecognizePage() {
   }
 
   /**
-   * 思傅 2026-11-17：错题提取支持从资料库选文件。
+   * 思傅 2026-11-17：题答分传支持从资料库选文件。
    * PDF → 走同一条 `/api/ocr/doc-pages` 出页图；图片 → 资料库已有云端 URL，
-   * 直接作为来源页（不再二次上传）；Word/TXT 没有页图，明确告知不静默跳过。
+   * 直接作为来源页（不再二次上传）；
+   * P-067（2026-11-28）：Word(.docx) → 服务端抽出内嵌图片作为来源页——像
+   * 「数学改错题集」这种整篇截图 Word 终于能逐图裁剪；TXT 确无页图，明确拒绝。
    */
   const addBoardPagesFromLibraryDoc = async (d: LibraryDoc) => {
     if (boardBusy) return
@@ -1187,7 +1189,43 @@ export default function RecognizePage() {
       Taro.showToast({ title: '已从资料库加入 1 页，请先识别再按题号定位', icon: 'none' })
       return
     }
-    Taro.showToast({ title: 'Word/TXT 没有页图，请先转成 PDF 再从资料库选择', icon: 'none' })
+    const isWord = /\.docx?$/i.test(d.name || '') || /wordprocessingml|docx/i.test(d.mime_type || '')
+    if (isWord) {
+      if (!d.id) {
+        Taro.showToast({ title: '该文档缺少资料 id，无法提取图片', icon: 'none' })
+        return
+      }
+      setBoardBusy(true)
+      Taro.showLoading({ title: '正在提取 Word 图片…', mask: true })
+      try {
+        const r = await fetchDocxImagePages(d.id, room)
+        const added: BoardPage[] = r.pages.map((p) => ({
+          id: ++boardIdRef.current,
+          url: p.url,
+          w: p.width,
+          h: p.height,
+          segments: [],
+          ocr: 'idle' as const,
+        }))
+        if (!added.length) throw new Error('这份 Word 里没有可裁剪的图片')
+        setBoardPages((prev) => [...prev, ...added])
+        setActivePage(boardPages.length)
+        hideLoadingSafe()
+        Taro.showToast({
+          title: `已加入 ${added.length} 张图片，请先识别再按题号定位`,
+          icon: 'none',
+        })
+      } catch (e) {
+        console.error('Word 图片提取失败', e)
+        hideLoadingSafe()
+        Taro.showToast({ title: e instanceof Error ? e.message : 'Word 图片提取失败', icon: 'none' })
+      } finally {
+        hideLoadingSafe()
+        setBoardBusy(false)
+      }
+      return
+    }
+    Taro.showToast({ title: 'TXT 没有页图，请先转成 PDF 再从资料库选择', icon: 'none' })
   }
 
   /**
@@ -2538,7 +2576,7 @@ export default function RecognizePage() {
                 </View>
               </View>
               <Text className="block text-xs text-muted-foreground mb-3">
-                资料库里 PDF 会生成页图、图片直接作来源页；Word/TXT 没有页图，请另存为 PDF
+                资料库里 PDF 生成页图、Word 提取内嵌图片、图片直接作来源页；TXT 没有页图
               </Text>
               {/*
                 思傅 2026-11-17 二修：这里只做展示与「回到顶部输入框」的快捷入口，
@@ -2562,7 +2600,12 @@ export default function RecognizePage() {
                 onClick={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
               >
                 <Input
-                  focus={seqTopFocus}
+                  // P-067 / D-175：iOS 上 input 聚焦会切成非同层，受控 ScrollView 一滚，
+                  // 原生光标就留在旧屏幕坐标、压到背景文字上（思傅复现）。同层渲染根治。
+                  alwaysEmbed
+                  // 聚焦属性只在 true 时下发：微信里 `focus={false}` 是「强制失焦」，
+                  // 不是「不指定」（工程教训录 L29 / fce5703）。
+                  {...(seqTopFocus ? { focus: true } : {})}
                   adjustPosition={false}
                   cursorSpacing={24}
                   style={{ flex: 1, width: '100%', height: 42, fontSize: 16, lineHeight: '42px', padding: 0, margin: 0, color: INK }}

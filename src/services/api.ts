@@ -1050,6 +1050,26 @@ export function fetchDocxStructure(source: EditSource, docId: string) {
   )
 }
 
+/** P-067：Word 内嵌图片作为题答分传来源页（服务端按 user_id 取文件，前端只传 doc_id） */
+export interface DocxImagePage {
+  index: number
+  url: string
+  width: number
+  height: number
+  ext: string
+}
+
+export function fetchDocxImagePages(docId: string, maxPages = 9) {
+  return unwrap<{ total: number; pages: DocxImagePage[] }>(
+    Network.request({
+      url: '/api/library/docx-image-pages',
+      method: 'POST',
+      data: { source: 'library', doc_id: docId, max_pages: maxPages },
+      header: authHeaders(),
+    }),
+  )
+}
+
 export type DocEditOpPayload =
   | { op: 'replace_text'; paragraph_id: string; text: string }
   | { op: 'add_text'; text: string }

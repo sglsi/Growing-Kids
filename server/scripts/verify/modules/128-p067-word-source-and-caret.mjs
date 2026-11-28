@@ -1,0 +1,83 @@
+// 模块 128：题答分传 Word 来源页 + 题号输入光标同层（P-067 / D-175）
+//
+// 静态契约：真机上「Word 内嵌图是否裁得准、光标是否不再压背景字」由思傅验收。
+// 本模块只锁住接线与不出货就会回退的纪律：用户隔离、只读、格式分流、同层渲染。
+
+import fs from 'fs'
+import path from 'path'
+import { Module } from '../lib/harness.mjs'
+
+const m = new Module('M128', '题答分传 Word 来源页与题号输入光标（P-067）')
+const ROOT = path.resolve(process.cwd(), '..')
+const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
+
+const RECOG = 'src/pages/recognize/index.tsx'
+const API = 'src/services/api.ts'
+const DOCX = 'server/src/document/ooxml-docx-edit.ts'
+const SVC = 'server/src/library/library-docx-edit.service.ts'
+const CTRL = 'server/src/library/library.controller.ts'
+
+m.test('A1 服务端：从 docx 只读抽内嵌图片，按 user_id 隔离', (c) => {
+  const d = read(DOCX)
+  c.ok(/export interface DocImageBytes/.test(d), '须导出图片字节结构，供服务层上传')
+  c.ok(/export async function extractDocxImageBytes\(buf: Buffer, maxImages = 30\)/.test(d), '须有独立抽图函数')
+  c.ok(/parseDocxStructure\(buf\)/.test(d), '图片顺序必须与既有 docx 结构解析同源（不拿相邻图顶替）')
+  c.ok(/zip\.file\(resolveDocxImagePath\(img\.target\)\)/.test(d), '必须按 rels target 取真实 zip 条目')
+  c.ok(!/from 'child_process'/.test(d) && !/spawn\(|exec\(/.test(d), '禁止起外部进程渲染整页重走生产 soffice 红线')
+
+  const s = read(SVC)
+  c.ok(/async imagePages\(\s*userId: string,/.test(s), '服务入口必须接 userId')
+  c.ok(/await this\.loadOwner\(userId, source, id\)/.test(s), 'file_key 只能从 getForEdit(user_id) 拿，不信前端')
+  c.ok(/extractDocxImageBytes\(buf, 30\)/.test(s), '必须调用同源抽图')
+  c.ok(/sharp\(img\.data\)\.metadata\(\)/.test(s), '用 sharp 读真实尺寸，尺寸读不出就跳过而不是给 0×0')
+  c.ok(/if \(!meta\?\.width \|\| !meta\?\.height\) continue/.test(s), '解析不了的图片必须跳过，不许拿相邻图顶替')
+  c.ok(/storage\.uploadBuffer\(img\.data/.test(s), '图片上传为独立对象，供前端作来源页')
+  c.ok(!/editDocx\(/.test(s.slice(s.indexOf('async imagePages'), s.indexOf('/** 保真改写'))), '只读链路不得改写原 docx')
+})
+
+m.test('A2 接口：静态路由在参数路由之前，错误提示说人话', (c) => {
+  const ctrl = read(CTRL)
+  const at = ctrl.indexOf("@Post('docx-image-pages')")
+  const paramAt = ctrl.indexOf("@Post(':id/index-text')")
+  c.ok(at > 0 && paramAt > at, '静态路由必须声明在 :id/index-text 之前，否则会被参数路由吃掉')
+  c.ok(/requireUserId\(req\)/.test(ctrl.slice(at, at + 700)), '接口必须取 user_id')
+  c.ok(/if \(!body\?\.doc_id\) throw new BadRequestException\('doc_id 必填'\)/.test(ctrl.slice(at, at + 700)), 'doc_id 必填')
+  c.ok(/Math\.min\(30, Number\(body\.max_pages\) \|\| 9\)/.test(ctrl), '页数上限必须夹在 30 以内')
+  const svc = read(SVC)
+  c.ok(/没有可裁剪的图片，请改用「导入文档」/.test(svc), '纯文字 Word 要说明去哪条路，不给空白页')
+})
+
+m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) => {
+  const rec = read(RECOG)
+  c.ok(/fetchDocxImagePages,/.test(rec), '必须引入新接口')
+  c.ok(rec.includes("const isWord = /\\.docx?$/i.test(d.name"), 'Word 判定在 TXT 拒绝之前')
+  c.ok(/await fetchDocxImagePages\(d\.id, room\)/.test(rec), '必须按剩余页容量取图片页')
+  c.ok(/url: p\.url,[\s\S]{0,60}w: p\.width,[\s\S]{0,40}h: p\.height/.test(rec), '图片页尺寸用服务端 sharp 结果')
+  c.ok(/TXT 没有页图/.test(rec), 'TXT 仍明确拒绝')
+  c.ok(/Word 提取内嵌图片/.test(rec), '界面文案须说明 Word 现在可用')
+  c.ok(/最多添加 \$\{MAX_BOARD_PAGES\} 页/.test(rec), 'Word 来源页同样受 9 页上限')
+
+  const api = read(API)
+  c.ok(/export function fetchDocxImagePages\(docId: string, maxPages = 9\)/.test(api), '前端接口须只传 doc_id（不传 file_key）')
+  c.ok(/url: '\/api\/library\/docx-image-pages'/.test(api), '路径与后端路由一致')
+  c.ok(/header: authHeaders\(\)/.test(api.slice(api.indexOf('export function fetchDocxImagePages'), api.indexOf('export function fetchDocxImagePages') + 500)), '写接口必带鉴权头')
+  c.ok(/return unwrap</.test(api.slice(api.indexOf('export function fetchDocxImagePages'), api.indexOf('export function fetchDocxImagePages') + 300)), 'service 自己 unwrap，禁止调用方 .data.data')
+})
+
+m.test('A4 题号输入框：同层渲染 + 条件 focus + 光标纪律不回退', (c) => {
+  const s = read(RECOG)
+  const cardStart = s.indexOf('P-031：按题号提取 ——')
+  const cardEnd = s.indexOf('题目清单：每题', cardStart)
+  const card = s.slice(cardStart, cardEnd)
+  c.ok(/id="seq-inline-input"/.test(card), '容器 id 不能被改掉，键盘避让靠它量')
+  c.ok(/alwaysEmbed/.test(card), 'iOS 上必须强制同层，否则 ScrollView 一滚原生光标就压到背景文字上')
+  c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), 'focus 只在 true 时下发；微信里 focus={false} 是强制失焦')
+  c.ok(!/focus=\{seqTopFocus\}/.test(card), '不许再无条件下发布尔 focus')
+  c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), 'D-132 键盘避让不能丢')
+  c.ok(/onBlur=\{\(\) => setSeqTopFocus\(false\)\}/.test(card), '失焦仍复位状态（属性本身不再下发 false）')
+  c.ok(/flushSync\(\(\) => setSeqInput\(next\)\)/.test(s), '受控上抛必须当场 flushSync，否则光标甩末尾')
+  c.ok(/value=\{seqInput\}/.test(card), '受控 value 必传')
+  c.ok(!/defaultValue\s*=/.test(card), '不许 defaultValue')
+})
+
+export default m

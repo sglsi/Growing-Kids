@@ -76,6 +76,39 @@ export async function parseDocxStructure(buf: Buffer): Promise<DocStructure> {
   return { paragraphs, images }
 }
 
+export interface DocImageBytes {
+  rId: string
+  ext: string
+  data: Buffer
+}
+
+/** rels 里的 Target 相对 word/document.xml；兼容 /word/…、word/…、media/…、../media/… */
+function resolveDocxImagePath(target: string): string {
+  let p = String(target || '').replace(/\\/g, '/').replace(/^\/+/, '')
+  if (p.startsWith('../')) p = p.replace(/^(\.\.\/)+/, '')
+  if (p.startsWith('word/')) return p
+  if (p.startsWith('media/')) return `word/${p}`
+  return `word/${p}`
+}
+
+/**
+ * P-067：按文档出现序取出 docx 内嵌图片原始 bytes（只读）。
+ * 与 `parseDocxStructure` 共用同一份 rels 映射，图片 id/顺序完全一致；
+ * 只做 zip 读取，不用 LibreOffice 渲染整页（生产 soffice 红线）。
+ */
+export async function extractDocxImageBytes(buf: Buffer, maxImages = 30): Promise<DocImageBytes[]> {
+  const struct = await parseDocxStructure(buf)
+  const zip = await JSZip.loadAsync(buf)
+  const out: DocImageBytes[] = []
+  for (const img of struct.images.slice(0, Math.max(0, Math.min(maxImages, 100)))) {
+    const entry = zip.file(resolveDocxImagePath(img.target))
+    if (!entry) continue
+    const data = await entry.async('nodebuffer')
+    if (data?.length) out.push({ rId: img.rId, ext: img.ext, data })
+  }
+  return out
+}
+
 export type DocEditOp =
   | { op: 'replace_text'; paragraph_id: string; text: string }
   | { op: 'add_text'; text: string }
