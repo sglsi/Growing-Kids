@@ -1,18 +1,21 @@
+import { useState } from 'react'
 import { View, Text, ScrollView } from '@tarojs/components'
+import { useRouter } from '@tarojs/taro'
+import { Input } from '@/components/ui/input'
 import { useFontScaleClass } from '@/services/font-scale'
+import { HELP_TASKS, HELP_TOPIC_LABEL, type HelpTopic } from '@/constants/help-content'
 
 /**
- * 学习手册（原拟名「功能一览」，按内容实质改名）。
+ * 学习手册 / 帮助中心（原拟名「功能一览」，按内容实质改名）。
  *
- * 这一页回答两件事：**为什么这样设计**、**每个功能怎么用**。
- * 内容是 GK-SRS-20a（规范层）/ 20b（证据层）的通俗摘要，不是原文照搬。
+ * P-063 P1：从「设计来由 + 功能一览」升级为**按任务组织、可搜索**的帮助中心：
+ *  - 页内问号带 topic 跳来，对应任务置顶并写明「已定位到」；
+ *  - 搜索只过滤任务章节，按「用户要做的事」给具体步骤。
  *
  * 合规边界（个人主体 + 教育信息服务类目）：
  *  - 文案保持中性，不写课程化、培训化或结果承诺类的表述（禁用词以 M16 为准）；
  *  - 不宣称任何效果，不作权威背书；
  *  - 不引入拍照搜题形态；全页纯静态、零网络请求、零写操作、零个人信息。
- *
- * 用词约定：讲的是「记录与回顾的习惯」，不是教学方法，也不是学习建议的权威来源。
  */
 
 type Section = {
@@ -80,30 +83,68 @@ const SECTIONS: Section[] = [
 
 export default function GuidePage() {
   const fontClass = useFontScaleClass()
+  const router = useRouter()
+  const topic = (router.params?.topic || '') as HelpTopic
+  const [keyword, setKeyword] = useState('')
+
+  const q = keyword.trim()
+  const tasks = HELP_TASKS.filter((t) =>
+    !q || `${t.title}${t.lead}${t.steps.join('')}`.includes(q))
+  // 页内问号直达：把对应任务排到最前，其余顺序不变
+  const ordered = topic
+    ? [...tasks].sort((a, b) => (a.topic === topic ? -1 : b.topic === topic ? 1 : 0))
+    : tasks
+
   return (
     <View className={`min-h-screen bg-background ${fontClass}`}>
       <ScrollView scrollY className="h-screen">
         <View className="px-4 py-4 pb-10">
           <Text className="block text-xl font-semibold text-foreground">学习手册</Text>
-          <Text className="mt-1 block text-xs text-muted-foreground">
-            为什么这样设计 · 每个功能怎么用
+          <Text className="mt-1 block text-sm text-muted-foreground">
+            帮助中心 · 按你要做的事查找，可搜索；点「我的 → 学习手册」可随时回来
           </Text>
 
-          <View className="mt-4 rounded-2xl border border-border p-4">
-            <Text className="block text-sm leading-6 text-foreground">
-              这本小册子讲的是记录与回顾的习惯：把散在纸上的题目收拢起来，隔些日子再做一次，把做错的地方改明白。
-              小程序只提供记录和回顾的工具，不是课程，也不提供讲解答案；所有内容都由你自己录入、自己核对。
-            </Text>
+          <Input
+            className="mt-4 h-11 rounded-xl"
+            placeholder="搜步骤，例如：符号、打印、删除"
+            value={keyword}
+            onInput={(e) => setKeyword(e.detail.value)}
+          />
+
+          {topic && HELP_TOPIC_LABEL[topic] ? (
+            <View className="mt-3 rounded-xl bg-muted px-3 py-2">
+              <Text className="block text-sm text-foreground">已定位到：{HELP_TOPIC_LABEL[topic]}</Text>
+            </View>
+          ) : null}
+
+          {ordered.length ? (
+            ordered.map((t) => (
+              <View key={t.topic} id={`help-${t.topic}`} className="mt-5 rounded-2xl border border-border p-4">
+                <Text className="block text-base font-semibold text-foreground">{t.title}</Text>
+                <Text className="mt-1 block text-sm font-medium text-foreground">{t.lead}</Text>
+                {t.steps.map((s, i) => (
+                  <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">{`${i + 1}. ${s}`}</Text>
+                ))}
+              </View>
+            ))
+          ) : (
+            <View className="mt-5 rounded-2xl border border-border p-4">
+              <Text className="block text-sm text-foreground">没有匹配的帮助条目</Text>
+              <Text className="mt-1 block text-sm text-muted-foreground">换个词试试，或清空搜索看全部类别。</Text>
+            </View>
+          )}
+
+          <View className="mt-6 rounded-2xl border border-border p-4">
+            <Text className="block text-sm font-semibold text-foreground">为什么这样设计</Text>
+            <Text className="mt-1 block text-xs text-muted-foreground">设计来由与功能一览（不搜索时完整展示）</Text>
           </View>
 
-          {SECTIONS.map((s) => (
+          {!q && SECTIONS.map((s) => (
             <View key={s.heading} className="mt-5">
               <Text className="block text-base font-semibold text-foreground">{s.heading}</Text>
               <Text className="mt-1 block text-sm font-semibold text-foreground">{s.lead}</Text>
               {s.paragraphs.map((p, i) => (
-                <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">
-                  {p}
-                </Text>
+                <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">{p}</Text>
               ))}
               {s.related && (
                 <Text className="mt-2 block text-xs text-muted-foreground">对应功能：{s.related}</Text>
@@ -122,4 +163,3 @@ export default function GuidePage() {
     </View>
   )
 }
-

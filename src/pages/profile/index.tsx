@@ -677,8 +677,8 @@ export default function ProfilePage() {
                 <BookOpen size={20} color={INK} />
               </View>
               <View className="flex-1">
-                <Text className="block text-base font-semibold text-foreground">学习手册</Text>
-                <Text className="block text-xs text-muted-foreground">为什么这样设计 · 每个功能怎么用</Text>
+                <Text className="block text-base font-semibold text-foreground">学习手册 · 帮助中心</Text>
+                <Text className="block text-xs text-muted-foreground">按录入 / 编辑 / 组卷 / 删除查找 · 可搜索</Text>
               </View>
               <Text className="text-sm text-muted-foreground">›</Text>
             </View>
