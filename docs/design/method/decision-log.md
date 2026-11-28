@@ -5483,6 +5483,9 @@ ui:check 全绿（新按钮用 text-sm，V3 text-xs 计数不增加）。
 - 失败原因两类：28 条「未识别到任何文字」（占位/纯色 PNG）、6 条「PDF 渲染失败：nonzero-exit」（空白测试 PDF）——**是测试素材本身没有内容，不是识别质量回归**。
 - 网盘另有 78,400 条（`netdisk_files`，全在 `cc6d7b10`）：`ok` 20,578 / `pending` 56,928 / `none` 828 / `review` 66，走 `netdisk-extract-text.mjs` + `gk-netdisk-index.timer`（周日 04:23，上次触发 11-22 04:30），**与 OCR 队列失败无关**。网盘 pending 的大头是脚本明确不覆盖的类型（`.doc`、pdf≥1MB 可抽率低、扫描版 OCR 成本不可行），不能用「34 条失败」解释。
 
+**发货**：`pnpm build:weapp` 成功（9.75s）；`release-check --dev` 11 通过 / 2 警告 / **0 阻断**（角标 `42b4c8a` = HEAD）；
+CLI 上传开发版 **2026.11.28.4**（**1,190,828 Byte**，`√ upload`）。本轮**未改后端、未部署 dist、未动数据库**，无需重启 gk-api；仅开发版，未提审、未发正式版。
+
 **建议（未实施，等思傅拍板）**
 1. 34 条失败 job 与其测试资料可直接清理（走备份 + 逐条删 + 校验，遵守 D-156 物理删除口径）；它们不占用户可见数据，也不影响 Si 的资料。
 2. 网盘 5.7 万 pending 若要推进，另开提案按 `netdisk-extract-text.mjs --dry-run` 先算量-本，不拿 OCR 队列当入口。
@@ -5492,3 +5495,4 @@ ui:check 全绿（新按钮用 text-sm，V3 text-xs 计数不增加）。
 **验证**
 - 新增 **M126 3/3**：首页色块 py-4 / 48px 图标 / 16px 标题 / shrink-0 / min-w-0、统计卡相对位置与 D-127 次入口不回潮、「已索引不给按钮」与手册口径。
 - 回归 **86/86**；`tsc` 0 错、`lint:build` 0 warning、`ui:check` V1–V6 违规 0（text-xs 基线 422、<12px 预算 15 均未放宽）。
+**状态**：本地拆分提交（881e0c2 / 42b4c8a）、未 push（push 等思傅指示）。
