@@ -33,14 +33,17 @@ interface Props {
  * 等满超时，界面永远转圈。改为 deps 只跟 visible + reloadKey，失败落
  * error 态停手，由用户点「重试」再拉。
  */
+/** D-068：未归类目录的哨兵值，与资料库页 / 后端 `/api/library` 同口径 */
+const ROOT_FOLDER = 'root'
+
 /**
- * 文件夹完整路径（根 → 当前）。MAX_DEPTH 防脏数据成环把选择器卡死。
- * 返回 '' 表示根目录（老数据 folder_id 为空）。
+ * 文件夹路径（根 → 当前）的逐层节点。MAX_DEPTH 防脏数据成环把选择器卡死。
+ * 返回 [] 表示「全部资料」或「未归类」（老数据 folder_id 为空）。
  */
-function folderPathOf(folders: LibraryFolder[], folderId: string | null | undefined): string {
-  if (!folderId) return ''
+function folderPathRows(folders: LibraryFolder[], folderId: string | null | undefined): LibraryFolder[] {
+  if (!folderId || folderId === ROOT_FOLDER) return []
   const byId = new Map(folders.map((f) => [f.id, f]))
-  const names: string[] = []
+  const rows: LibraryFolder[] = []
   const seen = new Set<string>()
   let cursor: string | null = folderId
   for (let depth = 0; cursor && depth < 32; depth++) {
@@ -48,10 +51,15 @@ function folderPathOf(folders: LibraryFolder[], folderId: string | null | undefi
     seen.add(cursor)
     const f = byId.get(cursor)
     if (!f) break
-    names.unshift(f.name)
+    rows.unshift(f)
     cursor = f.parent_id ?? null
   }
-  return names.join(' / ')
+  return rows
+}
+
+/** 保留 D-081 的路径文案；同时供面包屑逐层点击复用 */
+function folderPathOf(folders: LibraryFolder[], folderId: string | null | undefined): string {
+  return folderPathRows(folders, folderId).map((f) => f.name).join(' / ')
 }
 
 export default function MaterialPicker({ visible, onClose, onSelect, title, subjectId }: Props) {
@@ -65,13 +73,19 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
   /** D-086：只看本科目 / 看全部。题目未归类时恒为 all（无筛选条） */
   const [scope, setScope] = useState<'subject' | 'all'>(subjectId ? 'subject' : 'all')
   const [subjectName, setSubjectName] = useState('')
+  /**
+   * P-066：资料库文件夹浏览。null＝全部资料（保持 D-081 旧口径，默认不隐藏任何文件）；
+   * ROOT_FOLDER＝未归类；其它＝该文件夹直属资料（不递归，和资料库页一致）。
+   */
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null)
   const prevVisibleRef = useRef(false)
 
-  // 每次重新打开都回到「本科目」——上一次为了找别的科目文件切到「全部」，
+  // 每次重新打开都回到「本科目 + 全部资料」——上一次为找文件切到别的目录/科目，
   // 不该延续到下一道题（那等于把筛选悄悄失效）。
   useEffect(() => {
     if (visible && !prevVisibleRef.current) {
       setScope(subjectId ? 'subject' : 'all')
+      setCurrentFolderId(null)
     }
     prevVisibleRef.current = visible
   }, [visible, subjectId])
@@ -101,7 +115,11 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
       try {
         // 文件夹信息是辅助展示：拉取失败不能挡住选文件（老库可能没有该表）
         const [res, folderList] = await Promise.all([
-          fetchLibrary({ pageSize: 100, subjectId: onlySubject ? (subjectId as string) : undefined }),
+          fetchLibrary({
+            pageSize: 100,
+            subjectId: onlySubject ? (subjectId as string) : undefined,
+            folderId: currentFolderId ?? undefined,
+          }),
           fetchLibraryFolders().catch((e) => {
             console.warn('资料库文件夹加载失败（不影响选文件）', e)
             return [] as LibraryFolder[]
@@ -119,9 +137,23 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
       }
     })()
     return () => { cancelled = true }
-  }, [visible, reloadKey, scope, subjectId])
+  }, [visible, reloadKey, scope, subjectId, currentFolderId])
 
   if (!visible) return null
+
+  const enterFolder = (id: string | null) => setCurrentFolderId(id)
+  /** 当前目录的直属子文件夹；根目录 id 恒为 null，不能把「未归类」当作文件夹的 parent */
+  const childFolders = folders.filter(
+    (f) => (f.parent_id ?? null) === (currentFolderId === ROOT_FOLDER ? '__root_no_child__' : currentFolderId),
+  )
+  const pathRows = folderPathRows(folders, currentFolderId)
+  const emptyHint = subjectId && scope === 'subject'
+    ? `${subjectName || '本科目'}下还没有资料\n可以点上方「全部资料」，或先到资料库给文件归属科目`
+    : currentFolderId === ROOT_FOLDER
+      ? '未归类里还没有资料\n点上方「全部资料」看所有文件'
+      : currentFolderId
+        ? '这个文件夹还没有资料\n点上方「全部资料」返回'
+        : '资料库暂无内容\n先导入 PDF / Word / TXT，系统会自动归档到这里'
 
   return (
     <View
@@ -171,6 +203,59 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
           </View>
         ) : null}
 
+        {/* P-066：和资料库一致的文件夹浏览（面包屑 + 直属子文件夹），默认「全部资料」不隐藏旧文件 */}
+        {folders.length > 0 ? (
+          <View className="px-3 py-2 border-b border-border">
+            <ScrollView scrollX style={{ whiteSpace: 'nowrap' }}>
+              <View style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center' }}>
+                <View
+                  onClick={() => enterFolder(null)}
+                  style={{ padding: '6px 12px', borderRadius: 8, backgroundColor: currentFolderId === null ? '#e8efe0' : '#f3f4f0' }}
+                >
+                  <Text className="block text-sm" style={{ color: INK }}>全部资料</Text>
+                </View>
+                {currentFolderId ? (
+                  currentFolderId === ROOT_FOLDER ? (
+                    <View style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center' }}>
+                      <Text className="block text-sm text-muted-foreground" style={{ padding: '0 4px' }}>›</Text>
+                      <View style={{ padding: '6px 12px', borderRadius: 8, backgroundColor: '#e8efe0' }}>
+                        <Text className="block text-sm" style={{ color: INK }}>未归类</Text>
+                      </View>
+                    </View>
+                  ) : (
+                    pathRows.map((f) => (
+                      <View key={f.id} style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center' }}>
+                        <Text className="block text-sm text-muted-foreground" style={{ padding: '0 4px' }}>›</Text>
+                        <View
+                          onClick={() => enterFolder(f.id)}
+                          style={{ padding: '6px 12px', borderRadius: 8, backgroundColor: f.id === currentFolderId ? '#e8efe0' : '#f3f4f0' }}
+                        >
+                          <Text className="block text-sm" style={{ color: INK }}>{f.name}</Text>
+                        </View>
+                      </View>
+                    ))
+                  )
+                ) : null}
+              </View>
+            </ScrollView>
+            {childFolders.length > 0 ? (
+              <View className="mt-2 space-y-1">
+                {childFolders.map((f) => (
+                  <View
+                    key={f.id}
+                    className="flex flex-row items-center gap-2 rounded-xl border border-border px-3 py-2"
+                    onClick={() => enterFolder(f.id)}
+                  >
+                    <Text className="flex-shrink-0" style={{ fontSize: 16 }}>📁</Text>
+                    <Text className="flex-1 block text-sm text-foreground truncate">{f.name}</Text>
+                    <Text className="block text-sm text-muted-foreground flex-shrink-0">›</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
         <ScrollView scrollY style={{ maxHeight: '55vh' }}>
           {loading ? (
             <View className="py-10 flex items-center justify-center">
@@ -194,11 +279,7 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
             </View>
           ) : docs.length === 0 ? (
             <View className="py-10 px-6 flex items-center justify-center">
-              <Text className="block text-sm text-muted-foreground text-center">
-                {subjectId && scope === 'subject'
-                  ? `${subjectName || '本科目'}下还没有资料\n可以点上方「全部资料」，或先到资料库给文件归属科目`
-                  : '资料库暂无内容\n先导入 PDF / Word / TXT，系统会自动归档到这里'}
-              </Text>
+              <Text className="block text-sm text-muted-foreground text-center">{emptyHint}</Text>
             </View>
           ) : (
             <View className="p-3">
