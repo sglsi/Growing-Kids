@@ -271,16 +271,43 @@ export class ImageService {
    *   旧实现拿「原图 1280」比「处理图 2x=2560」，尺度不同本身就会造成版面切分/字符集漂移，
    *   分数里混着尺度差；而且 2560 图正是侧车内存峰值主因（生产 MemoryPeak 2.15G / Max 2.4G，
    *   贴顶后 Paddle 抛 std::exception 进入半死态）。归一后差异只剩增强本身，峰值也回落到 1280 水平。
+   *
+   * P-074 R1：**侧车唤醒与预热不计入校验预算**。
+   *   计时器是在「归一 + 上传」之后才创建的，而侧车空闲 15min 就被回收（家长使用稀疏 ⇒ 几乎
+   *   每次都冷启）：生产实测「端口就绪 2s + 预热 14643ms」完整落在 45s 预算内，再加上冷态首发
+   *   推理 19.2s，本来能通过的校验被记成「超时」（7 天启动 30 次，不是偶发）。
+   *   ⇒ 计时前先 `warmupSidecar()`（D-079 既有入口，已含「端口 → 探针预热 → 模型驻留」），
+   *   热态走 `/healthz` 探活毫秒级返回，冷态才付那 15s，且不计入预算。
+   *   ⚠️ 唤醒上限用独立变量 `IMG_OCR_WAKE_MS`：它和 `IMG_OCR_TIMEOUT_MS` 语义不同
+   *   （前者＝机器起不来，后者＝这张图比不完），混用会让下一次排查又分不清是谁超时。
    */
   private async verifyOcrConsistency(
     srcUrl: string,
     srcBuffer: Buffer,
     processedBuffer: Buffer,
     forwardHeaders: Record<string, string>,
-  ): Promise<{ accept: boolean; verified: boolean; consistency?: OcrConsistency; procUrl?: string; reason?: string }> {
+  ): Promise<{
+    accept: boolean
+    verified: boolean
+    consistency?: OcrConsistency
+    procUrl?: string
+    reason?: string
+    /** P-074 R2：失败归因。low-score＝图片退化；timeout/unavailable＝服务侧没做成（不得指控图片） */
+    reasonCode?: 'low-score' | 'timeout' | 'unavailable'
+  }> {
     const timeoutMs = Number(process.env.IMG_OCR_TIMEOUT_MS || 45000)
     let timer: NodeJS.Timeout | undefined
     try {
+      // ⓪ 先把侧车唤醒并预热（模型驻留），**在计时器之外**——见上方 P-074 R1 说明。
+      //    唤醒失败不提前中断：VLM 兜底可能仍可用，真正的兜底是下面 45s 计时 + fail-closed。
+      const wake = await this.ocrService.warmupSidecar(Number(process.env.IMG_OCR_WAKE_MS || 45000))
+      if (wake.elapsedMs > 200) {
+        console.log(
+          `[image] OCR 一致性校验：侧车唤醒+预热 ${wake.elapsedMs}ms` +
+            `（${wake.disabled ? '外部侧车模式' : wake.ready ? '就绪' : '⚠️未就绪'}），不计入校验预算`,
+        )
+      }
+
       // ① 同尺度归一：长边超过上限的缩到上限（不放大），保证两张图「排版尺寸」一致
       const verifyEdge = Number(process.env.IMG_OCR_VERIFY_EDGE || 1280)
       const normalizeEdge = async (buf: Buffer): Promise<{ buf: Buffer; from: number; resized: boolean }> => {
@@ -337,13 +364,20 @@ export class ImageService {
         consistency,
         procUrl,
         reason: consistency.similar ? undefined : `识别一致性偏低(${consistency.score.toFixed(2)} < ${threshold})`,
+        // P-074 R2：只有「比拼做完了、分不够」才算图片退化；其余归服务侧。
+        reasonCode: consistency.similar ? undefined : 'low-score',
       }
     } catch (e) {
       // 校验本身失败时回退原图，而不是把「未经验证的处理图」直接交给用户。
       // 全项目红线「宁可不处理，不能处理坏」（智能高清方法论 §4）：
       // 旧实现 catch 默认 accept:true，等于校验挂了就放行，正好会把处理坏的图发出去。
-      console.warn('[image] OCR 一致性校验失败，回退原图：', (e as Error).message)
-      return { accept: false, verified: false, reason: `一致性校验未完成：${(e as Error).message}` }
+      const msg = (e as Error).message
+      // P-074 R2：把「校验没做成」与「图片退化」分开记账——这两种失败面向用户必须说不同的话。
+      //   超时：45s 内两张图没比完（侧车排队/半死）；其余（侧车 5xx、推理 std::exception、
+      //   无结果）统一归「服务不可用」。两类都仍然回退原图，变的只是归因与文案。
+      const reasonCode: 'timeout' | 'unavailable' = /超时/.test(msg) ? 'timeout' : 'unavailable'
+      console.warn(`[image] OCR 一致性校验失败，回退原图（${reasonCode}，服务侧）：`, msg)
+      return { accept: false, verified: false, reason: `一致性校验未完成：${msg}`, reasonCode }
     } finally {
       if (timer) clearTimeout(timer)
     }
@@ -1807,18 +1841,23 @@ export class ImageService {
       dto.verify_ocr !== false &&
       preset !== 'original'
     let ocrFallback = false
-    let verifyInfo: { verified: boolean; consistency?: OcrConsistency; reason?: string } | undefined
+    let verifyInfo:
+      | { verified: boolean; consistency?: OcrConsistency; reason?: string; reasonCode?: 'low-score' | 'timeout' | 'unavailable' }
+      | undefined
     let outputBuffer = result.buffer
     if (ocrVerifyEnabled) {
       // D-129：把原图 buffer 一并传入——校验需要把两张图归一到同一长边，
       // 不重新下载（srcBuffer 就是本次 enhance 的输入）。
       const v = await this.verifyOcrConsistency(dto.image_url, srcBuffer, result.buffer, forwardHeaders)
-      verifyInfo = { verified: v.verified, consistency: v.consistency, reason: v.reason }
+      verifyInfo = { verified: v.verified, consistency: v.consistency, reason: v.reason, reasonCode: v.reasonCode }
       if (!v.accept) {
         // 回退原图：清晰度未提升，但保证内容可识别（绝不交付劣化图）
         ocrFallback = true
         outputBuffer = srcBuffer
-        console.warn(`[image] 智能高清：OCR 一致性不达标，回退原图。原因：${v.reason}`)
+        // P-074 R2：日志也要分清「图不行」与「服务没做成」——旧文案把服务故障写成了图片问题，
+        // 排查时第一眼就被误导（18:24 那次侧车内存贴顶，日志却像在说图片）。
+        const why = v.reasonCode === 'low-score' ? '内容一致性不达标' : '校验未能完成（服务侧，非图片问题）'
+        console.warn(`[image] 智能高清：${why}，回退原图。原因：${v.reason}`)
       }
     }
 
@@ -1828,7 +1867,11 @@ export class ImageService {
       `[image] 智能高清(SR) 完成：${srcMeta.width}x${srcMeta.height} → ` +
         `${result.width}x${result.height}；模式 ${result.mode} 倍率 x${scale}` +
         (useGate ? `；闸 lane=${cls.lane} cost=${cls.cost}` : '；轻任务(未过闸)') +
-        (ocrVerifyEnabled ? `；OCR一致性${ocrFallback ? '★回退原图' : verifyInfo?.verified ? '通过' : '跳过(校验失败)'}` : ''),
+        (ocrVerifyEnabled
+          ? `；OCR一致性${
+              ocrFallback ? `★回退原图(${verifyInfo?.reasonCode ?? '?'})` : verifyInfo?.verified ? '通过' : '跳过(校验失败)'
+            }`
+          : ''),
     )
     return {
       url,
@@ -1856,18 +1899,32 @@ export class ImageService {
         ocrFallback,
         ocrScore: verifyInfo?.consistency?.score,
         ocrReason: verifyInfo?.reason,
+        // P-074 R2：回退的**归因**单独一个字段。`ocrFallback` 只表示「回退了原图」，
+        // 不表示「这张图不行」——前端据本字段决定是否劝用户重拍（只有 low-score 才劝）。
+        ocrFailure: ocrFallback ? verifyInfo?.reasonCode : undefined,
         // ⭐ OCR 一致性不达标已回退原图：必须告知，否则用户只看到「点了没反应」。
         // D-131：面向家长的说法，不露阈值/一致性分数/算法名词（用户看不懂）。
         // 分数与原因仍留在 debug.ocrScore / debug.ocrReason 供排查，只是不弹给人看。
+        // P-074 R2：文案分流——只有在「比拼做完了、图片确实退化」时才允许暗示图片有问题；
+        //   超时/服务不可用属于服务端自己的事，此时说「这张图片不适合」是误归因（18:24 事故原话）。
         notice: ocrFallback
-          ? {
-              level: 'warn',
-              title: '这次处理不适合这张图片，已保留原图',
-              message:
-                '刚才的处理让图片里的文字变得不容易识别了。\n' +
-                '为了避免影响后面的搜题和整理，这次没有采用处理后的图片，已经保留原来的图片。\n\n' +
-                '可以换个更轻的处理方式再试一次：降低处理强度，或者用更小的放大倍数。',
-            }
+          ? verifyInfo?.reasonCode === 'low-score'
+            ? {
+                level: 'warn',
+                title: '这次处理不适合这张图片，已保留原图',
+                message:
+                  '刚才的处理让图片里的文字变得不容易识别了。\n' +
+                  '为了避免影响后面的搜题和整理，这次没有采用处理后的图片，已经保留原来的图片。\n\n' +
+                  '可以换个更轻的处理方式再试一次：降低处理强度，或者用更小的放大倍数。',
+              }
+            : {
+                level: 'info',
+                title: '这次没能核对处理效果，已保留原图',
+                message:
+                  '核对处理效果时服务比较忙，没能在预期时间内完成。\n' +
+                  '为了不把没核对过的图片交给你，这次保留原来的图片。\n\n' +
+                  '稍等一会儿再点一次就好，也可以直接用原图。',
+              }
           : undefined,
         // 限流诊断：heavy 任务过闸，light 任务不过闸
         gate: { enabled: gateOn, heavy: cls.heavy, lane: cls.lane, cost: cls.cost },

@@ -1820,7 +1820,17 @@ export default function ImageEditor({
         | undefined
       // D-150 / Q2：质量不达标已回退原图时，给用户「重新录入 / 保持现状」二选一。
       // 判定用后端 debug.ocrFallback（内部一致性分），用户可见文案不露阈值/分数（D-131）。
-      const qualityFallback = (data as any)?.debug?.ocrFallback === true
+      //
+      // P-074 R2：**只有「图片确实退化」才劝重拍**。`ocrFallback` 只说「回退了原图」，
+      // 不说「这张图不行」——超时/服务不可用也走同一个回退出口，此时劝「重新录入」等于
+      // 把服务端故障甩给用户的照片（18:24 那次侧车内存贴顶就是这么被误归因的）。
+      // 缺 `ocrFailure` 字段（旧后端）时退回旧行为，不会变成无弹窗。
+      const failureCode = (data as any)?.debug?.ocrFailure as
+        | 'low-score' | 'timeout' | 'unavailable'
+        | undefined
+      // ⚠️ 判据是「回退了原图 **且** 归因是 low-score」，不是单独看 ocrFallback。
+      const qualityFallback =
+        (data as any)?.debug?.ocrFallback === true && (!failureCode || failureCode === 'low-score')
       // D-086：先收 mask loading 再弹提示/弹窗（否则 hideLoading 报 toast can't be found，
       // 且 mask 遮罩会盖住弹窗内容）
       hideLoadingSafe()
