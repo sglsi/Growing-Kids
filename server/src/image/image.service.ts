@@ -342,13 +342,49 @@ export class ImageService {
       //      · 故障面变大——侧车抛 std::exception 时两个请求同时撞上，失败计数一次 +2，
       //        直接触发自愈重启（生产日志 `推理失败 1/2` `2/2` 相邻两条就是同一时刻的两个请求）。
       //    串行后：第一个失败若抛错，第二个根本不发（天然短路，不必再空打一次坏服务）。
+      const startedAt = Date.now()
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`OCR 一致性校验超时(${timeoutMs}ms)`)), timeoutMs)
       })
-      const runOcrSerial = async (): Promise<[RecognizedItem[], RecognizedItem[]]> => {
+      const runOcrSerialOnce = async (): Promise<[RecognizedItem[], RecognizedItem[]]> => {
         const a = await this.ocrService.recognizeConsistencyItems([srcN.buf])
         const b = await this.ocrService.recognizeConsistencyItems([procN.buf])
         return [a, b]
+      }
+      /**
+       * P-074 R6c：**偶发失败重试一次**。
+       *
+       * 侧车抛 `std::exception` 是「同一张图时好时坏」——不是稳定故障，隔一两秒再打一次
+       * 大概率就过（R4 生产实测：紧接的两轮，前一轮 16.7s 归 unavailable 回退、下一轮
+       * 19.6s 正常通过）。而 `inferFailThreshold=2`（D-129）会把连续两次失败升级成
+       * **重启侧车**，代价是 20~40s 冷启——先重试一次，比直接重启划算得多。
+       *
+       * 三条硬约束：
+       *   · 只重试「非超时」失败：超时说明预算已经烧掉，再试只会让用户更晚拿到回退；
+       *   · 只在预算还剩 ≥ `IMG_OCR_RETRY_MIN_LEFT_MS`（默认 15s，够两次识别）时重试；
+       *   · 只重试一次，仍失败照旧回退原图并归因 `unavailable`（R2 口径不变）。
+       *
+       * 重试发生在**同一个 45s 计时器之内**，所以总墙钟不变，不会拖成 90s。
+       */
+      const runOcrSerial = async (): Promise<[RecognizedItem[], RecognizedItem[]]> => {
+        try {
+          return await runOcrSerialOnce()
+        } catch (err) {
+          const msg = String((err as Error)?.message || err)
+          if (/超时/.test(msg)) throw err
+          const left = timeoutMs - (Date.now() - startedAt)
+          const minLeft = Number(process.env.IMG_OCR_RETRY_MIN_LEFT_MS || 15000)
+          if (left < minLeft) {
+            console.warn(`[image] OCR 一致性校验失败，且预算不足重试（剩 ${left}ms < ${minLeft}ms）：${msg}`)
+            throw err
+          }
+          const delayMs = Number(process.env.IMG_OCR_RETRY_DELAY_MS || 1200)
+          console.warn(`[image] OCR 一致性校验首次失败（预算剩 ${left}ms），${delayMs}ms 后重试一次：${msg}`)
+          await new Promise((r) => setTimeout(r, delayMs))
+          const out = await runOcrSerialOnce()
+          console.log('[image] OCR 一致性校验重试成功（首次失败属侧车偶发，不归因图片）')
+          return out
+        }
       }
       const [srcItems, procItems] = await Promise.race([runOcrSerial(), timeout])
 
