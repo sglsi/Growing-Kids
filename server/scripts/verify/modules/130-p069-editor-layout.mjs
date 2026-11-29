@@ -20,7 +20,10 @@ const CHECK = 'scripts/ui-check.mjs'
 m.test('A1 顶栏对称 + 未激活图标不再白压浅底', (c) => {
   const s = read(EDITOR)
   const ui = s.slice(s.indexOf('  return ('))
-  c.ok(/<Undo2 size=\{19\} color=\{INK\} \/>\s*[\s\S]{0,120}>重置<\/Text>/.test(ui), '右上角重置必须图文并现，和左侧「退出」对称')
+  // D-184：右上角改为「回退 + 重置」两个并排入口（回退可多步、重置回原图），
+  // 重置图标改用 RotateCcw（语义更贴切）。断言只锁「图文并现、不得退化成纯图标」。
+  c.ok(/<RotateCcw size=\{18\} color=\{INK\} \/>\s*[\s\S]{0,120}>重置<\/Text>/.test(ui), '右上角重置必须图文并现，不得退化成纯图标')
+  c.ok(/<Undo2 size=\{18\} color=\{INK\} \/>\s*[\s\S]{0,120}>回退<\/Text>/.test(ui), '回退同样图文并现')
   c.ok(!/w-8 flex items-center justify-end/.test(ui), '旧的无文字纯图标重置不得回退')
   c.ok(!/BRAND_FOREGROUND\s*:\s*'#ffffff'/.test(ui), 'bg-muted 浅底圆上的未激活图标不得是白色（对比度约 1.2:1）')
   c.ok(/color=\{framing \? BRAND_FOREGROUND : INK\}/.test(ui), '裁剪按钮未激活态走墨色')

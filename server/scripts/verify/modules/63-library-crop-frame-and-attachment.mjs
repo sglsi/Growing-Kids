@@ -27,12 +27,16 @@ m.test('A1 竖长页图按真实预览区高度缩放，尺寸变化后重测触
 
 m.test('A2 裁剪手柄按最近距离命中，命中半径随短边收缩', (c) => {
   const s = read(EDITOR)
-  c.ok(
-    /const hit = Math\.max\(10, Math\.min\(HANDLE_HIT, imgW \/ 6, imgH \/ 6\)\)/.test(s),
-    '半径须随短边收缩，防矮图上/下边互相抢占手势',
-  )
-  c.ok(/cand\.sort\(\(a, b\) => a\.d - b\.d\)/.test(s), '须按距离选最近手柄，不能靠 if-else 顺序')
-  c.ok(/if \(best && best\.d <= hit\) return best\.key/.test(s), '选中手柄后须直接返回')
+  // D-181（P-070c）重写为三层：角优先 / 边按各自跨度 / 框内平移。断言随之更新——
+  // 旧断言锁的是已被证伪的「四边混排 + 10px 下限」实现，正是「上下边时好时坏」的根因。
+  c.ok(/const MIN_HIT = 24/.test(s), '命中半径下限 24px：手指触控面约 40px，旧 10px 上下边点不中')
+  c.ok(/Math\.max\(MIN_HIT, Math\.min\(HANDLE_HIT, Math\.min\(imgW, imgH\) \/ 4\)\)/.test(s),
+    '半径须随短边收缩（双轴取小），防矮图上/下边互相抢占手势')
+  c.ok(/const cornerHit = Math\.max\(20, hit \* 0\.8\)/.test(s), '四角要独立、更小的半径并优先判定')
+  c.ok(/corners\.sort\(\(a, b\) => a\.d - b\.d\)/.test(s), '四角按距离选最近，不能靠 if-else 顺序')
+  c.ok(/const inSpanX = touchX >= left - hit/.test(s) && /const inSpanY = touchY >= top - hit/.test(s),
+    '上下边只在横向跨度内、左右边只在纵向跨度内参评，不许跨轴混比')
+  c.ok(/if \(corners\[0\]\.d <= cornerHit\) return corners\[0\]\.key/.test(s), '命中四角后直接返回')
   c.ok(!/const near = \(v: number, edge: number\) => Math\.abs\(v - edge\) <= HANDLE_HIT/.test(s),
     '不许恢复固定 32px 的旧命中判定')
 })

@@ -62,7 +62,8 @@ m.test('A3 回退语义：逐层弹栈 + 恢复预览/裁剪态 + 作废在途�
   c.ok(/historyRef\.current\.pop\(\)/.test(body), '回退 = 弹一层栈（连续点连续退）')
   c.ok(/没有可回退的操作/.test(body), '栈空要有明确提示，不能静默无反应')
   c.ok(/aiSeqRef\.current \+= 1/.test(body), '回退必须作废在途请求，否则旧结果回来又覆盖预览')
-  c.ok(/setCurrentSrc\(snap\.src\)/.test(body), '恢复预览图')
+  // P-073 / S1a：换图统一走 applyImage（唯一写入口），回退须连「库内身份」一起还原
+  c.ok(/applyImage\(snap\.src, snap\.key, snap\.thumbKey/.test(body), '恢复预览图（含库内 key，防旧 key 配新图）')
   c.ok(/setCrop\(snap\.crop\)/.test(body), '恢复裁剪框')
   c.ok(/setRotation\(snap\.rotation\)/.test(body), '恢复旋转角')
   c.ok(/highResBoxRef\.current = null/.test(body), '回退目标已是本地成品，框不能再映射回原图')
