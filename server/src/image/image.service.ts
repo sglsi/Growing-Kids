@@ -1500,10 +1500,25 @@ export class ImageService {
       }
     }
 
+    /**
+     * 🔴 D-183：自动调正「不许裁边」。
+     *
+     * 事故（思傅 2026-11-29 真机）：自动调正完成后**边框和边上文字被裁掉一部分**。
+     * 根因：`straightenImage` 的 `keepFullCanvas` 默认 false ⇒ `dewarpBuffer` 走
+     * 「以内容包络四角定输出尺寸」分支（image-dewarp.ts:196-200），把画布严格裁到
+     * 检测到的四边形——自动检测出的四角只要比纸面**内缩几个像素**（Canny 边缘常落在
+     * 墨线内侧），页边框与贴边文字就被切掉，而且丢失不可逆。
+     *
+     * 口径区分（与 wrongq-layout.ts:462 的 OCR 链路同源原则）：
+     *  - **自动检测**（无手动四角）：四角是机器猜的 ⇒ `keepFullCanvas: true`，只做几何
+     *    摆正、保留原图全部像素（含页边留白），宁可多留背景也不切字；
+     *  - **手动四角**（用户自己拉的框）：框是用户意图 ⇒ 仍按框裁（保持默认 false）。
+     */
     const result = await straightenImage(srcBuffer, {
       manualCorners,
       auto: true,
       curved: dto.dewarp_curved === true,
+      keepFullCanvas: !manualCorners,
     })
 
     // 未命中自动检测且无手动四角 → 原样返回（不重画），提示前端拉框

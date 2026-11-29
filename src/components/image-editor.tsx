@@ -350,6 +350,26 @@ export default function ImageEditor({
    * ⛔ 绝不能拿「加工后被重置为全图的 crop」去裁 src 原图 —— 那会把整页当结果存入。
    */
   const highResBoxRef = useRef<Rect | null | undefined>(undefined)
+  /**
+   * 🔴 D-183：`autoAction` 只对「一次打开」生效**一次**。
+   *
+   * 事故（思傅 2026-11-29 真机）：自动调正效果不理想 → 点「重置」→ 图回到原样，
+   * 但紧接着又自己跑了一遍自动调正，**退不回之前的状态**。
+   * 根因：重置走 `handleReset → openImage(src)`，会用原图尺寸 `setNaturalW/H`；
+   * 而下面「自动执行 AI」的 effect 依赖里有 `naturalW`，尺寸一变就被重新触发，
+   * 而 `autoAction` 是父组件传的 prop、编辑器改不掉它 ⇒ 同一个动作被反复重放。
+   * 这里记住「已执行过的 src|action|框」组合，同一组合绝不二次执行；
+   * 换图 / 重新打开（第一个 effect）时清空，保证下次打开仍会按需自动处理。
+   */
+  const autoActionDoneRef = useRef('')
+  /**
+   * 🔴 D-183：AI 处理「运行代次」。重置 / 换图时自增，作废仍在路上的请求。
+   *
+   * 事故同源：点「重置」后图片先回到原样，紧接着**又在处理的旧结果返回**并把预览换成
+   * 处理过的图 —— 用户看到的就是「重置后又自动调正了一次」。只拦 effect 重放不够，
+   * 请求已经发出的那一发必须能被作废，否则它回来照样覆盖。
+   */
+  const aiSeqRef = useRef(0)
   /** 强度滑杆拖动节流定时器（顶部声明，遵守 hooks 调用顺序） */
   const sliderTimerRef = useRef<any>(null)
   const dragRef = useRef<{
@@ -518,6 +538,10 @@ export default function ImageEditor({
     setCompareRatio(0.5)
     // 红/蓝笔卷模式随图重置
     setColorPenMode(false)
+    // D-183：新一次打开 ⇒ 允许 autoAction 再执行一次（内部按 src|action 去重）；
+    // 同时作废上一张图仍在路上的 AI 请求，避免换图后旧结果回填
+    autoActionDoneRef.current = ''
+    aiSeqRef.current += 1
     void openImage(src)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, src, cropKey])
@@ -532,6 +556,15 @@ export default function ImageEditor({
       }
       return
     }
+    /**
+     * 🔴 D-183：去重守卫（必须放在 naturalW 就绪判断**之后**，否则首帧未就绪会被误记成「已执行」）。
+     * 同一张图 + 同一个动作 + 同一个候选框 = 只跑一次：
+     * 重置 / 旋转 / AI 结果回填都会改 naturalW，若不拦，effect 会把 autoAction 反复重放，
+     * 用户点「重置」后立刻又被自动调正一遍，永远回不到原状。
+     */
+    const autoToken = `${src}|${autoAction}|${cropKey ?? ''}`
+    if (autoActionDoneRef.current === autoToken) return
+    autoActionDoneRef.current = autoToken
     // ⭐ 智能高清（enhance）不直接跑后端超分。
     //    外部入口（首页「最近题目 · …」、拍照识别页的「智能高清」按钮）此前传
     //    autoAction='enhance' → 这里直接 handleAi('enhance') → 后端默认 x2 高清放大，
@@ -878,12 +911,33 @@ export default function ImageEditor({
     }
   }
 
+  /**
+   * 重置 = 回到「打开这张图时的原样」。
+   *
+   * 🔴 D-183：必须同时做三件事，否则会出现「重置后又自己跑一遍自动调正」——
+   *  ① `aiSeqRef` 自增：作废仍在路上的 AI 请求（结果回来不许再覆盖预览）；
+   *  ② `autoActionDoneRef` 维持「已执行」标记：重置不改 src/autoAction，
+   *     不重新打标记就等于允许 effect 再跑一次（effect 因 naturalW 变化会被触发）；
+   *  ③ 清掉 AI 产物态（增强底稿/五模式缩略图/擦除栈），否则「选择效果」还挂着处理后的图。
+   */
   const handleReset = () => {
+    aiSeqRef.current += 1
+    setAiBusy(false)
+    hideLoadingSafe()
     setRotation(0)
     setFraming(!!cropOnly)
     setCrop(DEFAULT_CROP)
     setQuad(DEFAULT_QUAD)
     setCornerMode('rect')
+    setActiveCorner(null)
+    // AI 产物态回零：重置后不应再看到上一次处理的底稿/缩略图/擦除历史
+    setModeThumbs({})
+    setEnhanceBase('')
+    setEraseStack([])
+    setEraseRects([])
+    setEraseMode(false)
+    setCompareMode(false)
+    setSrPanelOpen(false)
     void openImage(src)
   }
 
@@ -1315,6 +1369,8 @@ export default function ImageEditor({
     if (aiBusy || busy) return
     setAiBusy(true)
     Taro.showLoading({ title: `${label}处理中…`, mask: true })
+    // D-183：本次运行代次；重置/换图会自增 aiSeqRef，本发结果即作废
+    const myRun = ++aiSeqRef.current
     let lastGoodSrc = currentSrc
     // ⭐ 记录「处理前」的原图：去手写成功后压入步骤栈，供对比/撤销使用（§5.10 R2）
     const srcBefore = currentSrc
@@ -1383,6 +1439,17 @@ export default function ImageEditor({
       const info = await Taro.getImageInfo({ src: dl.tempFilePath })
       if (!info || !info.width || !info.height) {
         throw new Error('处理结果不是有效图片')
+      }
+      /**
+       * 🔴 D-183：本次运行已被「重置 / 换图」作废 ⇒ 结果丢弃，绝不覆盖预览。
+       * 不拦的后果就是思傅看到的：重置后图片先回原样，接着这一发结果回来把预览又换成
+       * 处理过的图 —— 表现为「点重置后又自动调正了一次，退不回之前的状态」。
+       */
+      if (myRun !== aiSeqRef.current) {
+        console.log(`[editor] ${label} 结果已作废（期间发生重置/换图）`)
+        setAiBusy(false)
+        hideLoadingSafe()
+        return
       }
 
       setCurrentSrc(dl.tempFilePath)
