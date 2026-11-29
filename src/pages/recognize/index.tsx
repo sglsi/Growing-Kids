@@ -325,6 +325,39 @@ export default function RecognizePage() {
   // ---------- #150 人工辅助错题整理状态 ----------
   const [boardPages, setBoardPages] = useState<BoardPage[]>([])
   const [activePage, setActivePage] = useState(0)
+  /**
+   * 来源页切换条的受控横向偏移（D-181）。
+   * ⛔ 不要再改回 `scrollIntoView` + `scrollIntoViewAlignment="center"`：微信小程序的
+   * scroll-view **只支持 `scroll-into-view`（滚到可见）**，没有 alignment 这个属性，
+   * 所以旧写法最多把选中页滚进视野、永远不会居中，用户仍要往后划。
+   * 这里按「缩略图宽 46 + 间距 8」手算目标偏移，再用受控 scrollLeft 精确居中。
+   */
+  const [boardScrollLeft, setBoardScrollLeft] = useState(0)
+  const BOARD_THUMB_W = 46
+  const BOARD_THUMB_GAP = 8
+
+  /** 把第 i 个页缩略图滚到切换条水平正中 */
+  const centerPageThumb = (i: number) => {
+    const q = Taro.createSelectorQuery()
+    q.select('#boardPageStrip').boundingClientRect()
+    q.select('#boardPageStrip').scrollOffset()
+    q.exec((res: any[]) => {
+      const rect = res && res[0]
+      const off = res && res[1]
+      const cw = (rect && rect.width) || 0
+      if (!cw) return
+      // 内容宽 = 所有缩略图 + 末尾「＋」+ 各项间距
+      const count = boardPages.length + 1
+      const contentW = count * BOARD_THUMB_W + (count - 1) * BOARD_THUMB_GAP
+      const max = Math.max(0, contentW - cw)
+      const raw = i * (BOARD_THUMB_W + BOARD_THUMB_GAP) + BOARD_THUMB_W / 2 - cw / 2
+      const want = Math.max(0, Math.min(max, raw))
+      const cur = (off && off.scrollLeft) || 0
+      // 受控 scrollLeft 写入同值不会触发滚动；差不到 1px 说明已在位，不必再动
+      if (Math.abs(want - cur) < 1) return
+      setBoardScrollLeft(want)
+    })
+  }
   const [board, setBoard] = useState<BoardEntry[]>([])
   const [boardBusy, setBoardBusy] = useState(false)
   /** P-068：Word 分批续加游标（doc + 下一张序号）；其它来源/保存后清空 */
@@ -1058,7 +1091,8 @@ export default function RecognizePage() {
     if (boardBusy) return
     const room = MAX_BOARD_PAGES - boardPages.length
     if (room <= 0) {
-      Taro.showToast({ title: `最多添加 ${MAX_BOARD_PAGES} 页`, icon: 'none' })
+      // D-181：别只说「最多 9 页」——Word/PDF 来源上限是 60，用户会以为彻底加不了
+      Taro.showToast({ title: `拍照/相册最多 ${MAX_BOARD_PAGES} 页，Word/PDF 可从资料库继续导入`, icon: 'none' })
       return
     }
     let files: { tempFilePath: string }[] = []
@@ -1109,7 +1143,8 @@ export default function RecognizePage() {
     if (boardBusy) return
     const room = MAX_BOARD_PAGES - boardPages.length
     if (room <= 0) {
-      Taro.showToast({ title: `最多添加 ${MAX_BOARD_PAGES} 页`, icon: 'none' })
+      // D-181：别只说「最多 9 页」——Word/PDF 来源上限是 60，用户会以为彻底加不了
+      Taro.showToast({ title: `拍照/相册最多 ${MAX_BOARD_PAGES} 页，Word/PDF 可从资料库继续导入`, icon: 'none' })
       return
     }
     let picked = ''
@@ -1257,8 +1292,20 @@ export default function RecognizePage() {
    * 有 Word 后续图就续加，没有才走原来的拍照/选图（满 9 页仍照常提示）。
    */
   const handleAddSource = () => {
-    if (wordBatch && wordBatch.next < wordBatch.total && boardPages.length < MAX_WORD_BOARD_PAGES) {
+    // Word 来源：只要还有后续图就续加——上限是 60 张，不受「拍照 9 页」的限制。
+    // （旧包这里直接进 addBoardPages，撞 MAX_BOARD_PAGES=9 就提示「最多添加 9 页」，
+    //  思傅反馈的正是这个误导。）
+    if (wordBatch && wordBatch.next < wordBatch.total) {
+      if (boardPages.length >= MAX_WORD_BOARD_PAGES) {
+        Taro.showToast({ title: `最多添加 ${MAX_WORD_BOARD_PAGES} 页`, icon: 'none' })
+        return
+      }
       void addBoardPagesFromLibraryDoc(wordBatch.doc, wordBatch.next)
+      return
+    }
+    // Word 图片已全部加完：说明真实原因，不要再报「最多 9 页」
+    if (wordBatch && wordBatch.next >= wordBatch.total) {
+      Taro.showToast({ title: `Word 图片已全部加入（共 ${wordBatch.total} 张）`, icon: 'none' })
       return
     }
     void addBoardPages()
@@ -1349,8 +1396,10 @@ export default function RecognizePage() {
   }
 
   const switchPage = (i: number) => {
-    if (boardBusy || i === activePage) return
-    setActivePage(i)
+    if (boardBusy) return
+    if (i !== activePage) setActivePage(i)
+    // 点当前页也重新居中：用户可能刚手动滑走，想把它拉回视野中间
+    centerPageThumb(i)
   }
 
   const addEntry = () => {
@@ -2507,15 +2556,15 @@ export default function RecognizePage() {
                     </View>
                   </View>
 
-                  {/* 多图切换条：当前选中页自动滚到视图水平居中（思傅 2026-11-29）。
-                      ⛔ 别去掉 scrollIntoView/alignment——否则选后面的页时它停在开头看不见，
-                      用户每次都要手动往后划才能找到刚选的页。 */}
+                  {/* 多图切换条：当前选中页自动滚到视图水平正中（思傅 2026-11-29）。
+                      ⛔ 微信 scroll-view 没有 scroll-into-view-alignment，用 scrollIntoView
+                      只能「滚到可见」无法居中；这里用受控 scrollLeft 手算偏移（见 centerPageThumb）。 */}
                   <ScrollView
+                    id="boardPageStrip"
                     scrollX
                     className="w-full"
                     style={{ whiteSpace: 'nowrap' }}
-                    scrollIntoView={`board-page-thumb-${activePage}`}
-                    scrollIntoViewAlignment="center"
+                    scrollLeft={boardScrollLeft}
                     scrollWithAnimation
                   >
                     <View className="flex flex-row items-center gap-2 py-1">

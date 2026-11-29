@@ -31,10 +31,11 @@ m.test('A1 裁剪：纵向手势不被 ScrollView 吞，窄图也能抓上/下�
   const eraseAt = s.indexOf('id="eraseTouchLayer"')
   c.ok(/\bcatchMove\b/.test(s.slice(eraseAt, eraseAt + 600)), '框选补擦层同口径')
 
-  c.ok(/const midBand = touchX > left \+ crop\.w \* imgW \* 0\.2/.test(s), '中间 60% 横向带优先给上下边')
-  c.ok(/if \(dTop <= vHit && dTop <= dBottom\) return 't'/.test(s), '上边须可被命中')
-  c.ok(/if \(dBottom <= vHit\) return 'b'/.test(s), '下边须可被命中')
-  c.ok(/const vHit = Math\.max\(16, Math\.min\(HANDLE_HIT, imgH \/ 3\)\)/.test(s), '矮图上/下边命中区不能塌到 0')
+  // D-181：命中判定改为「四角优先 + 边按各自跨度独立 + 最小 24px 半径」，
+  // 取代旧的 midBand 特例（旧断言锁 midBand，已随算法重写更新）。
+  c.ok(/const MIN_HIT = 24/.test(s), '命中半径下限 24px，小图上下边也要点得中')
+  c.ok(/inSpanX/.test(s) && /inSpanY/.test(s), '上下边只在横向跨度内、左右边只在纵向跨度内参与命中')
+  c.ok(/if \(inSpanX\) \{ edges\.push\(\{ key: 't', d: dyT \}, \{ key: 'b', d: dyB \}\) \}/.test(s), '上下边须作为独立候选，且在框横向跨度内即可命中')
   c.ok(/case 't':[\s\S]{0,90}case 'b':/.test(s), 'applyDrag 仍必须支持上下边拖动')
   c.ok(/const DEFAULT_CROP: Rect = \{ x: 0, y: 0, w: 1, h: 1 \}/.test(s), 'D-084 默认全图不得回退')
 })

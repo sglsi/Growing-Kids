@@ -557,42 +557,48 @@ export default function ImageEditor({
     const right = (crop.x + crop.w) * imgW
     const bottom = (crop.y + crop.h) * imgH
     /**
-     * ⭐ 思傅 2026-11-18（D-084）：固定 32px 命中半径在窄/矮图上会把上、下边
-     * 同时算成「靠近」，旧 if-else 顺序里先判到的那个永远抢走手势，表现为
-     * 「只能左右拖，上下拖不动」。改为半径随短边收缩 + 按距离选最近手柄。
+     * ⭐ 2026-11-29（D-181）：命中判定重写。旧实现把四条边的距离混在一起排序，
+     * 且半径下限只有 10px —— 真机手指触控面约 40px，在小图/矮图上上下边几乎点不中；
+     * 手指落在「角与边之间」时又会随机给到另一条边，表现为「时好时坏、靠运气」。
+     * 新实现分三层，每层只看自己该管的跨度，不再跨轴混比：
+     *   ① 四角（各自半径内，优先）→ ② 四条边（只收「手指落在该边跨度内」的候选，
+     *   按像素距离取最近）→ ③ 框内平移。
+     * 半径随图短边收缩但不低于 MIN_HIT：宁可多抓一点，也别让用户点不中。
      */
-    const hit = Math.max(10, Math.min(HANDLE_HIT, imgW / 6, imgH / 6))
-    const dist = (v: number, edge: number) => Math.abs(v - edge)
-    const cand: { key: DragTarget; d: number }[] = [
-      { key: 'tl', d: Math.hypot(dist(touchX, left), dist(touchY, top)) },
-      { key: 'tr', d: Math.hypot(dist(touchX, right), dist(touchY, top)) },
-      { key: 'bl', d: Math.hypot(dist(touchX, left), dist(touchY, bottom)) },
-      { key: 'br', d: Math.hypot(dist(touchX, right), dist(touchY, bottom)) },
-      { key: 'l', d: dist(touchX, left) },
-      { key: 'r', d: dist(touchX, right) },
-      { key: 't', d: dist(touchY, top) },
-      { key: 'b', d: dist(touchY, bottom) },
+    const MIN_HIT = 24
+    const hit = Math.max(MIN_HIT, Math.min(HANDLE_HIT, Math.min(imgW, imgH) / 4))
+    const dxL = Math.abs(touchX - left)
+    const dxR = Math.abs(touchX - right)
+    const dyT = Math.abs(touchY - top)
+    const dyB = Math.abs(touchY - bottom)
+    // 是否落在框的横向 / 纵向跨度内（含 hit 外扩）——决定哪两条边可抓
+    const inSpanX = touchX >= left - hit && touchX <= right + hit
+    const inSpanY = touchY >= top - hit && touchY <= bottom + hit
+    if (!inSpanX && !inSpanY) return null
+
+    // ① 四角优先：靠近角时若让边先判，会出现「想拉左边结果拖了上边」的错乱
+    const cornerHit = Math.max(20, hit * 0.8)
+    const corners: { key: DragTarget; d: number }[] = [
+      { key: 'tl', d: Math.hypot(dxL, dyT) },
+      { key: 'tr', d: Math.hypot(dxR, dyT) },
+      { key: 'bl', d: Math.hypot(dxL, dyB) },
+      { key: 'br', d: Math.hypot(dxR, dyB) },
     ]
-    cand.sort((a, b) => a.d - b.d)
-    const best = cand[0]
-    if (best && best.d <= hit) return best.key
-    /**
-     * D-176：Word 内嵌图常是「宽而矮」的截图（实测 868×55），imgH 只有十几像素，
-     * 上面按短边收缩的 hit 会把上/下边的命中区压到最小；手指在中间横向一带按下去
-     * 先命中了「移动」，看起来就是「左右能调、上下选不中」。
-     * 中间 60% 横向带优先给上下边一个独立命中区（仍不覆盖四角），窄图也能抓到边。
-     */
-    const midBand = touchX > left + crop.w * imgW * 0.2 && touchX < right - crop.w * imgW * 0.2
-    if (midBand) {
-      const vHit = Math.max(16, Math.min(HANDLE_HIT, imgH / 3))
-      const dTop = dist(touchY, top)
-      const dBottom = dist(touchY, bottom)
-      if (dTop <= vHit && dTop <= dBottom) return 't'
-      if (dBottom <= vHit) return 'b'
-    }
-    // 框内平移
+    corners.sort((a, b) => a.d - b.d)
+    if (corners[0].d <= cornerHit) return corners[0].key
+
+    // ② 四条边：上下边只在横向跨度内、左右边只在纵向跨度内参与，避免跨轴抢手势
+    const edges: { key: DragTarget; d: number }[] = []
+    if (inSpanX) { edges.push({ key: 't', d: dyT }, { key: 'b', d: dyB }) }
+    if (inSpanY) { edges.push({ key: 'l', d: dxL }, { key: 'r', d: dxR }) }
+    edges.sort((a, b) => a.d - b.d)
+    if (edges.length && edges[0].d <= hit) return edges[0].key
+
+    // ③ 框内平移（离四边都超过 hit）
     if (touchX > left + hit && touchX < right - hit &&
         touchY > top + hit && touchY < bottom - hit) return 'move'
+    // ④ 兜底：擦着边缘没进阈值（手指略偏）时仍交给最近边，别让用户「差一点抓不住」
+    if (edges.length && edges[0].d <= hit * 1.5) return edges[0].key
     return null
   }
 
@@ -698,7 +704,15 @@ export default function ImageEditor({
     if (aiBusy) return
     // 智能高清面板打开期间，点图片不进入裁剪模式（避免裁剪框遮罩盖住模式预览）
     if (srPanelOpen) return
+    /**
+     * D-181：进入裁剪前必须作废触摸层矩形缓存并重测。
+     * 图片在「旋转 / 确认裁剪 / 智能高清」之后尺寸与居中位置都会变，而缓存只在
+     * resetBox/openImage 里失效；从非裁剪态点进来时若沿用旧 left/top，换算出的
+     * rx/ry 会整体偏移 —— 命中判定时对时错，正是「时好时坏」的第二个来源。
+     */
+    layerMeasuredRef.current = false
     setFraming(true)
+    setTimeout(() => measureLayer(), 50)
   }
 
   // ══════════════════════════════════════════════════════════════════════

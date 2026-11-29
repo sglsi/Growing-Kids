@@ -45,21 +45,42 @@ m.test('A1 三处触摸层统一用 catchMove，杜绝 catchTouchMove 错误写�
   c.ok(!/\{\.\.\.\(\{\s*catchTouchMove:\s*true/.test(all), '不得再有 spread 形式的 catchTouchMove: true')
 })
 
-m.test('A2 来源页切换条：选中项自动居中', (c) => {
+m.test('A2 来源页切换条：选中项自动居中（微信无 alignment，必须手算 scrollLeft）', (c) => {
   const s = read(RECOG)
-  const at = s.indexOf('scrollIntoView={`board-page-thumb-${activePage}`}')
-  c.ok(at > 0, '切换条必须按 activePage 设 scrollIntoView')
-  const strip = s.slice(s.indexOf('多图切换条'), s.indexOf('多图切换条') + 900)
-  c.ok(/scrollIntoViewAlignment="center"/.test(strip), '必须居中对齐，选中页不能停在开头')
-  c.ok(/scrollWithAnimation/.test(strip), '滚动要带动画，避免生硬跳变')
-  c.ok(/id=\{`board-page-thumb-\$\{i\}`\}/.test(strip), '每个缩略页须有对应 id 供 scrollIntoView 定位')
+  // 2026-11-29 二次修正：微信 scroll-view 只有 scroll-into-view（滚到可见），
+  // 没有 scroll-into-view-alignment —— 上一版靠它居中，真机根本不会居中。
+  c.ok(!/scrollIntoViewAlignment/.test(s.slice(s.indexOf('多图切换条'), s.indexOf('多图切换条') + 2000)), '不得再用 scrollIntoViewAlignment：微信 scroll-view 无此属性，居中不会生效')
+  c.ok(/const centerPageThumb = \(i: number\) => \{/.test(s), '须有手算居中函数 centerPageThumb')
+  const fn = s.slice(s.indexOf('const centerPageThumb'), s.indexOf('const centerPageThumb') + 1600)
+  c.ok(/boundingClientRect\(\)/.test(fn) && /scrollOffset\(\)/.test(fn), '须测量容器宽与当前滚动偏移')
+  c.ok(/cw \/ 2/.test(fn), '目标偏移须扣掉容器半宽才叫居中')
+  c.ok(/setBoardScrollLeft\(want\)/.test(fn), '须写回受控 scrollLeft')
+  const stripStart = s.indexOf('多图切换条')
+  const strip = s.slice(stripStart, s.indexOf('</ScrollView>', stripStart))
+  c.ok(/scrollLeft=\{boardScrollLeft\}/.test(strip), 'ScrollView 须受控 scrollLeft')
+  c.ok(!/scrollIntoView=\{/.test(strip), '不得回退 scrollIntoView（只能滚到可见，不居中）')
+  c.ok(/id="boardPageStrip"/.test(strip), '切换条须有 id 供测量')
+  const sw = s.slice(s.indexOf('const switchPage'), s.indexOf('const switchPage') + 500)
+  c.ok(/centerPageThumb\(i\)/.test(sw), '切换页须触发居中')
+})
+
+m.test('A4 裁剪命中判定：四角优先 + 边按跨度独立 + 最小 24px 半径', (c) => {
+  const s = read(EDITOR)
+  const fn = s.slice(s.indexOf('const hitTarget ='), s.indexOf('const hitCorner ='))
+  c.ok(/const MIN_HIT = 24/.test(fn), '命中半径下限 24px（旧 10px 真机手指点不中，表现为时好时坏）')
+  c.ok(/inSpanX/.test(fn) && /inSpanY/.test(fn), '上下边/左右边须各自限定跨度，不能跨轴抢手势')
+  c.ok(/corners\.sort/.test(fn), '四角须优先于四条边')
+  c.ok(!/midBand/.test(fn), '旧的 midBand 特例须移除（新算法已覆盖窄图）')
+  const ef = s.slice(s.indexOf('const enterFraming = '), s.indexOf('const enterFraming = ') + 1000)
+  c.ok(/layerMeasuredRef\.current = false/.test(ef), '进入裁剪须作废旧矩形缓存，否则换算出的 rx/ry 整体偏移')
+  c.ok(/measureLayer\(\)/.test(ef), '进入裁剪须重新测量触摸层')
 })
 
 m.test('A3 ＋承接 Word 续加，删除独立续加键', (c) => {
   const s = read(RECOG)
   // 统一入口存在且优先续加
   c.ok(/const handleAddSource = \(\) => \{/.test(s), '须有统一「＋」处理函数')
-  const fn = s.slice(s.indexOf('const handleAddSource'), s.indexOf('const handleAddSource') + 500)
+  const fn = s.slice(s.indexOf('const handleAddSource'), s.indexOf('const handleAddSource') + 1400)
   c.ok(/wordBatch\.next < wordBatch\.total/.test(fn), '「＋」须判断有 Word 后续图')
   c.ok(/addBoardPagesFromLibraryDoc\(wordBatch\.doc, wordBatch\.next\)/.test(fn), '「＋」须调用续加')
   c.ok(/void addBoardPages\(\)/.test(fn), '无 Word 后续图时仍走原拍照/选图')
