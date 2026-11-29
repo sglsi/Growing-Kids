@@ -270,6 +270,7 @@ C1/C5/C6 需要可读 original 的断言工具——`storage.readOriginalFor` �
 | 本地加工置空 | 旋转 / 确定裁剪 / 本地模式预览 / 去手写撤销 ⇒ `key = null` |
 | 失败回退 | `lastGoodSrc === before.src ? before.key : null`（被预压过就不是库里那份） |
 | 重复保存 | `savedRef` 记账，同图连点不重复建条目（上传路径靠后端 hash 去重，这条没有） |
+| 幂等守卫 | `CurrentImage.fresh`：只有「后端本次真的产出新图」才允许复用 key 建条目；**打开已有图 / 原样返回（ocrFallback、needManual、去手写未检出手写）一律 false** ⇒ 走老路径由后端按 hash 去重，否则「打开库里的图点一次保存就多一条」 |
 | 后端补字段 | `IngestService` 结果 → `ImageProcessResult` 增 `thumb_key/width/height/size_bytes/file_hash/mime_type`（`ingestMeta()` 统一出口，6 处 return 展开） |
 
 ### 9.2 实测（生产真 API，`tmp/p073/e2e-key-reuse.mjs`）
@@ -302,9 +303,15 @@ C1/C5/C6 需要可读 original 的断言工具——`storage.readOriginalFor` �
 ### 9.4 发货
 
 - 后端：生产 dist 620+ 文件全量比对，运行时 `.js` 差异仅 `image/image.service.js` → 备份 `image.service.js.bak-p073-20261129-1823` → `cmp` 一致 → `gk-api` active、health 200、capabilities `straighten:true`。
-- 前端：开发版 **2026.11.29.6**（1,200,724 B，角标 `edbcd09`=HEAD）。
+- 前端：开发版 **2026.11.29.7**（1,201,009 B；`.6` 发现幂等守卫缺口后作废，见 §9.5）。
 
-### 9.5 已知限制（S1b 未做前）
+### 9.5 实施中自查出的缺口（已修，`.6` 作废）
+
+`.6` 上传后复核发现：**复用 key 会绕过上传路径的后端 `findByHash` 去重**。若用户打开一张「本来就在最近题目里」的图直接点保存，老路径是幂等返回原条目，新逻辑会**多建一条**。同类还有「高清回退原图 / 去手写未检出手写」——后端原样返回，key 很可能已属于某条既有记录。
+
+⇒ 加 `fresh` 幂等守卫（只有后端本次真产出新图才 true），`.7` 重新上传。教训：**只要绕开一条带幂等语义的既有链路，就必须显式把它承担的职责补上**。
+
+### 9.6 已知限制（S1b 未做前）
 
 - **只覆盖「保存到最近题目」这一个出口**。`handleConfirm`（回传给调用页）仍走本地路径 → 调用方二次上传，高分照丢。**不得对外宣称「回传路径已保真」**。
 - 实测 `enhance x2` 对真实文档图**连续三次 `ocrFallback=true`**（回退原图），耗时 20–49s。这不是本提案引入的，但与 R5 相关：**S3 之前必须先查清回退判据是否过严**，否则「基础模式改后端」会把「高清没用」放大。
