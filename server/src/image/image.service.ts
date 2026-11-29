@@ -349,21 +349,27 @@ export class ImageService {
         timeout,
       ])
 
-      // ③ 一致性度量
+      // ③ 一致性度量（D-187 新口径：score = min(多重集召回, 题数单向保留)）
       const threshold = Number(process.env.IMG_OCR_MIN_SCORE || OCR_CONSISTENCY_THRESHOLD)
       const consistency = compareRecognized(srcItems, procItems, threshold)
+      // 卡在哪一条要一眼可见：msRecall 低 = 字丢了；countKeep 低 = 整块题丢了。
+      // 旧指标（Jaccard/length）一并记，便于与改口径前的日志横向对比。
+      const bottleneck = consistency.msRecall <= consistency.countKeep ? 'msRecall' : 'countKeep'
       console.log(
         `[image] OCR 一致性校验：score=${consistency.score.toFixed(3)} ` +
-          `(overlap=${consistency.charOverlap.toFixed(3)} ` +
-          `count=${consistency.countRatio.toFixed(3)} length=${consistency.lengthRatio.toFixed(3)}) ` +
-          `阈值 ${threshold} → ${consistency.similar ? '接受处理图' : '回退原图'}`,
+          `(msRecall=${consistency.msRecall.toFixed(3)} countKeep=${consistency.countKeep.toFixed(3)} ` +
+          `[旧]Jaccard=${consistency.charOverlap.toFixed(3)} length=${consistency.lengthRatio.toFixed(3)} ` +
+          `prec=${consistency.precision.toFixed(3)}) ` +
+          `阈值 ${threshold} → ${consistency.similar ? '接受处理图' : `回退原图(${bottleneck})`}`,
       )
       return {
         accept: consistency.similar,
         verified: true,
         consistency,
         procUrl,
-        reason: consistency.similar ? undefined : `识别一致性偏低(${consistency.score.toFixed(2)} < ${threshold})`,
+        reason: consistency.similar
+          ? undefined
+          : `识别一致性偏低(${bottleneck} ${consistency.score.toFixed(2)} < ${threshold})`,
         // P-074 R2：只有「比拼做完了、分不够」才算图片退化；其余归服务侧。
         reasonCode: consistency.similar ? undefined : 'low-score',
       }

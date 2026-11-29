@@ -5,12 +5,19 @@ import type { RecognizedItem } from '../ocr/ocr.types'
  *
  * 目的：智能高清（SR）本质是像素级重采样 + 锐化，理论上应当**提升**可识别度、
  * 绝不应当**劣化**。但任何图像处理链都可能在极端情况下（过锐化产生振铃、
- * 色度分离、放大插值把细笔画糊掉）让 VLM 的识别结果变差。
+ * 色度分离、放大插值把细笔画糊掉）让识别结果变差。
  *
  * 我们没有人工标注作为"真值"，于是用**自一致性**作为代理指标：
  * 同一份文档的**原图**与**处理后图**各跑一次 OCR，若两次结果高度一致，
  * 说明处理没有破坏可识别内容；若显著不一致，则保守**回退原图**（宁可不增强，
  * 也不能交一张识别不出来的图）。
+ *
+ * ⚠️ **本指标只度量「字还在不在」，不度量「图好不好看」**（D-187）：
+ *   实测低对比褪色、过锐化振铃、JPEG q25 在多重集召回上分别为 0.997 / 0.996 / 0.998
+ *   —— 字一个没少，分数几乎满分。这类"观感劣化"必须靠图像域指标（对比度/锐度/
+ *   块效应）才能拦，不属本模块职责。**也不要试图在这里加文本特征去拦它们**：
+ *   SR 的「多认字」与褪色的「多吐幻觉字」在字符集层面长得几乎一样（precision
+ *   0.740 vs 0.708），任何基于字符集的护栏都会同时卡住 SR。
  *
  * 该模块为**纯函数**，无 IO、无依赖，便于单测与复用。
  */
@@ -18,23 +25,58 @@ import type { RecognizedItem } from '../ocr/ocr.types'
 export interface OcrConsistency {
   /** 综合判定：score ≥ 阈值即认为一致 */
   similar: boolean
-  /** 题面字符集 Jaccard 相似度 [0,1] */
-  charOverlap: number
-  /** 题数一致度 = min/max ∈ [0,1] */
-  countRatio: number
-  /** 总字数一致度 = min/max ∈ [0,1] */
-  lengthRatio: number
-  /** 综合加权分 [0,1] */
+  /**
+   * 【主判据 1】多重集召回 = Σ_c min(cntA[c], cntB[c]) / |A|
+   *
+   * 语义：**原图认出来的字，处理图还剩多少**（含频次，不保序）。
+   * 为什么不用字符集 Jaccard：字符集去重抹掉了频次；更关键的是 Jaccard 的分母含 B，
+   * 处理图**多认字**（SR 的正常表现）会让分母变大、分数下降，等于惩罚改进
+   * （实测 doc1：SR 多认 32 个字符，Jaccard 0.644 / 多重集召回 0.911）。
+   * 本项分母只取 |A|，多认字不影响分数。
+   */
+  msRecall: number
+  /**
+   * 【主判据 2】题数单向保留 = min(aCount, bCount) / aCount
+   *
+   * 语义：**少识别出一整道题是严重劣化**。只罚"变少"、不罚"变多"
+   * （放大后版面切得更细、region 变多是正常的）。
+   */
+  countKeep: number
+  /**
+   * 判定分 = min(msRecall, countKeep)。
+   * 取最弱环节，等价于两条硬闸串联否决，同时保留一个可排序的单值便于日志与阈值治理。
+   */
   score: number
+
+  // —— 以下为**诊断字段，不参与判定**（改口径前的旧指标，留着便于回溯与对比）——
+  /** 字符集 Jaccard = |A∩B| / |A∪B|（D-187 之前的判据） */
+  charOverlap: number
+  /** 题数双向比 = min/max */
+  countRatio: number
+  /** 总字数双向比 = min/max。它同样会惩罚"多认字"，故只作观测 */
+  lengthRatio: number
+  /** 处理图字符有多少在原图出现过 = |A∩B| / |B|；偏低 = 疑似幻觉/噪声灌入（观测用） */
+  precision: number
+
   /** 诊断：两侧分别识别到的题数与总字数 */
   detail: { aCount: number; bCount: number; aChars: number; bChars: number }
 }
 
-/** 默认判定阈值（可由 IMG_OCR_MIN_SCORE 覆盖）。 */
-export const OCR_CONSISTENCY_THRESHOLD = 0.75
+/**
+ * 默认判定阈值（可由 `IMG_OCR_MIN_SCORE` 覆盖）。
+ *
+ * **0.83 是标定出来的，不是拍的**（D-187）：两张真实文档图 × 11 个变体，
+ * 「无损组」（SR / 纯 bicubic×2 / 轻锐化）最低 0.876，
+ * 「真丢内容组」（1/4 往返重采样 / 重度模糊 / 强 JPEG）最高 0.788，
+ * 取中点 0.832 → 0.83。两侧余量约 0.04。
+ *
+ * ⚠️ 样本量小（2 图），属方向性证据；扩样本后须重新标定（R7 用例）。
+ * ⛔ 不要为了"让某张图通过"临时下调。
+ */
+export const OCR_CONSISTENCY_THRESHOLD = 0.83
 
 /**
- * 把一道题的所有文本字段拼成一条串，用于字符集/字数统计。
+ * 把一道题的所有文本字段拼成一条串，用于字符统计。
  * 刻意**不含** source（页码/来源噪声大）与 status（派生字段，无信息量）。
  */
 function itemText(it: RecognizedItem): string {
@@ -48,24 +90,28 @@ function normalize(s: string): string {
   return s.replace(/\s+/g, '')
 }
 
-/** 字符集（去重），用于 Jaccard。 */
+/** 字符集（去重），用于诊断用 Jaccard / precision。 */
 function charset(s: string): Set<string> {
   const set = new Set<string>()
   for (const ch of s) set.add(ch)
   return set
 }
 
+/** 字符频次表，用于多重集召回。 */
+function charCounts(s: string): Map<string, number> {
+  const m = new Map<string, number>()
+  for (const ch of s) m.set(ch, (m.get(ch) || 0) + 1)
+  return m
+}
+
 /**
  * 对比两次识别结果的一致性。
  *
- * - `charOverlap`：题面字符集 Jaccard = |A∩B| / |A∪B|。对公式/符号敏感，
- *   但正是因为"符号丢没丢"才是判断处理是否劣化的关键信号。
- * - `countRatio`：题数一致度 = min/max。少识别出一整道题是严重劣化。
- * - `lengthRatio`：总字数一致度 = min/max。整体内容缩水/膨胀的粗粒度信号。
- * - `score = 0.5·charOverlap + 0.25·countRatio + 0.25·lengthRatio`。
+ * 判定：`score = min(msRecall, countKeep) ≥ threshold`。
  *
- * 边界：两侧皆空（无题可识别）→ 视为**一致**（score=1），因为"都没有内容"
- * 不存在劣化，回退也无意义；任一侧为空而另一侧非空 → score=0（严重不一致）。
+ * 边界：
+ * - 两侧皆无文本 → 视为**一致**（score=1）：没有内容可劣化，回退也无意义。
+ * - 一侧有、一侧全空 → score=0（严重不一致）。
  */
 export function compareRecognized(
   a: RecognizedItem[],
@@ -81,41 +127,66 @@ export function compareRecognized(
   const bChars = textB.length
 
   const detail = { aCount: listA.length, bCount: listB.length, aChars, bChars }
+  const safeThreshold = Number.isFinite(threshold) ? threshold : OCR_CONSISTENCY_THRESHOLD
 
   // 两侧皆空：无内容可判劣化 → 视为一致
   if (aChars === 0 && bChars === 0) {
-    return { similar: true, charOverlap: 1, countRatio: 1, lengthRatio: 1, score: 1, detail }
+    return {
+      similar: true,
+      msRecall: 1, countKeep: 1, score: 1,
+      charOverlap: 1, countRatio: 1, lengthRatio: 1, precision: 1,
+      detail,
+    }
   }
   // 一侧有内容、一侧全空：严重不一致
   if (aChars === 0 || bChars === 0) {
-    return { similar: false, charOverlap: 0, countRatio: 0, lengthRatio: 0, score: 0, detail }
+    return {
+      similar: false,
+      msRecall: 0, countKeep: 0, score: 0,
+      charOverlap: 0, countRatio: 0, lengthRatio: 0, precision: 0,
+      detail,
+    }
   }
 
-  // 字符集 Jaccard
   const setA = charset(textA)
   const setB = charset(textB)
   let inter = 0
   for (const ch of setA) if (setB.has(ch)) inter += 1
+
+  // ① 多重集召回：按频次取 min 求和，分母只取原图字数（多认字不影响）
+  const cntA = charCounts(textA)
+  const cntB = charCounts(textB)
+  let kept = 0
+  for (const [ch, n] of cntA) {
+    const m = cntB.get(ch)
+    if (m) kept += Math.min(n, m)
+  }
+  const msRecall = kept / aChars
+
+  // ② 题数单向保留：只罚"变少"（变多截到 1）
+  const countKeep = listA.length > 0 ? Math.min(1, Math.min(listA.length, listB.length) / listA.length) : 1
+
+  // ③ 判定分 = 最弱环节
+  const score = Math.min(msRecall, countKeep)
+
+  // —— 诊断字段（不参与判定）——
   const union = setA.size + setB.size - inter
   const charOverlap = union > 0 ? inter / union : 1
-
-  // 题数比（任一为 0 已在上面处理，此处必 >0）
+  const precision = setB.size > 0 ? inter / setB.size : 1
   const maxCount = Math.max(listA.length, listB.length)
   const countRatio = maxCount > 0 ? Math.min(listA.length, listB.length) / maxCount : 1
-
-  // 总字数比
   const maxChars = Math.max(aChars, bChars)
   const lengthRatio = maxChars > 0 ? Math.min(aChars, bChars) / maxChars : 1
 
-  const score = 0.5 * charOverlap + 0.25 * countRatio + 0.25 * lengthRatio
-  const safeThreshold = Number.isFinite(threshold) ? threshold : OCR_CONSISTENCY_THRESHOLD
-
   return {
     similar: score >= safeThreshold,
+    msRecall,
+    countKeep,
+    score,
     charOverlap,
     countRatio,
     lengthRatio,
-    score,
+    precision,
     detail,
   }
 }

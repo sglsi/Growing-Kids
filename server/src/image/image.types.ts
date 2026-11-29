@@ -293,7 +293,10 @@ export interface ProcessImageDto {
   /**
    * 【Phase 3】处理前后 OCR 一致性自动回退。
    * 仅 enhance 默认开启（auto/erase 不启用）；置 false 可关。
-   * 处理图识别一致性低于阈值(IMG_OCR_MIN_SCORE,默认0.75)时自动回退原图。
+   *
+   * D-187 判定口径：`score = min(多重集召回, 题数单向保留)`，阈值
+   * `IMG_OCR_MIN_SCORE` 默认 **0.83**。只度量「字还在不在」，**不**度量
+   * 「图好不好看」（褪色/过锐化/轻压缩在文本域几乎满分，需图像域指标）。
    *
    * P-074：回退的**归因**见返回 `debug.ocrFailure`（'low-score' | 'timeout' | 'unavailable'）。
    * 只有 low-score 才意味着图片本身退化；超时/服务不可用是服务端没做成，不得暗示图片有问题。
