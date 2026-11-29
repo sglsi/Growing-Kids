@@ -82,18 +82,34 @@ m.test('A4 详情页答案区入口合并：资料库 / 裁剪资料库 → 一�
   c.ok(/KB_SEARCH_ENABLED && \(/.test(a), '「资料库搜题」是纯检索，按 B 保留')
 })
 
-m.test('A5 回退提示说人话：不露阈值/分数/算法名词（D-131）', (c) => {
+m.test('A5 回退提示说人话：不露阈值/分数/算法名词（D-131／P-074 R2 起分两套）', (c) => {
   const svc = read('server/src/image/image.service.ts')
-  const noticeBlock = svc.match(/notice: ocrFallback[\s\S]{0,900}?: undefined,/)?.[0] || ''
-  c.ok(noticeBlock.length > 0, '回退分支仍须弹提示（否则用户只看到「点了没反应」）')
-  // 只检查真正会弹给用户看的文案，注释不算
-  const text = noticeBlock.replace(/^notice: ocrFallback/, '').replace(/\/\/[^\n]*/g, '')
-  c.ok(/title: '这次处理不适合这张图片，已保留原图'/.test(text), '标题须说清「这张图不适合 + 原图还在」')
+  const start = svc.indexOf('notice: ocrFallback')
+  const end = svc.indexOf('// 限流诊断', start)
+  const block = start >= 0 && end > start ? svc.slice(start, end) : ''
+  c.ok(block.length > 0, '回退分支仍须弹提示（否则用户只看到「点了没反应」）')
+  // 只检查真正会弹给用户看的字符串；注释里的分数说明不算。
+  // ⚠️ 剔掉 `'low-score'` 这类枚举字面量，否则「不得出现 score」会被它自己绊倒
+  //    （P-074 R2 把 reasonCode 写进了同一个表达式）。
+  const lits = (block.match(/'(?:[^'\\]|\\.)*'/g) || []).filter(
+    (s) => !/^'(low-score|timeout|unavailable|warn|info)'$/.test(s),
+  )
+  const text = lits.join('|')
+  // ① 图片确实退化（low-score）：原 D-131 口径不变
+  c.ok(/这次处理不适合这张图片，已保留原图/.test(text), '标题须说清「这张图不适合 + 原图还在」')
   c.ok(/文字变得不容易识别/.test(text), '正文须说清后果：处理影响了文字识别')
   c.ok(/已经保留原来的图片/.test(text), '正文须说清结果：已回退原图，没有白点')
   c.ok(/降低处理强度/.test(text) && /放大倍数/.test(text), '须给出用户能操作的替代方案')
+  // ② 服务侧没做成（timeout / unavailable）：P-074 R2 新增，不得指控图片
+  const farAt = text.indexOf('这次没能核对处理效果')
+  c.ok(farAt > 0, '超时/服务不可用须有独立文案，不得沿用「这张图片不适合」')
   c.ok(
-    !/阈值|一致性|识别率|OCR|toFixed|IMG_OCR_MIN_SCORE|\bscore\b/.test(text),
+    !/不适合这张图片|文字变得不容易识别/.test(text.slice(farAt)),
+    '服务侧文案不得暗示图片有问题（18:24 侧车内存贴顶被讲成图片问题的原形）',
+  )
+  // 两套文案都受同一条红线约束
+  c.ok(
+    !/阈值|一致性|识别率|OCR|toFixed|score/.test(text),
     '用户提示不得出现阈值/一致性分数/算法名词（家长看不懂，正是本次反馈）',
   )
   // 诊断信息不能一起丢：仍留在 debug 字段供排查看分数

@@ -98,14 +98,20 @@ m.test('C6 主图回填用 data.url 单图，不再从 modes 五图里挑', (c) 
 
 m.test('C7 Q2 质量不达标弹「重新录入 / 保持现状」二选一，不露数字', (c) => {
   const editor = read('src/components/image-editor.tsx')
-  c.ok(/const qualityFallback = \(data as any\)\?\.debug\?\.ocrFallback === true/.test(editor),
-    '须用后端 debug.ocrFallback 作为内部质量判定（不露给用户）')
+  // P-074 R2：判据从「只看 ocrFallback」收紧为「回退了原图 **且** 归因是 low-score」——
+  // 超时/服务不可用也走同一个回退出口，那时劝用户重拍属于误归因（把服务端故障甩给照片）。
+  c.ok(
+    /const qualityFallback =[\s\S]{0,200}\.debug\?\.ocrFallback === true[\s\S]{0,160}'low-score'/.test(editor),
+    '须用后端 debug.ocrFallback + 归因（ocrFailure=low-score）作为内部质量判定（不露给用户）',
+  )
+  c.ok(/debug\?\.ocrFailure/.test(editor), '归因字段须来自后端 debug.ocrFailure')
   c.ok(/notice\?\.title && qualityFallback/.test(editor), '二选一只在质量回退时触发')
   c.ok(/confirmText: '保持现状'/.test(editor) && /cancelText: '重新录入'/.test(editor),
     '必须给「重新录入 / 保持现状」两个选项')
   c.ok(/if \(!r\.confirm\) onCancel\(\)/.test(editor), '「重新录入」要退回上一步重拍/重选')
-  const noticeBlock = editor.slice(editor.indexOf('if (notice?.title && qualityFallback)'), editor.indexOf('const qualityFallback'))
-  c.ok(!/阈值|一致性分|识别率|score|0\.\d/.test(noticeBlock.slice(0, 400)), '用户可见文案不得露质量数字')
+  const at = editor.indexOf('if (notice?.title && qualityFallback)')
+  c.ok(at > 0, '须有二选一分支')
+  c.ok(!/阈值|一致性分|识别率|score|0\.\d/.test(editor.slice(at, at + 400)), '用户可见文案不得露质量数字')
 })
 
 m.test('C8 P0 不宣称红线：面客源码无违规表述', (c) => {
