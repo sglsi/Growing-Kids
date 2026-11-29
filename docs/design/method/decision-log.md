@@ -5681,3 +5681,4 @@ CLI 上传开发版 **2026.11.28.4**（**1,190,828 Byte**，`√ upload`）。�
 - M132 4/4（A2 反向禁止 `scrollIntoViewAlignment`，新增 A4 锁算法结构）、M129 3/3、M130 3/3、M131 2/2；回归 **113/113**；tsc / lint / ui:check V1–V7 全绿。
 - `catchMove` 产物证据：`dist/taro.js` 含 `catchMove` + `catch-view`；`dist/base.wxml` 的 `tmpl_N_0` 含 `catchtouchmove="eh"`。
 - 已上传开发版 **2026.11.29.2**；🔴 真机仍未验收（上下边在不同图尺寸下是否稳定、居中是否生效、Word 续加是否接续）。未提审、未发正式版、未 push。
+- **发货（当日补记）**：提交 `9fcd6e0` → 重新构建（角标 = HEAD、工作区干净）→ `release-check --dev` 阻断 0 → 微信 CLI 上传开发版 **2026.11.29.2** exit 0（1,196,645 B）。
