@@ -42,8 +42,12 @@ m.test('A2 高清校验同尺度：两张图归一到同一长边再 OCR', (c) =
   c.ok(/const normalizeEdge = async \(buf: Buffer\)/.test(svc), '须有归一函数')
   c.ok(/fit: 'inside'[\s\S]{0,80}kernel: 'lanczos3'/.test(svc), '等比缩放（不得拉伸变形）')
   c.ok(
-    /verifyOcrConsistency\(\s*dto\.image_url,\s*srcBuffer,/.test(svc),
+    /verifyOcrConsistency\(\s*srcBuffer,/.test(svc),
     '原图 buffer 须直接传入（不重复下载），否则无法归一',
+  )
+  c.ok(
+    !/verifyOcrConsistency\(\s*dto\.image_url,/.test(svc),
+    '⛔ 不得再传 URL 进校验（P-074 R7：URL 通道必经 WebP q80，会把零增强的图压到 0.750 误杀）',
   )
   c.ok(/OCR 一致性校验输入归一/.test(svc), '须在日志里明示归一了多少（便于回看 2560 峰值是否消失）')
   // 归一后仍走 fail-closed：校验失败/超时一律回退原图（D-054 口径不得回退成放行）

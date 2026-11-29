@@ -1,4 +1,4 @@
-// 模块 138：一致性校验的成本与故障面——两次 OCR 串行 + 校验产物走临时通道（P-074 R4/R5）
+// 模块 138：一致性校验的成本与故障面——两次 OCR 串行 + 校验用图不落存储（P-074 R4/R5/R7）
 //
 // 背景：
 //   R4（串行）——`recognizeLocalByUrls` 自己的注释就写着「3.x 推理在侧车内已串行化
@@ -6,18 +6,20 @@
 //     而 `verifyOcrConsistency` 偏偏用 `Promise.all` 并行两个调用，等于绕开那条例外说明。
 //     生产实测排队 8298ms；更糟的是侧车抛 std::exception 时两个请求同刻撞上，
 //     失败计数一次 +2（日志 `推理失败 1/2` `2/2` 相邻两行）⇒ 直接触发自愈重启。
-//   R5（临时通道）——旧实现用 `ingest()` 落这两张「只给本次校验看」的图：每校验一次就
-//     在 blobs/ 里留下一条 ref_count=1 的正式资产，而前端永远拿不到这两个 key ⇒ 无人
-//     release ⇒ GC 判据（ref_count=0）永远不命中 ⇒ **永久泄漏**。生产已积 25 个 / 726KB。
-//     `ingestTemp` 是既有正解：tmp/ 前缀、只存 display 一档、ref_count=0 交给孤儿 GC。
+//   R5 → R7（不落存储）——校验用图只给本次比对看，前端永远拿不到它们的 key。旧实现走
+//     `ingest()`：每校验一次就落一条 ref_count=1 的正式资产，无人 release ⇒ GC（判据
+//     ref_count=0）永不命中 ⇒ 永久泄漏，且**引用计数被单边污染**（同图校验 N 次就虚高 N）。
+//     R5 先改 `ingestTemp`，但落存储必经 `preprocessImage` → WebP q80 ⇒ 两张校验图各被
+//     有损重压一次，实测把「零增强」的 BICUBIC 压到 0.750（误杀）、把 JPEG q45 抬到
+//     0.840（漏放），窗口从 +0.075 变成 -0.091。R7 因此改为**不落存储、base64 无损直传**。
 //
-// 本模块**不锁判定口径**（属 M137）也不锁归因（属 M136），只锁这两条成本与故障面。
+// 本模块锁 R4 与「不落存储」这条；无损通道的语义与标定回归在 M139。
 
 import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M138', '一致性校验：两次 OCR 串行 + 校验产物不入正式库（P-074 R4/R5）')
+const m = new Module('M138', '一致性校验：两次 OCR 串行 + 校验用图不落存储（P-074 R4/R5/R7）')
 const ROOT = path.resolve(process.cwd(), '..')
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 
@@ -46,17 +48,15 @@ function verifyBody(src) {
 m.test('A1 两次 OCR 必须串行：不得再并行打单锁侧车', (c) => {
   const body = verifyBody(read(SERVICE))
   c.ok(body.length > 0, '需要 verifyOcrConsistency')
-  // 旧写法：Promise.all([recognizeRawItems(a), recognizeRawItems(b)]) —— 必须消失
   c.ok(
-    !/Promise\.all\(\s*\[\s*this\.ocrService\.recognizeRawItems\(\s*\[srcRefUrl\]\s*\)\s*,/.test(body),
-    '⛔ 不得再用 Promise.all 并行两次 recognizeRawItems：侧车有全局推理锁（_INFER_LOCK），' +
+    !/Promise\.all\(\s*\[\s*this\.ocrService\.recognize/.test(body),
+    '⛔ 不得用 Promise.all 并行两次识别：侧车有全局推理锁（_INFER_LOCK），' +
       '并行只会在服务端排队（实测 8298ms），且一次故障让失败计数 +2 直接触发自愈重启',
   )
-  // 新写法：同一 async 函数内先后 await
-  c.ok(/const runOcrSerial = async \(\)/.test(body), '须显式用具名串行执行体，让「这是一次一张」在代码上可见')
+  c.ok(/const runOcrSerial = async \(\)/.test(body), '须显式用具名串行执行体，让「一次一张」在代码上可见')
   const serial = body.slice(body.indexOf('const runOcrSerial'))
   c.ok(
-    /await this\.ocrService\.recognizeRawItems\(\[srcRefUrl\]\)[\s\S]{0,160}await this\.ocrService\.recognizeRawItems\(\[procUrl\]\)/.test(
+    /await this\.ocrService\.recognizeConsistencyItems\(\[srcN\.buf\]\)[\s\S]{0,160}await this\.ocrService\.recognizeConsistencyItems\(\[procN\.buf\]\)/.test(
       serial,
     ),
     '两次识别须是先后 await（同一执行流），不是并发发起',
@@ -66,12 +66,12 @@ m.test('A1 两次 OCR 必须串行：不得再并行打单锁侧车', (c) => {
 m.test('A2 顺序必须是「先原图、后处理图」：原图失败即短路，不空打第二次', (c) => {
   const body = verifyBody(read(SERVICE))
   const serial = body.slice(body.indexOf('const runOcrSerial'))
-  const a = serial.indexOf('recognizeRawItems([srcRefUrl])')
-  const b = serial.indexOf('recognizeRawItems([procUrl])')
+  const a = serial.indexOf('recognizeConsistencyItems([srcN.buf])')
+  const b = serial.indexOf('recognizeConsistencyItems([procN.buf])')
   c.ok(a > 0 && b > a, '顺序须为 原图 → 处理图：原图这一步抛错时后面的请求根本不会发出（天然短路）')
   c.ok(
-    /const a = await this\.ocrService\.recognizeRawItems/.test(serial) &&
-      /const b = await this\.ocrService\.recognizeRawItems/.test(serial),
+    /const a = await this\.ocrService\.recognizeConsistencyItems/.test(serial) &&
+      /const b = await this\.ocrService\.recognizeConsistencyItems/.test(serial),
     '两步须各自 await（不是把两个 Promise 先造出来再等）',
   )
 })
@@ -89,24 +89,27 @@ m.test('A3 总预算没变：仍是一个计时器 + 一次 race，阈值仍是 
   )
 })
 
-m.test('A4 校验用图不得进正式库：两处都走 ingestTemp', (c) => {
+m.test('A4 校验用图必须「不落存储」：连 tmp/ 都不建', (c) => {
   const body = verifyBody(read(SERVICE))
   c.ok(body.length > 0, '需要 verifyOcrConsistency')
   c.ok(
     !/this\.ingestService\.ingest\(/.test(body),
-    '⛔ 校验用图不得走 ingest()：每校验一次就落一条 ref_count=1 的正式资产，' +
-      '而前端拿不到这两个 key ⇒ 无人 release ⇒ GC（判据 ref_count=0）永远扫不到 ⇒ 永久泄漏',
+    '⛔ 不得走 ingest()：每校验一次落一条 ref_count=1 的正式资产，无人 release ⇒ 永久泄漏，' +
+      '且同图校验 N 次就把 ref_count 虚高 N（历史「791 vs 活引用 197」同源）',
   )
-  const temps = body.match(/this\.ingestService\.ingestTemp\(/g) || []
-  c.ok(temps.length === 2, `两处落存储（归一后的原图 + 处理图）都须走 ingestTemp，实际 ${temps.length} 处`)
-  // 原图未超限时仍复用调用方 srcUrl（省一次上传这条优化不能被顺手改掉）
-  c.ok(/if \(srcN\.resized\) \{/.test(body), '原图未超限时仍须复用 srcUrl，不白传一次')
+  c.ok(
+    !/this\.ingestService\.ingestTemp\(/.test(body),
+    '⛔ 也不得走 ingestTemp()：落存储必经 preprocessImage → WebP q80，两张校验图各被有损重压一次，' +
+      '实测窗口从 +0.075 掉到 -0.091（BICUBIC 0.750 误杀 / JPEG45 0.840 漏放）',
+  )
+  c.ok(!/getPublicUrl\(/.test(body), '⛔ 不需要公网 URL：图像以 base64 直传侧车，不依赖存储可达性')
+  c.ok(!/srcRefUrl|procUrl/.test(body), '旧实现遗留的 URL 中转变量须已移除（否则说明链路又回到落存储）')
 })
 
-m.test('A5 ingestTemp 的语义保障：ref_count=0、不占引用、不降格正式资产', (c) => {
+m.test('A5 临时上传通道的语义仍成立（upload.controller 的 purpose=temp 路径在用）', (c) => {
   const ing = read(INGEST)
   const at = ing.indexOf('async ingestTemp(')
-  c.ok(at > 0, '需要 ingestTemp')
+  c.ok(at > 0, '需要 ingestTemp（上传接口的 temp 用途仍依赖它）')
   const body = ing.slice(at, ing.indexOf('\n  }', at) + 4)
   c.ok(
     !/this\.blobs\.acquire\(/.test(body),
@@ -116,17 +119,14 @@ m.test('A5 ingestTemp 的语义保障：ref_count=0、不占引用、不降格�
   c.ok(/this\.storage\.uploadTemp\(/.test(body), '须用临时上传通道（tmp/ 前缀），便于运维单独配生命周期')
 
   const blob = read(BLOB)
-  c.ok(
-    /ref_count: 0, \/\/ 关键/.test(blob),
-    'registerTemp 必须写 ref_count=0：这是「到期可回收」的唯一依据',
-  )
+  c.ok(/ref_count: 0, \/\/ 关键/.test(blob), 'registerTemp 必须写 ref_count=0：这是「到期可回收」的唯一依据')
   c.ok(
     /async registerTemp\([\s\S]{0,400}?if \(existing\) return existing/.test(blob),
     '⛔ 撞到已存在对象（可能是正式资产）必须直接复用、不改字段 —— 否则会把已保存的图降格成 temp，24h 后删掉 → 图片裂',
   )
 })
 
-m.test('A6 临时通道只存一档 display：不给校验图留 original 高清', (c) => {
+m.test('A6 临时通道只存一档 display：不给中间图留 original 高清', (c) => {
   const ing = read(INGEST)
   const at = ing.indexOf('async ingestTemp(')
   const body = ing.slice(at, ing.indexOf('\n  }', at) + 4)
@@ -134,12 +134,12 @@ m.test('A6 临时通道只存一档 display：不给校验图留 original 高清
     /const display = isImage \? pre\.display : pre\.original/.test(body),
     '只取 display 一档：中间态没有列表展示需求，更不该留 original 高清',
   )
-  c.ok(
-    !/pre\.thumb/.test(body),
-    '不生成 thumb：中间图没人展示，多存一档就是白占空间',
-  )
+  c.ok(!/pre\.thumb/.test(body), '不生成 thumb：中间图没人展示，多存一档就是白占空间')
   const st = read(STORAGE)
-  c.ok(/const key = `tmp\/\$\{h\.slice\(0, 2\)\}\/\$\{hash\}\.\$\{ext\}`/.test(st), 'tmp/ 前缀 + 内容寻址（同内容重复校验不重复占空间）')
+  c.ok(
+    /const key = `tmp\/\$\{h\.slice\(0, 2\)\}\/\$\{hash\}\.\$\{ext\}`/.test(st),
+    'tmp/ 前缀 + 内容寻址（同内容重复上传不重复占空间）',
+  )
 })
 
 export default m
