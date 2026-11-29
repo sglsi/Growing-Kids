@@ -1,0 +1,255 @@
+# P-073 · 图片编辑画质保全：保存复用 key + 本地编辑改走后端
+
+> 状态：**草案，待评审，未实施**
+> 级别：**分批**——S1a 为 **L1**（纯组件内）；含 S1b 的整体为 **L2**（外溢到 5 个页面）
+> 后端：**零新增接口**（`crop-box` / `enhance` / `POST /api/timeline` 均为线上现有能力，已逐一核实）
+> 来源：`docs/reports/图片编辑差距分析-评审意见与修正-20261129.md` 的 D-1 + D-3（合并为一个提案）
+> 关联：D-091（裁剪取图读 original）、D-106（高分直裁框口径）、D-131（回退文案不露阈值）、D-150（单图不主动放大）、D-184（回退栈）
+> 前置：**P-074（入口采样取证）不在本提案内**，两者独立，可分别排期
+
+---
+
+## 零、要解决的问题（已复核确认的机理）
+
+图片在编辑器里被处理出高分辨率结果后，**高分在"保存/确认"这一步被丢掉**，而不是被存储上限吃掉：
+
+```
+后端 enhance x4：original = 3312px ✔   display = 1600px
+        │ 返回 { url(display), key, ... }
+        ▼
+前端 handleAi：setCurrentSrc(下载后的 display 本地副本)
+               data.key 被丢弃（全组件无 currentKey 状态，已 grep 确认）
+        ▼
+handleSave / handleConfirm：toLocalIfRemote(currentSrc) → 下载 display → 重新上传
+        ▼
+新 key：original = 1600px ✘   ← 高分在这里丢
+```
+
+另一条独立但同源的丢分：**本地 Canvas 导出统一被 `MAX_CANVAS_SIDE=1365` 截断**，覆盖三条路径——
+
+| 路径 | 位置 | 后果 |
+|---|---|---|
+| 基础模式 bw/gray/enhance 确认 | `renderLocalPreset:1965` + `onConfirmEnhance:2060` | 落库的是 1365 本地重绘，且算法弱于后端 1096 行文档管线 |
+| 整图旋转 | `exportEdited:1300` | **必然降采样**：2400px 转 90° → 1365px |
+| 大幅面裁剪（选区 >1365） | `exportEdited:1236` | 选区被压到 1365 |
+
+**两条是同一个病根**：前端把"预览/中间产物"当成了"成品"，并丢弃了后端已入库成品的引用。因此合并整改。
+
+---
+
+## 一、目标与验收标准
+
+| # | 目标 | 可测验收（**必须是像素级/行为级，不接受静态断言**） |
+|---|---|---|
+| G1 | 后端处理结果的高分不再因保存而丢失 | 对 828px 源图跑 x2 → 点「保存图片」→ 从库里读 **original**，长边 = 后端实际输出值（非 1600/1365）。**首批 S1a 覆盖「保存」出口；「确认回传」出口属 S1b** |
+| G2 | 旋转不降采样 | 2400px 图旋转 90° → 输出长边 ≥2400 |
+| G3 | 大幅面裁剪不降采样 | 2400px 图裁 3/4 幅面 → 输出长边 = 选区实际像素（>1365） |
+| G4 | 基础模式落库为原尺寸 | bw/gray/enhance 确认后输出长边 == 输入长边 |
+| G5 | **不许存错图**（本提案最大风险） | 任意"处理 A → 本地改 B → 保存"序列，存下的必须是 B 的图 |
+| G6 | 不回退既有体验 | 本地模式预览仍秒切；去手写/对比/回退/四角拉框行为不变 |
+
+---
+
+## 二、方案总览
+
+```
+                     ┌──────────────────────────────────────┐
+                     │  current: { src, key, origin }        │  ← 新增单一事实源
+                     └──────────────────────────────────────┘
+   后端处理（auto/enhance/crop-box）──→ key = 后端返回的 key（已入库，含 original）
+   本地编辑（本地预览/未来任何 Canvas）──→ key = null（标记"与库中对象已不一致"）
+                                          │
+                          保存 / 确认 ──────┤
+                                          ▼
+                    key 有效且 src 未变 ──→ 复用 key 归档，**不重新上传**
+                    key 为空或 src 已变 ──→ 走原有上传路径
+```
+
+**核心原则一句话**：`key` 与 `src` 必须**原子地一起变**，任何只改 src 不改 key 的写法都是 bug。为此不逐处手工维护，而是收口到唯一写入口（见 §3.1）。
+
+---
+
+## 三、改动设计
+
+### 3.1 收口图片状态的写入口（防"存错图"的关键）
+
+现状：`setCurrentSrc` 在 3434 行组件里被多处直接调用，逐处补 `key` 必然漏。**不采用逐处维护**。
+
+```ts
+type CurrentImage = { src: string; key: string | null; origin: 'keyed' | 'local' }
+
+// 唯一写入口。所有路径必须经它，禁止再裸调 setCurrentSrc。
+const applyImage = (src: string, key: string | null) => {
+  currentRef.current = { src, key, origin: key ? 'keyed' : 'local' }
+  setCurrentSrc(src)
+}
+```
+
+- 双保险：保存时**再校验** `currentRef.current.src === currentSrc`，不等即视为 key 失效（即使某处漏改也只会退化为"重新上传"，**绝不会存错图**）。
+- 回退栈 `EditorSnapshot`（D-184）**必须增加 `key` 字段**，否则回退后会拿旧图配新 key。
+- 验收手段：新增静态检查——组件内 `setCurrentSrc(` 的出现次数 == `applyImage` 内部那一处（其余一律视为违规）。
+
+### 3.2 各路径的 key 赋值
+
+| 操作 | 改后行为 | key |
+|---|---|---|
+| 打开/换图 `openImage` | 原样 | 远程 src 且可解析出 key → 该 key；本地临时图 → `null` |
+| 自动调正 `handleAi('auto')` | 不变 | 后端返回 `data.key` |
+| 智能高清 `handleAi('enhance')` | 不变 | 后端返回 `data.key` |
+| 旋转 `handleRotate` | **改走 `crop-box`**（§3.3） | `crop-box` 返回 key |
+| 确定裁剪 `handleConfirmCrop` | **改走 `crop-box`**（§3.3） | 同上 |
+| 基础模式确认 | **改走后端 `enhance`**（§3.4） | 后端返回 key |
+| 本地模式预览 `pickEnhanceModeLocal` | 保持本地秒切 | **`null`**（预览不是成品） |
+| 回退 `handleUndo` | 恢复快照 | 快照里的 key |
+| 重置 `handleReset` | 回到 src 原图 | 原图 key（若 src 为远程） |
+
+### 3.3 旋转与裁剪复用 `crop-box`（后端零新增接口）
+
+已核实 `cropByBox`（`image.service.ts`）能力齐备，**不需要新接口**：
+
+- `CropBoxDto.rotation` 支持 0/90/180/270，先 `sharp.rotate(rot)` 再按框裁；
+- `fetchImage` 对自家 storage URL **优先读 original**（D-091），所以裁/转的源图是全分辨率；
+- 输出 PNG 直出，`ingest` 存 original + display + thumb。
+
+调用方式：
+- **纯旋转**：`box = {x:0,y:0,w:1,h:1}`，`rotation = 90/180/270`；
+- **纯裁剪**：`box = crop`，`rotation = 0`（当前图已烘焙过旋转）。
+
+**必须处理的前置约束（本提案最容易被忽略的一点）**：
+`crop-box` 需要**已入库的图**。首次拍照进来的是本地 `tempFilePath`，**没有 key**，不能直接调。分支如下：
+
+```
+原图是远程（有 key）            → 直接 crop-box
+原图是本地（无 key）且长边 ≤1365 → 保持本地 Canvas（无收益损失，省一次上传）
+原图是本地（无 key）且长边 >1365 → 先上传原图拿 key → crop-box
+```
+
+⚠️ 第三种会**多出一次原图上传**，是新增耗时。缓解：这次上传本来在保存时也要做，可复用其结果；并在 UI 上把"旋转/裁剪"的 loading 文案从"处理中"改为"正在按原图处理"以免用户困惑。
+
+⚠️ `highResBoxRef`（D-106 框口径）目前只在 `highResCrop && cropOnly` 时记录（`:1379`）。扩展到普通模式时，**必须沿用同一套 composeCrop 叠加逻辑**，否则会重现 D-106「第二次框被当原图框」的事故。
+
+### 3.4 基础模式确认改走后端，但**预览保持本地**
+
+`onConfirmEnhance` 中 `bw / gray / enhance` 三分支改为与 `brighten` 同构：
+```ts
+handleAi('enhance', label, { enhance_preset: mode, sr_scale: 1, enhance_strength })
+```
+后端 `enhance_preset` 已支持 `bw/gray`（`image.service.ts:235`），`sr_scale=1` 保原尺寸、不过 SR 闸（符合 D-150 单图不放大）。
+
+**两个必须正面处理的副作用**：
+
+1. **预览 ≠ 成品**。本地 Canvas 算法与后端 1096 行文档管线不同，确认后图会变。
+   → 本地预览的定位改为"**选模式用**"，确认后以后端成品替换主图并保留对比入口；不在 UI 上承诺"所见即所得"。
+   → 若实测差异大到用户困扰，再评估是否把预览也切后端（本轮不做）。
+2. **确认变慢**。`enhance` 默认带 OCR 一致性校验（原图 + 处理图各识别一次，秒级）。
+   → **不建议为提速关 `verify_ocr`**（它是唯一的质量守门）。
+   → 需先实测 p50/p95；若 p95 > 20s，走已有 `POST /api/jobs` 轮询，不要硬顶微信 60s。
+   → 等待期间必须有可见进度，不能"点了没反应"。
+
+### 3.5 保存与确认出口
+
+```
+handleSave / handleConfirm：
+  if (currentRef.key && currentRef.src === currentSrc && 本地未再改动):
+      直接以该 key 归档 / 回传（onConfirmUploaded 已有该出口）
+  else:
+      走原有 toLocalIfRemote → uploadImage 路径（不变）
+```
+
+收益：省掉一次下载 + 一次上传，**同时保住 original 高分**。
+
+**归档接口已存在，无需新增（已核实）**：
+- `POST /api/timeline` → `createTimeline({ kind:'image', file_key, thumb_key, source })`（`api.ts:599`）；`CreateTimelinePayload` 中 `size_bytes / file_hash / mime_type` **均为可选**（`api.ts:583-597`），所以只持 key 也足够归档。
+- 后端 `timeline.service.ts:475` 仅强校验"图片条目必须有 file_key"；`promoteTempFileKey` 会处理 tmp 固化，而 `enhance` 走的是**正式 `ingest()`**（非 temp），无需额外处理。
+- 同款模式已有先例：`saveQuestionAsImage`（`api.ts:2279`）第一步就是「**上传已建档：只补学科归属，不重复插入**」——本提案只是把同样的思路用到编辑器出口。
+
+**⚠️ 两个出口的可行性不一样，必须分期（已核实）**：
+
+| 出口 | 依赖 | 可行性 |
+|---|---|---|
+| `handleSave`（保存到最近题目） | 组件内直接调 `createTimeline` | ✅ **纯组件内，零外部改动** |
+| `handleConfirm`（回传给调用页） | 需要 `onConfirmUploaded` | ⚠️ **该 prop 目前只有 4 处传递**（`detail:1171`、`recognize:3467/3487`、`answer-editor:1255`），且都绑定 cropOnly 高分直裁；`index/library/subject` 及 detail 的其它挂载点**均未传** |
+
+原因：复用 key 时若仍只调 `onConfirm(本地路径)`，**调用方随后会自己 `uploadImage` 再传一次，高分照样丢**。所以回传路径必须逐页补 `onConfirmUploaded` 并明确"不再二次上传"，工作量与风险都外溢到组件之外。
+
+⇒ **保存路径先做（S1a），回传路径单列（S1b）**。`detail/index.tsx:623` 已有「onConfirmUploaded 与 onConfirm 都汇到这里」的统一处理函数，可作为 S1b 的第一个改造样板。
+
+---
+
+## 四、不做的事（明确排除）
+
+- ⛔ **不改 `IMAGE_POLICY.displayMaxEdge`（1600）**。打印已读 original（`pdf.service.ts:116/132`），提它对打印零收益；且生产磁盘 **59G 已用 43G、仅剩 15G**，提分辨率有真实爆盘风险。
+- ⛔ 不改 `MAX_CANVAS_SIDE=1365`。它是**微信 Canvas 2D 硬上限**，改不了，只能绕开。改名 `PREVIEW_MAX_SIDE` 可作为附带清理，但不改变其值。
+- ⛔ 不动倍率选择口径（D-150 用户显式选 x2/x3/x4），不做"置灰倍率"。
+- ⛔ 不动判定层、不上向量库/LLM 兜底、不做拍照搜题。
+- ⛔ 不在面客文案出现阈值/识别率/一致度分数（D-131）。
+- ⛔ 本提案**不解决入口采样**（那是 P-074，需先取证）。
+
+---
+
+## 五、风险登记
+
+| # | 风险 | 等级 | 缓解 |
+|---|---|---|---|
+| R1 | `setCurrentSrc` 漏改一处 → 旧 key 配新图 → **存错图** | **高** | 唯一写入口 + 保存时 src 一致性校验（失效只退化为重传，不会错）+ 静态计数检查 |
+| R2 | 回退栈快照漏带 key → 回退后存错图 | 高 | `EditorSnapshot` 加 key 字段，M 模块断言 |
+| R3 | 本地无 key 的大图裁/转需先上传 → 新增耗时 | 中 | ≤1365 保持本地；上传结果复用；loading 文案明确 |
+| R4 | `highResBoxRef` 扩展到普通模式时框叠加错 → 重现 D-106 裁错区域 | 中 | 复用同一 `composeCrop`；加"两次裁剪"用例 |
+| R5 | 基础模式确认变慢 + 预览与成品不一致 → 新投诉 | 中 | 预览定位改为"选模式"；实测耗时；必要时走 jobs |
+| R6 | 去手写/对比/四角等既有路径与 key 状态交互异常 | 中 | 全路径回归（见 §6） |
+| R7 | `crop-box` 从 original 取图使处理字节数上升 → 后端耗时增加 | 低 | 单次 sharp 操作，无模型推理；观察日志 |
+| R8 | **只改组件不改调用页 → 回传路径高分仍丢**（调用方会自己再传一次） | 中 | 这就是 S1a/S1b 必须分期的原因；S1b 未做前，**不得宣称"回传路径已保真"** |
+
+**回滚**：前端加开关 `editorBackendExport`（默认 on）。关闭即完全回到现有本地导出 + 重新上传行为，后端无需回滚（无新增接口）。
+
+---
+
+## 六、验证计划
+
+### 6.1 像素级/行为级（本次必须新增，吸取 R4「验证只到代码形状」的教训）
+
+新增 `server/scripts/verify/modules/135-p073-key-reuse-and-backend-export.mjs`，并**把实测纳入回归门禁**（不再是 `.tmp` 下跑不跑靠人记）：
+
+| 用例 | 断言 |
+|---|---|
+| C1 高分保存 | 828px 源图 x2 → 保存 → 读 original，长边 == 后端输出（G1） |
+| C2 旋转保尺寸 | 2400px 图转 90°，输出长边 ≥2400（G2） |
+| C3 大幅裁剪 | 2400px 裁 3/4，输出长边 == 选区像素（G3） |
+| C4 模式原尺寸 | bw/gray/enhance 确认，输出长边 == 输入（G4） |
+| C5 **存错图防护** | 处理 A → 本地预览 B → 保存；断言入库内容 == B，且 key 已失效走了重传（G5） |
+| C6 回退带 key | 处理 → 回退 → 保存；断言存的是回退后的图（G5/R2） |
+| C7 连续两次裁剪 | 框叠加正确，不重现 D-106（R4） |
+
+C1/C5/C6 需要可读 original 的断言工具——`storage.readOriginalFor` 已有，可直接复用。
+
+### 6.2 静态锁（辅助，不能替代上面）
+
+- `setCurrentSrc(` 在组件内仅出现于 `applyImage` 内部；
+- `EditorSnapshot` 含 `key`；
+- `onConfirmEnhance` 的 bw/gray/enhance 分支调 `handleAi` 而非直接关面板；
+- `MAX_CANVAS_SIDE` 不再被导出路径引用（仅预览）。
+
+### 6.3 真机回归（发货前必做）
+
+① x2/x4 后保存，查看放大细节；② 旋转 90° 后保存；③ 黑白确认后与预览对比差异是否可接受；④ 连续"调正→裁剪→回退→保存"；⑤ 首次拍照（本地无 key）直接裁剪。
+
+---
+
+## 七、发货与灰度
+
+- 后端：**无新增接口、无 dist 变更**（`crop-box` 与 `enhance` 均为线上现有能力），不需要重启 `gk-api`。
+- 前端：`build:weapp` → 上传开发版 → 真机验收 → 再决定是否提审。
+- 开关 `editorBackendExport` 默认 on；真机若出现 R1/R5 类问题，关开关即可回到现状，**不需要回滚代码**。
+
+---
+
+## 八、工作量与拆分建议
+
+| 步骤 | 内容 | 范围 | 级别 |
+|---|---|---|---|
+| **S1a** | `applyImage` 收口 + key 状态 + 快照带 key + **`handleSave` 复用 key 归档** | 纯组件内 | **L1，独立可交付，收益最集中** |
+| S1b | `handleConfirm` 回传复用 key：逐页补 `onConfirmUploaded` 并取消调用方二次上传 | 外溢到 5 个页面 | L2 |
+| S2 | 旋转/裁剪走 `crop-box`（含本地无 key 分支、框叠加） | 组件内 + 少量页面开关 | L1 |
+| S3 | 基础模式确认走后端 + 预览定位文案 + 耗时实测 | 组件内，但依赖实测 | L1（实测后可能拆出 jobs 改造） |
+
+**建议只做 S1a 作为第一批发货**：它独立解决 G1/G5，是后续 S1b/S2/S3 的共同地基，且不碰任何外部页面。S1b 与 S3 都有外部依赖或实测不确定性，**不要和 S1a 绑在同一批**。
