@@ -94,7 +94,10 @@ m.test('A3 校验主流程不再调用 URL 版识别，也不再落存储', (c) 
 
 m.test('A4 阈值与校验尺度保持标定状态（无量纲改动）', (c) => {
   const q = read(Q)
-  c.ok(/export const OCR_CONSISTENCY_THRESHOLD = 0\.83/.test(q), '阈值仍须 0.83 —— R7 的结论是「改通道」而不是「改阈值」')
+  c.ok(
+    /export const OCR_CONSISTENCY_THRESHOLD = 0\.85/.test(q),
+    '阈值须为 0.85 —— R7 的结论是「改通道」，0.85 是**换通道之后**才重标的（D-191）；两件事不能混',
+  )
   c.ok(
     /const score = Math\.min\(/.test(q),
     '判定分仍须为 min(msRecall, countKeep)：两条硬闸串联，不是加权',

@@ -14,7 +14,8 @@
 //   1) 单向：处理图多认字不得扣分（分母只取原图）；
 //   2) 保频次：同样的字少出现几次也算丢（多重集，不是字符集）；
 //   3) 只罚变少：题数/字符只罚「少了」，不罚「多了」。
-// 阈值 0.83 = 标定中点（无损组最低 0.876、真丢内容组最高 0.788）。
+// 阈值 0.85 = **换通道后**重标的中点（D-191）：真增强最低 0.874（828×1061 真机照）、
+// 可判劣化最高 0.843（大图 JPEG q65）。旧值 0.83 依据的是 WebP q80 通道，R7 换通道后失效。
 
 import fs from 'fs'
 import path from 'path'
@@ -134,16 +135,16 @@ m.test('B1 判定分 = min(msRecall, countKeep)，最弱环节说了算', (c) =>
   c.ok(r.similar === false, '一项不达标即回退（硬闸串联，不是加权平均）')
 })
 
-m.test('B2 阈值锁 0.83：标定中点，两侧都有余量', (c) => {
-  c.ok(Math.abs(Q.OCR_CONSISTENCY_THRESHOLD - 0.83) < 1e-9,
-    `阈值应为 0.83（无损组最低 0.876 / 真丢内容最高 0.788 的中点），实际 ${Q.OCR_CONSISTENCY_THRESHOLD}`)
+m.test('B2 阈值锁 0.85：R7 换通道后重标的中点，两侧都有余量（D-191）', (c) => {
+  c.ok(Math.abs(Q.OCR_CONSISTENCY_THRESHOLD - 0.85) < 1e-9,
+    `阈值应为 0.85（无损通道重标：真增强最低 0.874 / 可判劣化最高 0.843 的中点），实际 ${Q.OCR_CONSISTENCY_THRESHOLD}`)
   const a = [item('甲乙丙丁戊己庚辛壬癸')] // 10 字
   const r8 = Q.compareRecognized(a, [item('甲乙丙丁戊己庚辛')]) // 8/10
   c.ok(Math.abs(r8.msRecall - 0.8) < 1e-9, `msRecall 应为 0.8，实际 ${r8.msRecall.toFixed(3)}`)
-  c.ok(r8.similar === false, '0.8 < 0.83 应回退')
+  c.ok(r8.similar === false, '0.8 < 0.85 应回退')
   const r9 = Q.compareRecognized(a, [item('甲乙丙丁戊己庚辛壬')]) // 9/10
   c.ok(Math.abs(r9.msRecall - 0.9) < 1e-9, `msRecall 应为 0.9，实际 ${r9.msRecall.toFixed(3)}`)
-  c.ok(r9.similar === true, '0.9 ≥ 0.83 应通过')
+  c.ok(r9.similar === true, '0.9 ≥ 0.85 应通过')
 })
 
 m.test('B3 旧指标降级为诊断：仍计算、但不得参与判定', (c) => {
