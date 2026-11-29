@@ -56,7 +56,12 @@ export class LibraryOcrIndexService implements OnModuleInit, OnModuleDestroy {
   private budgetHour = -1
   private budgetPages = 0
   private sidecarOwned = false
-  private lastSidecarUseAt = 0
+  /**
+   * 最后一次使用侧车的时间。**初值给 `Date.now()`**（P-074 R6b）：进程刚起来时不该
+   * 立刻把继承来的侧车停掉——窗口内很可能马上就有任务，停掉再起要多付 ~17s 冷启。
+   * 给满一个 `SIDECAR_IDLE_MS` 宽限，之后仍没人用才回收。
+   */
+  private lastSidecarUseAt = Date.now()
 
   constructor(private readonly storage: StorageService) {}
 
@@ -149,12 +154,31 @@ export class LibraryOcrIndexService implements OnModuleInit, OnModuleDestroy {
     return false
   }
 
+  /**
+   * 空闲回收。🔴 P-074 R6b：**不能只看 `sidecarOwned`**。
+   *
+   * 旧实现第一行 `if (!this.sidecarOwned) return`，而 `sidecarOwned` 只在「本进程亲手
+   * start 过」时才置 true；`ensureSidecar()` 发现侧车**已经健康**时是直接 `return true`、
+   * 不改 owned ⇒ 进程一旦重启，继承来的那个侧车就再也进不了回收分支。
+   * 生产后果（2026-11-29 排查）：11/22 22:00 启动的 gk-libocr 连续 **7 天没停过**，
+   * 模型 1.6GB 全被换出到 swap（占全机已用 swap 的 60%），把 gk-ppsv3 的换出头寸挤没，
+   * 而它的窗口只是 22:00–06:00。
+   *
+   * 现在：只要配了单元名，就按「有人用就留、空闲超时就停」处理，**谁启动的不重要**；
+   * 端口不通说明本来就停了，顺手把 owned 复位。
+   */
   private async releaseIdleSidecar(): Promise<void> {
-    if (!this.sidecarOwned) return
+    if (!SIDECAR_UNIT) return
+    if (!(await this.sidecarHealthy())) {
+      this.sidecarOwned = false
+      return
+    }
     if (Date.now() - this.lastSidecarUseAt < SIDECAR_IDLE_MS) return
-    await this.unitAction('stop')
-    this.sidecarOwned = false
-    this.logger.log('[lib-ocr] 空闲回收：独立侧车已停止')
+    const ok = await this.unitAction('stop')
+    if (ok) {
+      this.sidecarOwned = false
+      this.logger.log('[lib-ocr] 空闲回收：独立侧车已停止')
+    }
   }
 
   private async setJob(id: string, status: 'pending' | 'done' | 'failed', pages: number, error?: string): Promise<void> {
