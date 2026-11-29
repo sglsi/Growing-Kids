@@ -1261,12 +1261,18 @@ export default function RecognizePage() {
         setBoardPages((prev) => [...prev, ...added])
         setActivePage(boardPages.length)
         const next = offset + added.length
-        setWordBatch(next < Math.min(r.total, MAX_WORD_BOARD_PAGES)
-          ? { doc: d, total: Math.min(r.total, MAX_WORD_BOARD_PAGES), next }
-          : null)
+        const wordCap = Math.min(r.total, MAX_WORD_BOARD_PAGES)
+        /**
+         * D-182：加到最后一批时**不要**把游标置 null。
+         * 置 null 会让「＋」退回拍照入口，撞上 MAX_BOARD_PAGES=9 就报
+         * 「拍照/相册最多 9 页」——可实际原因是这份 Word 已经取完了，提示内容完全不对。
+         * 保留 next === total 的游标，handleAddSource 才能区分「还有后续」与「已加完」。
+         * （wordBatch 只被 handleAddSource 读取，换非 Word 来源时仍会清空，不影响其它逻辑。）
+         */
+        setWordBatch({ doc: d, total: wordCap, next })
         hideLoadingSafe()
         Taro.showToast({
-          title: next < Math.min(r.total, MAX_WORD_BOARD_PAGES)
+          title: next < wordCap
             ? `已加入第 ${offset + 1}-${next} 张（共 ${r.total} 张），点「＋」继续加`
             : `已加入 ${added.length} 张图片，请先识别再按题号定位`,
           icon: 'none',
@@ -1297,15 +1303,24 @@ export default function RecognizePage() {
     //  思傅反馈的正是这个误导。）
     if (wordBatch && wordBatch.next < wordBatch.total) {
       if (boardPages.length >= MAX_WORD_BOARD_PAGES) {
-        Taro.showToast({ title: `最多添加 ${MAX_WORD_BOARD_PAGES} 页`, icon: 'none' })
+        Taro.showToast({ title: `这份 Word 最多加入 ${MAX_WORD_BOARD_PAGES} 页`, icon: 'none' })
         return
       }
       void addBoardPagesFromLibraryDoc(wordBatch.doc, wordBatch.next)
       return
     }
-    // Word 图片已全部加完：说明真实原因，不要再报「最多 9 页」
-    if (wordBatch && wordBatch.next >= wordBatch.total) {
-      Taro.showToast({ title: `Word 图片已全部加入（共 ${wordBatch.total} 张）`, icon: 'none' })
+    // Word 图片已全部加完：满页时要说清真实原因（这份 Word 取完了），别再报「最多 9 页」。
+    // 但还有空位时不要拦——用户可能就是想改用相机再补一页。
+    if (wordBatch && wordBatch.next >= wordBatch.total && boardPages.length >= MAX_BOARD_PAGES) {
+      /**
+       * 文案不再写「9 页」：这一支在 Word 加到 10/32 页时也会命中（拍照上限 9、Word 上限 60），
+       * 写死 9 会再次变成错误信息。真实原因是「这份文档已经取完」，说清它即可。
+       */
+      Taro.showToast({
+        title: `这份 Word 的图已全部加入（共 ${wordBatch.total} 张），无法再添加`,
+        icon: 'none',
+        duration: 2600,
+      })
       return
     }
     void addBoardPages()

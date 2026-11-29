@@ -93,4 +93,17 @@ m.test('A3 ＋承接 Word 续加，删除独立续加键', (c) => {
   c.ok(btnCalls === 0, `不得再有独立「续加 Word 图」按钮，实际残留 ${btnCalls}`)
   c.ok(/点「＋」继续加/.test(s) || /点上方「＋」续加/.test(s), '提示文案须改指向「＋」')
 })
+m.test('A5 Word 图取完后「＋」提示真实原因，不误报 9 页', (c) => {
+  const s = read(RECOG)
+  // 最后一批加完时不得把游标置 null —— 置 null 会让「＋」退回拍照入口、撞 9 页上限
+  const at = s.indexOf('const next = offset + added.length')
+  c.ok(at > 0, '须能定位 Word 续加游标计算处')
+  const seg = s.slice(at, at + 800)
+  c.ok(/setWordBatch\(\{ doc: d, total: wordCap, next \}\)/.test(seg), '最后一批也须保留游标（next===total），否则「＋」退回拍照入口误报 9 页')
+  c.ok(!/setWordBatch\(next < Math\.min\(r\.total, MAX_WORD_BOARD_PAGES\)/.test(seg), '不得再用三元把游标置 null')
+  const fn = s.slice(s.indexOf('const handleAddSource'), s.indexOf('const handleAddSource') + 1800)
+  c.ok(/wordBatch\.next >= wordBatch\.total && boardPages\.length >= MAX_BOARD_PAGES/.test(fn), '已加完且满页时须识别出「Word 已取完」')
+  c.ok(/这份 Word 的图已全部加入/.test(fn), '文案须说明是文档结尾，而不是「最多 9 页」')
+})
+
 export default m

@@ -64,7 +64,9 @@ m.test('A2 Word：每批 9 张 + offset 续加，前后端口径一致', (c) => 
   c.ok(/const MAX_WORD_BOARD_PAGES = 60/.test(rec), 'Word 来源页允许续加到 60 张')
   c.ok(/const WORD_BATCH_SIZE = 9/.test(rec), '每批仍只取 9 张')
   c.ok(/const \[wordBatch, setWordBatch\]/.test(rec), '必须记住续加游标')
-  c.ok(/setWordBatch\(next < Math\.min\(r\.total, MAX_WORD_BOARD_PAGES\)/.test(rec), '只有还有后续图才留续加游标')
+  // D-182：最后一批也要保留游标（next===total）——置 null 会让「＋」退回拍照入口，
+  // 满 9 页时报「最多 9 页」，而真实原因是这份 Word 已经取完。
+  c.ok(/setWordBatch\(\{ doc: d, total: wordCap, next \}\)/.test(rec), '取完最后一批也要保留游标，才能说清「文档已加完」而不是「最多 9 页」')
   // P-070b（2026-11-29）：独立「续加 Word 图」键已删，能力并入来源页切换条「＋」。
   c.ok(/const handleAddSource = \(\) =>/.test(rec), '续加入口须并入统一 handleAddSource（切换条「＋」）')
   c.ok(/addBoardPagesFromLibraryDoc\(wordBatch\.doc, wordBatch\.next\)/.test(rec), '「＋」按游标调同一条导入链路')
