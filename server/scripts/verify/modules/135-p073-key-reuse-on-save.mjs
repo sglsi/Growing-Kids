@@ -76,7 +76,7 @@ m.test('A2 各路径的 key 赋值：后端结果带 key，本地加工置空', 
 m.test('A3 保存复用 key：不重传、不重复建条目、元数据写全', (c) => {
   const s = read(EDITOR)
   const save = fnBody(s, 'const handleSave = async () =>')
-  c.ok(/const reusable = !!cur\.key && cur\.src === currentSrc/.test(save), '双保险：key 非空 **且** ref.src 与当前 state 一致，才允许复用')
+  c.ok(/const reusable = !!cur\.key && cur\.fresh && cur\.src === currentSrc/.test(save), '双保险 + 幂等守卫：key 非空、**本次新产出**、且 ref.src 与当前 state 一致')
   c.ok(/createTimeline\(payload\)/.test(save), '复用路径按 key 建 timeline（后端已有该对象，无需再传一次）')
   const reuseAt = save.indexOf('if (reusable) {')
   const reuseBody = save.slice(reuseAt, save.indexOf('const imgSrc = await toLocalIfRemote'))
@@ -89,6 +89,21 @@ m.test('A3 保存复用 key：不重传、不重复建条目、元数据写全',
   c.ok(/toLocalIfRemote\(currentSrc\)[\s\S]{0,200}uploadImage\(imgSrc, \{ purpose: 'save' \}\)/.test(save), '无 key 时保持原路径（本地拍照图行为不得改变）')
 })
 
+m.test('A3b 幂等守卫：打开已有图 / 原样返回不得直接建条目', (c) => {
+  const s = read(EDITOR)
+  // 打开已有图（openImage / 开图 effect）不得标 fresh —— 它可能早已在「最近题目」里，
+  // 老路径靠后端 findByHash 幂等返回原条目，复用 key 直接 createTimeline 会多出一条。
+  const open = fnBody(s, 'const openImage = async (target: string) =>')
+  c.ok(/applyImage\(local, originKey\)/.test(open), '打开图只带 key，不带 fresh（默认 false）')
+  const openEff = s.slice(s.indexOf('// 打开/换图：复位所有状态并加载'), s.indexOf('}, [visible, src, cropKey])'))
+  c.ok(/applyImage\(src, keyFromStorageUrl\(src\)\)/.test(openEff), '开图 effect 同样不得标 fresh')
+  // 后端「原样返回」（高清回退原图 / 未检出手写）必须按 passThrough 处理
+  c.ok(/const passThrough =/.test(s), '需要 passThrough 判据')
+  c.ok(/dbg\.ocrFallback === true/.test(s) && /dbg\.needManual === true/.test(s), 'ocrFallback / needManual 属原样返回')
+  c.ok(/原样返回\|未检测到手写/.test(s), '去手写「未检测到手写」也是原样返回')
+  c.ok(/resMeta, !passThrough\)/.test(s), 'fresh = !passThrough：只有真的产出新图才复用 key 建条目')
+})
+
 m.test('A4 回退栈带「库内身份」：回退后不会旧图配新 key', (c) => {
   const s = read(EDITOR)
   const iface = s.slice(s.indexOf('interface EditorSnapshot {'), s.indexOf('interface EditorSnapshot {') + 900)
@@ -98,7 +113,7 @@ m.test('A4 回退栈带「库内身份」：回退后不会旧图配新 key', (c
   const cap = fnBody(s, 'const captureSnapshot = (): EditorSnapshot =>')
   c.ok(/key: currentRef\.current\.key/.test(cap), 'capture 要读当前身份')
   const undo = fnBody(s, 'const handleUndo = () =>')
-  c.ok(/applyImage\(snap\.src, snap\.key, snap\.thumbKey, snap\.meta\)/.test(undo), '回退要把身份一起还原')
+  c.ok(/applyImage\(snap\.src, snap\.key, snap\.thumbKey, snap\.meta, snap\.fresh\)/.test(undo), '回退要把身份（含 fresh）一起还原')
 })
 
 m.test('A5 后端回传归档元数据：key 之外还要给 thumb/宽高/字节/指纹', (c) => {

@@ -113,6 +113,17 @@ interface CurrentImage {
   thumbKey: string | null
   /** 后端返回的归档元数据（宽高/字节数/指纹/MIME）；本地图为 null */
   meta: ImageArchiveMeta | null
+  /**
+   * 这份 key 是否「本次处理刚产生、库里一定还没有 timeline 条目」（P-073 S1a 幂等守卫）。
+   *
+   * 为什么要它：上传路径 `uploadImage(purpose=save)` 内部有后端按 `file_hash` 去重，
+   * 同一张图重复保存是幂等的（返回原条目）。而复用 key 直接 `createTimeline` 绕过那道去重。
+   * 若把「打开时本来就在库里的图」也当 fresh，用户点一次保存就会**多出一条记录**。
+   *
+   * ⇒ 只有后端本次真的产出新图才置 true；「原样返回」（ocrFallback / needManual /
+   *   去手写未检测到手写 / 打开已有图）一律 false，让它走老路径由后端去重。
+   */
+  fresh: boolean
 }
 
 /**
@@ -161,6 +172,8 @@ interface EditorSnapshot {
   thumbKey: string | null
   /** 归档元数据随快照走，回退后保存仍能写全宽高/用量字段 */
   meta: ImageArchiveMeta | null
+  /** 该 key 是否本次处理新产出（见 CurrentImage.fresh），回退后同样要还原 */
+  fresh: boolean
   rotation: number
   naturalW: number
   naturalH: number
@@ -476,7 +489,7 @@ export default function ImageEditor({
    * 双保险还有一道：`handleSave` 会再校验 `currentRef.current.src === currentSrc`，
    * 不等只退化为重新上传，绝不会错。
    */
-  const currentRef = useRef<CurrentImage>({ src, key: keyFromStorageUrl(src), thumbKey: null, meta: null })
+  const currentRef = useRef<CurrentImage>({ src, key: keyFromStorageUrl(src), thumbKey: null, meta: null, fresh: false })
   /**
    * 「这张图已经保存过」的记忆（防复用 key 时连点保存建出两条记录）。
    *
@@ -621,6 +634,8 @@ export default function ImageEditor({
     key: string | null,
     thumbKey?: string | null,
     meta?: ImageArchiveMeta | null,
+    /** 只有「后端本次真的产出了新图」才传 true；默认 false = 交给后端按 hash 去重 */
+    fresh = false,
   ) => {
     currentRef.current = {
       src: nextSrc,
@@ -628,6 +643,7 @@ export default function ImageEditor({
       thumbKey: thumbKey || null,
       // 没有 key 就没有「库内那份图」，元数据也无意义（本地加工后宽高已经变了）
       meta: key ? (meta || null) : null,
+      fresh: !!(key && fresh),
     }
     // 图变了 ⇒ 上一次的「已保存」记账失效（用户改完再点保存必须真的落一条）
     savedRef.current = null
@@ -647,6 +663,7 @@ export default function ImageEditor({
     key: currentRef.current.key,
     thumbKey: currentRef.current.thumbKey,
     meta: currentRef.current.meta,
+    fresh: currentRef.current.fresh,
     rotation,
     naturalW,
     naturalH,
@@ -692,7 +709,7 @@ export default function ImageEditor({
     setAiBusy(false)
     hideLoadingSafe()
     // P-073 / S1a：连「库内身份」一起还原——否则旧 key 配回退后的图 = 存错图
-    applyImage(snap.src, snap.key, snap.thumbKey, snap.meta)
+    applyImage(snap.src, snap.key, snap.thumbKey, snap.meta, snap.fresh)
     setRotation(snap.rotation)
     setNaturalW(snap.naturalW)
     setNaturalH(snap.naturalH)
@@ -1752,7 +1769,15 @@ export default function ImageEditor({
         file_hash: data.file_hash,
         mime_type: data.mime_type,
       }
-      applyImage(dl.tempFilePath, data.key || null, data.thumb_key || null, resMeta)
+      /**
+       * 幂等守卫（P-073 S1a）：后端若只是「原样返回」输入图（高清回退原图 / 未检出手写…），
+       * 它的 key 很可能**早已属于某条已有记录**。这时不能直接 createTimeline（会多出一条），
+       * 而要让它走老路径由后端按 file_hash 去重。只有真的产出了新图才复用 key。
+       */
+      const dbg = ((data as any)?.debug ?? {}) as { ocrFallback?: boolean; needManual?: boolean; note?: string }
+      const passThrough =
+        dbg.ocrFallback === true || dbg.needManual === true || /原样返回|未检测到手写/.test(String(dbg.note ?? ''))
+      applyImage(dl.tempFilePath, data.key || null, data.thumb_key || null, resMeta, !passThrough)
       setRotation(0)
       setCrop(DEFAULT_CROP)
       setQuad(DEFAULT_QUAD)
@@ -1920,7 +1945,9 @@ export default function ImageEditor({
        * 任何一处漏走 `applyImage` 都会让二者不一致 ⇒ 退化为重传，绝不会归档错图。
        */
       const cur = currentRef.current
-      const reusable = !!cur.key && cur.src === currentSrc
+      // fresh 是幂等守卫：只有「后端本次真的产出了新图」才复用 key 直接建条目；
+      // 打开已有图 / 原样返回的那张，交给后端按 file_hash 去重（否则点一次多一条）。
+      const reusable = !!cur.key && cur.fresh && cur.src === currentSrc
       if (reusable && savedRef.current && savedRef.current.src === currentSrc) {
         // 同一张图连点两次保存：不重复建条目（旧路径靠后端按 hash 去重，这条没有）
         hideLoadingSafe()
