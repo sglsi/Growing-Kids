@@ -594,6 +594,9 @@ export interface CreateTimelinePayload {
   mime_type?: string
   size_bytes?: number
   file_hash?: string
+  /** P-073：复用库内对象归档时一并写入（列表排版 / 用量统计要用） */
+  width?: number
+  height?: number
 }
 
 export function createTimeline(payload: CreateTimelinePayload) {
@@ -2144,6 +2147,18 @@ export interface ImageProcessResult {
   url: string
   key: string
   timeline_id: string
+  /**
+   * P-073 / S1a：结果对象的归档元数据。
+   *
+   * 「保存」不再把结果下载回来重传（那一传会用本地 display 档覆盖 original 高分），
+   * 而是直接以 `key` 建一条 timeline；这些字段供列表排版与用量统计使用。
+   */
+  thumb_key?: string
+  width?: number
+  height?: number
+  size_bytes?: number
+  file_hash?: string
+  mime_type?: string
   /** 五模式并列输出（multi_modes=true 时返回）：原图/增强/黑白/增亮/灰度 */
   modes?: Record<'original' | 'enhance' | 'bw' | 'brighten' | 'gray', EnhanceModeAsset>
   debug?: {

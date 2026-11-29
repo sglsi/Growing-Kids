@@ -7,7 +7,7 @@ import { RotateCw, RotateCcw, Crop, Undo2, X, Wand, Sparkles, Database, Maximize
 import { isRemoteImageUrl } from '@/utils/url'
 import { buildHeaders } from '@/services/net'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT, DANGER, INK, INK_MUTED } from '@/lib/theme'
-import { processImage, uploadImage, fetchImageCapabilities, cropBoxHighRes, ApiError, type ImageAction, type CropUploaded } from '@/services/api'
+import { processImage, uploadImage, fetchImageCapabilities, cropBoxHighRes, createTimeline, ApiError, type ImageAction, type CropUploaded } from '@/services/api'
 import { hideLoadingSafe } from '@/lib/loading'
 // D-144：贴底主按钮/底部抽屉避开 iOS 安全区（安卓恒 0，布局不变）
 import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
@@ -94,11 +94,73 @@ function composeCrop(base: Rect, next: Rect): Rect {
 type EraseRegion = Rect
 
 /**
+ * 当前预览图在库里的「身份」（P-073 / S1a）。
+ *
+ * 为什么要它：后端处理（自动调正/智能高清/去手写）产出的图**已经入库**，
+ * 返回的 `key` 指向同一份对象（内含 original 原始分辨率档）。此前前端只拿 `url`
+ * 下载成临时文件、把 `key` 丢掉 ⇒ 保存时只能把本地临时文件**重新上传一次**，
+ * 新对象的 original 就是那次上传的尺寸（1600 上限），x3/x4 的高分当场蒸发。
+ *
+ * 现在：`key` 与 `src` **必须原子地一起变**。图进过本地加工（Canvas 旋转/裁剪/预览）
+ * 就置 key=null，表示「与库里那份已经不是同一张」，保存时老实走重传。
+ */
+interface CurrentImage {
+  /** 预览用的本地路径（或远程 URL） */
+  src: string
+  /** 库内对象 key；null = 本地图/已被本地加工，不可复用 */
+  key: string | null
+  /** 对应缩略图 key（后端给了才带，列表卡片省流量） */
+  thumbKey: string | null
+  /** 后端返回的归档元数据（宽高/字节数/指纹/MIME）；本地图为 null */
+  meta: ImageArchiveMeta | null
+}
+
+/**
+ * 归档元数据（P-073 / S1a）。
+ *
+ * timeline 的 width/height/size_bytes/file_hash/mime_type 参与**列表排版与用量统计**，
+ * 复用 key 建条目时必须一并带上，否则「图能看、用量少算」。
+ */
+interface ImageArchiveMeta {
+  width?: number
+  height?: number
+  size_bytes?: number
+  file_hash?: string
+  mime_type?: string
+}
+
+/**
+ * 从自家存储 URL 反解出对象 key（`https://<域名>/api/storage/files/<key>`）。
+ *
+ * 只认这一种形态：签名直链（supabase 私有桶）等其它形态一律返回 null，
+ * 让保存退回「重新上传」——宁可多传一次，不可拿错 key 去归档（会存错图）。
+ */
+function keyFromStorageUrl(u: string): string | null {
+  if (!u) return null
+  const m = /\/api\/storage\/files\/([^?#]+)/.exec(u)
+  if (!m || !m[1]) return null
+  try {
+    const k = decodeURIComponent(m[1])
+    return k ? k : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * 回退栈条目（D-184）：一次「改变预览图」的操作**之前**的完整编辑态快照。
  * 存路径/小对象，不存图本身（图片都在本地临时目录里，栈深 20 也只占几个字符串）。
  */
 interface EditorSnapshot {
   src: string
+  /**
+   * P-073 / S1a：快照必须带上「库内身份」，否则回退后是「旧图配新 key」⇒ 存错图。
+   * 这是 R2 风险，M135 A5 有静态锁。
+   */
+  key: string | null
+  thumbKey: string | null
+  /** 归档元数据随快照走，回退后保存仍能写全宽高/用量字段 */
+  meta: ImageArchiveMeta | null
   rotation: number
   naturalW: number
   naturalH: number
@@ -406,6 +468,30 @@ export default function ImageEditor({
    */
   const aiSeqRef = useRef(0)
   /**
+   * 🔴 P-073 / S1a：当前预览图的「库内身份」**唯一事实源**。
+   *
+   * 铁律：`key` 与 `src` 原子地一起变 —— 所以组件内**禁止裸调 `setCurrentSrc`**，
+   * 一律走 `applyImage()`。3434 行的组件里手写调用点太多，逐处维护 key 必漏；
+   * 漏一处的后果是「旧 key 配新图 ⇒ 保存时把上一步的图归档」（存错图）。
+   * 双保险还有一道：`handleSave` 会再校验 `currentRef.current.src === currentSrc`，
+   * 不等只退化为重新上传，绝不会错。
+   */
+  const currentRef = useRef<CurrentImage>({ src, key: keyFromStorageUrl(src), thumbKey: null, meta: null })
+  /**
+   * 「这张图已经保存过」的记忆（防复用 key 时连点保存建出两条记录）。
+   *
+   * 旧路径靠后端 `uploadImage(purpose=save)` 内部按 file_hash 去重，天然幂等；
+   * 复用 key 的路径不经过上传，没有那道去重，所以必须自己记账。
+   * 图一变（applyImage）即作废。
+   */
+  const savedRef = useRef<{ src: string; id: string } | null>(null)
+  /**
+   * 「增强底稿」对应的 key（智能高清面板切回原图/取消时恢复用）。
+   * 底稿可能来自 sourceOverride（上一次的底稿），那种情况拿不准 key ⇒ 记 null（安全退化）。
+   */
+  const enhanceBaseKeyRef = useRef<string | null>(null)
+
+  /**
    * 🔴 D-184：多步回退栈（思傅 2026-11-29：「增加一个回退按钮，可以回退到上一次的操作，
    * 继续点就回退到上上次」）。
    *
@@ -520,7 +606,34 @@ export default function ImageEditor({
     }
   }
 
-  /** 打开一张图：远程先落本地，再读尺寸并算展示盒 */
+  /**
+   * 🔴 P-073 / S1a：**唯一**的「换预览图」写入口。
+   *
+   * 所有改变主图的路径（后端处理结果 / 旋转 / 裁剪 / 本地预览 / 回退 / 重置）
+   * 都必须经它，禁止再裸调 `setCurrentSrc`。第二个参数是这张图在库里的 key：
+   *  - 后端刚返回、已入库（含 original 高分）→ 传 `data.key`；
+   *  - 本地 Canvas 加工（旋转/裁剪/预览）→ 传 `null`（与库内那份已不是同一张）。
+   *
+   * key 为空时 `handleSave` 老实走「下载 → 重新上传」老路径，行为与改动前一致。
+   */
+  const applyImage = (
+    nextSrc: string,
+    key: string | null,
+    thumbKey?: string | null,
+    meta?: ImageArchiveMeta | null,
+  ) => {
+    currentRef.current = {
+      src: nextSrc,
+      key: key || null,
+      thumbKey: thumbKey || null,
+      // 没有 key 就没有「库内那份图」，元数据也无意义（本地加工后宽高已经变了）
+      meta: key ? (meta || null) : null,
+    }
+    // 图变了 ⇒ 上一次的「已保存」记账失效（用户改完再点保存必须真的落一条）
+    savedRef.current = null
+    setCurrentSrc(nextSrc)
+  }
+
   /**
    * 取一份「此刻」的快照（D-184）。
    *
@@ -530,6 +643,10 @@ export default function ImageEditor({
    */
   const captureSnapshot = (): EditorSnapshot => ({
     src: currentSrc,
+    // P-073 / S1a：快照带身份，回退后不会「旧图配新 key」
+    key: currentRef.current.key,
+    thumbKey: currentRef.current.thumbKey,
+    meta: currentRef.current.meta,
     rotation,
     naturalW,
     naturalH,
@@ -574,7 +691,8 @@ export default function ImageEditor({
     setBusy(false)
     setAiBusy(false)
     hideLoadingSafe()
-    setCurrentSrc(snap.src)
+    // P-073 / S1a：连「库内身份」一起还原——否则旧 key 配回退后的图 = 存错图
+    applyImage(snap.src, snap.key, snap.thumbKey, snap.meta)
     setRotation(snap.rotation)
     setNaturalW(snap.naturalW)
     setNaturalH(snap.naturalH)
@@ -601,14 +719,17 @@ export default function ImageEditor({
     Taro.showToast({ title: '已回退一步', icon: 'none' })
   }
 
+  /** 打开一张图：远程先落本地，再读尺寸并算展示盒 */
   const openImage = async (target: string) => {
     setPreviewError(false)
     // D-106：换图/重置 ⇒ 原图坐标系重建，旧的高分裁框作废
     highResBoxRef.current = undefined
+    // P-073 / S1a：库内图（自家 storage URL）打开时保留 key ⇒ 第一次保存就能复用它
+    const originKey = keyFromStorageUrl(target)
     const local = await toLocalIfRemote(target)
     try {
       const info = await Taro.getImageInfo({ src: local })
-      setCurrentSrc(local)
+      applyImage(local, originKey)
       resetBox(info.width, info.height)
     } catch {
       setPreviewError(true)
@@ -624,7 +745,9 @@ export default function ImageEditor({
   //    否则下一张图会残留上一张图的滤镜预览/增强底稿/去手写步骤等（问题①：选择效果栏残留旧图、智能高清主图被旧底稿替换）。
   useEffect(() => {
     if (!visible || !src) return
-    setCurrentSrc(src)
+    // P-073 / S1a：开图即记下「这张图在库里的身份」（自家 storage URL 才有 key）
+    applyImage(src, keyFromStorageUrl(src))
+    enhanceBaseKeyRef.current = null
     // 基础编辑态
     setRotation(0)
     // P-031：候选框预置（绝对不信任外部传值，一律过 clampCrop 收敛到图内）
@@ -998,7 +1121,8 @@ export default function ImageEditor({
     setEraseMode(false)
     setEraseRects([])
     setCompareMode(false)
-    setCurrentSrc(last)
+    // 撤销目标是擦除前的图（本地成品，库里没有对应对象）⇒ key 置空
+    applyImage(last, null)
     try {
       const info = await Taro.getImageInfo({ src: last })
       setRotation(0)
@@ -1040,7 +1164,8 @@ export default function ImageEditor({
       // D-106：旋转后 currentSrc 是本地烘焙成品，原框已不能映射回 src 原图 ⇒
       // 置 null 让底部确认走「回传 currentSrc」，不再用后端原图裁（否则旋转丢失）。
       highResBoxRef.current = null
-      setCurrentSrc(out)
+      // P-073 / S1a：Canvas 旋转出来的是一张新图，库里没有 ⇒ key 置空
+      applyImage(out, null)
       setRotation(0)
       setNaturalW(info.width)
       setNaturalH(info.height)
@@ -1381,7 +1506,8 @@ export default function ImageEditor({
         : null
       const out = await exportEdited()
       const info = await Taro.getImageInfo({ src: out })
-      setCurrentSrc(out)
+      // P-073 / S1a：Canvas 裁出来的图库里没有 ⇒ key 置空（保存时老实重传）
+      applyImage(out, null)
       setRotation(0)
       setNaturalW(info.width)
       setNaturalH(info.height)
@@ -1578,7 +1704,11 @@ export default function ImageEditor({
           const dl: any = await downloadWithTimeout(data.url, 30000)
           if (dl?.tempFilePath) {
             const info = await Taro.getImageInfo({ src: dl.tempFilePath })
-            setCurrentSrc(dl.tempFilePath)
+            // P-073 / S1a：这张也已在库（后端 ingest 过）⇒ 带上 key
+            applyImage(dl.tempFilePath, data.key || null, data.thumb_key || null, {
+              width: data.width, height: data.height, size_bytes: data.size_bytes,
+              file_hash: data.file_hash, mime_type: data.mime_type,
+            })
             setRotation(0)
             setCrop(DEFAULT_CROP)
             resetBox(info.width, info.height)
@@ -1612,7 +1742,17 @@ export default function ImageEditor({
         return
       }
 
-      setCurrentSrc(dl.tempFilePath)
+      // 🔴 P-073 / S1a：后端结果**已经入库**，把 key 一起记下。
+      //   此前这里只把本地下载的图写进主图状态，key 被丢弃 ⇒ 保存时把本地
+      //   display(1600) 重新上传一次，x3/x4 的高分 original 白存。
+      const resMeta: ImageArchiveMeta = {
+        width: data.width,
+        height: data.height,
+        size_bytes: data.size_bytes,
+        file_hash: data.file_hash,
+        mime_type: data.mime_type,
+      }
+      applyImage(dl.tempFilePath, data.key || null, data.thumb_key || null, resMeta)
       setRotation(0)
       setCrop(DEFAULT_CROP)
       setQuad(DEFAULT_QUAD)
@@ -1636,6 +1776,12 @@ export default function ImageEditor({
       if (action === 'enhance') {
         // 有 sourceOverride 时底稿保留原始图（本地预览图不能顶替原图副本）
         setEnhanceBase(sourceOverride || srcBefore)
+        // P-073 / S1a：底稿也要记住它的库内身份，否则「切回原图/取消」后保存又会重传。
+        //  - 无 sourceOverride：底稿就是本次处理前的图 ⇒ 用 before.key；
+        //  - 有 sourceOverride：通常是上一次的底稿，沿用 ref 里记着的（对不上就置空，安全退化）。
+        enhanceBaseKeyRef.current = sourceOverride
+          ? (sourceOverride === enhanceBase ? enhanceBaseKeyRef.current : null)
+          : before.key
         const reqPreset = (opts as any)?.enhance_preset as string | undefined
         if (reqPreset) setActivePreset(reqPreset)
       }
@@ -1676,14 +1822,21 @@ export default function ImageEditor({
       }
     } catch (e) {
       console.error('AI 图片处理失败', e)
+      /**
+       * P-073 / S1a：失败回退到处理前的图。
+       * key 只在「回退的就是原样的那张图」时才沿用（`lastGoodSrc === before.src`）；
+       * 若中途被默认预压过（compressImage 产出的是**另一个本地文件**），内容已不是
+       * 库里那份 ⇒ 必须置 null，宁可保存时重传，也不能拿旧 key 归档。
+       */
+      const failKey = lastGoodSrc === before.src ? before.key : null
       // 限流类错误（429/503）走专用降级分支；degradedRetry 时不再二次降级（防循环）
       if (!degradedRetry && (await handleSrRateLimit(e, label))) {
-        setCurrentSrc(lastGoodSrc)
+        applyImage(lastGoodSrc, failKey)
         setAiBusy(false)
         hideLoadingSafe()
         return
       }
-      setCurrentSrc(lastGoodSrc)
+      applyImage(lastGoodSrc, failKey)
       try {
         const info = await Taro.getImageInfo({ src: lastGoodSrc })
         resetBox(info.width, info.height)
@@ -1755,6 +1908,50 @@ export default function ImageEditor({
       //   绝不再用 crop 裁一刀——此前 framing 初始为 true 且 DEFAULT_CROP 内缩，
       //   导致「没碰裁剪框直接保存」存的就是被裁掉四周的图（用户实测 bug）。
       //   裁剪结果生效的唯一路径：点「确定裁剪」(handleConfirmCrop) → currentSrc 替换为成品。
+      /**
+       * 🔴 P-073 / S1a：**图已在库里就直接归档，不再下载+重传一次**。
+       *
+       * 旧行为：无论当前图是本地拍的还是后端刚处理完的，一律
+       *   `toLocalIfRemote(currentSrc)` → `uploadImage(purpose=save)`；
+       * 后端处理的成品本来就存着（original 是它的真实分辨率），这一传反而用
+       * 本地 display 档（1600 上限）**覆盖了那份高分**——x3/x4 的收益当场归零。
+       *
+       * 双保险（防「存错图」）：除了 key 非空，还要 `currentRef.src === currentSrc`。
+       * 任何一处漏走 `applyImage` 都会让二者不一致 ⇒ 退化为重传，绝不会归档错图。
+       */
+      const cur = currentRef.current
+      const reusable = !!cur.key && cur.src === currentSrc
+      if (reusable && savedRef.current && savedRef.current.src === currentSrc) {
+        // 同一张图连点两次保存：不重复建条目（旧路径靠后端按 hash 去重，这条没有）
+        hideLoadingSafe()
+        Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
+        return
+      }
+      if (reusable) {
+        const payload: Parameters<typeof createTimeline>[0] = {
+          kind: 'image',
+          file_key: cur.key as string,
+          source: 'album',
+        }
+        // 缩略图 key 后端给了才带；没有就让列表回退主图（绝不拿主图冒充缩略图）
+        if (cur.thumbKey) payload.thumb_key = cur.thumbKey
+        // 归档元数据（列表排版 + 用量统计要用）：后端没给就不写，绝不编造
+        const m = cur.meta
+        if (m) {
+          if (typeof m.width === 'number') payload.width = m.width
+          if (typeof m.height === 'number') payload.height = m.height
+          if (typeof m.size_bytes === 'number') payload.size_bytes = m.size_bytes
+          if (m.file_hash) payload.file_hash = m.file_hash
+          if (m.mime_type) payload.mime_type = m.mime_type
+        }
+        const item = await createTimeline(payload)
+        if (!item?.id) throw new Error('保存未生效，请重试')
+        savedRef.current = { src: currentSrc, id: item.id }
+        console.log(`[editor] 保存复用库内对象 key=${(cur.key as string).slice(0, 12)}…（未重传，原始分辨率保真）`)
+        hideLoadingSafe()
+        Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
+        return
+      }
       const imgSrc = await toLocalIfRemote(currentSrc)
       if (!imgSrc) throw new Error('图片处理失败，请重试')
       const up = await uploadImage(imgSrc, { purpose: 'save' })
@@ -1907,14 +2104,16 @@ export default function ImageEditor({
     // 原图模式直接回退底稿（无需计算）
     if (preset === 'original') {
       const base = enhanceBase || currentSrc
-      setCurrentSrc(base)
+      // 底稿若就是库内那张图，key 一并还原（否则保存时又要重传一次）
+      applyImage(base, base === enhanceBase ? enhanceBaseKeyRef.current : currentRef.current.key)
       return
     }
     // 缓存命中：直接切换主图（秒切，无等待）。⚠️ 键必须带滑杆值，否则拖杆后会拿到旧档结果
     const s = sliderVal !== undefined ? sliderVal : presetSlider
     const cached = modeThumbs[`${preset}@${s.toFixed(2)}`]?.url
     if (cached) {
-      setCurrentSrc(cached)
+      // P-073 / S1a：本地预览图库里没有 ⇒ key 必须置空（否则会把预览档当成品归档）
+      applyImage(cached, null)
       return
     }
     // 本地即时渲染（白底黑字二值化 / 灰度 / 增亮 / 增强锐化）
@@ -1925,7 +2124,8 @@ export default function ImageEditor({
       const base = enhanceBase || currentSrc
       const out = await renderLocalPreset(base, preset, s)
       setModeThumbs((m) => ({ ...m, [`${preset}@${s.toFixed(2)}`]: { url: out } }))
-      setCurrentSrc(out)
+      // 同上：本地 Canvas 预览不是成品，key 置空
+      applyImage(out, null)
     } catch (e) {
       console.warn('[image-editor] 本地预览失败', e)
       hideLoadingSafe()
@@ -2050,7 +2250,8 @@ export default function ImageEditor({
   // （此前取消只关面板、不回图——用户看到的是最后一个预览效果，"取消"名不副实。）
   const cancelEnhancePanel = () => {
     if (busy || aiBusy) return
-    if (enhanceBase) setCurrentSrc(enhanceBase)
+    // P-073 / S1a：回到底稿时连同它的库内身份一起还原
+    if (enhanceBase) applyImage(enhanceBase, enhanceBaseKeyRef.current)
     setSrPanelOpen(false)
   }
 
