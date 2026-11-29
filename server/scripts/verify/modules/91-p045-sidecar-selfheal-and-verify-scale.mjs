@@ -51,7 +51,8 @@ m.test('A2 高清校验同尺度：两张图归一到同一长边再 OCR', (c) =
   )
   c.ok(/OCR 一致性校验输入归一/.test(svc), '须在日志里明示归一了多少（便于回看 2560 峰值是否消失）')
   // 归一后仍走 fail-closed：校验失败/超时一律回退原图（D-054 口径不得回退成放行）
-  c.ok(/accept: false, verified: false, reason: `一致性校验未完成/.test(svc), '校验异常须 fail-closed 回退原图')
+  // 跨行匹配：R9 给 catch 的 return 加了 imageMetrics 观测字段，格式变了、语义没变。
+  c.ok(/accept: false,[\s\S]{0,120}?verified: false,[\s\S]{0,200}?reason: `一致性校验未完成/.test(svc), '校验异常须 fail-closed 回退原图')
 })
 
 m.test('A3 学科更名：政治 → 道法（只改名字，不动 id/归属）', (c) => {

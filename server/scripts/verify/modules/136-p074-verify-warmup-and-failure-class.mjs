@@ -88,7 +88,9 @@ m.test('A2 三态分级：low-score / timeout / unavailable，回退仍 fail-clo
     '异常须按「超时」分流；其余（侧车 5xx / std::exception / 无结果）归 unavailable',
   )
   // fail-closed 不得因为分级被动摇（D-054 红线）
-  c.ok(/accept: false, verified: false, reason: `一致性校验未完成/.test(body), '异常分支仍须 accept:false 回退原图（不得改成「校验挂了就放行」）')
+  // 注：R9 之后 catch 分支的 return 改成多行（多了 imageMetrics 观测字段），
+  // 所以用跨行匹配，而不是锁死单行格式——语义要求不变：accept 必须为 false。
+  c.ok(/accept: false,[\s\S]{0,120}?verified: false,[\s\S]{0,200}?reason: `一致性校验未完成/.test(body), '异常分支仍须 accept:false 回退原图（不得改成「校验挂了就放行」）')
   c.ok(/accept: consistency\.similar/.test(body), '分数分支仍按 similar 决定 accept')
 })
 
