@@ -5769,3 +5769,24 @@ CLI 上传开发版 **2026.11.28.4**（**1,190,828 Byte**，`√ upload`）。�
 - 后端：生产 620 文件全量比对，运行时 `.js` 差异仅 `image/image-rectify.js`（其余为 `.d.ts`/`.js.map`/`tsbuildinfo`）→ 备份 `image-rectify.js.bak-p072-20261129-1530`（旧 `4c3e6df6…`）→ 新 `b7c8d05a…` `cmp` 一致 → `gk-api` active、health 200、`/api/image/capabilities` `straighten:true`。
 - 前端：提交 `94e3288`（后端）/`cf183be`（前端）/`b734ddc`（M134）→ 构建（角标=HEAD、工作区干净）→ 上传开发版 **2026.11.29.5**（1,198,816 B）。
 - 未提审、未发正式版、未 push。已知取舍：输出多 4% 白边，宁可多白不可切字。
+
+## D-185 · 保存复用库内对象 key（P-073 S1a · 2026-11-29）
+
+**触发**：思傅对差距分析与评审的处置——「接受，直接从 S1 开工」（S1a 为先、S1b 另批）。
+
+**问题（评审已证伪的三条里唯一成立的那条）**：后端处理（自动调正/智能高清/去手写）产出的图**本来就已入库**且 `original` 就是真实分辨率，返回里也带着 `key`；而前端只取 `url` 下载成本地副本、把 `key` 丢掉。用户点「保存」时 `uploadImage(purpose=save)` 把**本地 display 档（1600 上限）**重传一次，新对象的 `original` 就是 1600 ⇒ x3/x4 白等。（原报告曾判为「display 上限吃掉高分」，被证伪：打印读 original，display 上限不影响打印。）
+
+**实施**：
+- 唯一写入口 `applyImage(src, key, thumbKey?, meta?)`，组件内**禁止再裸调 `setCurrentSrc`**（M135 A1 计数锁：全组件只允许 1 处）。
+- `key` 与 `src` **原子同变**：后端结果带 `data.key`；本地 Canvas 加工（旋转/裁剪/预览/去手写撤销）一律 `key=null`。
+- `handleSave` 双保险：`!!cur.key && cur.src === currentSrc` 才复用；不一致只退化为重传，**绝不存错图**。同图连点保存用 `savedRef` 拦重复（旧路径靠后端 hash 去重，这条没有）。
+- 回退栈 `EditorSnapshot` 增 `key/thumbKey/meta`——否则回退后是「旧图配新 key」。
+- 后端 `ingestMeta()` 统一产出归档元数据，6 处结果 return 展开；**补字段、非新接口**。
+
+**实测铁证（生产真 API）**：源图 `2028×2560`，`original` 保持 2028×2560（PNG 194KB），`display` 为 1268×1600（WebP 233KB）。旧逻辑落库后 original 会变成 1268×1600（丢 37% 像素），**且体积更大**——重传不但没保住画质，还多付一次下载+上传+更多空间。
+
+**验证**：M135 6/6 全绿；顺手修正 M63 A2（锁的是 D-181 已重写的旧命中算法）、M130 A1（图标在 D-184 改为 RotateCcw）两条**早已落后于代码**的断言。tsc/lint/ui 全绿。
+
+**发货**：后端 dist 全量比对，运行时 `.js` 差异仅 `image/image.service.js`（备份 `…bak-p073-20261129-1823`）→ 重启 gk-api、health 200；前端开发版 **2026.11.29.6**。
+
+**明确不做 / 未做**：S1b（回传出口）——`onConfirmUploaded` 只有 4 处传递，调用方会自己再传一次，因此**不得宣称「回传路径已保真」**；S2/S3 未动。另记一笔待查：本次实测 `enhance x2` 连续三次 `ocrFallback=true` 回退原图（20–49s），S3 之前必须先查回退判据是否过严。

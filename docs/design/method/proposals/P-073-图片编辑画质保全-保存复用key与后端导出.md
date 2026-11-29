@@ -1,8 +1,9 @@
 # P-073 · 图片编辑画质保全：保存复用 key + 本地编辑改走后端
 
-> 状态：**草案，待评审，未实施**
+> 状态：**S1a 已实施并上线**（2026-11-29，开发版 2026.11.29.6 + 后端 `image.service.js` 已换）；S1b/S2/S3 仍为草案
 > 级别：**分批**——S1a 为 **L1**（纯组件内）；含 S1b 的整体为 **L2**（外溢到 5 个页面）
-> 后端：**零新增接口**（`crop-box` / `enhance` / `POST /api/timeline` 均为线上现有能力，已逐一核实）
+> 后端：**零新增接口**（`crop-box` / `enhance` / `POST /api/timeline` 均为线上现有能力，已逐一核实）；
+> S1a 实施时发现需补 `ImageProcessResult` 的归档元数据字段（**补字段，非新接口**，见 §3.6）
 > 来源：`docs/reports/图片编辑差距分析-评审意见与修正-20261129.md` 的 D-1 + D-3（合并为一个提案）
 > 关联：D-091（裁剪取图读 original）、D-106（高分直裁框口径）、D-131（回退文案不露阈值）、D-150（单图不主动放大）、D-184（回退栈）
 > 前置：**P-074（入口采样取证）不在本提案内**，两者独立，可分别排期
@@ -253,3 +254,57 @@ C1/C5/C6 需要可读 original 的断言工具——`storage.readOriginalFor` �
 | S3 | 基础模式确认走后端 + 预览定位文案 + 耗时实测 | 组件内，但依赖实测 | L1（实测后可能拆出 jobs 改造） |
 
 **建议只做 S1a 作为第一批发货**：它独立解决 G1/G5，是后续 S1b/S2/S3 的共同地基，且不碰任何外部页面。S1b 与 S3 都有外部依赖或实测不确定性，**不要和 S1a 绑在同一批**。
+
+---
+
+## 九、S1a 实施记录与实测证据（2026-11-29）
+
+### 9.1 实施内容（已完成）
+
+| 项 | 落地 |
+|---|---|
+| 唯一写入口 | `applyImage(src, key, thumbKey?, meta?)`；组件内 `setCurrentSrc(` 仅剩 1 处（其内部） |
+| 库内身份 | `currentRef: { src, key, thumbKey, meta }`；`key` 与 `src` 原子同变 |
+| 存错图双保险 | `handleSave`：`reusable = !!cur.key && cur.src === currentSrc`，不一致只退化为重传 |
+| 回退栈 | `EditorSnapshot` 增 `key/thumbKey/meta`，`handleUndo` 一并还原 |
+| 本地加工置空 | 旋转 / 确定裁剪 / 本地模式预览 / 去手写撤销 ⇒ `key = null` |
+| 失败回退 | `lastGoodSrc === before.src ? before.key : null`（被预压过就不是库里那份） |
+| 重复保存 | `savedRef` 记账，同图连点不重复建条目（上传路径靠后端 hash 去重，这条没有） |
+| 后端补字段 | `IngestService` 结果 → `ImageProcessResult` 增 `thumb_key/width/height/size_bytes/file_hash/mime_type`（`ingestMeta()` 统一出口，6 处 return 展开） |
+
+### 9.2 实测（生产真 API，`tmp/p073/e2e-key-reuse.mjs`）
+
+对照组用一张真实存量图（源 `2028×2560`），`enhance x2` 后按新逻辑 `createTimeline({file_key})` 归档：
+
+| 对象 | 实际像素 | 格式/体积 |
+|---|---|---|
+| `original`（打印与二次裁剪读它，D-091） | **2028×2560** | PNG 194KB |
+| `display`（前端预览、旧逻辑会拿它重传） | **1268×1600** | WebP 233KB |
+
+⇒ 旧逻辑落库后 `original` 会变成 **1268×1600**（丢 37% 像素），且体积反而更大（233KB > 194KB）。
+新逻辑 `original` 保持 **2028×2560**。
+
+归档字段对照（同一接口，两条真实条目）：
+
+| 条目 | width×height | size_bytes | thumb_key | file_hash |
+|---|---|---|---|---|
+| 后端旧 dist 时建的 | 空 | 0 | 空 | 空 |
+| 补 `ingestMeta` 后 | 2028×2560 | 238694 | ✔ | ✔ |
+
+⇒ 证明「补元数据」不是可选项：不补就是「图能看、用量少算、列表拉主图」。
+
+### 9.3 验证
+
+- 新增 **M135 6/6**（唯一写入口 / key 赋值 / 保存复用 / 快照带身份 / 后端元数据 / URL 解析口径）。
+- 顺手修正两条**早已落后于代码**的断言（不是本次引入）：M63 A2 锁的是 D-181 已重写的旧命中算法；M130 A1 锁的图标在 D-184 改为 `RotateCcw`。
+- tsc 0 错、lint 0 warning、ui V1–V7 违规 0（98 文件）。
+
+### 9.4 发货
+
+- 后端：生产 dist 620+ 文件全量比对，运行时 `.js` 差异仅 `image/image.service.js` → 备份 `image.service.js.bak-p073-20261129-1823` → `cmp` 一致 → `gk-api` active、health 200、capabilities `straighten:true`。
+- 前端：开发版 **2026.11.29.6**（1,200,724 B，角标 `edbcd09`=HEAD）。
+
+### 9.5 已知限制（S1b 未做前）
+
+- **只覆盖「保存到最近题目」这一个出口**。`handleConfirm`（回传给调用页）仍走本地路径 → 调用方二次上传，高分照丢。**不得对外宣称「回传路径已保真」**。
+- 实测 `enhance x2` 对真实文档图**连续三次 `ocrFallback=true`**（回退原图），耗时 20–49s。这不是本提案引入的，但与 R5 相关：**S3 之前必须先查清回退判据是否过严**，否则「基础模式改后端」会把「高清没用」放大。
