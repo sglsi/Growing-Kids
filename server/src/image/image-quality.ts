@@ -207,3 +207,38 @@ export function compareRecognized(
     detail,
   }
 }
+
+/* ============================ 校验输入的尺度锚点（P-074 R12） ============================ */
+
+/** 锚点下限：原图长边更小时允许放大到它，否则 300px 的原图两侧 OCR 都几乎不可用 */
+export const VERIFY_MIN_ANCHOR = 512
+
+/**
+ * 求「原图 / 处理图」两侧要归一到**同一个长边**（P-074 R12）。
+ *
+ * 旧实现是「只缩不放」（`if (longEdge <= verifyEdge) return buf`），那不是同尺度归一，
+ * 只是上限截断。828×1061 的真机照就是反例：原图 1061 ≤ 1280 不缩、处理图 1656 缩到 1280，
+ * 两侧**尺度差 1.21 倍**，与 D-129「归一到同一长边、把尺度差从分数里拿掉」的初衷不符。
+ * 实测：修好之后该样本的真增强分数 **0.874 → 0.897**（阈值 0.85 下余量 0.024 → 0.047）。
+ *
+ * 口径：`clamp(min(verifyEdge, 原图长边, 处理图长边), minAnchor, verifyEdge)`
+ *   · 两侧都 ≥ verifyEdge（常见大图）⇒ 锚点＝verifyEdge，与旧行为**逐位一致**；
+ *   · 原图小于 verifyEdge（小图）⇒ 锚点＝原图长边，处理图缩下来，尺度差归零；
+ *   · 原图小于 minAnchor（极小图）⇒ 抬到 minAnchor，两侧一起放大。这是唯一允许放大的
+ *     情形，因为这种尺寸下两侧 OCR 都会大面积失败，分数本身没有意义。
+ *
+ * @param srcLong  原图长边（0 或未知时按 verifyEdge 处理）
+ * @param procLong 处理图长边（同上）
+ */
+export function resolveVerifyAnchor(
+  srcLong: number,
+  procLong: number,
+  verifyEdge: number = 1280,
+  minAnchor: number = VERIFY_MIN_ANCHOR,
+): number {
+  const edge = Number.isFinite(verifyEdge) && verifyEdge > 0 ? Math.round(verifyEdge) : 1280
+  const floor = Math.max(64, Math.min(edge, Number.isFinite(minAnchor) ? Math.round(minAnchor) : VERIFY_MIN_ANCHOR))
+  const a = Number.isFinite(srcLong) && srcLong > 0 ? srcLong : edge
+  const b = Number.isFinite(procLong) && procLong > 0 ? procLong : edge
+  return Math.max(floor, Math.min(edge, a, b))
+}

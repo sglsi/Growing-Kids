@@ -34,7 +34,13 @@ import {
 import { straightenImage, type Corner } from './image-dewarp'
 import { enhanceImage, enhanceImageModes } from './image-superres'
 import { detectMonoSource, type EnhancePreset, type MonoSourceResult } from './image-doc-enhance'
-import { compareRecognized, OCR_CONSISTENCY_THRESHOLD, type OcrConsistency } from './image-quality'
+import {
+  compareRecognized,
+  OCR_CONSISTENCY_THRESHOLD,
+  resolveVerifyAnchor,
+  VERIFY_MIN_ANCHOR,
+  type OcrConsistency,
+} from './image-quality'
 // P-074 R9：图像域指标（对比度/锐度/截断/平坦块）。**只观测，不参与判定**。
 import { measureImageDomain, formatImageMetrics, type ImageDomainMetrics } from './image-domain-quality'
 import { classifySr, srGate, srUserQuota, srGateEnabled } from './sr-gate'
@@ -344,19 +350,41 @@ export class ImageService {
         )
       }
 
-      // ① 同尺度归一：长边超过上限的缩到上限（不放大），保证两张图「排版尺寸」一致
+      // ① 同尺度归一：两侧落到**同一个长边锚点**（P-074 R12）。
+      //
+      //    🔴 旧实现「只缩不放」（`if (longEdge <= verifyEdge) return buf`）不是同尺度归一，
+      //    只是一个上限截断。828×1061 的真机照就是反例：
+      //      · 原图长边 1061 ≤ 1280 ⇒ **不缩放**，仍是 828×1061；
+      //      · 处理图 ×2 = 1656×2122 > 1280 ⇒ 缩到 999×1280。
+      //    两张图**尺度差 1.21 倍**，而 D-129 的初衷正是「归一到同一长边、把尺度差从
+      //    分数里拿掉」。这也是 R10 标定里该样本真 SR 只有 0.874（大图 0.911）的部分原因。
+      //
+      //    新口径：`anchor = clamp(min(verifyEdge, 原图长边, 处理图长边), MIN_ANCHOR, verifyEdge)`
+      //      · 大图（2028×2560 + ×2）⇒ anchor=1280，两侧都缩到 1280 —— **与旧行为完全一致**，
+      //        生产现有的 0.887 不受影响（重标定已验证）；
+      //      · 小图（828×1061 + ×2）⇒ anchor=1061，原图原样、处理图缩到 1061 —— 尺度差归零；
+      //      · 极小图（长边 < MIN_ANCHOR=512）⇒ anchor 抬到 512，两侧都放大到 512。这是
+      //        唯一允许放大的情形：原图长边 300 时直接 OCR 两侧都几乎不可用，分数无意义。
       const verifyEdge = Number(process.env.IMG_OCR_VERIFY_EDGE || 1280)
-      const normalizeEdge = async (buf: Buffer): Promise<{ buf: Buffer; from: number; resized: boolean }> => {
-        const meta = await sharp(buf).metadata()
-        const longEdge = Math.max(meta.width || 0, meta.height || 0)
-        if (!longEdge || longEdge <= verifyEdge) return { buf, from: longEdge, resized: false }
+      const minAnchor = Number(process.env.IMG_OCR_MIN_ANCHOR || VERIFY_MIN_ANCHOR)
+      const [srcMeta, procMeta] = await Promise.all([sharp(srcBuffer).metadata(), sharp(processedBuffer).metadata()])
+      const longEdgeOf = (m: { width?: number; height?: number }): number =>
+        Math.max(m.width || 0, m.height || 0)
+      const srcLong = longEdgeOf(srcMeta)
+      const procLong = longEdgeOf(procMeta)
+      const anchor = resolveVerifyAnchor(srcLong, procLong, verifyEdge, minAnchor)
+      const normalizeToOne = async (buf: Buffer, from: number): Promise<{ buf: Buffer; from: number; to: number; resized: boolean }> => {
+        if (!from || from === anchor) return { buf, from, to: from, resized: false }
         const out = await sharp(buf)
-          .resize({ width: verifyEdge, height: verifyEdge, fit: 'inside', kernel: 'lanczos3' })
+          .resize({ width: anchor, height: anchor, fit: 'inside', kernel: 'lanczos3' })
           .png()
           .toBuffer()
-        return { buf: out, from: longEdge, resized: true }
+        return { buf: out, from, to: anchor, resized: true }
       }
-      const [srcN, procN] = await Promise.all([normalizeEdge(srcBuffer), normalizeEdge(processedBuffer)])
+      const [srcN, procN] = await Promise.all([
+        normalizeToOne(srcBuffer, srcLong),
+        normalizeToOne(processedBuffer, procLong),
+      ])
 
       // ② P-074 R7：**不落存储**，两张归一图直接走侧车 base64 无损通道。
       //    旧实现（R5）把它们 ingestTemp 进存储、再以 URL 送侧车，而落存储必经
@@ -367,9 +395,9 @@ export class ImageService {
       //    生产日志的 0.838 正是 WebP 通道值 ⇒ 余量只剩 0.008 **不是阈值定高了，是通道在损图**。
       //    顺带：省两次上传 + 两次下载，且不再产生任何 tmp/ 对象（R5 由「临时通道」升级为「不落存储」）。
       console.log(
-        `[image] OCR 一致性校验输入归一：长边 ${verifyEdge}；` +
-          `原图 ${srcN.from}${srcN.resized ? '→' + verifyEdge : '（未超限）'} / ` +
-          `处理图 ${procN.from}${procN.resized ? '→' + verifyEdge : '（未超限）'}（无损直传，不落存储）`,
+        `[image] OCR 一致性校验输入归一（同尺度锚点 R12）：锚点长边 ${anchor}；` +
+          `原图 ${srcN.from}${srcN.resized ? '→' + anchor : '（即锚点）'} / ` +
+          `处理图 ${procN.from}${procN.resized ? '→' + anchor : '（即锚点）'}（无损直传，不落存储）`,
       )
 
       // ③ 原图与处理图**串行**识别（P-074 R4；旧实现是 Promise.all 并行）。
