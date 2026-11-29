@@ -1064,8 +1064,13 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
   }
 
   /**
-   * 仅供"处理前后 OCR 一致性校验"使用：直接返回本地 OCR 的**原始文字区域**作为可比对的题面，
-   * 不经过 VLM 语义重构（更稳定、可复现）。本地 OCR 不可用时才兜底到 VLM 结构化结果。
+   * 按 URL 返回本地 OCR 的**原始文字区域**（不经过 VLM 语义重构），本地不可用时兜底 VLM。
+   *
+   * ⚠️ P-074 R7 起**一致性校验不再用它**（改用下面的 `recognizeConsistencyItems`）：
+   *   URL 通道要求图先落存储，而落存储必经 `preprocessImage` → WebP q80 ⇒ 校验图被有损重压。
+   *   实测这层重压会把「零增强」的 BICUBIC 压到 0.750（0.83 阈值下误杀）、把 JPEG q45
+   *   抬到 0.840（漏放），窗口由 +0.075 变成 -0.091。需要「两张图公平比对」时请一律走
+   *   buffer 版，别图省事回到 URL。
    */
   async recognizeRawItems(urls: string[]): Promise<RecognizedItem[]> {
     const local = await this.recognizeLocalByUrls(urls)
@@ -1082,6 +1087,57 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     }
     const r = await this.recognizeImages(urls, EXAM_TASK)
     return r.items
+  }
+
+  /**
+   * 一致性校验专用（P-074 R7）：按 buffer 走**无损 base64 通道**，不落存储。
+   *
+   * 为什么不复用 `recognizeRawItems(urls)`：URL 通道要求图先落存储，而落存储必经
+   * `preprocessImage` → **WebP q80**，等于给两张校验图各加一次有损重压。实测同一批变体、
+   * 同一套判定口径，只换通道：
+   *
+   * | 通道 | SR×2 | BICUBIC×2（零增强） | JPEG q45（真劣化） | 窗口 |
+   * |---|---|---|---|---|
+   * | PNG（无损） | 0.887 | 0.907 | 0.812 ✗拦住 | **+0.075** |
+   * | WebP q80（生产实际） | 0.838 | **0.750 ✗误杀** | **0.840 ✗漏放** | **-0.091** |
+   *
+   * 也就是说「有没有增强」在 WebP 通道下已经分不开——**不是阈值定高了，是通道在损图**。
+   * 生产实测 0.838 与本表 WebP 通道复现值一致，可确认归因。
+   *
+   * 语义与 `recognizeLocalByUrls` 对齐：**只走本地侧车，不做 VLM 兜底**——VLM 与本地 OCR
+   * 的文本分布不同，两边混用就失去可比性；而且 VLM 走两趟必然超 45s 预算。
+   * 全部解析失败时**抛错**（调用方归因 `unavailable`），绝不返回空数组：否则「两侧都空」
+   * 会被判成一致（M137 A4 的边界），等于服务故障被当成校验通过。
+   */
+  async recognizeConsistencyItems(bufs: Buffer[]): Promise<RecognizedItem[]> {
+    const out: RecognizedItem[] = []
+    let failed = 0
+    for (const buf of bufs) {
+      const r = await this.sidecar.withSidecar(() =>
+        this.ppsv3.parse({ image_base64: buf.toString('base64') }, false),
+      )
+      if (!r) {
+        failed++
+        continue
+      }
+      const local = ppsv3ToLocal(r)
+      for (const t of local.text_regions) {
+        out.push({
+          question_content: t.text,
+          wrong_answer: '',
+          answer_content: '',
+          solution: '',
+          source: '',
+          status: 'pending',
+          question_image_keys: [],
+        })
+      }
+    }
+    if (failed === bufs.length) {
+      const detail = this.ppsv3.getLastParseError()
+      throw new Error(`识别服务暂不可用${detail ? `（${detail}）` : ''}`)
+    }
+    return out
   }
 
   /**

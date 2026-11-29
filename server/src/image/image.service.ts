@@ -282,15 +282,12 @@ export class ImageService {
    *   （前者＝机器起不来，后者＝这张图比不完），混用会让下一次排查又分不清是谁超时。
    */
   private async verifyOcrConsistency(
-    srcUrl: string,
     srcBuffer: Buffer,
     processedBuffer: Buffer,
-    forwardHeaders: Record<string, string>,
   ): Promise<{
     accept: boolean
     verified: boolean
     consistency?: OcrConsistency
-    procUrl?: string
     reason?: string
     /** P-074 R2：失败归因。low-score＝图片退化；timeout/unavailable＝服务侧没做成（不得指控图片） */
     reasonCode?: 'low-score' | 'timeout' | 'unavailable'
@@ -322,26 +319,18 @@ export class ImageService {
       }
       const [srcN, procN] = await Promise.all([normalizeEdge(srcBuffer), normalizeEdge(processedBuffer)])
 
-      // ② 落存储拿公网 URL（OCR 侧车的 URL 通道需要可访问地址）。
-      //    原图未超限时直接复用调用方给的 srcUrl，省一次上传（前端压缩后通常就是 1280）。
-      //
-      //    P-074 R5：这两张图**只给本次校验用**，用完即弃 ⇒ 走 `ingestTemp`（tmp/ 前缀、
-      //    只存 display 一档、ref_count=0 由既有孤儿 GC 回收），**不进正式库**。
-      //    旧实现用 `ingest()`：每校验一次就往 blobs/ 里落一条正式资产，ref_count=1 且
-      //    无人 release（前端拿不到这两个 key）⇒ GC 永远扫不到 ⇒ **永久泄漏**。
-      //    生产实测已积累 25 个孤儿 blob / 726KB，就是这条路径漏出来的。
-      //    `ingestTemp` 内容寻址 + 撞到正式资产时只复用不降格，故不会误伤已保存的图。
-      let srcRefUrl = srcUrl
-      if (srcN.resized) {
-        const srcIng = await this.ingestService.ingestTemp(srcN.buf, 'image/png')
-        srcRefUrl = await this.storageService.getPublicUrl(srcIng.key)
-      }
-      const procIng = await this.ingestService.ingestTemp(procN.buf, 'image/png')
-      const procUrl = await this.storageService.getPublicUrl(procIng.key)
+      // ② P-074 R7：**不落存储**，两张归一图直接走侧车 base64 无损通道。
+      //    旧实现（R5）把它们 ingestTemp 进存储、再以 URL 送侧车，而落存储必经
+      //    `preprocessImage` → **WebP q80** ⇒ 两张校验图各被有损重压一次。
+      //    实测同一批变体、同一套判定口径，只换通道：
+      //      PNG  通道：SR 0.887 / BICUBIC 0.907 / JPEG45 0.812（拦住）→ 窗口 +0.075
+      //      WebP 通道：SR 0.838 / BICUBIC **0.750（误杀）** / JPEG45 **0.840（漏放）** → 窗口 -0.091
+      //    生产日志的 0.838 正是 WebP 通道值 ⇒ 余量只剩 0.008 **不是阈值定高了，是通道在损图**。
+      //    顺带：省两次上传 + 两次下载，且不再产生任何 tmp/ 对象（R5 由「临时通道」升级为「不落存储」）。
       console.log(
         `[image] OCR 一致性校验输入归一：长边 ${verifyEdge}；` +
           `原图 ${srcN.from}${srcN.resized ? '→' + verifyEdge : '（未超限）'} / ` +
-          `处理图 ${procN.from}${procN.resized ? '→' + verifyEdge : '（未超限）'}`,
+          `处理图 ${procN.from}${procN.resized ? '→' + verifyEdge : '（未超限）'}（无损直传，不落存储）`,
       )
 
       // ③ 原图与处理图**串行**识别（P-074 R4；旧实现是 Promise.all 并行）。
@@ -357,8 +346,8 @@ export class ImageService {
         timer = setTimeout(() => reject(new Error(`OCR 一致性校验超时(${timeoutMs}ms)`)), timeoutMs)
       })
       const runOcrSerial = async (): Promise<[RecognizedItem[], RecognizedItem[]]> => {
-        const a = await this.ocrService.recognizeRawItems([srcRefUrl])
-        const b = await this.ocrService.recognizeRawItems([procUrl])
+        const a = await this.ocrService.recognizeConsistencyItems([srcN.buf])
+        const b = await this.ocrService.recognizeConsistencyItems([procN.buf])
         return [a, b]
       }
       const [srcItems, procItems] = await Promise.race([runOcrSerial(), timeout])
@@ -380,7 +369,6 @@ export class ImageService {
         accept: consistency.similar,
         verified: true,
         consistency,
-        procUrl,
         reason: consistency.similar
           ? undefined
           : `识别一致性偏低(${bottleneck} ${consistency.score.toFixed(2)} < ${threshold})`,
@@ -1868,7 +1856,7 @@ export class ImageService {
     if (ocrVerifyEnabled) {
       // D-129：把原图 buffer 一并传入——校验需要把两张图归一到同一长边，
       // 不重新下载（srcBuffer 就是本次 enhance 的输入）。
-      const v = await this.verifyOcrConsistency(dto.image_url, srcBuffer, result.buffer, forwardHeaders)
+      const v = await this.verifyOcrConsistency(srcBuffer, result.buffer)
       verifyInfo = { verified: v.verified, consistency: v.consistency, reason: v.reason, reasonCode: v.reasonCode }
       if (!v.accept) {
         // 回退原图：清晰度未提升，但保证内容可识别（绝不交付劣化图）
