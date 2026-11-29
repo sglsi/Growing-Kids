@@ -35,6 +35,8 @@ import { straightenImage, type Corner } from './image-dewarp'
 import { enhanceImage, enhanceImageModes } from './image-superres'
 import { detectMonoSource, type EnhancePreset, type MonoSourceResult } from './image-doc-enhance'
 import { compareRecognized, OCR_CONSISTENCY_THRESHOLD, type OcrConsistency } from './image-quality'
+// P-074 R9：图像域指标（对比度/锐度/截断/平坦块）。**只观测，不参与判定**。
+import { measureImageDomain, formatImageMetrics, type ImageDomainMetrics } from './image-domain-quality'
 import { classifySr, srGate, srUserQuota, srGateEnabled } from './sr-gate'
 import { OcrService } from '../ocr/ocr.service'
 import { OcrCacheService, contentHashFromRef } from '../ocr/ocr-cache.service'
@@ -291,9 +293,46 @@ export class ImageService {
     reason?: string
     /** P-074 R2：失败归因。low-score＝图片退化；timeout/unavailable＝服务侧没做成（不得指控图片） */
     reasonCode?: 'low-score' | 'timeout' | 'unavailable'
+    /** P-074 R9：图像域指标。**只观测**，任何判定都不读它 */
+    imageMetrics?: ImageDomainMetrics
+    /** P-074 R9：图像域指标算失败的原因（同样不影响判定） */
+    imageMetricsError?: string
   }> {
     const timeoutMs = Number(process.env.IMG_OCR_TIMEOUT_MS || 45000)
     let timer: NodeJS.Timeout | undefined
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // P-074 R9：图像域指标采集（**只记录，不判定**）
+    //
+    // 位置刻意放在 OCR 之外：它不依赖识别结果，纯本地 CPU（sharp 解码 + 一次扫描）。
+    // 三条硬约束：
+    //   ① ⛔ 任何异常都只写 `imageMetricsError`，**绝不向上抛**——诊断不许拖垮主链路；
+    //   ② 成功路径与失败路径**都要采**：OCR 失败时更需要看「是不是图本身就烂」；
+    //   ③ 只有 `IMG_DOMAIN_METRICS=off` 才跳过（给排查/压测留一个开关）。
+    //
+    // ⚠️ 它**不在** OCR 的 45s 预算里：一张图多花 ~100-300ms，比让校验预算语义变混浊划算。
+    // ─────────────────────────────────────────────────────────────────────────
+    let domainMetrics: ImageDomainMetrics | undefined
+    let domainError: string | undefined
+    const collectDomainMetrics = async (): Promise<void> => {
+      if ((process.env.IMG_DOMAIN_METRICS || 'on').toLowerCase() === 'off') return
+      const t0 = Date.now()
+      try {
+        domainMetrics = await measureImageDomain(srcBuffer, processedBuffer)
+      } catch (err) {
+        domainError = (err as Error)?.message || String(err)
+      }
+      const cost = Date.now() - t0
+      if (domainMetrics) {
+        console.log(
+          `[image] 图像域指标（仅观测，不参与判定）：${formatImageMetrics(domainMetrics)}` +
+            `（${cost}ms，同尺度长边 ${domainMetrics.detail.edge}）`,
+        )
+      } else {
+        console.warn(`[image] 图像域指标计算失败（不影响判定）：${domainError}`)
+      }
+    }
+
     try {
       // ⓪ 先把侧车唤醒并预热（模型驻留），**在计时器之外**——见上方 P-074 R1 说明。
       //    唤醒失败不提前中断：VLM 兜底可能仍可用，真正的兜底是下面 45s 计时 + fail-closed。
@@ -401,6 +440,7 @@ export class ImageService {
           `prec=${consistency.precision.toFixed(3)}) ` +
           `阈值 ${threshold} → ${consistency.similar ? '接受处理图' : `回退原图(${bottleneck})`}`,
       )
+      await collectDomainMetrics()
       return {
         accept: consistency.similar,
         verified: true,
@@ -410,6 +450,8 @@ export class ImageService {
           : `识别一致性偏低(${bottleneck} ${consistency.score.toFixed(2)} < ${threshold})`,
         // P-074 R2：只有「比拼做完了、分不够」才算图片退化；其余归服务侧。
         reasonCode: consistency.similar ? undefined : 'low-score',
+        imageMetrics: domainMetrics,
+        imageMetricsError: domainError,
       }
     } catch (e) {
       // 校验本身失败时回退原图，而不是把「未经验证的处理图」直接交给用户。
@@ -421,7 +463,16 @@ export class ImageService {
       //   无结果）统一归「服务不可用」。两类都仍然回退原图，变的只是归因与文案。
       const reasonCode: 'timeout' | 'unavailable' = /超时/.test(msg) ? 'timeout' : 'unavailable'
       console.warn(`[image] OCR 一致性校验失败，回退原图（${reasonCode}，服务侧）：`, msg)
-      return { accept: false, verified: false, reason: `一致性校验未完成：${msg}`, reasonCode }
+      // R9：OCR 失败时**更**需要图像域指标——用来区分「图本身就烂」与「侧车坏了」。
+      await collectDomainMetrics()
+      return {
+        accept: false,
+        verified: false,
+        reason: `一致性校验未完成：${msg}`,
+        reasonCode,
+        imageMetrics: domainMetrics,
+        imageMetricsError: domainError,
+      }
     } finally {
       if (timer) clearTimeout(timer)
     }
@@ -1886,14 +1937,28 @@ export class ImageService {
       preset !== 'original'
     let ocrFallback = false
     let verifyInfo:
-      | { verified: boolean; consistency?: OcrConsistency; reason?: string; reasonCode?: 'low-score' | 'timeout' | 'unavailable' }
+      | {
+          verified: boolean
+          consistency?: OcrConsistency
+          reason?: string
+          reasonCode?: 'low-score' | 'timeout' | 'unavailable'
+          imageMetrics?: ImageDomainMetrics
+          imageMetricsError?: string
+        }
       | undefined
     let outputBuffer = result.buffer
     if (ocrVerifyEnabled) {
       // D-129：把原图 buffer 一并传入——校验需要把两张图归一到同一长边，
       // 不重新下载（srcBuffer 就是本次 enhance 的输入）。
       const v = await this.verifyOcrConsistency(srcBuffer, result.buffer)
-      verifyInfo = { verified: v.verified, consistency: v.consistency, reason: v.reason, reasonCode: v.reasonCode }
+      verifyInfo = {
+        verified: v.verified,
+        consistency: v.consistency,
+        reason: v.reason,
+        reasonCode: v.reasonCode,
+        imageMetrics: v.imageMetrics,
+        imageMetricsError: v.imageMetricsError,
+      }
       if (!v.accept) {
         // 回退原图：清晰度未提升，但保证内容可识别（绝不交付劣化图）
         ocrFallback = true
@@ -1946,6 +2011,19 @@ export class ImageService {
         // P-074 R2：回退的**归因**单独一个字段。`ocrFallback` 只表示「回退了原图」，
         // 不表示「这张图不行」——前端据本字段决定是否劝用户重拍（只有 low-score 才劝）。
         ocrFailure: ocrFallback ? verifyInfo?.reasonCode : undefined,
+        // P-074 R9：图像域指标（**观测快照**，不是判据）。文本域对「字没少但图变难看」免疫
+        // （褪色 0.997 / 过锐化 0.996），这几个数是补那个盲区的第一批数据。
+        // ⚠️ 当前**不参与任何放行/回退判断**——等日志分布攒够再谈阈值（一次只动一个变量）。
+        imageMetrics: verifyInfo?.imageMetrics
+          ? {
+              contrastRatio: Number(verifyInfo.imageMetrics.contrastRatio.toFixed(4)),
+              sharpnessGain: Number(verifyInfo.imageMetrics.sharpnessGain.toFixed(4)),
+              clipRatioDelta: Number(verifyInfo.imageMetrics.clipRatioDelta.toFixed(5)),
+              flatBlockDelta: Number(verifyInfo.imageMetrics.flatBlockDelta.toFixed(5)),
+              edge: verifyInfo.imageMetrics.detail.edge,
+            }
+          : undefined,
+        imageMetricsError: verifyInfo?.imageMetricsError,
         // ⭐ OCR 一致性不达标已回退原图：必须告知，否则用户只看到「点了没反应」。
         // D-131：面向家长的说法，不露阈值/一致性分数/算法名词（用户看不懂）。
         // 分数与原因仍留在 debug.ocrScore / debug.ocrReason 供排查，只是不弹给人看。
