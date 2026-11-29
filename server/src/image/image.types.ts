@@ -300,6 +300,11 @@ export interface ProcessImageDto {
    *
    * P-074：回退的**归因**见返回 `debug.ocrFailure`（'low-score' | 'timeout' | 'unavailable'）。
    * 只有 low-score 才意味着图片本身退化；超时/服务不可用是服务端没做成，不得暗示图片有问题。
+   *
+   * P-074 R4/R5（成本与故障面，不改判定）：两次 OCR **串行**（侧车有全局推理锁，并行只会在
+   * 服务端排队，且一次故障让失败计数 +2 直接触发自愈重启）；两张校验用图走 `ingestTemp`
+   * （tmp/ 前缀、ref_count=0 由孤儿 GC 回收），**不进正式库**——旧实现每校验一次就漏一个
+   * 永久孤儿 blob。
    */
   verify_ocr?: boolean
   /**

@@ -324,12 +324,19 @@ export class ImageService {
 
       // ② 落存储拿公网 URL（OCR 侧车的 URL 通道需要可访问地址）。
       //    原图未超限时直接复用调用方给的 srcUrl，省一次上传（前端压缩后通常就是 1280）。
+      //
+      //    P-074 R5：这两张图**只给本次校验用**，用完即弃 ⇒ 走 `ingestTemp`（tmp/ 前缀、
+      //    只存 display 一档、ref_count=0 由既有孤儿 GC 回收），**不进正式库**。
+      //    旧实现用 `ingest()`：每校验一次就往 blobs/ 里落一条正式资产，ref_count=1 且
+      //    无人 release（前端拿不到这两个 key）⇒ GC 永远扫不到 ⇒ **永久泄漏**。
+      //    生产实测已积累 25 个孤儿 blob / 726KB，就是这条路径漏出来的。
+      //    `ingestTemp` 内容寻址 + 撞到正式资产时只复用不降格，故不会误伤已保存的图。
       let srcRefUrl = srcUrl
       if (srcN.resized) {
-        const srcIng = await this.ingestService.ingest(srcN.buf, 'image/png')
+        const srcIng = await this.ingestService.ingestTemp(srcN.buf, 'image/png')
         srcRefUrl = await this.storageService.getPublicUrl(srcIng.key)
       }
-      const procIng = await this.ingestService.ingest(procN.buf, 'image/png')
+      const procIng = await this.ingestService.ingestTemp(procN.buf, 'image/png')
       const procUrl = await this.storageService.getPublicUrl(procIng.key)
       console.log(
         `[image] OCR 一致性校验输入归一：长边 ${verifyEdge}；` +
@@ -337,17 +344,24 @@ export class ImageService {
           `处理图 ${procN.from}${procN.resized ? '→' + verifyEdge : '（未超限）'}`,
       )
 
-      // ③ 原图与处理图并行识别：优先本地 OCR 原始文字（稳定可比对），VLM 仅兜底
+      // ③ 原图与处理图**串行**识别（P-074 R4；旧实现是 Promise.all 并行）。
+      //    `recognizeLocalByUrls` 自己的注释就写着「3.x 推理在侧车内已串行化（_INFER_LOCK），
+      //    并行发请求只会在服务端排队，让后发的请求先在客户端超时」——本处却并行，等于
+      //    绕过那条例外说明：两个请求抢同一把锁，第二个白等（生产实测排队 8298ms）。
+      //    并行还有两个额外代价：
+      //      · 超时语义混浊——45s 预算里含「排队」，分不清是这张图慢还是被前面堵着；
+      //      · 故障面变大——侧车抛 std::exception 时两个请求同时撞上，失败计数一次 +2，
+      //        直接触发自愈重启（生产日志 `推理失败 1/2` `2/2` 相邻两条就是同一时刻的两个请求）。
+      //    串行后：第一个失败若抛错，第二个根本不发（天然短路，不必再空打一次坏服务）。
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`OCR 一致性校验超时(${timeoutMs}ms)`)), timeoutMs)
       })
-      const [srcItems, procItems] = await Promise.race([
-        Promise.all([
-          this.ocrService.recognizeRawItems([srcRefUrl]),
-          this.ocrService.recognizeRawItems([procUrl]),
-        ]),
-        timeout,
-      ])
+      const runOcrSerial = async (): Promise<[RecognizedItem[], RecognizedItem[]]> => {
+        const a = await this.ocrService.recognizeRawItems([srcRefUrl])
+        const b = await this.ocrService.recognizeRawItems([procUrl])
+        return [a, b]
+      }
+      const [srcItems, procItems] = await Promise.race([runOcrSerial(), timeout])
 
       // ③ 一致性度量（D-187 新口径：score = min(多重集召回, 题数单向保留)）
       const threshold = Number(process.env.IMG_OCR_MIN_SCORE || OCR_CONSISTENCY_THRESHOLD)
