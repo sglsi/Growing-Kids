@@ -93,6 +93,24 @@ function composeCrop(base: Rect, next: Rect): Rect {
  */
 type EraseRegion = Rect
 
+/**
+ * 回退栈条目（D-184）：一次「改变预览图」的操作**之前**的完整编辑态快照。
+ * 存路径/小对象，不存图本身（图片都在本地临时目录里，栈深 20 也只占几个字符串）。
+ */
+interface EditorSnapshot {
+  src: string
+  rotation: number
+  naturalW: number
+  naturalH: number
+  crop: Rect
+  framing: boolean
+  cornerMode: CornerMode
+  quad: Corner[]
+  enhanceBase: string
+  activePreset: string
+  eraseStack: string[]
+}
+
 /** 归一化角点 [x, y]，取值 [0,1]（相对原图） */
 type Corner = [number, number]
 
@@ -363,6 +381,23 @@ export default function ImageEditor({
    */
   const autoActionDoneRef = useRef('')
   /**
+   * 🔴 D-184：`autoAction` 的**打开代次**守卫（比字符串去重更硬）。
+   *
+   * 事故（思傅 2026-11-29 真机，第二次报同一现象）：「等它处理完、还点开大图看过，
+   * 才点重置，结果又自己跑了一遍自动调正 —— 不是请求在路上的问题」。
+   * 说明 D-183 的字符串令牌（`src|action|cropKey`）在某些路径上没兜住：
+   * 只要重置过程中那个 ref 被清过一次（例如父组件换了 src 值、或换图分支重入），
+   * 令牌就重新变成「未执行」，effect 立刻再跑一遍。
+   *
+   * 新口径（语义即字面）：`autoAction` = 「**打开这次编辑器**时自动执行一次」。
+   *   `openSeqRef` 只在「打开 / 换图」时 +1；`autoRanSeqRef` 记住已经跑过哪一次打开。
+   *   重置不改 visible/src ⇒ 代次不变 ⇒ 无论别的 ref 怎么被清，都不会重跑。
+   * 另加 `noAutoUntilRef` 时间锁：重置后 2s 内一律不自动执行（含父组件异步回填 src 的情况）。
+   */
+  const openSeqRef = useRef(0)
+  const autoRanSeqRef = useRef(-1)
+  const noAutoUntilRef = useRef(0)
+  /**
    * 🔴 D-183：AI 处理「运行代次」。重置 / 换图时自增，作废仍在路上的请求。
    *
    * 事故同源：点「重置」后图片先回到原样，紧接着**又在处理的旧结果返回**并把预览换成
@@ -370,6 +405,19 @@ export default function ImageEditor({
    * 请求已经发出的那一发必须能被作废，否则它回来照样覆盖。
    */
   const aiSeqRef = useRef(0)
+  /**
+   * 🔴 D-184：多步回退栈（思傅 2026-11-29：「增加一个回退按钮，可以回退到上一次的操作，
+   * 继续点就回退到上上次」）。
+   *
+   * 与「去手写步骤栈」的区别：那只管擦除一条线，这里管**所有会改图的动作**——
+   * 自动调正 / 智能高清 / 去手写 / 旋转 / 确定裁剪，每一步都压一份「动作前」的快照，
+   * 点一次回退弹一层。重置也入栈，误点重置同样能退回来。
+   */
+  const historyRef = useRef<EditorSnapshot[]>([])
+  /** 栈深镜像（ref 不触发渲染，按钮置灰要靠 state） */
+  const [historyLen, setHistoryLen] = useState(0)
+  /** 回退栈上限：够用且不会把内存/临时文件拖垮 */
+  const HISTORY_MAX = 20
   /** 强度滑杆拖动节流定时器（顶部声明，遵守 hooks 调用顺序） */
   const sliderTimerRef = useRef<any>(null)
   const dragRef = useRef<{
@@ -473,6 +521,86 @@ export default function ImageEditor({
   }
 
   /** 打开一张图：远程先落本地，再读尺寸并算展示盒 */
+  /**
+   * 取一份「此刻」的快照（D-184）。
+   *
+   * 为什么要拆 capture / commit 两步：异步操作（AI 处理、裁剪导出）要等成功才入栈，
+   * 而成功时组件里读到的 state 可能已被改过。做法是**动作开始前先 capture**，
+   * 成功后再 commit —— 失败的操作不入栈，回退不会退到从未存在过的中间态。
+   */
+  const captureSnapshot = (): EditorSnapshot => ({
+    src: currentSrc,
+    rotation,
+    naturalW,
+    naturalH,
+    crop,
+    framing,
+    cornerMode,
+    quad,
+    enhanceBase,
+    activePreset,
+    eraseStack,
+  })
+
+  const commitHistory = (snap: EditorSnapshot) => {
+    const st = historyRef.current
+    st.push(snap)
+    if (st.length > HISTORY_MAX) st.shift()
+    setHistoryLen(st.length)
+  }
+
+  /** 同步入栈（适用于没有异步失败的即时动作，如「重置」） */
+  const pushHistory = () => commitHistory(captureSnapshot())
+
+  /**
+   * 回退一步（D-184）。
+   *
+   * 语义：把预览与编辑态整体还原到「上一次改变图的操作之前」。
+   * 连续点击逐层回退，直到栈空（按钮置灰）。
+   * ⚠️ 必须同时 `aiSeqRef` 自增：回退要作废在途请求，否则旧结果回来又把图换掉
+   * （与「重置后又自己跑一遍」同源，见 D-183）。
+   */
+  const handleUndo = () => {
+    if (busy || aiBusy) {
+      Taro.showToast({ title: '正在处理，请稍候再回退', icon: 'none' })
+      return
+    }
+    const snap = historyRef.current.pop()
+    if (!snap) {
+      Taro.showToast({ title: '没有可回退的操作了', icon: 'none' })
+      return
+    }
+    aiSeqRef.current += 1
+    setBusy(false)
+    setAiBusy(false)
+    hideLoadingSafe()
+    setCurrentSrc(snap.src)
+    setRotation(snap.rotation)
+    setNaturalW(snap.naturalW)
+    setNaturalH(snap.naturalH)
+    if (snap.naturalW > 0 && snap.naturalH > 0) resetBox(snap.naturalW, snap.naturalH)
+    setCrop(snap.crop)
+    setQuad(snap.quad)
+    setCornerMode(snap.cornerMode)
+    setActiveCorner(null)
+    setFraming(snap.framing)
+    setEnhanceBase(snap.enhanceBase)
+    setActivePreset(snap.activePreset)
+    setEraseStack(snap.eraseStack)
+    // 产物态一律清干净：回退后停在旧图上，不能还挂着新图的缩略图/框选
+    setModeThumbs({})
+    setEraseRects([])
+    setEraseDrag(null)
+    setEraseMode(false)
+    setCompareMode(false)
+    setSrPanelOpen(false)
+    // 回退目标的图是本地成品，框已不能映射回 src 原图 ⇒ 确认时只回传 currentSrc
+    highResBoxRef.current = null
+    layerMeasuredRef.current = false
+    setHistoryLen(historyRef.current.length)
+    Taro.showToast({ title: '已回退一步', icon: 'none' })
+  }
+
   const openImage = async (target: string) => {
     setPreviewError(false)
     // D-106：换图/重置 ⇒ 原图坐标系重建，旧的高分裁框作废
@@ -541,6 +669,12 @@ export default function ImageEditor({
     // D-183：新一次打开 ⇒ 允许 autoAction 再执行一次（内部按 src|action 去重）；
     // 同时作废上一张图仍在路上的 AI 请求，避免换图后旧结果回填
     autoActionDoneRef.current = ''
+    // D-184：新一次打开 / 换图 ⇒ 代次 +1，autoAction 可以对新图再跑一次
+    openSeqRef.current += 1
+    autoRanSeqRef.current = -1
+    // 回退栈跨图无效：上一张图的历史不能用到这张图上
+    historyRef.current = []
+    setHistoryLen(0)
     aiSeqRef.current += 1
     void openImage(src)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -562,6 +696,17 @@ export default function ImageEditor({
      * 重置 / 旋转 / AI 结果回填都会改 naturalW，若不拦，effect 会把 autoAction 反复重放，
      * 用户点「重置」后立刻又被自动调正一遍，永远回不到原状。
      */
+    /**
+     * 🔴 D-184：代次守卫（最硬的一道，放在尺寸就绪判断之后）。
+     * 同一次「打开/换图」只允许自动执行一次；重置不改 visible/src ⇒ 代次不变 ⇒ 绝不重跑。
+     * 时间锁再兜一层：重置后 2s 内即便父组件异步回填了图片，也不自动处理。
+     */
+    if (autoRanSeqRef.current === openSeqRef.current) return
+    if (Date.now() < noAutoUntilRef.current) {
+      autoRanSeqRef.current = openSeqRef.current
+      return
+    }
+    autoRanSeqRef.current = openSeqRef.current
     const autoToken = `${src}|${autoAction}|${cropKey ?? ''}`
     if (autoActionDoneRef.current === autoToken) return
     autoActionDoneRef.current = autoToken
@@ -883,6 +1028,8 @@ export default function ImageEditor({
    */
   const handleRotate = async (dir: 1 | -1 = 1) => {
     if (busy || aiBusy) return
+    // D-184：动作前取快照，成功后才入栈（失败不留假历史）
+    const before = captureSnapshot()
     setBusy(true)
     try {
       // 把旋转「烘焙」进图片本身（导出整张旋转后的新图，fullFrame=true 不裁边），
@@ -903,6 +1050,7 @@ export default function ImageEditor({
       // 旋转结果即是「成品」：framing=false 干净预览态（不再显示裁剪框）。
       // 保存/返回链路只认 currentSrc，绝不会按 crop 再裁一刀（2026-10-19 修复，见 handleSave）。
       setFraming(false)
+      commitHistory(before)
     } catch (err) {
       console.error('旋转失败', err)
       Taro.showToast({ title: '旋转失败，请重试', icon: 'none' })
@@ -921,6 +1069,13 @@ export default function ImageEditor({
    *  ③ 清掉 AI 产物态（增强底稿/五模式缩略图/擦除栈），否则「选择效果」还挂着处理后的图。
    */
   const handleReset = () => {
+    // D-184：重置也入栈 —— 误点「重置」后还能用「回退」退回来
+    pushHistory()
+    // D-184：重置后 2s 内禁止 autoAction 自动执行。用户已明确「不是请求在路上的问题」，
+    // 所以除了作废在途请求，还要挡住「effect 被重新触发」这条路径。
+    noAutoUntilRef.current = Date.now() + 2000
+    // 本次打开已经自动执行过了，重置不是新一次打开
+    autoRanSeqRef.current = openSeqRef.current
     aiSeqRef.current += 1
     setAiBusy(false)
     hideLoadingSafe()
@@ -1208,6 +1363,8 @@ export default function ImageEditor({
   // 确定裁剪：导出选区内内容为新图，预览切到裁剪结果并转为「已裁剪」干净态
   const handleConfirmCrop = async () => {
     if (busy || aiBusy) return
+    // D-184：裁剪前取快照，成功后才入栈
+    const before = captureSnapshot()
     setBusy(true)
     // mask:false —— 只做「正在处理」反馈，不拦点击：大图导出可能花上几秒，
     // 但「退出」必须一直能按（否则就是用户报的「卡住」）
@@ -1233,6 +1390,7 @@ export default function ImageEditor({
       setQuad(DEFAULT_QUAD)
       setCornerMode('rect')
       setFraming(false)  // 不再显示裁剪框（干净预览）
+      commitHistory(before)
       hideLoadingSafe()
       Taro.showToast({ title: '已裁剪，点「使用此图」返回', icon: 'none' })
     } catch (err) {
@@ -1371,6 +1529,8 @@ export default function ImageEditor({
     Taro.showLoading({ title: `${label}处理中…`, mask: true })
     // D-183：本次运行代次；重置/换图会自增 aiSeqRef，本发结果即作废
     const myRun = ++aiSeqRef.current
+    // D-184：处理前快照（成功后入回退栈）
+    const before = captureSnapshot()
     let lastGoodSrc = currentSrc
     // ⭐ 记录「处理前」的原图：去手写成功后压入步骤栈，供对比/撤销使用（§5.10 R2）
     const srcBefore = currentSrc
@@ -1458,6 +1618,8 @@ export default function ImageEditor({
       setQuad(DEFAULT_QUAD)
       setCornerMode('rect')
       resetBox(info.width, info.height)
+      // D-184：处理成功 ⇒ 入回退栈（快照是处理前的编辑态）
+      commitHistory(before)
       // AI 结果是「成品」：framing=false 干净预览态（不再显示裁剪框）。
       // 保存/返回链路只认 currentSrc，不会按 crop 再裁一刀（2026-10-19 修复，见 handleSave）。
       setFraming(false)
@@ -1942,9 +2104,19 @@ export default function ImageEditor({
           <Text className="block text-foreground text-sm">退出</Text>
         </View>
         <Text className="block text-foreground text-sm font-medium">裁剪与调整</Text>
-        <View className="flex items-center justify-end gap-1" onClick={handleReset}>
-          <Undo2 size={19} color={INK} />
-          <Text className="block text-foreground text-sm">重置</Text>
+        <View className="flex items-center justify-end gap-2">
+          {/* D-184：多步回退。栈空置灰，点一次退一步（连续点连续退） */}
+          <View
+            className={`flex items-center gap-1 px-1 ${historyLen > 0 ? '' : 'opacity-40'}`}
+            onClick={handleUndo}
+          >
+            <Undo2 size={18} color={INK} />
+            <Text className="block text-foreground text-sm">回退</Text>
+          </View>
+          <View className="flex items-center gap-1 px-1" onClick={handleReset}>
+            <RotateCcw size={18} color={INK} />
+            <Text className="block text-foreground text-sm">重置</Text>
+          </View>
         </View>
       </View>
 
