@@ -63,7 +63,7 @@ m.test('A1 校验识别走 base64 无损通道，不得走 URL（URL 必经 WebP
   // 归一后的图必须是 PNG（无损），防止有人「为省流量」改成 webp/jpeg
   const svc = read(SERVICE)
   c.ok(
-    /\.png\(\)\s*\n?\s*\.toBuffer\(\)/.test(svc.slice(svc.indexOf('normalizeEdge'), svc.indexOf('normalizeEdge') + 900)),
+    /\.png\(\)\s*\n?\s*\.toBuffer\(\)/.test(svc.slice(svc.indexOf('normalizeToOne'), svc.indexOf('normalizeToOne') + 900)),
     '归一后的校验图必须编码为 PNG（无损）',
   )
 })

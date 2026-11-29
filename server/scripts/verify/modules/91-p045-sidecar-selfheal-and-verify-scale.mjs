@@ -39,7 +39,8 @@ m.test('A1 侧车半死态自愈：/healthz 与 /ppsv3 两条信号分开判', (
 m.test('A2 高清校验同尺度：两张图归一到同一长边再 OCR', (c) => {
   const svc = read('server/src/image/image.service.ts')
   c.ok(/IMG_OCR_VERIFY_EDGE/.test(svc), '须有校验归一长边配置（默认 1280）')
-  c.ok(/const normalizeEdge = async \(buf: Buffer\)/.test(svc), '须有归一函数')
+  // P-074 R12：normalizeEdge（只缩不放）已改为 normalizeToOne（统一锚点），断言随之改函数名，语义不变
+  c.ok(/const normalizeToOne = async \(buf: Buffer, from: number\)/.test(svc), '须有归一函数（R12 后名为 normalizeToOne，须接收目标长边锚点）')
   c.ok(/fit: 'inside'[\s\S]{0,80}kernel: 'lanczos3'/.test(svc), '等比缩放（不得拉伸变形）')
   c.ok(
     /verifyOcrConsistency\(\s*srcBuffer,/.test(svc),
