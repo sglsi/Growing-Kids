@@ -5737,3 +5737,4 @@ CLI 上传开发版 **2026.11.28.4**（**1,190,828 Byte**，`√ upload`）。�
 ### 四、发货与边界
 - 🔴 后端改动**必须重发 `server/dist` 并重启 `gk-api`** 才在真机生效；前端需重新上传开发版。
 - 本轮**未部署、未上传、未提审、未发正式版、未 push、未真机验收**；不宣称识别率提升。明细见 P-071。
+- **发货（当日补记）**：后端全量 dist 比对（209 文件）仅 `image/image.service.js` 差异 → 备份 `dist.bak-p071-20261129-1451`（旧 `90de82b5…`）→ 新文件 `6d501f9c…` 双侧一致 → `gk-api` 重启 active、health 200、Nest `successfully started`、`/api/image/capabilities` = `straighten:true`；前端 `3f7fb14` 构建（角标=HEAD、工作区干净）→ 阻断 0 → 上传开发版 **2026.11.29.4**（1,197,109 B）。未提审、未发正式版、未 push。
