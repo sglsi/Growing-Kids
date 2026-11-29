@@ -1919,14 +1919,15 @@ export default function ImageEditor({
           )}
 
           {/* ── 去手写框选补擦层：触摸层 + 已圈区域 + 跟随手指的虚框 ──
-              D-176：catchtouchmove 阻止外层 ScrollView 吞掉纵向手势（Taro 类型未声明，走展开 Cast） */}
+              D-180：catchMove（Taro View 官方 prop）阻止外层 ScrollView 吞掉纵向手势。
+              ⛔ 别改回 catchTouchMove——Taro 4 不认这个 prop，纵向拖动会被 ScrollView 吞。 */}
           {eraseMode && (
             <>
               <View
                 id="eraseTouchLayer"
                 className="absolute"
                 style={{ left: 0, top: 0, right: 0, bottom: 0 }}
-                {...({ catchTouchMove: true } as any)}
+                catchMove
                 onClick={(e: any) => e?.stopPropagation?.()}
                 onTouchStart={onEraseTouchStart}
                 onTouchMove={onEraseTouchMove}
@@ -2017,14 +2018,15 @@ export default function ImageEditor({
           )}
 
           {/* 触摸层：仅捕获裁剪框拖动；向四周外扩 24px，确保画在边框外的手柄也能被抓住。
-              D-176：纵向拖动会被页面/底部 ScrollView 当成滚动吞掉，左右却不会——
-              用 catchtouchmove 在本层终结手势（Taro 类型未声明，走展开 Cast）。 */}
+              D-179：纵向拖动会被页面/底部 ScrollView 当成滚动吞掉，左右却不会——
+              用 catchMove（Taro View 官方 prop）在本层以 catch 形式绑定 touchmove，终结冒泡。
+              ⛔ 曾用 catchTouchMove: true（布尔值），Taro 4 根本不认，正是「左右能拖、上下不能拖」的根因。 */}
           {showFrame && (
             <View
               id="cropTouchLayer"
               className="absolute"
               style={{ left: -24, top: -24, right: -24, bottom: -24 }}
-              {...({ catchTouchMove: true } as any)}
+              catchMove
               onTouchStart={onTouchStart}
               onTouchMove={onTouchMove}
               onTouchEnd={onTouchEnd}

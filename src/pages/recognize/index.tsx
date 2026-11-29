@@ -1232,7 +1232,7 @@ export default function RecognizePage() {
         hideLoadingSafe()
         Taro.showToast({
           title: next < Math.min(r.total, MAX_WORD_BOARD_PAGES)
-            ? `已加入第 ${offset + 1}-${next} 张（共 ${r.total} 张），可点「续加 Word 图」`
+            ? `已加入第 ${offset + 1}-${next} 张（共 ${r.total} 张），点「＋」继续加`
             : `已加入 ${added.length} 张图片，请先识别再按题号定位`,
           icon: 'none',
           duration: 2500,
@@ -1248,6 +1248,20 @@ export default function RecognizePage() {
       return
     }
     Taro.showToast({ title: 'TXT 没有页图，请先转成 PDF 再从资料库选择', icon: 'none' })
+  }
+
+  /**
+   * 来源页切换条最右边的「＋」统一入口（思傅 2026-11-29）。
+   * 旧行为：Word 已导入 9 张后点「＋」只提示「最多添加 9 页」，但下方另有「续加 Word 图」
+   * 能继续加到 60——两个键做同一件事、且「＋」给出错误暗示。现在「＋」直接承接续加：
+   * 有 Word 后续图就续加，没有才走原来的拍照/选图（满 9 页仍照常提示）。
+   */
+  const handleAddSource = () => {
+    if (wordBatch && wordBatch.next < wordBatch.total && boardPages.length < MAX_WORD_BOARD_PAGES) {
+      void addBoardPagesFromLibraryDoc(wordBatch.doc, wordBatch.next)
+      return
+    }
+    void addBoardPages()
   }
 
   /**
@@ -2493,12 +2507,22 @@ export default function RecognizePage() {
                     </View>
                   </View>
 
-                  {/* 多图切换条 */}
-                  <ScrollView scrollX className="w-full" style={{ whiteSpace: 'nowrap' }}>
+                  {/* 多图切换条：当前选中页自动滚到视图水平居中（思傅 2026-11-29）。
+                      ⛔ 别去掉 scrollIntoView/alignment——否则选后面的页时它停在开头看不见，
+                      用户每次都要手动往后划才能找到刚选的页。 */}
+                  <ScrollView
+                    scrollX
+                    className="w-full"
+                    style={{ whiteSpace: 'nowrap' }}
+                    scrollIntoView={`board-page-thumb-${activePage}`}
+                    scrollIntoViewAlignment="center"
+                    scrollWithAnimation
+                  >
                     <View className="flex flex-row items-center gap-2 py-1">
                       {boardPages.map((p, i) => (
                         <View
                           key={p.id}
+                          id={`board-page-thumb-${i}`}
                           onClick={() => switchPage(i)}
                           style={{
                             width: 46, height: 46, borderRadius: 8, overflow: 'hidden', flexShrink: 0, position: 'relative',
@@ -2518,8 +2542,9 @@ export default function RecognizePage() {
                           ) : null}
                         </View>
                       ))}
+                      {/* P-070b：「＋」同时承接 Word 续加——不必再单独放一个「续加 Word 图」键 */}
                       <View
-                        onClick={() => void addBoardPages()}
+                        onClick={handleAddSource}
                         style={{
                           width: 46, height: 46, borderRadius: 8, flexShrink: 0,
                           border: '1px dashed #C9C2B8', display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -2552,15 +2577,6 @@ export default function RecognizePage() {
                       >
                         <Text className="block text-xs text-primary">资料库</Text>
                       </View>
-                      {/* P-068：Word 内嵌图片分批取，续加入口只在还有后续图时出现 */}
-                      {wordBatch && wordBatch.next < wordBatch.total && boardPages.length < MAX_WORD_BOARD_PAGES ? (
-                        <View
-                          className="rounded-lg border border-brand-line bg-brand-soft px-2 py-1"
-                          onClick={() => { void addBoardPagesFromLibraryDoc(wordBatch.doc, wordBatch.next) }}
-                        >
-                          <Text className="block text-xs text-brand-text">续加 Word 图（{wordBatch.total - wordBatch.next}）</Text>
-                        </View>
-                      ) : null}
                     </View>
                   </View>
 
@@ -2605,17 +2621,9 @@ export default function RecognizePage() {
                 >
                   <Text className="block text-xs text-primary">从资料库选择</Text>
                 </View>
-                {wordBatch && wordBatch.next < wordBatch.total && boardPages.length < MAX_WORD_BOARD_PAGES ? (
-                  <View
-                    className="px-3 py-1 rounded-lg border border-brand-line bg-brand-soft"
-                    onClick={() => { void addBoardPagesFromLibraryDoc(wordBatch.doc, wordBatch.next) }}
-                  >
-                    <Text className="block text-xs text-brand-text">续加 Word 图（{wordBatch.total - wordBatch.next}）</Text>
-                  </View>
-                ) : null}
               </View>
               <Text className="block text-xs text-muted-foreground mb-3">
-                资料库里 PDF 生成页图、Word 提取内嵌图片（可分批续加）、图片直接作来源页；TXT 没有页图
+                资料库里 PDF 生成页图、Word 提取内嵌图片（点上方「＋」续加）、图片直接作来源页；TXT 没有页图
               </Text>
               {/*
                 思傅 2026-11-17 二修：这里只做展示与「回到顶部输入框」的快捷入口，

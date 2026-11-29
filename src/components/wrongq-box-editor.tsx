@@ -372,12 +372,13 @@ export default function WrongqBoxEditor(props: Props) {
             />
           ) : null}
 
-          {/* 触摸层：与图同边界，catchTouchMove 阻止 ScrollView 吞手势（Taro 类型未声明，走展开 Cast） */}
+          {/* 触摸层：与图同边界，catchMove（Taro View 官方 prop）阻止 ScrollView 吞手势。
+              ⛔ catchTouchMove: true 是错误写法，Taro 4 不认，纵向拖动会被吞。 */}
           <View
             id="wrongqBoxLayer"
             className="absolute"
             style={{ left: 0, top: 0, right: 0, bottom: 0 }}
-            {...({ catchTouchMove: true } as any)}
+            catchMove
             onTouchStart={onTouchStart}
             onTouchMove={onTouchMove}
             onTouchEnd={onTouchEnd}

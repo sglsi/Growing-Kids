@@ -5643,3 +5643,20 @@ CLI 上传开发版 **2026.11.28.4**（**1,190,828 Byte**，`√ upload`）。�
 - 正式报告：`docs/reports/智能高清五模式与图像质量参数综合评估-20261129.md`（八节，含 P0–P3 建议与复核命令）。
 - P0–P3 仅为建议，**不是已批准实施计划**；要实施须另出 P-NNN 提案与 D 号评审。
 - 本轮未改源码、未动生产/数据库、未上传、未提审、未 push。
+
+## D-180 · 裁剪纵向手势根因修复与来源页交互合并（P-070b · 2026-11-29）
+
+**触发**：思傅反馈三处——①上下裁剪框仍不能选择并移动；②来源页多选时选中页停在开头；③「＋」满 9 页提示但「续加 Word 图」能继续加。
+**档位**：L1（纯前端交互）；判定层、学习行为、后端、数据库零改动。
+
+### 一、根因（第一处）
+- P-068 用 `{...({ catchTouchMove: true } as any)}` 拦纵向手势——**Taro 4 的 View 不认 `catchTouchMove`**（`View.d.ts` 只有 `catchMove?: boolean`；runtime `eventHandler` 判据是 `node.props.catchMove`）。touchmove 仍是 bind 冒泡，被外层 `ScrollView` 吞成页面滚动 ⇒ 纵向拖不动、横向正常，正是思傅所述症状。P-068 与 M129 都建立在错误前提上。
+- 修复：三处触摸层（`image-editor` 裁剪层 + 框选补擦层、`wrongq-box-editor` 题号框选层——同源 bug 一并修）改用 Taro 官方 `catchMove`。坐标换算/导出/按钮逻辑一行未动。
+
+### 二、另两处
+- 来源页切换条加 `scrollIntoView={board-page-thumb-${activePage}}` + `alignment=center` + `scrollWithAnimation`，缩略页加对应 id，选中即居中（Taro 4 支持，types 第 192 行 + base.wxml 确认）。
+- 新增 `handleAddSource()` 统一入口：有 Word 后续图就续加、否则走原拍照/选图；切换条「＋」接它，删除两处独立「续加 Word 图」键，提示文案改指向「＋」。
+
+### 三、验证与边界
+- 新增 M132 3/3、修正 M129 A1/A2 断言；相关回归 **112/112**；tsc/lint:build/ui:check V1–V7 全绿（98 文件）。
+- 🔴 未真机验收（窄屏上/下边选中拖动、多页居中顺滑、Word 续加正确）；未上传开发版、未提审、未发正式版、未 push。明细见 P-070b。
