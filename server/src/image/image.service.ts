@@ -9,6 +9,7 @@ import * as https from 'https'
 import sharp from 'sharp'
 import { StorageService } from '../storage/storage.service'
 import { IngestService } from '../storage/ingest.service'
+import type { IngestResult } from '../storage/ingest.service'
 import { assertSafeHttpUrl } from '../shared/ssrf-guard'
 import { TimelineService } from '../timeline/timeline.service'
 import type { ImageAction, ProcessImageDto, ImageProcessResult, ExtractWrongDto, ExtractWrongResult, WrongqBlockSource, RecropWrongDto, RecropWrongResult, BoxFeedback, PageBox, PageTextSegment, OcrPageDto, OcrPageResult, CropBoxDto, CropBoxResult } from './image.types'
@@ -550,6 +551,7 @@ export class ImageService {
       return {
         url,
         key,
+        ...this.ingestMeta(ing),
         timeline_id:
           dto.save === true
             ? await this.archive(userId, key, ing.sizeBytes, ing.thumbKey, ing.width, ing.height, ing.hash)
@@ -609,6 +611,7 @@ export class ImageService {
     return {
       url,
       key,
+      ...this.ingestMeta(ing),
       timeline_id:
         dto.save === true
           ? await this.archive(userId, key, ing.sizeBytes, ing.thumbKey, ing.width, ing.height, ing.hash)
@@ -1529,6 +1532,7 @@ export class ImageService {
       return {
         url,
         key: ing.key,
+        ...this.ingestMeta(ing),
         timeline_id:
           dto.save === true
             ? await this.archive(userId, ing.key, ing.sizeBytes, ing.thumbKey, ing.width, ing.height, ing.hash)
@@ -1560,6 +1564,7 @@ export class ImageService {
     return {
       url,
       key,
+      ...this.ingestMeta(ing),
       timeline_id:
         dto.save === true
           ? await this.archive(userId, key, ing.sizeBytes, ing.thumbKey, ing.width, ing.height, ing.hash)
@@ -1577,6 +1582,25 @@ export class ImageService {
         parallelBefore: result.parallelBefore,
         parallelAfter: result.parallelAfter,
       },
+    }
+  }
+
+  /**
+   * P-073 / S1a：结果对象的**归档元数据**。
+   *
+   * 前端「保存」改为直接拿 `key` 建 timeline（不再把结果下载回来重传——那一传会用
+   * 本地 display 档覆盖 original 高分）。而 timeline 的 width/height/size_bytes/
+   * file_hash 直接参与列表排版与**用量统计**，缺了就是「数据看着正常、用量少算」。
+   * 这里与上传路径（`upload.controller` 归档时写入的字段）保持同一口径。
+   */
+  private ingestMeta(ing: IngestResult) {
+    return {
+      thumb_key: ing.thumbKey,
+      width: ing.width,
+      height: ing.height,
+      size_bytes: ing.sizeBytes,
+      file_hash: ing.hash,
+      mime_type: ing.mimeType,
     }
   }
 
@@ -1700,6 +1724,11 @@ export class ImageService {
       return {
         url: main.url,
         key: main.key,
+        // P-073：预览路径也带归档元数据（前端若以它保存，用量统计才不会少算）
+        width: main.width,
+        height: main.height,
+        size_bytes: main.sizeBytes,
+        mime_type: 'image/webp',
         timeline_id: '',
         modes: modes as ImageProcessResult['modes'],
         debug: {
@@ -1804,6 +1833,7 @@ export class ImageService {
     return {
       url,
       key: ing.key,
+      ...this.ingestMeta(ing),
       timeline_id:
         dto.save === true
           ? await this.archive(userId, ing.key, ing.sizeBytes, ing.thumbKey, ing.width, ing.height, ing.hash)
@@ -1969,6 +1999,6 @@ export class ImageService {
       }
     }
 
-    return { url, key, timeline_id: timelineId }
+    return { url, key, ...this.ingestMeta(ing), timeline_id: timelineId }
   }
 }

@@ -332,6 +332,20 @@ export interface ImageProcessResult {
   key: string
   timeline_id: string
   /**
+   * P-073 / S1a：结果对象的归档元数据。
+   *
+   * 前端「保存」不再把结果下载回来重传（那会用本地 display 档覆盖 original 高分），
+   * 而是直接以 `key` 建一条 timeline。timeline 的 width/height/size_bytes/file_hash
+   * 直接参与列表排版与**用量统计**，若不回传就只能存 null/0——条目看起来正常，
+   * 用量统计却少算。故与上传路径（`upload.controller` 归档）保持同一套字段口径。
+   */
+  thumb_key?: string
+  width?: number
+  height?: number
+  size_bytes?: number
+  file_hash?: string
+  mime_type?: string
+  /**
    * 【P1 后续】多模式并列输出：`multi_modes=true` 时返回五种模式各自的图，
    * 键为模式名（original / enhance / bw / brighten / gray）。
    * 前端据此渲染缩略图条，点击即把该模式设为主图（预览自选，方案 §P1）。
@@ -340,3 +354,4 @@ export interface ImageProcessResult {
   /** erase_v2 会带回处理诊断信息（覆盖比例 / mask 来源 / 一致性等） */
   debug?: Record<string, unknown> & { notice?: ImageNotice }
 }
+
