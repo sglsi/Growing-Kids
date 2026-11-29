@@ -509,6 +509,19 @@ export async function normalizeBackgroundLuma(
 /** 版面感知工作图长边 */
 const LAYOUT_SIDE = 800
 
+/**
+ * 保护掩膜的羽化宽度 / 字高（P-074 R8）。
+ *
+ * 0.6 字高 ≈ 一个字的半宽：足够把「完全保护」到「完全增强」之间的 26 灰阶落差摊平到
+ * 看不出来的程度，又不至于让插图边缘那 0.6 字高被增强（保护的本意是不动插图）。
+ * 上限 48px 防止超大图上羽化带吃掉整块；下限 4px 保证小图上仍有可测的软边。
+ */
+const FEATHER_RATIO = 0.6
+const FEATHER_MIN_HI = 4
+const FEATHER_MAX_HI = 48
+/** 高斯 σ 与羽化宽度的关系：3σ 覆盖软边全宽 */
+const FEATHER_SIGMA_K = 3
+
 export interface ProtectMaskResult {
   /** 0..1 软掩膜，1 = 完全保护（不做局部对比增强/二值化） */
   mask: Float32Array | null
@@ -560,6 +573,16 @@ export async function buildProtectMask(
   const maskLow = new Float32Array(n)
   let hits = 0
   const pad = Math.max(2, Math.round(mh * 0.6))
+
+  // 羽化宽度（高分辨率 → 低分辨率）。低分辨率 = 高分辨率 × scale。
+  const featherHi = clamp(medH * FEATHER_RATIO, FEATHER_MIN_HI, FEATHER_MAX_HI)
+  const featherLowRaw = Math.max(0.8, featherHi * scale)
+  // 短边不足「2×羽化宽度」的块**不羽化**：糊掉就等于没保护。
+  // 判据③④要护的正是表格线/边框（宽 2~3px），按 0.6 字高去糊会被直接抹平，
+  // 抹平后掩膜归零 ⇒ 这些线反而被完整增强（比硬边更糟）。
+  const bigSide = Math.max(2, Math.round(featherLowRaw * 2))
+  /** 小到不该羽化的块（细线 / 小图形）：保持 0/1 硬边 */
+  const maskTiny = new Float32Array(n)
 
   // 中间调像素：不是 ink、但也明显比纸白暗 —— 灰色实心填充 / 照片 / 浅色插图。
   // ⚠️ 实测教训：灰色三角形填充（灰度 125~178）在 Otsu 后落在**背景**侧，
@@ -617,17 +640,61 @@ export async function buildProtectMask(
     const x1 = Math.min(w - 1, c.x1 + pad)
     const y0 = Math.max(0, c.y0 - pad)
     const y1 = Math.min(h - 1, c.y1 + pad)
+    const side = Math.min(x1 - x0 + 1, y1 - y0 + 1)
+    const target = side >= bigSide ? maskLow : maskTiny
     for (let y = y0; y <= y1; y++) {
       const base = y * w
-      for (let x = x0; x <= x1; x++) maskLow[base + x] = 1
+      for (let x = x0; x <= x1; x++) target[base + x] = 1
     }
   }
   if (!hits) return { mask: null, blocks: 0 }
 
-  // 羽化：靠放大插值天然获得 0..1 过渡，避免增强区与保护区出现硬边接缝
-  const bytes2 = new Uint8Array(n)
-  for (let i = 0; i < n; i++) bytes2[i] = maskLow[i] > 0 ? 255 : 0
-  const buf = await sharp(bytes2, { raw: { width: w, height: h, channels: 1 } })
+  // 羽化（P-074 R8）—— 旧注释写「靠放大插值天然获得 0..1 过渡」，**这句是错的**。
+  //
+  // 实测（真实作业照缩到 1268×1600、blocks=8）：
+  //   · 过渡带宽度（0.02<p<0.98）**中位 1 像素**、p90 也只有 1 像素；
+  //   · 保护区内纸白像素的提白量 **−0.00 灰阶**（p=1 ⇒ blend 归零，整块完全跳过增强），
+  //     保护区外 **−26.58 灰阶**；
+  //   ⇒ 26 个灰阶的跳变挤在 1~2 像素内完成，肉眼就是「整齐矩形补丁边界」（诊断报告 §6.2）。
+  //
+  // 为什么放大插值救不了：maskLow 是 0/255 二值图，cubic 放大只在恰好落在采样点之间的
+  // 位置产生中间值；2 倍放大时边界像素正好落在采样点上，插值几乎不产生过渡。再叠加下面
+  // `v > 0.02` 的硬阈值，残留的一点点过渡也被削掉。
+  //
+  // 改法：在**低分辨率**上按字高把二值图软化成 0..1，再放大。
+  //   · 羽化宽度与**字高**成比例（与放大倍率无关）⇒ ×2/×3/×4 各档观感一致；
+  //   · 大块保护区的核心（离边界 > 2σ）仍精确为 1 ⇒ 插图/照片该保护的部分一个字也不增强；
+  //   · 放大后对 cubic 过冲做 [0,1] 钳制 —— p>1 会让 `amt = amount*(1-p)` 变负，
+  //     即边界处长出一圈**反锐化（模糊环）**。
+  //   · ⚠️ **细线不羽化**：判据③④保护的正是表格线/边框（宽只有 2~3 像素），若按 0.6
+  //     字高去糊，这些细线会被直接糊没、掩膜归零 ⇒ 反而被完整增强（比硬边更糟）。
+  //     故按块分流：短边 ≥ 2×羽化宽度的大块走软边，其余（细线/小图形）保持 0/1 硬边。
+  //     2px 宽的线本来就没有「一块」的观感，硬边无所谓。
+  const sigmaLow = Math.max(0.3, featherLowRaw / FEATHER_SIGMA_K)
+  let hasBig = false
+  for (let i = 0; i < n; i++) {
+    if (maskLow[i] > 0) {
+      hasBig = true
+      break
+    }
+  }
+  const bin = new Uint8Array(n)
+  if (hasBig) for (let i = 0; i < n; i++) bin[i] = maskLow[i] > 0 ? 255 : 0
+  const softBuf = hasBig
+    ? await sharp(bin, { raw: { width: w, height: h, channels: 1 } })
+        .toColourspace('b-w')
+        .blur(sigmaLow)
+        .raw()
+        .toBuffer()
+    : bin
+  const softBytes = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    const v = softBuf[i] / 255
+    const c = v < 0 ? 0 : v > 1 ? 1 : v
+    // 小块的硬边在这里合回来（max）：细线必须**完整**保护，不接受被软化打折
+    softBytes[i] = Math.round((maskTiny[i] > 0 ? 1 : c) * 255)
+  }
+  const buf = await sharp(softBytes, { raw: { width: w, height: h, channels: 1 } })
     .toColourspace('b-w')
     .resize(W, H, { kernel: 'cubic' })
     .raw()
@@ -635,8 +702,10 @@ export async function buildProtectMask(
   const chn = (buf.length / (W * H)) | 0 || 1
   const mask = new Float32Array(W * H)
   for (let i = 0; i < W * H; i++) {
+    // 钳到 [0,1]：cubic 放大软边必然过冲，>1 会让锐化 amt 变负（反锐化模糊环）
     const v = buf[i * chn] / 255
-    mask[i] = v > 0.02 ? v : 0
+    const c = v < 0 ? 0 : v > 1 ? 1 : v
+    mask[i] = c > 0.02 ? c : 0
   }
   return { mask, blocks: hits }
 }
