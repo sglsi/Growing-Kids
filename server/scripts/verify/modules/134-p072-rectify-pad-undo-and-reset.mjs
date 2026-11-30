@@ -49,7 +49,11 @@ m.test('A2 回退栈：所有改图动作都要入栈，且失败不入栈', (c)
   const rotAt = s.indexOf('const handleRotate = async (')
   c.ok(/commitHistory\(before\)/.test(s.slice(rotAt, rotAt + 1600)), '旋转成功后入栈')
   const cropAt = s.indexOf('const handleConfirmCrop = async () => {')
-  c.ok(/commitHistory\(before\)/.test(s.slice(cropAt, cropAt + 1600)), '确定裁剪成功后入栈')
+  // 用「下一个函数」做右边界，别用固定字符窗口：P0-3 给裁剪分支补注释后
+  // commitHistory 被推到 +1835，原来的 1600 窗口误报「没入栈」（假失败）。
+  const cropEnd = s.indexOf('const compressImage', cropAt)
+  c.ok(cropEnd > cropAt, '裁剪函数后面应有 compressImage（函数边界可定位）')
+  c.ok(/commitHistory\(before\)/.test(s.slice(cropAt, cropEnd)), '确定裁剪成功后入栈')
   const resetAt = s.indexOf('const handleReset = () => {')
   c.ok(/pushHistory\(\)/.test(s.slice(resetAt, resetAt + 900)), '重置也入栈：误点重置要能退回来')
 })

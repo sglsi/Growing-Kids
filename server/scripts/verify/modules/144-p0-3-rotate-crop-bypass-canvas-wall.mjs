@@ -137,7 +137,8 @@ m.test('A7 op 不影响分支条件（rotate / crop 同规则）', (c) => {
 
 m.test('B1 旋转接上后端：handleRotate 调 runHighResExport(rotate)，失败可退回本地', (c) => {
   const ed = read(EDITOR)
-  c.ok(/import\s*\{\s*planHighResExport\s*\}\s*from\s*'@\/lib\/highres-export'/.test(ed),
+  // S1b 起组件同时引入 planConfirmReturn，import 里允许有其它具名导入
+  c.ok(/import\s*\{[^}]*\bplanHighResExport\b[^}]*\}\s*from\s*'@\/lib\/highres-export'/.test(ed),
     '必须引用决策函数（不许在组件里另写一套判断）')
   const i = ed.indexOf('const handleRotate = async')
   c.ok(i > 0, '应存在 handleRotate')
