@@ -6459,3 +6459,62 @@ M108 C3/C5、M143 E3 锁的是 `shouldUseBrightenFullRes(activePreset)` / `enhan
 **顺带排除虚惊**：`handleAi` 1842 行 `compressImage(rawSource)` 看似会把 `enhanceBase` 二次压到 1280；查 diff 旧 D-150 brighten 路径同样未传 `skip_editor_compress`（**非本轮回归**），且 `compressImage` 对远程 URL 直接返回（1700）、长边 ≤ `maxSide` 直接返回（1706），底稿本就在 cap 内；2019 行还专处理「预压产出另一本地文件 ⇒ key 置 null」。**S3 未引入新劣化**。
 
 **仍未做**：6.3 真机五项、S3 p50/p95 + `ocrFallback` 判据复核、B-1 真机入口尺寸取证、C1/C5/C6 端到端读库半边。⛔ 不得宣称「已保真」或「端到端已验收」。
+
+---
+
+## D-198 微信 60s 硬顶：前端快速通道 + 55s 超时止血（2026-11-30）
+
+**状态**：**代码完成、本地构建通过**（2026-11-30 18:0x）；**后端零改动**；未 push、未提审、未发正式版、**未上传新版开发包**、未真机验收　**关联**：P-075、P-073 §11.8/§12.6、P-074 §一、评审文档 §10.7、M148、D-197 §六/§七
+
+**授权**：思傅明确「修复微信 60s 硬顶风险」，并在三条路线中选 **「前端快速通道 + 止血」**（另两条：jobs 轮询兜底因需换生产 `server/dist` + 重启 `gk-api` 被否；只做前端止血不作快速通道被否）。
+
+### 一、根因（D-197 §七静态复核的延续，本轮逐文件坐实）
+
+| # | 事实 | 位置 |
+|---|---|---|
+| 1 | `Network.request` **未传 `timeout`**，`network.ts` 把 option 原样透传 `Taro.request` ⇒ 微信 `wx.request` 默认/最大 **60s** 先掐断 socket | `api.ts:2299`、`network.ts:75`；`jobs.ts` 文件头早已写明该坑 |
+| 2 | `withTimeout(..., opts.timeout \|\| 180000)` 是纯 JS `setTimeout`，**管不了底层 socket** ⇒ 180s 是假保险丝 | `api.ts:112` |
+| 3 | 三处口径互相矛盾：`ProcessImageOpts.timeout` 注释「默认 90s」、实参 180000、错误文案「图片处理超时（90s）」；真机生效 60s | `api.ts:2209` / `2299` / `2304` |
+| 4 | S3 之后 `bw/gray/brighten/enhance` **每次点「确定」**都走后端 enhance；后端 `ocrVerifyEnabled` 默认开，两次串行 OCR 校验是主要耗时，`sr_scale=1` 省不掉校验 ⇒ 风险从低频变高频 | `image-editor.tsx:2551`、`image.service.ts`；P-074 实测 20–49s |
+| 5 | 后端**早已**支持 `dto.verify_ocr === false`，`server/dist/image/image.service.js` 也已含 `verify_ocr !== false &&`；只是前端 `ProcessImageOpts` 从没接过这个字段 ⇒ **接线缺口，不是能力缺口** | `image.types.ts` / `image.service.ts` / `image.controller.ts` / `server/dist` |
+| 6 | `POST /api/jobs` 轮询兜底目前做不到：`JobType` 仅 4 类，`jobs.controller` 有白名单、`jobs.service.execute()` 硬编码 dispatch，补齐要动 5–6 个文件且**必须换生产 dist + 重启** | `jobs.types.ts` / `jobs.controller.ts` / `jobs.service.ts` |
+
+### 二、三条设计决策（P-075 §一）
+
+- **D1 快速通道**：S3 四档基础模式确认（`sr_scale=1`）显式带 `verify_ocr: false`。用户已在本地预览看过效果并主动选档，且 `sr_scale=1` 不做任何放大/重采样。
+- **D2 守门不拆**：x2 高清扩展（`runEnhance`，`sr_scale=2`）OCR 一致性校验**一字不动**——超分会真实改变像素，必须保留「宁可不处理，不能处理坏」。
+- **D3 止血**：`Network.request` 补**显式 55s** `timeout`；`withTimeout` 与文案用同一个数；超时按 D-131 说人话降级，兜住 auto / erase_v2 / 高清扩展等其余 `processImage` 路径。
+
+**🔴 硬闸**：`verify_ocr:false` 仅在 `action==='enhance' && sr_scale===1 && opts.verify_ocr===false` 三者同时成立时透传，其余一律 `undefined`。封装在零依赖纯函数 `resolveVerifyOcrFlag()`，由 M148 穷举锁住，防止后人「顺手关守门」把 x2 带进去。
+
+**55s 不是解法，只是止血**：微信 60s 硬顶仍在，55s 的意义是让失败提前 5s 明确发生并给人话提示，而不是让 socket 在 60s 无声断开后被 JS 层 180s 假保险丝拖着转圈。真正绕开硬顶仍需 `POST /api/jobs` image 分支，本轮不做。
+
+### 三、覆盖性修订 D-197 的绝对表述（不是推翻）
+
+D-197 §六 / P-073 §11.8 写「⛔ 不建议为提速关 `verify_ocr`（唯一质量守门）」。D-198 把它细化为：
+
+> 守门**继续默认开启**；只在「S3 四档 + `sr_scale=1` + 用户主动选档」这一条不放大快速通道上，由调用点**显式声明**跳过。x2 高清扩展与所有其它路径的守门一字未动。
+
+⇒ `rules/04` 的 D-197 段需按此补注，不得留着「任何情况下都别关」的绝对口径误导后人；也不得反过来写成「可以关守门提速」。
+
+**代价（必须同时记）**：S3 四档**不再自动回退劣化图**，关掉校验后 `ocrFallback` / `ocrFailure` / `notice` 这条分支不会触发，质量责任改由「用户已看预览并主动选档」承担。若真机出现肉眼可见劣化图被保存，按 P-075 ⑤ falsifier 恢复守门。
+
+### 四、明确不动清单
+
+⛔ 后端源码 / `server/dist` / `gk-api` 重启 / 零生产写入；⛔ 不新增 `image-enhance` JobType；⛔ 不动 `question-match.ts` / 判定层 / 加权求和；⛔ 不动 `MAX_CANVAS_SIDE=1365` 与 D-150「单图不放大」；⛔ 不改 `editorBackendExport` 灰度语义（仍是唯一免发版回滚入口）；⛔ 不 push / 不提审 / 不发正式版 / 不上传新版开发包。
+
+### 五、实施落点与验证
+
+`src/lib/image-request-policy.ts`（新建零依赖）＋ `src/services/api.ts` ＋ `src/components/image-editor.tsx` ＋ `server/scripts/verify/modules/148-*.mjs`（新建门禁）。超时弹窗**独立分支**，不复用 D-150「文字不易识别」——超时含义是「这次没处理完」，服务端可能仍在处理，说「文字不易识别」等于把服务侧耗时甩锅给用户的照片（P-074 R2 明令禁止的误归因）。
+
+**验证结果（18:0x 实测）**：
+- **M148 13/13**：A0 单编真跑 `image-request-policy.ts`；A1 超时边界（非法回落 55s / 任何大值 clamp 55s / `0.5` 钳到 1）；A2 36 组穷举三条件硬闸只有 1 组放行；A3 超时判据只认真常量；B 组 `api.ts` 显式 timeout / 旧三口径清除 / `verify_ocr` 接线；C 组 S3 带 `false`、x2 不带、超时弹窗 D-131 禁词；D 组后端契约 + `server/dist` 字面量 + 不动清单 + 提案台账。
+- **全量回归 `M18 M63 M70 M91 M108 M130 M133–M148` = 208/208**（旧断言零假失败）。
+- `npm run tsc` 0 错；`npm run lint:build` 0 warning；`npm run ui:check` 0 违规 / 98 文件；`npm run build:weapp` ✓ 9.58s；`release-check --dev` **11 通过 / 2 警告 / 0 阻断**，角标 `7204498` = HEAD。
+- **产物核验**：`dist/common.js` 命中 `55e3`、三条件硬闸内联、`verify_ocr:!1`、`处理时间有点长`、同源文案常量、`timeout:l` 与 `withTimeout(..., l, Fs)` 同值；旧「图片处理超时（90s）」与 `180000` 均已不在包里；`__usePrivacyCheck__=false` 仍开发态。
+- **首跑两条真缺陷（非假失败）**：① `resolveImageRequestTimeout(0.5)` 被 `Math.floor` 成 0 ⇒ 纯函数改为 `Math.max(1, ...)` 钳在 `[1, 55s]`；② M148 C2 把 JSDoc 里的契约说明数成第二个调用点 ⇒ 改按代码行统计，并把注释措辞从 `` `verify_ocr:false` `` 改为「把后端 verify_ocr 置为 false」。
+- `npm run method:check` 仍是 137 条历史不合格（旧提案缺 20b 六要素）；**P-075 本身 0 条错误**，H1 六栏与元数据齐备。
+
+### 六、剩余（不得宣称完成）
+
+p50/p95 **未实测**；当前已上传的 `2026.11.30.3` **不含本提案代码**，拿它测等于测旧包；6.3 真机五项、B-1 入口尺寸取证、C1/C5/C6 端到端读库半边仍待做。⛔ 不得据 M148 通过宣称「60s 风险已解决」「已保真」或「端到端已验收」。上传前须按 `release-check --dev` 重新 `build:weapp` 刷角标（D-197 §七已踩过硬阻断）。
