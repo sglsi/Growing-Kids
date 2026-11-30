@@ -1,0 +1,97 @@
+/**
+ * P0-3 / P-073 S2：像素导出（旋转 / 裁剪）走本地 Canvas 还是后端 `crop-box`。
+ *
+ * 为什么需要这个决策：
+ * 微信 Canvas 2D 的**单边硬上限是 1365px**（官方 Bug & Tip 07：最大 1365×1365，
+ * 安卓设大了会 crash / `set width out of range`）。本地导出必然把长边钳到 1365，
+ * 一张 2400px 的图转 90° 出来就只剩 1365px —— 这不是"参数保守"，是渲染器硬限，
+ * **改不了，只能绕开**。后端 `POST /api/image/crop-box` 用 sharp 在同一张图上
+ * 先 rotate 再 extract，输出 PNG 直出并 ingest（存 original + display），不受此限。
+ *
+ * 但也不是一律走后端：本地临时图 ≤1365 时，本地 Canvas 既快又没有质量损失，
+ * 反而走后端要多一次上传。所以按「源在不在库里」「源有没有越过墙」分三支。
+ *
+ * ⚠️ 本模块零依赖、纯函数，供 `server/scripts/verify/` 直接跑（不是只做正则匹配）。
+ */
+
+/** 微信 Canvas 2D 单边硬上限（官方 Bug & Tip 07），与 image-editor 的 MAX_CANVAS_SIDE 同源 */
+export const CANVAS_MAX_SIDE = 1365
+
+export type ExportOp = 'rotate' | 'crop'
+
+export interface ExportPlanInput {
+  /** 本次要做的操作（只影响日志/原因文案，不影响分支条件） */
+  op: ExportOp
+  /**
+   * 当前图是否已在库里（`currentRef.key` 非空）。
+   *
+   * 🔴 有 key 就必须走后端，**不能用前端看到的尺寸判断**：前端 `naturalW/H` 是
+   *   `currentSrc` 的显示尺寸（display 档，≤1600），而库里 original 往往大得多
+   *   （后端处理输出 2400/3200，或 P0-1 放宽后的原图）。拿显示尺寸判断会把
+   *   「display 800px / original 2400px」这种图误判成小图，白白丢掉高分。
+   */
+  hasKey: boolean
+  /** 当前图长边（px）。仅在没有 key（本地临时文件）时用于判断是否越过 Canvas 墙 */
+  longSide: number
+  /** 覆盖 Canvas 上限（测试用），缺省/非法回落 {@link CANVAS_MAX_SIDE} */
+  canvasMaxSide?: number
+}
+
+export interface ExportPlan {
+  mode: 'local' | 'backend'
+  /** 走后端前是否需要先把本地文件上传入库（后端读不到手机本地文件） */
+  needUpload: boolean
+  /** 归一化后的长边，便于日志 */
+  longSide: number
+  reason: string
+}
+
+/**
+ * 决定这一次旋转/裁剪该走哪条路。
+ *
+ * 分支（与 P-073 §3.3 一致）：
+ * ```
+ * 有 key                          → backend（源是 original，保真；结果也带 key）
+ * 无 key 且 longSide ≤ 1365       → local  （无收益损失，省一次上传）
+ * 无 key 且 longSide >  1365      → backend + 先上传（否则被 Canvas 截到 1365）
+ * ```
+ */
+export function planHighResExport(input: ExportPlanInput): ExportPlan {
+  const rawMax = Number(input?.canvasMaxSide)
+  const maxSide = Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : CANVAS_MAX_SIDE
+  const rawLong = Number(input?.longSide)
+  const longSide = Number.isFinite(rawLong) && rawLong > 0 ? Math.round(rawLong) : 0
+  const hasKey = input?.hasKey === true
+
+  if (hasKey) {
+    return {
+      mode: 'backend',
+      needUpload: false,
+      longSide,
+      reason: '图已在库：后端读 original，保真且结果带 key',
+    }
+  }
+  if (!longSide) {
+    // 尺寸未知：不冒险多传一次，按本地处理。调用方本应在导出前先 getImageInfo。
+    return {
+      mode: 'local',
+      needUpload: false,
+      longSide: 0,
+      reason: '尺寸未知（调用方应先取尺寸）：按本地处理，不增加上传',
+    }
+  }
+  if (longSide <= maxSide) {
+    return {
+      mode: 'local',
+      needUpload: false,
+      longSide,
+      reason: `本地图 ${longSide}px ≤ Canvas 上限 ${maxSide}px：本地更快且无质量损失`,
+    }
+  }
+  return {
+    mode: 'backend',
+    needUpload: true,
+    longSide,
+    reason: `本地图 ${longSide}px > Canvas 上限 ${maxSide}px：本地会被截断，须先上传再走后端`,
+  }
+}

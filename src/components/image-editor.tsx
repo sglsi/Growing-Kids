@@ -14,6 +14,8 @@ import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
 import { getWindowSize } from '@/lib/device-info'
 // D-149 / P-061：iOS 拍照默认增亮 + 确认走后端保色原尺寸（平台分叉只在 camera-enhance.ts）
 import { cameraDefaultPreset, shouldUseBrightenFullRes } from '@/lib/camera-enhance'
+// P0-3 / P-073 S2：旋转与裁剪的路径决策（本地 Canvas 有 1365 硬墙，越过去的必须走后端）
+import { planHighResExport } from '@/lib/highres-export'
 
 interface ImageEditorProps {
   visible: boolean
@@ -96,6 +98,9 @@ function composeCrop(base: Rect, next: Rect): Rect {
     h: base.h * next.h,
   }
 }
+
+/** 全图框（纯旋转用：后端先 rotate 再按此框 extract = 只要旋转后的整图） */
+const FULL_BOX: Rect = { x: 0, y: 0, w: 1, h: 1 }
 
 /**
  * 去手写「框选补擦」区域。
@@ -690,6 +695,78 @@ export default function ImageEditor({
   }
 
   /**
+   * P0-3 / P-073 S2：把一次「旋转 / 裁剪」交给后端 `crop-box` 执行，绕开 Canvas 1365 墙。
+   *
+   * 为什么要绕：微信 Canvas 2D 单边最大 1365（官方 Bug & Tip 07，安卓设大了 crash）。
+   * 本地导出必然把长边钳到 1365 —— 2400px 的图转一下只剩 1365px，且**无法靠调参解决**。
+   * 后端在同一张图上 `rotate` + `extract` + PNG 直出 + ingest，输出即 original 全分辨率。
+   *
+   * 分支由 `planHighResExport()` 决定（纯函数，验证模块 A 组直接跑）：
+   *  - 图已在库（有 key）→ 直接 crop-box，源是 original
+   *  - 本地图 ≤1365 → 返回 false，调用方走本地 Canvas（更快且无质量损失）
+   *  - 本地图 >1365 → 先上传入库，再 crop-box
+   *
+   * ⚠️ 上传用 `purpose='attach'`（持久化但不建条目）而不是 `temp`：
+   *    `temp` 是 ref_count=0、24h 被孤儿 GC 回收的中间态，而这个 key 接下来会成为
+   *    `currentRef.key` 被「保存」直接复用（S1a），被回收就等于存了一张空图。
+   *
+   * @returns true = 后端已完成（调用方**不要**再跑本地 Canvas）；false = 应退回本地
+   */
+  const runHighResExport = async (
+    op: 'rotate' | 'crop',
+    rotationDeg: number,
+    box: Rect,
+  ): Promise<boolean> => {
+    const cur = currentRef.current
+    const plan = planHighResExport({
+      op,
+      hasKey: !!cur.key,
+      longSide: Math.max(naturalW, naturalH),
+    })
+    if (plan.mode === 'local') {
+      console.log(`[editor] ${op} 走本地 Canvas：${plan.reason}`)
+      return false
+    }
+
+    let imageUrl = cur.src
+    if (!cur.key) {
+      console.log(`[editor] ${op} 需先上传原图入库：${plan.reason}`)
+      // 后端读不到手机本地文件（wxfile:// / http://tmp/…），必须先入库
+      const up = await uploadImage(cur.src, { purpose: 'attach' })
+      if (!up?.url) throw new Error('原图上传失败，请重试')
+      imageUrl = up.url
+    }
+
+    const res = await cropBoxHighRes({
+      image_url: imageUrl,
+      box,
+      rotation: ((Math.round(rotationDeg) % 360) + 360) % 360,
+    })
+    if (!res?.key || !res?.url) throw new Error('后端未返回处理结果')
+
+    // fresh=true：这是后端本次真的产出的新图 ⇒ 后续「保存」可就地归档、不再重传
+    applyImage(res.url, res.key, res.thumb_key ?? null, null, true)
+    setRotation(0)
+    /**
+     * ⚠️ 坐标系：`res.width/height` 是 **original** 尺寸，而 `res.url` 指向的是
+     * **display** 档（`displayMaxEdge=1600`，见 image-pipeline）。两者不等时
+     * （例如旋转后 2400×3200），若拿 original 尺寸当预览尺寸，裁剪框/手势坐标
+     * 会与真实显示图错位 ⇒ 框选位置整体偏移。所以这里按**预览图**取尺寸。
+     */
+    try {
+      const shown = await Taro.getImageInfo({ src: res.url })
+      resetBox(shown.width, shown.height)
+    } catch {
+      // 取不到就退回后端尺寸（宁可框略偏，也不要让编辑态尺寸为 0）
+      resetBox(res.width, res.height)
+    }
+    console.log(
+      `[editor] ${op} 走后端 crop-box：${res.width}x${res.height}（绕开 Canvas ${MAX_CANVAS_SIDE} 墙）`,
+    )
+    return true
+  }
+
+  /**
    * 取一份「此刻」的快照（D-184）。
    *
    * 为什么要拆 capture / commit 两步：异步操作（AI 处理、裁剪导出）要等成功才入栈，
@@ -1210,28 +1287,43 @@ export default function ImageEditor({
     // D-184：动作前取快照，成功后才入栈（失败不留假历史）
     const before = captureSnapshot()
     setBusy(true)
+    Taro.showLoading({ title: '旋转中…', mask: false })
     try {
       // 把旋转「烘焙」进图片本身（导出整张旋转后的新图，fullFrame=true 不裁边），
       // 而不是仅做 CSS 旋转，这样预览/裁剪框/导出始终在同一坐标系，彻底消除旋转导致的错位。
       // -1 顺时针等价于 +270°，归一化后正好落进 drawAndExport 已支持的 270 分支。
-      const out = await exportEdited((rotation + dir * 90 + 360) % 360, true)
-      const info = await Taro.getImageInfo({ src: out })
-      // D-106：旋转后 currentSrc 是本地烘焙成品，原框已不能映射回 src 原图 ⇒
+      const nextRot = (rotation + dir * 90 + 360) % 360
+      /**
+       * 🔴 P0-3 / P-073 S2：图越过 Canvas 1365 墙时改由后端旋转。
+       * 旧行为一律本地导出 ⇒ 2400px 的图转一下就只剩 1365px，且这是渲染器硬限、调参无解。
+       * 后端失败**不阻断**：退回本地 Canvas（会截断，但至少转得动），失败原因留在日志。
+       */
+      let done = false
+      try {
+        done = await runHighResExport('rotate', nextRot, FULL_BOX)
+      } catch (e) {
+        console.warn('[editor] 旋转走后端失败，回退本地 Canvas（结果受 1365 限制）', e)
+      }
+      if (!done) {
+        const out = await exportEdited(nextRot, true)
+        const info = await Taro.getImageInfo({ src: out })
+        // P-073 / S1a：Canvas 旋转出来的是一张新图，库里没有 ⇒ key 置空
+        applyImage(out, null)
+        setRotation(0)
+        resetBox(info.width, info.height)
+      }
+      // D-106：旋转后 currentSrc 已是烘焙成品，原框已不能映射回 src 原图 ⇒
       // 置 null 让底部确认走「回传 currentSrc」，不再用后端原图裁（否则旋转丢失）。
       highResBoxRef.current = null
-      // P-073 / S1a：Canvas 旋转出来的是一张新图，库里没有 ⇒ key 置空
-      applyImage(out, null)
-      setRotation(0)
-      setNaturalW(info.width)
-      setNaturalH(info.height)
-      resetBox(info.width, info.height)
       setCrop(DEFAULT_CROP)
       setQuad(DEFAULT_QUAD)
       // 旋转结果即是「成品」：framing=false 干净预览态（不再显示裁剪框）。
       // 保存/返回链路只认 currentSrc，绝不会按 crop 再裁一刀（2026-10-19 修复，见 handleSave）。
       setFraming(false)
       commitHistory(before)
+      hideLoadingSafe()
     } catch (err) {
+      hideLoadingSafe()
       console.error('旋转失败', err)
       Taro.showToast({ title: '旋转失败，请重试', icon: 'none' })
     } finally {
@@ -1556,17 +1648,33 @@ export default function ImageEditor({
       //  - 本地图：记 null，底部确认只回传已裁好的 currentSrc，不再重裁。
       const applied: Rect = { x: crop.x, y: crop.y, w: crop.w, h: crop.h }
       const prev = highResBoxRef.current
-      highResBoxRef.current = highResCrop && cropOnly
-        ? (prev ? composeCrop(prev, applied) : applied)
-        : null
-      const out = await exportEdited()
-      const info = await Taro.getImageInfo({ src: out })
-      // P-073 / S1a：Canvas 裁出来的图库里没有 ⇒ key 置空（保存时老实重传）
-      applyImage(out, null)
-      setRotation(0)
-      setNaturalW(info.width)
-      setNaturalH(info.height)
-      resetBox(info.width, info.height)
+      // detail 页「插图裁剪」的老路径（P-032/D-106）：这里只记框、出本地预览，
+      // 真正的后端高分直裁发生在底部确认（onConfirmUploaded）——那条分支保持原样。
+      const followupPath = !!(highResCrop && cropOnly)
+      let done = false
+      if (followupPath) {
+        highResBoxRef.current = prev ? composeCrop(prev, applied) : applied
+      } else {
+        highResBoxRef.current = null
+        /**
+         * 🔴 P0-3 / P-073 S2：越过 Canvas 1365 墙的图由后端裁。
+         * 旧行为一律本地导出 ⇒ 2400px 的图裁一块出来仍被钳到 1365，original 高分白存。
+         * 后端失败不阻断：退回本地 Canvas（会截断，至少能裁），原因留在日志。
+         */
+        try {
+          done = await runHighResExport('crop', rotation, applied)
+        } catch (e) {
+          console.warn('[editor] 裁剪走后端失败，回退本地 Canvas（结果受 1365 限制）', e)
+        }
+      }
+      if (!done) {
+        const out = await exportEdited()
+        const info = await Taro.getImageInfo({ src: out })
+        // P-073 / S1a：Canvas 裁出来的图库里没有 ⇒ key 置空（保存时老实重传）
+        applyImage(out, null)
+        setRotation(0)
+        resetBox(info.width, info.height)
+      }
       setCrop({ x: 0, y: 0, w: 1, h: 1 })
       setQuad(DEFAULT_QUAD)
       setCornerMode('rect')
