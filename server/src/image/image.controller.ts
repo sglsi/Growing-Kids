@@ -3,6 +3,7 @@ import { ImageService } from './image.service'
 import { OcrService } from '../ocr/ocr.service'
 import { requireUserId, type RequestWithUser } from '../shared/user-context'
 import type { ProcessImageDto, ExtractWrongDto, RecropWrongDto, OcrPageDto, CropBoxDto } from './image.types'
+import { guardMultiModes } from './image-compat'
 
 /** 后端图像能力版本号：前端据此判断线上服务是否包含本地处理管线 */
 const IMAGE_CAPABILITIES_VERSION = 3
@@ -60,6 +61,21 @@ export class ImageController {
   async process(@Body() dto: ProcessImageDto, @Req() req: RequestWithUser) {
     const userId = requireUserId(req)
     const headers = (req.headers || {}) as Record<string, string>
+
+    // 🔴 2026-11-30：`multi_modes` 已弃用，**非调试环境直接拒绝**。
+    //   为什么不是「留着不用」：一旦有调用方误传 true，服务端会走
+    //   `enhanceImageModes(scale:1)` 分支——① 一次 ingest **5 张图进库**（用量/存储都算实账）；
+    //   ② 该分支 `return` 掉，前面请求的超分**完全不执行**（用户点高清扩展拿到的是 5 张
+    //   1600px 预览）。这是当初「高清扩展不可用」的根因之一，代价太高，不能靠约定兜着。
+    //   前端早已改成本地 Canvas 实时预览，从不传；保留只为本地排查时能用。
+    //   判定规则的真源在 image-compat.ts（纯函数，M143 直接跑真实逻辑）。
+    const mm = guardMultiModes(dto)
+    if (!mm.ok) {
+      throw new HttpException(
+        { code: 400, msg: 'multi_modes 已弃用，仅供调试', data: { reason: mm.reason, hint: mm.hint } },
+        400,
+      )
+    }
 
     // 阶段二：走 mask + 局部修复路径（不做整图重绘）
     if (dto.action === 'erase_v2') {

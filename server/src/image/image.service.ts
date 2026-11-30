@@ -43,6 +43,7 @@ import {
 } from './image-quality'
 // P-074 R9：图像域指标（对比度/锐度/截断/平坦块）。**只观测，不参与判定**。
 import { measureImageDomain, formatImageMetrics, type ImageDomainMetrics } from './image-domain-quality'
+import { normalizeSrScale } from './image-compat'
 import { classifySr, srGate, srUserQuota, srGateEnabled } from './sr-gate'
 import { OcrService } from '../ocr/ocr.service'
 import { OcrCacheService, contentHashFromRef } from '../ocr/ocr-cache.service'
@@ -1828,8 +1829,10 @@ export class ImageService {
         ? 'espcn'
         : 'classical'
     // D-150：scale=1 = 不放大（原尺寸只做增亮/增强），两端拍照默认档走这条；
-    // 系统不主动放大，2/3/4 只在用户显式选高清扩展时由前端传入。
-    const scale = dto.sr_scale && [1, 2, 3, 4].includes(dto.sr_scale) ? dto.sr_scale : 2
+    // 系统不主动放大，2 只在用户显式点「高清扩展」时由前端传入。
+    // 🔴 2026-11-30：x3/x4 已取消 ⇒ 只接受 1/2，其余（含旧包发的 3/4）静默降为 2。
+    //    规则真源在 image-compat.ts（纯函数，可被 M143 直接跑）。
+    const scale = normalizeSrScale(dto.sr_scale)
     // —— P1 多模式 / 强度档位（方案 §P1）——
     // ⭐ 智能默认档（P1 后续）：调用方**未显式指定** preset 时，用单色源检测自动选：
     //    纯黑白打印件 → 默认「黑白」（方案 §P1 实测：黑白源走彩色模式会带色偏格子 28.2%）；
@@ -1902,7 +1905,9 @@ export class ImageService {
     }
 
     // —— 服务端限流 / 排队（依据 Phase 2 压测结论）——
-    // 重任务 = x3/x4（任意模式）或 espcn（任意倍率）；仅 x2-classical 为轻任务（不占闸）。
+    // 重任务 = espcn（任意倍率）；x2-classical 为轻任务（不占闸）。
+    // 🔴 2026-11-30：x3/x4 已取消，`classifySr` 里 scale>=3 的分支保留但**不可达**
+    //   （白名单已收为 [1,2]）；成本表原样留着，万一日后要恢复档位不必重建。
     // 两道防线：① 用户级配额（防滥用，429）② 全局并发闸（防 CPU 雪崩，排队/超时 503）。
     const cls = classifySr(scale, mode)
     const gateOn = srGateEnabled()

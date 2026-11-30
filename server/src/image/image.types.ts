@@ -253,13 +253,14 @@ export interface ProcessImageDto {
   wrongq_allow_vlm?: boolean
   wrongq_assets?: boolean
   /**
-   * 智能高清【高清扩展】专用：升采样倍率，默认 2，支持 1/2/3/4。
+   * 智能高清【高清扩展】专用：升采样倍率，默认 2，**只接受 1/2**。
    *  - 1 = 不放大，只做原尺寸的增亮/增强（D-150：两端拍照默认档走这条，图片不增大）
-   *  - 2/3/4 = X2/X3/X4 高清扩展，仅当用户显式选择时由前端传入，系统不主动进行
-   * 即"高清扩展"清晰度增强——彩色增强模式可选开启；黑白模式强制原生分辨率不启用。
+   *  - 2 = 高清扩展的固定倍率，仅当用户显式点「高清扩展」时由前端传入，系统不主动放大
+   * 🔴 x3/x4 已于 2026-11-30 取消（思傅决定），服务端白名单同步收为 [1,2]。
+   *    旧版小程序包若仍发 3/4，会被**静默降为 2**（不报 400），避免旧用户当场失败。
    * 仅当 IMG_PIPELINE_MODE ∈ {new, hybrid} 时生效；否则回落图生图 enhance。
    */
-  sr_scale?: 1 | 2 | 3 | 4
+  sr_scale?: 1 | 2
   /**
    * 智能高清(SR)专用：推理模式，'classical'(默认,零权重) | 'espcn'(需置 ESPCN_WEIGHTS_URL)。
    * 缺省读环境变量 SR_MODE。
@@ -276,12 +277,18 @@ export interface ProcessImageDto {
    */
   enhance_preset?: 'original' | 'enhance' | 'bw' | 'brighten' | 'gray'
   /**
-   * 【P1 后续：多模式并列输出】智能高清专用。
-   * 置 true 时一次产出**全部五种模式**（原图/增强/黑白/增亮/灰度）的预览图，
-   * 在 `ImageProcessResult.modes` 返回各模式 url，供前端并列渲染缩略图让用户自选
-   * （方案 §P1「预览自选 UX」）。主 `url` 仍是智能默认档那张。
-   * ⚠️ 预览为轻量档（内部 scale=1，不做高清扩展），用户选定后再按选定模式
-   *    请求最终画质（scale=2 高清扩展 + OCR 一致性校验），避免 5 份大图浪费算力。
+   * 【P1 后续：多模式并列输出】—— **已弃用，勿用**。
+   *
+   * @deprecated 2026-11-30（思傅决定）：前端改本地 Canvas 实时预览后从不传本字段。
+   *   置 true 时服务端会走 `enhanceImageModes(scale:1)` 分支并**提前 return**：
+   *   ① 一次 **ingest 5 张图入库**（存储/用量都算实账）；
+   *   ② 请求里的 `sr_scale` **完全不执行**（用户点高清扩展只拿到 5 张 1600px 预览）。
+   *   `ImageController.process` 现在会**拒绝**非调试环境的 `multi_modes=true`
+   *   （需 `GK_ALLOW_DEBUG_MULTI_MODES=1` 才放行），能力代码保留仅为本地排查。
+   *
+   * 历史设计（仅供参考）：置 true 时一次产出全部五种模式（原图/增强/黑白/增亮/灰度）
+   * 的轻量预览（内部 scale=1），在 `ImageProcessResult.modes` 返回各模式 url，
+   * 供前端并列渲染缩略图让用户自选。
    */
   multi_modes?: boolean
   /**
