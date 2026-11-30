@@ -22,6 +22,7 @@ import { setLeaveGuard } from '@/lib/leave-guard'
 // D-144：正常退出（左上角返回/确认离开）不恢复草稿；只有误滑与进程被杀才恢复
 import { useEdgeSwipeGuard } from '@/lib/edge-swipe'
 import { bottomBarPadding } from '@/lib/safe-area'
+import { logImageEntry } from '@/lib/image-entry-log'
 import { CheckDot } from '@/components/selection-bar'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
@@ -568,6 +569,8 @@ export default function RecognizePage() {
         mediaType: ['image'],
         sourceType: ['camera', 'album'],
       })
+      // B-1：入口尺寸直接取证（识别轨刻意不传 sizeType ⇒ 默认压缩档）。只写 debug，不面客。
+      void logImageEntry('recognize', `slot=${slot}`, res.tempFiles || [], 'default(压缩)')
       setEditor({ slot, src: res.tempFiles[0].tempFilePath })
     } catch (e) {
       reportChooseFail(e, '选择图片')
@@ -1618,13 +1621,16 @@ export default function RecognizePage() {
    * 编辑器结果以 attach 上传（持久化、不建条目）→ 原位替换该题这张图。
    * ⚠️ 换图后旧 OCR 段落作废（图都换了，文字不再是这张图的）→ 清空等用户重新识别。
    */
-  const handleEntryImgEdited = async (tempPath: string) => {
+  const handleEntryImgEdited = async (result: string | CropUploaded) => {
     const t = editImg
     setEditImg(null)
-    if (!t || !tempPath) return
+    if (!t || !result) return
     setBoardBusy(true)
     try {
-      const up = await uploadImage(tempPath, { purpose: 'attach' })
+      // P-073 / S1b：CropUploaded = 编辑器里后端刚产出的库内成品 ⇒ 直接复用 key，不再上传
+      const up = typeof result === 'string'
+        ? await uploadImage(result, { purpose: 'attach' })
+        : { key: result.key, url: result.url }
       setBoard((prev) =>
         prev.map((e, i) =>
           i === t.entryIdx
@@ -1652,17 +1658,21 @@ export default function RecognizePage() {
    * → 原位替换该来源页的图，后续「＋裁剪题目」以新图为基准。
    * ⚠️ 换图后本页旧 OCR 段落作废（文字不再是这张图的）→ 清空等用户重新识别。
    */
-  const handlePageImgEdited = async (tempPath: string) => {
+  const handlePageImgEdited = async (result: string | CropUploaded) => {
     const t = pageEditImg
     setPageEditImg(null)
-    if (!t || !tempPath) return
+    if (!t || !result) return
     setBoardBusy(true)
     try {
-      const up = await uploadImage(tempPath, { purpose: 'attach' })
+      // P-073 / S1b：同上，已入库成品复用 key；老路径本地文件才 attach 上传
+      const up = typeof result === 'string'
+        ? await uploadImage(result, { purpose: 'attach' })
+        : { key: result.key, url: result.url }
       let w = 0
       let h = 0
       try {
-        const info = await Taro.getImageInfo({ src: tempPath })
+        // key 路径用回传的展示 URL 量尺寸；本地路径直接量本地文件
+        const info = await Taro.getImageInfo({ src: typeof result === 'string' ? result : up.url })
         w = info.width
         h = info.height
       } catch {
@@ -3499,6 +3509,8 @@ export default function RecognizePage() {
           confirmText="保存并替换原图"
           onCancel={() => setEditImg(null)}
           onConfirm={(p) => void handleEntryImgEdited(p)}
+          // P-073 / S1b：后端成品已入库 ⇒ 直接复用 key，不再二次上传
+          onConfirmUploaded={(r) => void handleEntryImgEdited(r)}
         />
       ) : null}
 
@@ -3512,6 +3524,8 @@ export default function RecognizePage() {
           confirmText="保存并替换原图"
           onCancel={() => setPageEditImg(null)}
           onConfirm={(p) => void handlePageImgEdited(p)}
+          // P-073 / S1b：后端成品已入库 ⇒ 直接复用 key，不再二次上传
+          onConfirmUploaded={(r) => void handlePageImgEdited(r)}
         />
       ) : null}
 

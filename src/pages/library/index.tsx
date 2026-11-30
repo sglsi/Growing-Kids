@@ -3,6 +3,7 @@ import Taro, { useDidShow } from '@tarojs/taro'
 import { useRef, useState, type ReactNode } from 'react'
 import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput, Pencil } from 'lucide-react-taro'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
+import { logImageEntry } from '@/lib/image-entry-log'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyCard, BottomActionBar, ActionBtn } from '@/components/filter-header'
@@ -634,6 +635,8 @@ export default function LibraryPage() {
       })
       const files = res.tempFiles || []
       if (!files.length) return
+      // B-1：打印轨入口尺寸取证（合成 PDF 的图片，验证 sizeType=original 实际到手多大）
+      void logImageEntry('print', 'library/合成选图', files, 'original')
       const picked: PickedImage[] = files.map((f) => ({
         id: ++composeSeq.current,
         path: f.tempFilePath,

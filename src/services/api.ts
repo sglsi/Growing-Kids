@@ -772,15 +772,30 @@ export function batchDeleteTimeline(ids: string[]) {
  *
  * @returns 原条目 id（位置不变）
  */
+/**
+ * P-073 / S1b：**已入库**的编辑结果（后端 crop-box / enhance 产出的 key）原位替换条目。
+ *
+ * 与 `replaceTimelineImage` 的唯一差别是不做那次 `uploadImage`：调用方已经持有一个
+ * 含 original 高分的库内对象，再上传只会用 display 档覆盖掉它。
+ * 刻意抽成公用出口，让「本地路径」与「已入库 key」两条链路共用同一段写库逻辑，
+ * 免得将来加字段（缩略图 / 元数据）时只改一边。
+ */
+export async function replaceTimelineImageByKey(
+  oldItem: { id: string; subject_id?: string | null },
+  up: { key: string; thumb_key?: string | null },
+): Promise<{ id: string }> {
+  if (!up?.key) throw new Error('编辑结果缺少对象 key，请重试')
+  // thumb_key 同步换新；没给就显式置 null，让列表回退用主图（绝不留旧缩略图）
+  await updateTimeline(oldItem.id, { file_key: up.key, thumb_key: up.thumb_key || null })
+  return { id: oldItem.id }
+}
+
 export async function replaceTimelineImage(
   oldItem: { id: string; subject_id?: string | null },
   editedFileOrUrl: string,
 ): Promise<{ id: string }> {
   const up = await uploadImage(editedFileOrUrl, { purpose: 'attach' })
-  if (!up?.key) throw new Error('编辑结果上传失败，请重试')
-  // thumb_key 同步换新；服务端没给出缩略图时显式置 null，让列表回退用主图（绝不留旧缩略图）
-  await updateTimeline(oldItem.id, { file_key: up.key, thumb_key: up.thumb_key || null })
-  return { id: oldItem.id }
+  return replaceTimelineImageByKey(oldItem, up)
 }
 
 /** 线上后端图像能力自检（GET /api/image/capabilities）。

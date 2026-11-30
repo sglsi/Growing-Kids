@@ -56,8 +56,7 @@ export interface ExportPlan {
  * 无 key 且 longSide >  1365      → backend + 先上传（否则被 Canvas 截到 1365）
  * ```
  */
-export function planHighResExport(input: ExportPlanInput): ExportPlan {
-  const rawMax = Number(input?.canvasMaxSide)
+export function planHighResExport(input: ExportPlanInput): ExportPlan {  const rawMax = Number(input?.canvasMaxSide)
   const maxSide = Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : CANVAS_MAX_SIDE
   const rawLong = Number(input?.longSide)
   const longSide = Number.isFinite(rawLong) && rawLong > 0 ? Math.round(rawLong) : 0
@@ -94,4 +93,56 @@ export function planHighResExport(input: ExportPlanInput): ExportPlan {
     longSide,
     reason: `本地图 ${longSide}px > Canvas 上限 ${maxSide}px：本地会被截断，须先上传再走后端`,
   }
+}
+
+// ============================================================
+// P-073 / S1b：底部「确认回传」走「复用库内 key」还是「本地路径」
+// ============================================================
+
+export interface ConfirmReturnInput {
+  /** 调用页是否提供了 onConfirmUploaded（没提供就只能回传本地路径） */
+  hasCallback: boolean
+  /** 当前图在库里的 key 是否非空 */
+  hasKey: boolean
+  /** 该 key 是否本次处理新产出（打开已有图 / 后端原样返回均为 false） */
+  fresh: boolean
+  /** currentRef.src === currentSrc：漏走 applyImage 的写法会被这条挡下 */
+  srcMatches: boolean
+  /** cropOnly 且实时框尚未应用（底部按钮本身要按框裁一刀） */
+  pendingCrop: boolean
+}
+
+export interface ConfirmReturnPlan {
+  mode: 'reuse-key' | 'local-path'
+  reason: string
+}
+
+/**
+ * 决定 handleConfirm 的出口。
+ *
+ * 旧实现一律 `onConfirm(本地路径)`，调用页再 `uploadImage` 二次上传 —— 上传的是
+ * display 档（≤1600）甚至 1365 的本地 Canvas 重绘，后端刚产出的高分 original
+ * 当场被覆盖。S1a 只修好「保存图片」，这条出口得单独补（P-073 R8）。
+ *
+ * ⚠️ 五条串联否决，**任何一条不满足都退回老路径**：宁可多传一次，也绝不
+ *    「旧 key 配新图」或「把用户画的裁剪框丢掉」。
+ */
+export function planConfirmReturn(input: ConfirmReturnInput): ConfirmReturnPlan {
+  const v = input || ({} as ConfirmReturnInput)
+  if (v.pendingCrop) {
+    return { mode: 'local-path', reason: 'cropOnly 还有未应用的实时框：必须按框导出，不能回传整图 key' }
+  }
+  if (!v.hasCallback) {
+    return { mode: 'local-path', reason: '调用页未提供 onConfirmUploaded（如本地合成页需要可上传的本地文件）' }
+  }
+  if (!v.hasKey) {
+    return { mode: 'local-path', reason: '当前图不在库里（本地图 / 已被本地 Canvas 加工）' }
+  }
+  if (!v.fresh) {
+    return { mode: 'local-path', reason: 'key 不是本次新产出的成品（打开已有图 / 原样返回）' }
+  }
+  if (!v.srcMatches) {
+    return { mode: 'local-path', reason: 'src 与 ref 不一致：key 可能配错图，退回重传' }
+  }
+  return { mode: 'reuse-key', reason: '后端本次新产出的图已在库：直接回传 key，调用页不再二次上传' }
 }

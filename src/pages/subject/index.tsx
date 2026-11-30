@@ -24,11 +24,11 @@ import { confirmDelete, useSelection } from '@/lib/use-selection'
 import { FILTER_KEYS, recallFilter, rememberFilter } from '@/lib/filter-memory'
 import {
   fetchSubjects, fetchTimeline, batchDeleteTimeline, removeFromReviewBook,
-  updateTimeline, updateQuestion, uploadImage, replaceTimelineImage, fetchReviewSummary, saveQuestionAsImage,
+  updateTimeline, updateQuestion, uploadImage, replaceTimelineImage, replaceTimelineImageByKey, fetchReviewSummary, saveQuestionAsImage,
   fetchDocuments, batchDeleteDocuments, deleteDocument, renameDocument,
   fetchDocumentFolders, createDocumentFolder, renameDocumentFolder, deleteDocumentFolder, moveDocumentToFolder,
   fetchPaused, restorePaused, fetchGraduateStages, setGraduateStages, pauseFromReviewBook,
-  type Subject, type TimelineItem, type Paged, type ImageAction, type ReviewSummary, type DocItem, type DocumentFolder,
+  type Subject, type TimelineItem, type Paged, type ImageAction, type ReviewSummary, type DocItem, type DocumentFolder, type CropUploaded,
 } from '@/services/api'
 import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
 import { openStorageFile, isPdfFile } from '@/services/net'
@@ -760,8 +760,11 @@ export default function SubjectPage() {
     setItems((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
   }
 
-  /** 编辑器返回：保存并原位替换原图（与首页 handleEditorConfirm 同规则） */
-  const handleEditorConfirm = async (tempFilePath: string) => {
+  /**
+   * 编辑器返回：保存并原位替换原图（与首页 handleEditorConfirm 同规则）。
+   * 🔴 P-073 / S1b：`CropUploaded` = 已入库成品 ⇒ 复用 key，不再二次上传（否则高分 original 被 display 覆盖）。
+   */
+  const handleEditorConfirm = async (result: string | CropUploaded) => {
     const item = editorItem
     const target = editorTarget
     const index = editorIndex
@@ -770,9 +773,14 @@ export default function SubjectPage() {
     if (!item) return
     setSavingEdit(true)
     Taro.showLoading({ title: '保存中…', mask: true })
+    const asUpload = async (purpose: 'attach' | 'save') => (
+      typeof result === 'string'
+        ? await uploadImage(result, { purpose })
+        : { key: result.key, url: result.url, thumb_key: result.thumb_key, timeline_id: undefined }
+    )
     try {
       if (target === 'questionImage') {
-        const up = await uploadImage(tempFilePath, { purpose: 'attach' })
+        const up = await asUpload('attach')
         const keys = item.content?.question_images || []
         const nextKeys = keys.map((k, i) => (i === index ? up.key : k))
         await updateQuestion(item.id, { question_images: nextKeys })
@@ -780,13 +788,18 @@ export default function SubjectPage() {
         Taro.showToast({ title: '图片已更新', icon: 'success' })
       } else if (editorAction === 'enhance' || editorAction === 'auto') {
         // 智能高清 / 自动调正：结果另存为新图片，原图保留（见首页同款说明）
-        const up = await uploadImage(tempFilePath, { purpose: 'save' })
+        const up = await asUpload('save')
         await saveQuestionAsImage(item.subject_id || '', up.key, up.url, up.timeline_id)
         hideLoadingSafe()
         Taro.showToast({ title: '已另存新图片，原图保留', icon: 'success' })
-      } else {
+      } else if (typeof result === 'string') {
         // replaceTimelineImage 内部会同步换 thumb_key（否则列表仍显示旧缩略图）
-        await replaceTimelineImage({ id: item.id, subject_id: item.subject_id }, tempFilePath)
+        await replaceTimelineImage({ id: item.id, subject_id: item.subject_id }, result)
+        hideLoadingSafe()
+        Taro.showToast({ title: '已更新该资料', icon: 'success' })
+      } else {
+        // S1b：直接用库内对象换 key，跳过那次会把高分压回 display 的重传
+        await replaceTimelineImageByKey({ id: item.id, subject_id: item.subject_id }, result)
         hideLoadingSafe()
         Taro.showToast({ title: '已更新该资料', icon: 'success' })
       }
@@ -1507,6 +1520,8 @@ export default function SubjectPage() {
         confirmText="另存为新图片"
         onCancel={() => { setEditorItem(null); setEditorSrc('') }}
         onConfirm={(p) => void handleEditorConfirm(p)}
+        // P-073 / S1b：后端成品已入库 ⇒ 直接用 key 替换，调用页不再二次上传
+        onConfirmUploaded={(r) => void handleEditorConfirm(r)}
       />
 
       {/* 填答案面板（复习本条目旁「＋填答案」拉起，与首页同一套规则） */}

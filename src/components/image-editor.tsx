@@ -8,6 +8,7 @@ import { isRemoteImageUrl } from '@/utils/url'
 import { buildHeaders } from '@/services/net'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT, DANGER, INK, INK_MUTED } from '@/lib/theme'
 import { processImage, uploadImage, fetchImageCapabilities, cropBoxHighRes, createTimeline, ApiError, type ImageAction, type CropUploaded } from '@/services/api'
+import { storageFileUrl } from '@/services/memory'
 import { hideLoadingSafe } from '@/lib/loading'
 // D-144：贴底主按钮/底部抽屉避开 iOS 安全区（安卓恒 0，布局不变）
 import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
@@ -15,7 +16,7 @@ import { getWindowSize } from '@/lib/device-info'
 // D-149 / P-061：iOS 拍照默认增亮 + 确认走后端保色原尺寸（平台分叉只在 camera-enhance.ts）
 import { cameraDefaultPreset, shouldUseBrightenFullRes } from '@/lib/camera-enhance'
 // P0-3 / P-073 S2：旋转与裁剪的路径决策（本地 Canvas 有 1365 硬墙，越过去的必须走后端）
-import { planHighResExport } from '@/lib/highres-export'
+import { planHighResExport, planConfirmReturn } from '@/lib/highres-export'
 
 interface ImageEditorProps {
   visible: boolean
@@ -2189,6 +2190,49 @@ export default function ImageEditor({
             console.warn('[P-032] 后端高分直裁失败，回退前端 Canvas 裁剪', e)
           }
         }
+      }
+      /**
+       * 🔴 P-073 / S1b：确认回传出口复用库内 key（不再二次上传）。
+       *
+       * 旧路径只 `onConfirm(本地路径)`，调用页拿到后自己 `uploadImage` 再传一次：
+       * 传的是 display 档（≤1600）甚至本地 Canvas 的 1365 重绘，后端刚产出的高分
+       * original 当场被覆盖 —— S1a 只修好了「保存图片」，这条出口一直还在丢。
+       *
+       * 复用条件与 handleSave 同口径（三条串联，缺一不可）：
+       *  - `key` 非空：这份图确实在库里；
+       *  - `fresh`：**本次处理新产出**才复用。「打开已有图 / 后端原样返回」不触发，
+       *    否则会把「本来就在库里的 key」当新成品回传，语义与 S1a 幂等守卫不一致；
+       *  - `src === currentSrc`：双保险，任何漏走 applyImage 的写法都只退化为老路径，
+       *    **绝不会把旧 key 配新图回传**（P-073 R1）。
+       *
+       * ⚠️ url 只作「可展示地址」：后端结果常被下载成本地临时文件（currentSrc 非远程），
+       *    这时由 key 拼回公开读路径。调用页一律以 `key` 为准，禁止拿 url 兜底当 file_key。
+       * ⚠️ 放在 highResCrop 分支之后：P-032/D-106 的「底部确认才做后端高分直裁」老路径
+       *    要继续优先（它带框叠加逻辑），不能被这里的整图 key 抢走。
+       * ⚠️ 不接管「cropOnly + 实时框未应用」：这类编辑器（识别页按题号裁剪 / 答案图裁剪）
+       *    底部主按钮本身就是「按当前框裁一刀」，`crop` 还是选区。若此时直接回传整图 key，
+       *    用户画的框会被丢掉 ⇒ 必须让位给下面的 `exportEdited()`。整图 key 复用只在
+       *    「框已是全图」（即成品已烘焙、无待应用选区）时生效。
+       */
+      const cur = currentRef.current
+      const pendingCrop = cropOnly && cornerMode === 'rect'
+        && (crop.x > 0.001 || crop.y > 0.001 || crop.w < 0.999 || crop.h < 0.999)
+      const plan = planConfirmReturn({
+        hasCallback: !!onConfirmUploaded,
+        hasKey: !!cur.key,
+        fresh: cur.fresh,
+        srcMatches: cur.src === currentSrc,
+        pendingCrop,
+      })
+      if (plan.mode === 'reuse-key' && cur.key && onConfirmUploaded) {
+        onConfirmUploaded({
+          key: cur.key,
+          url: isRemoteImageUrl(currentSrc) ? currentSrc : (storageFileUrl(cur.key) || ''),
+          thumb_key: cur.thumbKey || undefined,
+          thumb_url: cur.thumbKey ? (storageFileUrl(cur.thumbKey) || undefined) : undefined,
+        })
+        console.log(`[editor] 确认回传复用库内对象 key=${cur.key.slice(0, 12)}…（调用页不再二次上传）`)
+        return
       }
       // 统一规则（思傅 2026-10-19 定）：「未点确定裁剪 = 不裁剪」。
       // 除 cropOnly（#150 页内裁剪入图：整页即为裁剪服务，矩形模式下底部主按钮

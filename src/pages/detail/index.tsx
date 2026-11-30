@@ -13,6 +13,7 @@ import {
 } from '@/services/api'
 import { cacheGet, cacheSet } from '@/services/cache'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
+import { logImageEntry } from '@/lib/image-entry-log'
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
@@ -404,11 +405,19 @@ export default function DetailPage() {
    *  - 题目条目 + editorTarget=answer：替换 content.answer_images[index]（D-165 答题卡编辑）
    * 🔴 两个区共用同一个 ImageEditor，靠 editorTarget 分流，绝不按图片内容猜测归属。
    */
-  const handleEditorConfirm = async (tempPath: string) => {
+  /**
+   * 题面图 / 解答图 / 图片条目编辑器返回：原位替换 file_key，不新建条目。
+   * 🔴 P-073 / S1b：入参为 CropUploaded 时说明编辑器里已产出库内成品（含高分 original），
+   *    直接复用 key；老路径传本地临时文件才走 attach 上传。
+   */
+  const handleEditorConfirm = async (result: string | CropUploaded) => {
     if (!item || !editorImg) { setEditorImg(''); return }
     setEditorBusy(true)
     try {
-      const up = await uploadImage(tempPath, { purpose: 'attach' })
+      const up = typeof result === 'string'
+        ? await uploadImage(result, { purpose: 'attach' })
+        : { key: result.key, thumb_key: result.thumb_key }
+      if (!up.key) throw new Error('编辑结果上传失败，请重试')
       if (item.kind === 'image') {
         // ⚠️ thumb_key 必须同步换：列表卡片渲染 thumb_url || url，而 thumb_url 来自
         //    另一列 thumb_key。只换 file_key 会让列表/点开仍显示旧图（思傅 2026-10-21 反馈）。
@@ -601,6 +610,8 @@ export default function DetailPage() {
         sourceType: ['camera', 'album'],
         sizeType: ['original'],
       })
+      // B-1：打印轨入口尺寸取证——验证 original 在真机上真的给到 2400 档，不是被 iOS 再压一次
+      void logImageEntry('print', 'detail/内嵌图', res.tempFiles || [], 'original')
       const path = res.tempFiles?.[0]?.tempFilePath
       if (path) { setReframeSlot(null); setFigEditorSrc(path) }
     } catch (e) {
@@ -1163,6 +1174,8 @@ export default function DetailPage() {
           confirmText="保存并替换原图"
           onCancel={() => { setEditorImg(''); setEditorTarget('question') }}
           onConfirm={(p) => void handleEditorConfirm(p)}
+          // P-073 / S1b：后端成品已入库 ⇒ 直接换 file_key，不再二次上传
+          onConfirmUploaded={(r) => void handleEditorConfirm(r)}
         />
 
         {/* P-034 / D-155：内嵌图新增与重框共用。远程图（题面图/已入库内嵌图）走后端高分直裁，
@@ -1646,6 +1659,8 @@ export default function DetailPage() {
         confirmText="保存并替换原图"
         onCancel={() => setEditorImg('')}
         onConfirm={(p) => void handleEditorConfirm(p)}
+        // P-073 / S1b：后端成品已入库 ⇒ 直接换 file_key，不再二次上传
+        onConfirmUploaded={(r) => void handleEditorConfirm(r)}
       />
       {/* P-034：题干内嵌图裁剪（相册/题面图来源共用） */}
       <ImageEditor

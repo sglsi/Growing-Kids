@@ -16,8 +16,8 @@ import SelectionBar from '@/components/selection-bar'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
 import {
   fetchOverview, fetchTimeline, batchDeleteTimeline, addToReviewBook, removeFromReviewBook,
-  fetchSubjects, updateTimeline, replaceTimelineImage, uploadImage, updateQuestion, getSettings, saveQuestionAsImage,
-  type Overview, type TimelineItem, type Subject, type ImageAction, type Paged, type GradeScope,
+  fetchSubjects, updateTimeline, replaceTimelineImage, replaceTimelineImageByKey, uploadImage, updateQuestion, getSettings, saveQuestionAsImage,
+  type Overview, type TimelineItem, type Subject, type ImageAction, type Paged, type GradeScope, type CropUploaded,
 } from '@/services/api'
 import { gradeLabel } from '@/constants/grades'
 import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
@@ -561,8 +561,15 @@ export default function IndexPage() {
     closeMore()
   }
 
-  /** 编辑器返回：把编辑结果保存并替换原图 */
-  const handleEditorConfirm = async (tempFilePath: string) => {
+  /**
+   * 编辑器返回：把编辑结果保存并替换原图。
+   *
+   * 🔴 P-073 / S1b：入参有两种形态——
+   *  · `string` = 本地临时路径（老路径）⇒ 各分支照旧 `uploadImage`；
+   *  · `CropUploaded` = 编辑器里后端刚产出、**已入库**的成品（含 original 高分）
+   *    ⇒ 直接复用 key，**绝不再上传一次**（重传会用 display 档把高分 original 覆盖掉）。
+   */
+  const handleEditorConfirm = async (result: string | CropUploaded) => {
     const item = editorItem
     const target = editorTarget
     const index = editorIndex
@@ -571,10 +578,16 @@ export default function IndexPage() {
     if (!item) return
     setSavingEdit(true)
     Taro.showLoading({ title: '保存中…', mask: true })
+    // 归一：老路径上传；key 路径原样用。三个分支共用，避免漏掉哪一处又二次上传。
+    const asUpload = async (purpose: 'attach' | 'save') => (
+      typeof result === 'string'
+        ? await uploadImage(result, { purpose })
+        : { key: result.key, url: result.url, thumb_key: result.thumb_key, timeline_id: undefined }
+    )
     try {
       if (target === 'questionImage') {
         // 题目题面图：attach 上传（不建条目）→ 原位替换 question_images[index]
-        const up = await uploadImage(tempFilePath, { purpose: 'attach' })
+        const up = await asUpload('attach')
         const keys = item.content?.question_images || []
         const nextKeys = keys.map((k, i) => (i === index ? up.key : k))
         await updateQuestion(item.id, { question_images: nextKeys })
@@ -584,12 +597,17 @@ export default function IndexPage() {
         // 智能高清 / 自动调正的结果另存为新图片，原图不覆盖。
         // 设计红线「始终保留原图可回退」（自动调正与智能高清重构方案 §3.4）：
         // 处理可能把图改得不适合阅读，覆盖后用户就再也回不到原图。
-        const up = await uploadImage(tempFilePath, { purpose: 'save' })
+        const up = await asUpload('save')
         await saveQuestionAsImage(item.subject_id || '', up.key, up.url, up.timeline_id)
         hideLoadingSafe()
         Taro.showToast({ title: '已另存新图片，原图保留', icon: 'success' })
+      } else if (typeof result === 'string') {
+        await replaceTimelineImage({ id: item.id, subject_id: item.subject_id }, result)
+        hideLoadingSafe()
+        Taro.showToast({ title: '已更新该资料', icon: 'success' })
       } else {
-        await replaceTimelineImage({ id: item.id, subject_id: item.subject_id }, tempFilePath)
+        // S1b：编辑器已回传库内对象，直接换 file_key / thumb_key，不重传
+        await replaceTimelineImageByKey({ id: item.id, subject_id: item.subject_id }, result)
         hideLoadingSafe()
         Taro.showToast({ title: '已更新该资料', icon: 'success' })
       }
@@ -1160,7 +1178,9 @@ export default function IndexPage() {
         enableSaveToInbox={false}
         confirmText="另存为新图片"
         onCancel={() => { setEditorItem(null); setEditorAction(null); setEditorSrc('') }}
-        onConfirm={handleEditorConfirm}
+        onConfirm={(p) => void handleEditorConfirm(p)}
+        // P-073 / S1b：后端成品已入库 ⇒ 直接用 key 替换，调用页不再二次上传
+        onConfirmUploaded={(r) => void handleEditorConfirm(r)}
       />
 
       {/* 填答案面板（列表条目旁「＋填答案」拉起） */}

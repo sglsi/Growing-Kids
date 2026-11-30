@@ -17,6 +17,7 @@ import {
   type DocEditOpPayload,
 } from '@/services/api'
 import { copyToClipboard, peekClipboard, takeClipboard } from '@/lib/doc-clipboard'
+import { logImageEntry } from '@/lib/image-entry-log'
 import { useFontScaleClass } from '@/services/font-scale'
 
 /**
@@ -100,6 +101,8 @@ export default function DocEditorPage() {
         sizeType: ['original'],
       })
       const files = (res.tempFiles || []).filter((f) => f.fileType === 'image')
+      // B-1：打印轨入口尺寸取证（PDF/Word 加图，验证 sizeType=original 实际到手多大）
+      void logImageEntry('print', `doc-editor/${target}`, files, 'original')
       for (const f of files) {
         const up = await uploadFile(f.tempFilePath, { purpose: 'temp' })
         if (target === 'pdf') setAddedImages((prev) => [...prev, { key: up.key, path: up.url || f.tempFilePath }])
