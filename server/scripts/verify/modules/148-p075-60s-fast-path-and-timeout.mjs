@@ -141,15 +141,24 @@ m.test('B2 旧三口径清除：无裸 180000 / 无「90s」错文案 / 无 opts
 m.test('B3 verify_ocr 接线：只在 enhance 分支、经三条件硬闸透传', (c) => {
   const api = read(API)
   const optBlock = api.slice(api.indexOf('export interface ProcessImageOpts'),
-    api.indexOf('export async function processImage'))
+    api.indexOf('export function buildProcessImageBody'))
   c.ok(/verify_ocr\?: boolean/.test(optBlock), 'ProcessImageOpts 须接出 verify_ocr（后端契约早已存在）')
-  const body = api.slice(api.indexOf('export async function processImage'))
-  const enhanceBlock = body.slice(body.indexOf("if (action === 'enhance')"), body.indexOf("if (action === 'auto')"))
+  /**
+   * ⚠️ 2026-11-30 契约变更（P-076 / D-199）：请求体拼装抽成
+   * `buildProcessImageBody()`，供同步端点与 jobs 通道**共用**（防两套拼装漂移），
+   * 硬闸随之外移。断言改为在「构造器」内锁同一语义，并额外锁「同步端点确实用它」。
+   */
+  const ctor = api.slice(api.indexOf('export function buildProcessImageBody'),
+    api.indexOf('export async function processImage('))
+  c.ok(ctor.length > 200, '须能定位到 buildProcessImageBody 构造器')
+  const enhanceBlock = ctor.slice(ctor.indexOf("if (action === 'enhance')"), ctor.indexOf("if (action === 'auto')"))
   c.ok(/resolveVerifyOcrFlag\(\{/.test(enhanceBlock), '硬闸必须在 enhance 分支内调用')
   c.ok(/extra\.verify_ocr = false/.test(enhanceBlock), '只有硬闸返回 false 才写进请求体')
   c.ok(/if \(skipOcr === false\)/.test(enhanceBlock), '判据必须严格等于 false（undefined 不写）')
-  c.ok(!/verify_ocr/.test(body.slice(body.indexOf("if (action === 'auto')"))),
+  c.ok(!/verify_ocr/.test(ctor.slice(ctor.indexOf("if (action === 'auto')"))),
     '其它动作的请求体拼装不得出现 verify_ocr')
+  c.ok(/data: buildProcessImageBody\(action, image_url, opts\)/.test(api),
+    '同步端点必须复用该构造器（不许自己再拼一遍）')
 })
 
 // ── C 组：image-editor.tsx 源码锁 ───────────────────────────────────────────
@@ -211,10 +220,15 @@ m.test('D1 后端契约早已存在，编译产物含字面量 ⇒ 无需改后�
     '🔴 server/dist 已含该字面量 ⇒ 前端透传即可生效，不必换 dist / 重启 gk-api')
 })
 
-m.test('D2 不动清单：jobs 仍 4 类 / 灰度语义未叠加 / network 仍原样透传', (c) => {
-  c.ok(/export type JobType = 'ocr-page' \| 'doc-recognize' \| 'answer-search' \| 'search-solve'/
-    .test(read(JOB_TYPES)), '⛔ 不得新增 image-enhance JobType（本提案不动后端）')
-  c.ok(!/image-enhance/.test(read(JOB_CONTROLLER)), 'jobs 白名单不得被改动')
+m.test('D2 边界：P-075 未叠加灰度 / network 仍原样透传（image-enhance 由 P-076 另行接出）', (c) => {
+  // ⚠️ 2026-11-30 契约变更：原断言是「⛔ 不得新增 image-enhance JobType（本提案不动后端）」，
+  //    那是 P-075 的「不越界」边界。P-076 / D-199 已由思傅拍板新增该类型
+  //    （x2 与 auto 改走 jobs 轮询，真正绕开 60s），新契约由 M149 承担。
+  //    这里改为锁「P-075 自身的实质边界没被稀释」，不保留已失效的绝对表述。
+  c.ok(/image-enhance/.test(read(JOB_TYPES)),
+    'image-enhance 应由 P-076 引入；若消失说明被回滚，需同步 M149')
+  c.ok(!/gk_flag_editor_backend_export|gk_flag_image_jobs/.test(read(JOB_TYPES)),
+    '前端灰度 key 不得出现在后端任务类型文件里（灰度是设备级前端开关）')
   c.ok(/Taro\.request\(\{[\s\S]{0,300}?\.\.\.option/.test(read(NETWORK)),
     'network.ts 仍原样透传 ⇒ timeout 必须由调用方显式给')
   c.ok(!/verify_ocr/.test(read(FLAG_GLUE)) && !/verify_ocr/.test(read(HIRES)),

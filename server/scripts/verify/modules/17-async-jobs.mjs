@@ -1,9 +1,13 @@
 // 模块 17：异步任务（`async_jobs`）
 //
 // 存在理由（OPS-18 `R-上线-01`）：
-//   微信 `wx.request` / `wx.uploadFile` 超时**默认与最大都是 60s**，而本项目三条
-//   链路实测必然超过：精准 OCR ≈ 67s、联网搜答案 ≈ 110~135s、AI 解题 ≈ 60~90s
+//   微信 `wx.request` / `wx.uploadFile` 超时**默认与最大都是 60s**，历史实测必然
+//   超过的链路：精准 OCR ≈ 67s、联网搜答案 ≈ 110~135s、AI 解题 ≈ 60~90s
 //   ⇒ 小程序端与网络好坏无关地被掐断。解法是「提交回 ticket + 短请求轮询」。
+//
+// ⚠️ 后两类（answer-search / search-solve）的**用户入口已于 2026-11-14 下线**，
+//    代码作为存量保留；现役是 ocr-page / doc-recognize / image-enhance
+//    （后者 P-076 / D-199 新增，服务 x2 高清扩展与自动调正）。
 //
 // 这里守的不是「接口能不能用」，而是**异步化引入的三类新风险**：
 //   ① 身份：任务里带着用户的图片 URL 与题目内容 ⇒ 越权读必须 404（不区分存在与否）
@@ -245,6 +249,63 @@ m.test('删除任务记录（清理入口可用）', async (c) => {
   const del = await c.api('DELETE', `/jobs/${jobId}`, { token: id.token })
   c.status(del, 200)
   c.eq(del.json?.data?.deleted, true, '删除未生效')
+})
+
+// ---------------------------------------------------------------- P-076 / D-199
+//
+// x2 高清扩展与自动调正（P-076）改走 jobs 之后，「提交 → 执行 → 收敛 → 结果结构」
+// 必须在**已部署 P-076 的后端**上真跑一遍。这里刻意**不做「后端没部署就跳过」**：
+// 指向一个不含 image-enhance 的后端时本用例会红，那恰恰是准确的信号——
+// 它暴露的是发货顺序问题（必须先换 server/dist 再发前端），不是代码缺陷。
+// ⛔ 不要为了「让本地全绿」把这几条改成 c.ok(true)。
+
+m.test('P-076：image-enhance 拒绝非法 action（提交 202 → 执行期收敛为 failed 且文案可读）', async (c) => {
+  const id = await c.ident('main')
+  const { res, id: jobId } = await submit(c, 'image-enhance', {
+    action: 'erase', image_url: 'https://invalid.example.com/none.png',
+  }, { token: id.token })
+  // 后端未部署 P-076 时这里是 400「不支持的任务类型」——发货顺序问题，明确报出来
+  c.eq(res.status, 202, `image-enhance 未进白名单（HTTP ${res.status}）：后端是否还没换 server/dist？`)
+  const last = await waitDone(c, jobId, id.token, 60000)
+  c.eq(last?.status, 'failed', '非法 action 必须收敛为 failed（不得 pending 到客户端放弃）')
+  c.ok(/auto\s*\/\s*enhance/.test(String(last?.error)), `error 未说清允许值：「${last?.error}」`)
+})
+
+m.test('P-076：image-enhance 拒绝弃用的 multi_modes（否则一次 ingest 5 张图）', async (c) => {
+  const id = await c.ident('main')
+  const { id: jobId } = await submit(c, 'image-enhance', {
+    action: 'enhance',
+    image_url: 'https://invalid.example.com/none.png',
+    multi_modes: true,
+  }, { token: id.token })
+  const last = await waitDone(c, jobId, id.token, 60000)
+  c.eq(last?.status, 'failed', 'multi_modes=true 必须被任务分支拒绝')
+  c.ok(/multi_modes/.test(String(last?.error)), `error 未指向 multi_modes：「${last?.error}」`)
+})
+
+m.test('P-076：image-enhance 真跑成功链路，结果结构与同步端点一致', async (c) => {
+  if (!fs.existsSync(GT_IMAGE)) {
+    c.ok(false, `缺少真值图 ${GT_IMAGE}（先跑 scripts/ocr-gt/gen.mjs 生成）`)
+    return
+  }
+  const id = await c.ident('main')
+  const url = await uploadImage(c, GT_IMAGE, id.token)
+  // ⚠️ 不传 verify_ocr：x2 的 OCR 守门必须**默认开**（P-075 D2），
+  //    本用例顺带证明任务通道没有把它静默关掉（关掉会明显变快但质量不受控）。
+  //    冷态侧车下最慢约 40s，TTL 240s，故等待上限给 240s。
+  const { res, id: jobId } = await submit(c, 'image-enhance', {
+    action: 'enhance', image_url: url, sr_scale: 2, enhance_preset: 'enhance', enhance_strength: 'medium',
+  }, { token: id.token })
+  c.eq(res.status, 202, '提交未返回 202')
+  c.ok(!!jobId, '提交未返回任务 id')
+  if (!jobId) return
+  const last = await waitDone(c, jobId, id.token, 240000)
+  c.eq(last?.status, 'done', `任务未成功（status=${last?.status}，error=${last?.error}）`)
+  // 结果必须与同步端点 `ImageProcessResult` 同构，否则前端拿到后 key/尺寸全丢
+  c.ok(!!last?.result?.url, 'result 缺 url —— 前端无法下载展示')
+  c.ok(!!last?.result?.key, 'result 缺 key —— S1a/S1b 的复用 key 归档会退化成重新上传')
+  c.ok(Number(last?.result?.width) > 0 && Number(last?.result?.height) > 0,
+    `result 缺有效尺寸（${last?.result?.width}x${last?.result?.height}）`)
 })
 
 export default m
