@@ -298,8 +298,13 @@ m.test('E2 Canvas 1365 硬上限未被顺手放宽', (c) => {
 
 m.test('E3 增亮确认仍走 sr_scale=1（不放大）', (c) => {
   const ed = read(EDITOR)
-  const seg = ed.slice(ed.indexOf("enhance_preset: 'brighten'"), ed.indexOf("enhance_preset: 'brighten'") + 200)
+  // P-073 S3 / D-197：四档统一由 planPresetConfirm 决策，组件里不再有
+  // `enhance_preset: 'brighten'` 字面量。断言改锁「确认出口仍传 sr_scale=1」，
+  // 并确认增亮档仍在预设映射里（不能被 S3 顺手删掉）。
+  const seg = ed.slice(ed.indexOf('const onConfirmEnhance'), ed.indexOf('return (\n    <View className="fixed'))
   c.ok(/sr_scale:\s*1/.test(seg), 'D-150：增亮确认必须 sr_scale=1，保持原尺寸')
+  c.ok(/enhance_preset: preset/.test(seg) && /brighten: '增亮'/.test(seg),
+    'S3 后增亮档与其它三档共用后端出口，但仍归为 brighten 预设')
 })
 
 export default m

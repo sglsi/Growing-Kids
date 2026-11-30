@@ -126,8 +126,8 @@ m.test('A5 入参为空/半缺不许抛异常（守卫必须 fail-closed）', (c
 
 m.test('B1 组件真的调用 planConfirmReturn 并回传 key（不是只留注释）', (c) => {
   const s = read(EDITOR)
-  c.ok(/import \{ planHighResExport, planConfirmReturn \} from '@\/lib\/highres-export'/.test(s),
-    '须从零依赖纯函数模块引入 planConfirmReturn')
+  c.ok(/import\s*\{[^}]*\bplanConfirmReturn\b[^}]*\}\s*from\s*'@\/lib\/highres-export'/.test(s),
+    '须从零依赖纯函数模块引入 planConfirmReturn（S3 后 import 列表扩为 3 个，按成员匹配）')
   c.ok(/const plan = planConfirmReturn\(\{/.test(s), 'handleConfirm 须调用该决策函数')
   c.ok(/plan\.mode === 'reuse-key'/.test(s), '须按 mode 分支')
   c.ok(/onConfirmUploaded\(\{[\s\S]{0,400}key: cur\.key/.test(s), '复用分支须回传库内 key')

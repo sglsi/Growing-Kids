@@ -52,13 +52,19 @@ m.test('C2 两端进效果面板都默认增亮 + 自动预览', (c) => {
 m.test('C3 增亮「确定」走单图 + 不放大 + 保色，不走五图', (c) => {
   const editor = read('src/components/image-editor.tsx')
   const confirm = editor.slice(editor.indexOf('const onConfirmEnhance'), editor.indexOf('return (\n    <View className="fixed'))
-  c.ok(/if \(shouldUseBrightenFullRes\(activePreset\)\)/.test(confirm), '确认入口限定增亮档')
-  c.ok(/enhance_preset: 'brighten'/.test(confirm), '后端预设必须是 brighten（保色）')
+  // P-073 S3 / D-197：确认入口已收口到 planPresetConfirm（按 activeMode 决策）。
+  // 旧版把 shouldUseBrightenFullRes(activePreset) 抢在最前面，默认档是 brighten ⇒
+  // 点「高清扩展」时 hd 分支永远进不去；这里改为统一决策，brighten 仍是后端单图。
+  c.ok(/planPresetConfirm\(\{/.test(confirm) && /mode: activeMode/.test(confirm),
+    '确认入口按面板选中的 activeMode 统一决策（增亮抢 hd 分支的缺陷已修）')
+  c.ok(/enhance_preset: preset/.test(confirm) && /brighten: '增亮'/.test(confirm),
+    '后端预设由决策函数给出，增亮档仍是保色单图')
   c.ok(/sr_scale: 1/.test(confirm), '必须传 scale=1：不放大、原尺寸')
   c.ok(!/multi_modes/.test(confirm), '不得走 multi_modes（一次五张太耗算力）')
   c.ok(!/prefer_mode/.test(confirm), '单图不需要从 modes 里挑')
   c.ok(!/skip_editor_compress/.test(confirm), '不再跳过压缩（保持上传链路既有压缩，图片不增大）')
   c.ok(/gentle_fallback: true/.test(confirm), '失败走 D-131 说人话降级')
+  c.ok(/enhanceBase \|\| currentSrc/.test(confirm), '必须传原始底稿：主图是 1365 本地预览，拿它当输入会把低分固化')
 })
 
 m.test('C4 后端契约 sr_scale 接受 1，scale=1 不放大 + brighten 保色', (c) => {
@@ -78,8 +84,13 @@ m.test('C4 后端契约 sr_scale 接受 1，scale=1 不放大 + brighten 保色'
 
 m.test('C5 原图副本保留 + 可见切回入口（GB/T 33870 保留原始图像）', (c) => {
   const editor = read('src/components/image-editor.tsx')
-  c.ok(/void handleAi\('enhance', '增亮',[\s\S]{0,300}false, enhanceBase \|\| currentSrc\)/.test(editor),
+  // P-073 S3 / D-197：四档统一由 planPresetConfirm 决策，label/preset 不再是字面量 '增亮'，
+  // 但「传原始底稿当 sourceOverride」这条不能丢（否则拿 1365 预览当输入）。
+  const confirm = editor.slice(editor.indexOf('const onConfirmEnhance'), editor.indexOf('return (\n    <View className="fixed'))
+  c.ok(/void handleAi\('enhance', label,[\s\S]{0,900}?false, enhanceBase \|\| currentSrc\)/.test(confirm),
     '确认时必须把原始底稿作为 sourceOverride 传入')
+  c.ok(/enhance_preset: preset/.test(confirm) && /brighten: '增亮'/.test(confirm),
+    '增亮档仍是后端单图保色路径（只是与其它三档共用同一个决策出口）')
   c.ok(/setEnhanceBase\(sourceOverride \|\| srcBefore\)/.test(editor), '底稿不能被本地预览图顶替')
   c.ok(editor.includes('切回原图（原始底稿已保留）'), '效果面板必须有可见的切回入口')
   c.ok(/onClick=\{\(\) => pickEnhanceModeLocal\('original'\)\}/.test(editor), '切回走既有 original 分支')
