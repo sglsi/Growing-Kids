@@ -62,6 +62,17 @@ interface ImageEditorProps {
    * 必须进 useEffect 依赖，否则会沿用上一题的框（只靠 `src` 变化触发不了复位）。
    */
   cropKey?: string
+  /**
+   * P0-1（2026-11-30）分轨：AI 处理前的**本地预压**长边上限（px）。
+   *
+   * - 省略 = `DEFAULT_MAX_SIDE`（1280）：识别轨（recognize）用，OCR 只需这个尺度；
+   * - 传 `PRINT_MAX_SIDE`（2400）：打印 / 二次裁剪轨（detail / library / doc-editor /
+   *   首页条目编辑）用，1600 只有约 136dpi，打印发虚。
+   *
+   * ⚠️ 只改这里不生效：入口 `chooseMedia` 必须带 `sizeType:['original']`，
+   *    上传侧 `UPLOAD_MAX_SIDE` 也必须 ≥ 本值，否则会被下一道压回去（P0-1 三道闸）。
+   */
+  maxSide?: number
 }
 
 interface Rect {
@@ -99,7 +110,7 @@ type EraseRegion = Rect
  * 为什么要它：后端处理（自动调正/智能高清/去手写）产出的图**已经入库**，
  * 返回的 `key` 指向同一份对象（内含 original 原始分辨率档）。此前前端只拿 `url`
  * 下载成临时文件、把 `key` 丢掉 ⇒ 保存时只能把本地临时文件**重新上传一次**，
- * 新对象的 original 就是那次上传的尺寸（1600 上限），x3/x4 的高分当场蒸发。
+ * 新对象的 original 就是那次上传的尺寸（P0-1 后上限 2400），后端产出的高分当场蒸发。
  *
  * 现在：`key` 与 `src` **必须原子地一起变**。图进过本地加工（Canvas 旋转/裁剪/预览）
  * 就置 key=null，表示「与库里那份已经不是同一张」，保存时老实走重传。
@@ -270,9 +281,21 @@ const DEFAULT_QUAD: Corner[] = [
 // 四角四边形最小面积占比：低于此值视为退化（近乎共线/同点），拒绝该次拖拽。
 const MIN_QUAD_AREA = 0.05
 
-// AI 处理前的最大边长（px）与压缩质量。手机原图常 3000~4000px，
-// 压到 1280 左右即可满足识别/高清需求，又能把上传与 AI 处理耗时降低一个数量级。
-const MAX_SIDE = 1280
+// AI 处理前的最大边长（px）与压缩质量。手机原图常 3000~4000px。
+//
+// 🔴 P0-1（2026-11-30）分轨：**不做一刀切**。
+//   - 识别轨（recognize：拍照 → OCR 文字）：`DEFAULT_MAX_SIDE = 1280`。
+//     后端口径校验把两侧都归一到锚点长边（≤1280），再大的源对判定零收益，
+//     反而拖慢上传与 OCR ⇒ 保持原值不动。
+//   - 打印轨（detail / library / doc-editor / 首页条目编辑）：`PRINT_MAX_SIDE = 2400`。
+//     这些图会被打印或二次裁剪，1600 只有约 136dpi（A4 需 216dpi ≈ 2525 长边），
+//     打印发虚。调用方显式传 `maxSide={PRINT_MAX_SIDE}` 才放宽，默认仍是 1280。
+//   ⚠️ 只改这里不够：入口 `chooseMedia` 必须带 `sizeType:['original']`，
+//      否则微信默认给压缩图，1280/2400 都无从谈起；上传侧 `UPLOAD_MAX_SIDE`
+//      也已同步放宽到 2400，否则会被下一道当场吃回去。
+const DEFAULT_MAX_SIDE = 1280
+/** 打印/二次裁剪轨的预压上限（与 services/api.ts 的 UPLOAD_MAX_SIDE 对齐） */
+export const PRINT_MAX_SIDE = 2400
 const COMPRESS_QUALITY = 80
 // 离屏 Canvas 的尺寸硬上限（px）。
 // 依据微信官方文档（canvas 组件 Bug & Tip 07）：
@@ -291,20 +314,27 @@ const AI_ACTIONS: { action: ImageAction; label: string; icon: any }[] = [
   // 去手写（erase_v2）本版暂不接入：功能不完善，入口先收起，实现保留待成熟后开放
 ]
 
-// 智能高清的「倍率 / 模式」选项（方案 §3：CPU 轻量 SR，x2 默认；x3/x4 更清晰但更慢）
-type SRScale = 2 | 3 | 4
+// 智能高清的「推理模式」选项（方案 §3：CPU 轻量 SR）
+//
+// 🔴 思傅 2026-11-30：**x3/x4 全部取消，只保留 x2**。
+//   依据（三条都实测过）：
+//   ① 对 OCR 零收益 —— 一致性校验把两侧归一到同一锚点（≤1280），x3/x4 多认的字被抹平；
+//   ② 对打印也不解决问题 —— 源是 828px 时 x4=3312px 仍是插值，放大不增加信息量；
+//      源够大（≥2400，见 P0-1）时 x2 已到 4800px，远超 216dpi 所需的 2525；
+//   ③ 成本实打实 —— x3 约 x2 的 2.2 倍耗时、x4 约 4 倍，且曾把侧车顶到 MemoryHigh。
+//   故倍率不再是用户可选项，固定 x2（类型保留 `2` 以便调用方语义清晰；
+//   后端仍收 1 = 「不放大」的增亮确认路径）。
+type SRScale = 2
 type SRMode = 'classical' | 'espcn'
 
-const SR_SCALES: { value: SRScale; label: string; hint: string }[] = [
-  { value: 2, label: 'x2', hint: '推荐 · 速度快' },
-  { value: 3, label: 'x3', hint: '更清晰 · 较慢' },
-  { value: 4, label: 'x4', hint: '最清晰 · 慢' },
-]
+/** 高清扩展固定倍率（x3/x4 已取消，不再给用户选） */
+const SR_SCALE: SRScale = 2
 
 /**
  * 智能高清的「基础画面模式」（用户直接点选，对应后端 enhance_preset）。
- * 清单：原图 / 增强并锐化 / 增亮 / 灰度 / 黑白。x2/x3/x4 超分另立为
- * 「高清扩展」分组（见 SR_SCALES / HD_EXTENSION），默认选中「黑白」。
+ * 清单：原图 / 增强并锐化 / 增亮 / 灰度 / 黑白。
+ * 「高清扩展」（x2 超分）另立为独立分组（见 HD_EXTENSION），默认选中「原图」。
+ * ⚠️ 「原图」与「高清扩展」**互斥**：原图＝不增强也不放大（见 HD_EXTENSION 注释）。
  */
 const ENHANCE_PRESETS: { value: string; label: string; hint: string }[] = [
   { value: 'original', label: '原图', hint: '不增强' },
@@ -314,8 +344,17 @@ const ENHANCE_PRESETS: { value: string; label: string; hint: string }[] = [
   { value: 'bw', label: '黑白', hint: '文档·最清晰' },
 ]
 
-/** 高清扩展：把原「x2/x3/x4 超分」立为独立可选分组（任务 #91 标记「超分=高清扩展」） */
-const HD_EXTENSION = { value: 'hd', label: '高清扩展', hint: 'x2/x3/x4 超分放大' }
+/**
+ * 高清扩展：把「超分放大」立为独立可选分组（任务 #91 标记「超分=高清扩展」）。
+ *
+ * 🔴 思傅 2026-11-30：**「原图」不参与超分，二者互斥**。
+ *   原话：「既然是原图，为什么要进行超分」—— 语义上「原图」= 不做任何像素改动，
+ *   放大也是改动；而且先选原图再点高清扩展时，旧代码 `hdPreset` 白名单漏了
+ *   'original'，服务端会当成「调用方未指定」去 `detectMonoSource` 自动判成 bw/enhance，
+ *   等于把用户明确要求的「原图」静默做成**硬二值化**（违背意图且不可逆）。
+ *   现在：选中「原图」时高清扩展置灰并给出原因，`runEnhance` 另有守卫兜底。
+ */
+const HD_EXTENSION = { value: 'hd', label: '高清扩展', hint: 'x2 放大 · 仅增强模式' }
 
 /**
  * 各模式滑杆语义（思傅 2026-10-22）：同一根「效果强度」杆在不同模式下含义不同，
@@ -356,7 +395,7 @@ const SR_MODES: { value: SRMode; label: string; hint: string }[] = [
 
 export default function ImageEditor({
   visible, src, onCancel, onConfirm, onConfirmUploaded, highResCrop = false, autoAction = null, enableSaveToInbox = true,
-  cropOnly = false, confirmText, cropTargetLabel, initialCrop, cropKey,
+  cropOnly = false, confirmText, cropTargetLabel, initialCrop, cropKey, maxSide = DEFAULT_MAX_SIDE,
 }: ImageEditorProps) {
   const [currentSrc, setCurrentSrc] = useState(src)
   const [naturalW, setNaturalW] = useState(0)
@@ -377,8 +416,8 @@ export default function ImageEditor({
   // 智能高清：默认「原图（不处理）」，用户显式选模式才出预览。
   // 原默认档是「黑白」且点开即整图硬二值化，彩色插图/照片/几何图灰阶全丢，
   // 是「处理得不适合正常阅读」的头号来源（方法论 §10.7 已登记）。
-  // 倍率/处理模式仅「高清扩展」分组下使用。
-  const [srScale, setSrScale] = useState<SRScale>(2)
+  // 处理模式仅「高清扩展」分组下使用。
+  // 倍率已取消 x3/x4（思傅 2026-11-30），固定 x2 ⇒ 不再是 state，用常量 SR_SCALE。
   const [srMode, setSrMode] = useState<SRMode>('classical')
   // ── P1 后续：多模式预览自选 ────────────────────────────────────────────
   /** 五模式预览图（后端 multi_modes 一次产出），键为模式名 */
@@ -794,7 +833,6 @@ export default function ImageEditor({
     setEnhanceBase('')
     setActiveMode('bw')
     setSrPanelOpen(false)
-    setSrScale(2)
     setSrMode('classical')
     // 去手写步骤栈 / 框选
     setEraseMode(false)
@@ -1548,10 +1586,12 @@ export default function ImageEditor({
   const compressImage = async (filePath: string): Promise<string> => {
     if (isRemoteImageUrl(filePath)) return filePath
     try {
+      // P0-1：分轨上限。远程 URL 直接跳过（已在库里，重编码只会掉画质）。
+      const cap = Number.isFinite(maxSide) && maxSide > 0 ? maxSide : DEFAULT_MAX_SIDE
       const info = await Taro.getImageInfo({ src: filePath })
       const longSide = Math.max(info.width, info.height)
-      if (longSide <= MAX_SIDE) return filePath
-      const ratio = MAX_SIDE / longSide
+      if (longSide <= cap) return filePath
+      const ratio = cap / longSide
       const w = Math.max(1, Math.round(info.width * ratio))
       const h = Math.max(1, Math.round(info.height * ratio))
       const res = await Taro.compressImage({
@@ -1591,9 +1631,9 @@ export default function ImageEditor({
   /**
    * 【服务端限流配合】智能高清被限流时的降级处理（依据 Phase 2 压测结论）。
    *
-   * 后端对重任务（x3/x4/espcn）做了用户级配额（429）+ 全局并发闸排队（503）：
+   * 后端对重任务（espcn 推理，x3/x4 已取消）做了用户级配额（429）+ 全局并发闸排队（503）：
    *  - 429（SR_RATE_LIMIT / SR_USER_BUSY）：提示频率过快，引导稍后重试；
-   *  - 503（SR_QUEUE_TIMEOUT）：排队超时 → **自动降级为 x2 快速模式重试一次**（仅一次）。
+   *  - 503（SR_QUEUE_TIMEOUT）：排队超时 → **降级为 classical 标准模式重试一次**（仅一次）。
    *
    * @returns true 表示已处理（调用方不再走通用报错）；false 表示不是限流错误。
    */
@@ -1603,34 +1643,37 @@ export default function ImageEditor({
     const isQueue = e.status === 503
     if (!isRate && !isQueue) return false
 
-    const suggest = (e.data as any)?.suggest as { scale?: SRScale; mode?: SRMode } | undefined
-
     if (isRate) {
       hideLoadingSafe()
       Taro.showToast({ title: e.message || '高清处理太频繁，请稍后再试', icon: 'none', duration: 2500 })
       return true
     }
 
-    // 503：排队超时/队列满 → 询问并自动降级到 x2 快速模式（用户已确认「排队超时后降级」）
+    // 503：排队超时/队列满 → 询问并降级到「标准」推理模式重试一次。
+    // 🔴 倍率已固定 x2（x3/x4 已取消），能降的**只剩推理模式**：
+    //    espcn（heavy，要过闸）→ classical（light，不过闸）。若本来就是 classical
+    //    还撞到 503，说明是全局拥塞，降级无意义 ⇒ 直接提示稍后再试，别让用户白等一轮。
+    if (srMode === 'classical') {
+      Taro.showToast({ title: '高清处理排队较多，请稍后再试', icon: 'none', duration: 2500 })
+      return true
+    }
     hideLoadingSafe()
     const res = await Taro.showModal({
       title: '高清处理排队较多',
-      content: '是否改用「x2 快速模式」立即处理？',
-      confirmText: '用 x2',
+      content: '是否改用「标准」模式立即处理？速度更快，细节略差一些。',
+      confirmText: '用标准模式',
       cancelText: '稍后再试',
     })
     if (!res.confirm) {
       Taro.showToast({ title: '已取消，请稍后再试', icon: 'none' })
       return true
     }
-    const fallbackScale = suggest?.scale ?? 2
-    const fallbackMode = suggest?.mode ?? 'classical'
-    setSrScale(fallbackScale)
+    const fallbackMode: SRMode = 'classical'
     setSrMode(fallbackMode)
-    Taro.showToast({ title: '已切换 x2 快速模式', icon: 'none', duration: 1500 })
+    Taro.showToast({ title: '已切换标准模式', icon: 'none', duration: 1500 })
     // 先释放 aiBusy 再重试，否则 handleAi 开头的 aiBusy 守卫会直接 return（降级不生效）
     setAiBusy(false)
-    void handleAi('enhance', label, { sr_scale: fallbackScale, sr_mode: fallbackMode }, true)
+    void handleAi('enhance', label, { sr_scale: SR_SCALE, sr_mode: fallbackMode }, true)
     return true
   }
 
@@ -1638,7 +1681,7 @@ export default function ImageEditor({
     action: ImageAction,
     label: string,
     opts?: {
-      // 1 = 不放大（D-150 增亮确认路径）；2/3/4 = 用户显式选的高清扩展档
+      // 1 = 不放大（D-150 增亮确认路径）；2 = 高清扩展的固定倍率（x3/x4 已取消）
       sr_scale?: 1 | SRScale
       sr_mode?: SRMode
       manual_corners?: Corner[]
@@ -1761,7 +1804,7 @@ export default function ImageEditor({
 
       // 🔴 P-073 / S1a：后端结果**已经入库**，把 key 一起记下。
       //   此前这里只把本地下载的图写进主图状态，key 被丢弃 ⇒ 保存时把本地
-      //   display(1600) 重新上传一次，x3/x4 的高分 original 白存。
+      //   display(1600) 重新上传一次，后端产出的高分 original 白存。
       const resMeta: ImageArchiveMeta = {
         width: data.width,
         height: data.height,
@@ -1949,7 +1992,7 @@ export default function ImageEditor({
        * 旧行为：无论当前图是本地拍的还是后端刚处理完的，一律
        *   `toLocalIfRemote(currentSrc)` → `uploadImage(purpose=save)`；
        * 后端处理的成品本来就存着（original 是它的真实分辨率），这一传反而用
-       * 本地 display 档（1600 上限）**覆盖了那份高分**——x3/x4 的收益当场归零。
+       * 本地 display 档（1600 上限）**覆盖了那份高分**——后端产出的收益当场归零。
        *
        * 双保险（防「存错图」）：除了 key 非空，还要 `currentRef.src === currentSrc`。
        * 任何一处漏走 `applyImage` 都会让二者不一致 ⇒ 退化为重传，绝不会归档错图。
@@ -2261,17 +2304,24 @@ export default function ImageEditor({
   const runEnhance = (closePanel = true) => {
     if (closePanel) setSrPanelOpen(false)
     if (activeMode === 'hd') {
-      // 高清扩展：走超分倍率（x2/x3/x4）+ 推理模式（后端）。
+      // 高清扩展：固定 x2 超分 + 推理模式（后端）。
       // ⚠️ multi_modes 必须缺省/false：true 会让服务端返回五模式「预览」
       //   （内部固定 scale=1），真正的超分永远不跑——思傅 2026-10-19 实测
       //   「高清扩展不可用」的根因之一（另一根因是服务端对 bw 强制 scale=1）。
-      // enhance_preset 带上当前选中的基础模式：高清扩展 = 该模式的放大版；
-      //   选中「原图」则不传，由服务端按单色源自动判定（黑白件→bw，否则→enhance）。
-      const hdPreset = (['enhance', 'bw', 'brighten', 'gray'] as const).includes(activePreset as any)
-        ? (activePreset as 'enhance' | 'bw' | 'brighten' | 'gray')
-        : undefined
+      //   P0-1/2026-11-30 起后端已在 controller 层拒绝 multi_modes（见「弃用」注释）。
+      //
+      // 🔴 「原图」不进这条路径（思傅 2026-11-30）：原图 = 不增强也不放大。
+      //   旧实现把 'original' 从白名单里漏掉 ⇒ 传 undefined ⇒ 服务端 auto 判 mono
+      //   ⇒ 把用户明确要的「原图」静默做成 bw/enhance（可能是硬二值化）。现在
+      //   这里直接拦下并说明，UI 侧也把「高清扩展」置灰（双保险）。
+      if (activePreset === 'original') {
+        Taro.showToast({ title: '「原图」不放大，请先选一个增强模式', icon: 'none', duration: 2500 })
+        return
+      }
+      // 高清扩展 = 当前选中增强模式的放大版，模式原样透传（不再有 undefined 分支）
+      const hdPreset = activePreset as 'enhance' | 'bw' | 'brighten' | 'gray'
       void handleAi('enhance', '智能高清', {
-        sr_scale: srScale,
+        sr_scale: SR_SCALE,
         sr_mode: srMode,
         enhance_preset: hdPreset,
         enhance_strength: enhanceStrength,
@@ -2294,13 +2344,12 @@ export default function ImageEditor({
 
   // 面板「确定」：确认当前选中模式。
   //  - 基础模式：主预览已实时落到所选模式（前端本地处理），直接确认即可；
-  //  - 高清扩展：以所选 x2/x3/x4 运行超分并应用（后端）。
+  //  - 高清扩展：以固定 x2 运行超分并应用（后端；x3/x4 已取消）。
   const onConfirmEnhance = () => {
     // D-150 / P-062：两端统一的「增亮」档「确定」= 走一次后端**单图**增强：
     //   enhance_preset=brighten（保色，红笔/彩色标注不丢） + sr_scale=1（不放大、原尺寸）。
     //   ⚠️ 刻意不走后端五图：一次产五种模式随用户增长会吃掉算力，思傅明确不可取；
-    //   ⚠️ 刻意不主动放大：缩图是行业共识，scale=2/3/4 系统均不主动进行；
-    //      要更高清由用户在「高清扩展」档显式选 x2/x3/x4。
+    //   ⚠️ 刻意不主动放大：缩图是行业共识，放大只能由用户在「高清扩展」档显式发起（固定 x2）。
     //   本地那张 1365px 灰度预览只用于看效果/选择，不落库；落库的是这张保色原尺寸成品。
     //   原图底稿经 sourceOverride 保留，效果面板「切回原图」按钮即切回入口。
     if (shouldUseBrightenFullRes(activePreset)) {
@@ -2836,7 +2885,7 @@ export default function ImageEditor({
         </Button>
       </View>
 
-      {/* 智能高清选择面板：底部抽屉（不遮挡图片、无蒙板）——基础画面模式（直接点选） + 高清扩展（x2/x3/x4 超分）
+      {/* 智能高清选择面板：底部抽屉（不遮挡图片、无蒙板）——基础画面模式（直接点选） + 高清扩展（x2 超分）
           ⭐ 思傅 2026-10-19 反馈修复：此前是「全屏半透明蒙板 + 底部弹窗」结构——
              ① 蒙板 rgba(0,0,0,0.55) 盖住图片，模式预览效果看不清；
              ② 点图片区域会点到蒙板上的 onClick → 直接关闭面板，模式选择被误退出。
@@ -2855,13 +2904,22 @@ export default function ImageEditor({
             <View className="flex flex-row flex-wrap gap-2 mb-1">
               {[...ENHANCE_PRESETS, HD_EXTENSION].map((m) => {
                 const active = activeMode === m.value
+                // 「原图」与「高清扩展」互斥（思傅 2026-11-30）：原图＝不增强也不放大，
+                // 所以选中原图时高清扩展置灰；点了给原因，不做静默切换。
+                const hdBlocked = m.value === 'hd' && activePreset === 'original'
                 return (
                   <View
                     key={m.value}
-                    className={`flex-1 min-w-[30%] rounded-xl py-2 items-center border ${active ? 'bg-brand border-brand' : 'bg-muted border-border'}`}
+                    className={`flex-1 min-w-[30%] rounded-xl py-2 items-center border ${
+                      hdBlocked ? 'bg-muted border-border opacity-40' : active ? 'bg-brand border-brand' : 'bg-muted border-border'
+                    }`}
                     onClick={() => {
+                      if (hdBlocked) {
+                        Taro.showToast({ title: '「原图」不放大，请先选一个增强模式', icon: 'none', duration: 2500 })
+                        return
+                      }
                       setActiveMode(m.value as 'original' | 'enhance' | 'brighten' | 'gray' | 'bw' | 'hd')
-                      // 高清扩展：仅展开 x2/x3/x4 子选项，不触发预览
+                      // 高清扩展：仅展开处理模式子选项（倍率固定 x2），不触发预览
                       if (m.value === 'hd') return
                       // 基础模式：前端本地即时预览（秒切主图），不走后端
                       void pickEnhanceModeLocal(m.value)
@@ -2874,27 +2932,10 @@ export default function ImageEditor({
               })}
             </View>
 
-            {/* 高清扩展专属：放大倍率 + 处理模式（仅选中「高清扩展」时出现） */}
+            {/* 高清扩展专属：处理模式（倍率固定 x2，x3/x4 已取消 ⇒ 不再有倍率选择器） */}
             {activeMode === 'hd' && (
               <View className="mb-1">
-                <Text className="block text-muted-foreground text-xs mb-2 mt-3">放大倍率</Text>
-                <View className="flex flex-row gap-2 mb-3">
-                  {SR_SCALES.map((s) => {
-                    const active = srScale === s.value
-                    return (
-                      <View
-                        key={s.value}
-                        className={`flex-1 rounded-xl py-2 items-center border ${active ? 'bg-brand border-brand' : 'bg-muted border-border'}`}
-                        onClick={() => setSrScale(s.value)}
-                      >
-                        <Text className={`block text-sm font-medium ${active ? 'text-brand-foreground' : 'text-foreground'}`}>{s.label}</Text>
-                        <Text className="block text-muted-foreground text-xs mt-1">{s.hint}</Text>
-                      </View>
-                    )
-                  })}
-                </View>
-
-                <Text className="block text-muted-foreground text-xs mb-2">处理模式</Text>
+                <Text className="block text-muted-foreground text-xs mb-2 mt-3">处理模式</Text>
                 <View className="flex flex-row gap-2 mb-1">
                   {SR_MODES.map((m) => {
                     const active = srMode === m.value

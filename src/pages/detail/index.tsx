@@ -12,7 +12,7 @@ import {
   type Subject, type TimelineItem, type PageTextSegment, type CropUploaded,
 } from '@/services/api'
 import { cacheGet, cacheSet } from '@/services/cache'
-import ImageEditor from '@/components/image-editor'
+import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
@@ -593,7 +593,14 @@ export default function DetailPage() {
     if (!(await guardPolicy('选择图片'))) return
     if (!(await guardPrivacy('选择图片'))) return
     try {
-      const res = await Taro.chooseMedia({ count: 1, mediaType: ['image'], sourceType: ['camera', 'album'] })
+      // P0-1：错题图会被打印/二次裁剪 ⇒ 必须向微信要**原图**。
+      // 不传 sizeType 时微信默认给压缩图（长边常在 1280 上下），后面的 2400 上限就无从谈起。
+      const res = await Taro.chooseMedia({
+        count: 1,
+        mediaType: ['image'],
+        sourceType: ['camera', 'album'],
+        sizeType: ['original'],
+      })
       const path = res.tempFiles?.[0]?.tempFilePath
       if (path) { setReframeSlot(null); setFigEditorSrc(path) }
     } catch (e) {
@@ -1151,6 +1158,7 @@ export default function DetailPage() {
         <ImageEditor
           visible={!!editorImg}
           src={editorImg}
+          maxSide={PRINT_MAX_SIDE}
           enableSaveToInbox={false}
           confirmText="保存并替换原图"
           onCancel={() => { setEditorImg(''); setEditorTarget('question') }}
@@ -1162,6 +1170,7 @@ export default function DetailPage() {
         <ImageEditor
           visible={!!figEditorSrc}
           src={figEditorSrc}
+          maxSide={PRINT_MAX_SIDE}
           cropOnly
           highResCrop
           enableSaveToInbox={false}
@@ -1632,6 +1641,7 @@ export default function DetailPage() {
       <ImageEditor
         visible={!!editorImg}
         src={editorImg}
+        maxSide={PRINT_MAX_SIDE}
         enableSaveToInbox={false}
         confirmText="保存并替换原图"
         onCancel={() => setEditorImg('')}
@@ -1641,6 +1651,7 @@ export default function DetailPage() {
       <ImageEditor
         visible={!!figEditorSrc}
         src={figEditorSrc}
+        maxSide={PRINT_MAX_SIDE}
         cropOnly
         enableSaveToInbox={false}
         confirmText="插入题干"

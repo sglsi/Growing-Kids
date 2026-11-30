@@ -2,7 +2,7 @@ import { View, Text, ScrollView, Image, Swiper, SwiperItem, Canvas } from '@taro
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useRef, useState, type ReactNode } from 'react'
 import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput, Pencil } from 'lucide-react-taro'
-import ImageEditor from '@/components/image-editor'
+import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyCard, BottomActionBar, ActionBtn } from '@/components/filter-header'
@@ -625,7 +625,13 @@ export default function LibraryPage() {
       return
     }
     try {
-      const res = await Taro.chooseMedia({ count: room, mediaType: ['image'], sourceType: ['album', 'camera'] })
+      // P0-1：资料库图片主要用途是合成 PDF 打印 ⇒ 要原图，不要微信的压缩档。
+      const res = await Taro.chooseMedia({
+        count: room,
+        mediaType: ['image'],
+        sourceType: ['album', 'camera'],
+        sizeType: ['original'],
+      })
       const files = res.tempFiles || []
       if (!files.length) return
       const picked: PickedImage[] = files.map((f) => ({
@@ -1779,6 +1785,7 @@ export default function LibraryPage() {
       <ImageEditor
         visible={editorIndex !== null}
         src={editorIndex !== null ? (composeItems[editorIndex]?.path || '') : ''}
+        maxSide={PRINT_MAX_SIDE}
         cropOnly
         enableSaveToInbox={false}
         confirmText="用这张图"

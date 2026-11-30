@@ -92,7 +92,13 @@ export default function DocEditorPage() {
     if (!(await guardPolicy('选择图片'))) return
     if (!(await guardPrivacy('选择图片'))) return
     try {
-      const res = await Taro.chooseMedia({ count: 9, mediaType: ['image'], sourceType: ['album', 'camera'] })
+      // P0-1：这些图会进 PDF/Word 打印 ⇒ 取原图（微信默认给压缩图，打印会发虚）。
+      const res = await Taro.chooseMedia({
+        count: 9,
+        mediaType: ['image'],
+        sourceType: ['album', 'camera'],
+        sizeType: ['original'],
+      })
       const files = (res.tempFiles || []).filter((f) => f.fileType === 'image')
       for (const f of files) {
         const up = await uploadFile(f.tempFilePath, { purpose: 'temp' })

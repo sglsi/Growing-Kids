@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
 import { HelpEntry } from '@/components/help-entry'
 import ReviewItemCard from '@/components/review-item-card'
-import ImageEditor from '@/components/image-editor'
+import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import AnswerSheet from '@/components/answer-sheet'
 import { ActionBtn, BottomActionBar, EmptyCard } from '@/components/filter-header'
 import SubjectBadge from '@/components/subject-badge'
@@ -1155,6 +1155,7 @@ export default function IndexPage() {
       <ImageEditor
         visible={!!editorItem}
         src={editorSrc}
+        maxSide={PRINT_MAX_SIDE}
         autoAction={editorAction}
         enableSaveToInbox={false}
         confirmText="另存为新图片"
