@@ -6518,3 +6518,69 @@ D-197 §六 / P-073 §11.8 写「⛔ 不建议为提速关 `verify_ocr`（唯一
 ### 六、剩余（不得宣称完成）
 
 p50/p95 **未实测**；当前已上传的 `2026.11.30.3` **不含本提案代码**，拿它测等于测旧包；6.3 真机五项、B-1 入口尺寸取证、C1/C5/C6 端到端读库半边仍待做。⛔ 不得据 M148 通过宣称「60s 风险已解决」「已保真」或「端到端已验收」。上传前须按 `release-check --dev` 重新 `build:weapp` 刷角标（D-197 §七已踩过硬阻断）。
+
+---
+
+## D-199 图片处理真正绕开微信 60s：x2 与 auto 改走 jobs 轮询（2026-11-30）
+
+**状态**：**代码 + 门禁 + 本地验证完成**；后端源码已改但**未换 `server/dist`、未重启 `gk-api`**；未上传开发版、未 push、未提审、未真机验收　**关联**：P-076、P-075/D-198（被本决策升级：55s 只是止血）、P-073 §11.8、P-074 §一、`rules/04`、M149、M17
+
+**授权与拍板**：思傅 2026-11-30「着手修复完善微信 60s 硬顶风险，不是隐藏或延缓相关问题，先给出方案」，并对五题作答：**Q1=②（x2 + auto）、Q2=默认开、Q3=①（沿用 jobs 全局 3 / 单用户 2）、Q4=①（代码完成即停，等授权再发货）、Q5=①（保留同步兜底）**。
+
+### 一、根因（为什么 55s 不算解决）
+
+微信 `wx.request` 超时默认与最大都是 **60s**（平台硬顶），而后端自己的预算就允许单次超过它：
+
+| 环节 | 上限 | 位置 |
+|---|---|---|
+| 侧车唤醒 `IMG_OCR_WAKE_MS` | 45s | `image.service.ts` |
+| OCR 一致性校验 `IMG_OCR_TIMEOUT_MS` | 45s | `image.service.ts` |
+| 重任务排队 `IMG_SR_QUEUE_TIMEOUT_MS` | 20s | `image.service.ts` |
+| 朝向判定子进程 `OCR_TOOL_TIMEOUT_MS`（auto 专用） | 120s | `image-orient.ts:223` |
+
+⇒ x2 理论最坏可超 100s、auto 可超 150s。P-075 的 55s 只让失败**提前明确发生**，属于延缓；要真正绕开必须换通信结构。
+
+### 二、接入范围（Q1=②）与「不是必经流程」的事实
+
+x2 与 auto 都是**用户主动点选**：`AI_ACTIONS` 按钮（`image-editor.tsx:322-323`）、智能高清面板默认 `activeMode='original'`（点开不处理）、x2 是面板内 `HD_EXTENSION` 子选项、auto 是拍歪了才点的按钮。`autoAction` 是外部入口点按钮后带上的参数，仍属用户发起。选它们的理由是**耗时证据**（x2 有 OCR 守门 + P-074 实测；auto 走同一个 `gk-ppsv3` 侧车，`image-dewarp.ts:405-409`，并含 120s 朝向子进程），不是「必须」。
+
+**不接**：S3 四档（P-075 后已秒级，接了只多 1–2s）、裁剪、旋转、去手写。
+
+### 三、灰度开关 `gk_flag_image_jobs`（Q2=默认 on）
+
+设备级前端开关，只决定**这次请求怎么等**，不决定处理不处理：on ⇒ 提交 ticket + 短请求轮询；off ⇒ 同步 `processImage`（含 55s 止血）。两条通道调的是**同一个** `imageService`，`verify_ocr` 守门完全一致。S3 四档 / 裁剪 / 旋转 / 去手写不受它影响。免发版回滚＝开发者工具 Storage 把该 key 设为布尔 `false`。
+
+### 四、实施落点（5 个既有文件 + 2 个新建，无迁移）
+
+`jobs.types.ts`（类型/TTL 240s/阶段文案/`ImageEnhanceJobParams`）、`jobs.controller.ts`（白名单）、`jobs.service.ts`（`JOB_TYPES` + `execute()` 分支，按 action 调 `straighten`/`enhance`，失败按 `IMG_PIPELINE_MODE` 与同步端点同口径）、`src/services/jobs.ts`（前端类型 + `POLL_MAX_MS` 250s）、`image-editor.tsx`（`handleAi` 单一漏斗切换 + 阶段文案 + D-131 错误分流）、新建 `src/lib/image-jobs-policy.ts`（零依赖纯判据）+ `src/lib/image-jobs-flag.ts`（storage 胶水）。
+
+**免迁移依据**：`async_jobs.type` 是 `varchar(32)` 且**无 CHECK**（`migrations/0020_async_jobs.sql` 第 69 行只有 `status` 有 CHECK），`image-enhance` 13 字符放得下。
+
+**请求体同源**：抽出 `buildProcessImageBody()` 供同步与异步共用，杜绝两套参数拼装漂移。
+
+### 五、明确不动
+
+⛔ `image.service.ts` 处理逻辑 / `verify_ocr` 守门 / `enhance()`/`straighten()` 内部；⛔ 同步端点 `/api/image/process`（Q5 保留）；⛔ 不加迁移、不引队列中间件；⛔ `MAX_CANVAS_SIDE=1365` 与 D-150「单图不放大」；⛔ `editorBackendExport` 语义；⛔ 判定层与 `question-match.ts`；⛔ push / 提审 / 正式版 / **换 dist / 重启**（Q4 等授权）。
+
+### 六、与 D-198 的关系（升级，不是推翻）
+
+D-198 的 55s 止血与 `verify_ocr:false` 快速通道**继续有效**：前者是 jobs 关闭时的兜底，后者让 S3 四档根本不碰天花板。D-199 补上的是「连接结构」这一层——D-198 解决的是「必败的等待别假装能等」，D-199 解决的是「别让一条连接承担 100 秒的活」。
+
+### 七、残余风险
+
+① 进程重启丢任务（启动回收标 failed，文案写明「服务已重启，任务中断，请重新发起」）；② 用户中途离开后产物仍会 `ingest`，形成无引用 blob（同步路径同样有，jobs 等待期更长更易发生，依赖 ref_count / 孤儿 GC）；③ 单任务最多约 150 次 GET；④ 共用全局 3，x2 与 OCR 可能争 3.7G 内存（Q3 已选沿用）；⑤ auto 的 120s 朝向子进程预算未改，240s TTL 只是兜住，不解决慢本身。
+
+### 八、验证结果（23:5x）
+
+| 门禁 | 结果 |
+|---|---|
+| M149（新建） | **18/18** —— A0 单编真跑 `image-jobs-policy.ts`；A1 开关脏值全部回落 on；A2 `shouldUseImageJob` 72 组穷举（只有 `auto` 与 `enhance+sr_scale=2` 放行，开关 off 全否）；A3 超时文案归一（「240 秒」不外泄）；B 组前端源码锁（单一漏斗 / `buildProcessImageBody` 同源 / `aiSeqRef` 探针 / 放弃不回填 / 默认 on）；C 组后端契约（三张表齐全、白名单只多一个、dispatch 在 search-solve 之前、与同步端点同口径、限流不兜底、`verify_ocr` 原样透传、`multi_modes` 拒绝、不进 AI 闸门）；D 组无迁移 + 同步端点保留；E 组 D-131 文案；F 组提案台账 |
+| M17（扩展） | 新增 3 条运行时用例（非法 action / `multi_modes` 拒绝 / x2 真跑结构）。**当前未执行**：本地无后端监听，且已部署后端不含本提案代码 —— 这两条是发货后才有的证据，本轮不冒充 |
+| M148（随契约更新） | **13/13** —— 原 D2「不得新增 image-enhance」属 P-075 的不越界边界，已改为「P-075 自身边界未被稀释」；原 B3 硬闸位置随请求体构造器抽取同步移动 |
+| 相关全量回归 | `M18/63/70/91/108/130/133–149` = **226/226**，旧断言零假失败 |
+| 编译与产物 | 前后端 `tsc` 各 0 错；`lint:build` 0 warning；`ui:check` 0 违规 / 98 文件；`build:weapp` ✓ 13.47s；`dist/common.js` 命中 `gk_flag_image_jobs` / `image-enhance` / `走异步任务（绕开 60s 硬顶）` / `已放弃等待` / `任务超时` 等特征串；`__usePrivacyCheck__=false`；角标 `e0b4b53` |
+| 方法门 | `method:check` 仍 137 条历史不合格；**P-076 本身 0 条** |
+
+**门禁自身两处修正（非产品缺陷）**：① M149 C4 负向断言误把反例注释当代码 ⇒ 先剥注释行；② M148 B3/D2 因请求体构造器抽取与新增类型失配 ⇒ 改锁新契约。
+
+**⛔ 不得宣称**：未换 dist、未重启、未上传开发版、未 push、未提审、未真机；真机墙钟、轮询开销、冷启是否触发 240s、端到端结果结构**全部未取**。「60s 已解决」这句话只有在「后端换 dist + 前端发版 + 真机 x2 冷态通过」三件都做完后才能说。
