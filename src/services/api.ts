@@ -2298,10 +2298,19 @@ export interface ProcessImageOpts {
   erase_mode?: 'union' | 'color'
 }
 
-export async function processImage(action: ImageAction, filePathOrUrl: string, opts: ProcessImageOpts = {}) {
-  const image_url = await ensureImageUrl(filePathOrUrl)
-  // P-075 / D-198：底层 socket 与 JS 保险丝共用同一个值，杜绝「60s / 90s / 180s」三口径。
-  const requestTimeout = resolveImageRequestTimeout(opts.timeout)
+/**
+ * P-076 / D-199：同步端点与 jobs 任务**共用**的请求体构造。
+ *
+ * 为什么抽出来：图像处理有两条通道——同步 `processImage()`（受微信 60s 硬顶）
+ * 与异步 `processImageViaJob()`（提交 + 轮询）。若各拼一套 `extra`，两条通道的
+ * 参数就会漂移（尤其 `verify_ocr` 三条件硬闸、`manual_corners` 只在 auto 带），
+ * 表现为「关掉灰度开关后行为不一样」。M149 B 组锁「两处都调本函数、没有手拼」。
+ */
+export function buildProcessImageBody(
+  action: ImageAction,
+  image_url: string,
+  opts: ProcessImageOpts = {},
+): Record<string, unknown> {
   // 仅按动作携带对应参数，避免污染其它动作的请求体
   const extra: Record<string, unknown> = {}
   if (action === 'enhance') {
@@ -2331,12 +2340,19 @@ export async function processImage(action: ImageAction, filePathOrUrl: string, o
     }
     if (opts.erase_mode) extra.erase_mode = opts.erase_mode
   }
+  return { action, image_url, save: opts.save === true, ...extra }
+}
+
+export async function processImage(action: ImageAction, filePathOrUrl: string, opts: ProcessImageOpts = {}) {
+  const image_url = await ensureImageUrl(filePathOrUrl)
+  // P-075 / D-198：底层 socket 与 JS 保险丝共用同一个值，杜绝「60s / 90s / 180s」三口径。
+  const requestTimeout = resolveImageRequestTimeout(opts.timeout)
   return withTimeout(
     unwrapResponse<ImageProcessResult>(
       Network.request({
         url: '/api/image/process',
         method: 'POST',
-        data: { action, image_url, save: opts.save === true, ...extra },
+        data: buildProcessImageBody(action, image_url, opts),
         header: authHeaders(),
         // 🔴 必须显式传：`network.ts` 把 option 原样透传 `Taro.request`，不会自动补。
         //    不传 = 微信在 60s 无声掐断 socket，JS 层再等也等不到结果。
@@ -2346,6 +2362,33 @@ export async function processImage(action: ImageAction, filePathOrUrl: string, o
     requestTimeout,
     IMAGE_TIMEOUT_MESSAGE,
   )
+}
+
+/**
+ * P-076 / D-199：图像处理走 **jobs（提交 + 轮询）**，绕开微信 60s 硬顶。
+ *
+ * 与 `processImage()` 的区别只有「怎么等」：请求体由同一个
+ * `buildProcessImageBody()` 拼装，后端执行的也是同一个 `imageService.enhance/straighten`
+ * ⇒ 返回结构完全一致，调用方的 OCR 回退提示 / notice / key 复用逻辑零改动。
+ *
+ * 适用范围（判据在 `@/lib/image-jobs-policy`）：x2 高清扩展（`sr_scale=2`）与自动调正。
+ * ⛔ S3 四档（`sr_scale=1`）不走这里——它们在 P-075 后已是秒级，接进来只会白多 1~2s。
+ */
+export async function processImageViaJob(
+  action: ImageAction,
+  image_url: string,
+  opts: ProcessImageOpts = {},
+  runOpts: {
+    shouldAbort?: () => boolean
+    onProgress?: (info: { stage: string; waitedMs: number }) => void
+  } = {},
+): Promise<ImageProcessResult> {
+  const data = await runJob<ImageProcessResult>('image-enhance', buildProcessImageBody(action, image_url, opts), {
+    shouldAbort: runOpts.shouldAbort,
+    onProgress: runOpts.onProgress,
+  })
+  if (!data?.url) throw new Error('处理服务未返回图片')
+  return data
 }
 
 // ============================================================

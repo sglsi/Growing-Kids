@@ -7,9 +7,14 @@ import { ApiError } from '@/services/api'
  * ------------------------------------------------------------------
  * 存在理由（OPS-18 `R-上线-01`）：
  *   微信 `wx.request` / `wx.uploadFile` 的超时**默认与最大都是 60s**，
- *   前端写 `timeout: 180000` 完全不生效。而本项目三条链路实测必然超过：
+ *   前端写 `timeout: 180000` 完全不生效。历史实测必然超过的链路：
  *     精准 OCR ≈ 67s｜联网搜答案 ≈ 110~135s｜AI 解题 ≈ 60~90s
  *   ⇒ 小程序端与网络好坏无关地被掐断，表现为「点了没反应」。
+ *
+ * ⚠️ 上面「搜答案 / AI 解题」两组秒数是 **OPS-18 时期的历史实测**，那两类任务的
+ *    用户入口已于 2026-11-14 下线（`answer-editor.tsx:979`），代码作为存量保留。
+ *    **现役**只有 `ocr-page` / `doc-recognize` / `image-enhance`（后者 P-076 / D-199
+ *    新增，服务 x2 高清扩展与自动调正）。⛔ 别拿历史秒数当「现在跑通」的举例。
  *
  * 解法不是调超时（天花板就在那），而是**提交立即回 ticket，再用短请求轮询**。
  * 轮询单次是毫秒级，永远撞不到 60s。
@@ -17,7 +22,7 @@ import { ApiError } from '@/services/api'
  * 因此本文件里**没有任何一个 timeout 大于 15s**——这是设计约束，不是懒。
  */
 
-export type JobType = 'ocr-page' | 'doc-recognize' | 'answer-search' | 'search-solve'
+export type JobType = 'ocr-page' | 'doc-recognize' | 'answer-search' | 'search-solve' | 'image-enhance'
 export type JobStatus = 'pending' | 'running' | 'done' | 'failed'
 
 export interface JobView {
@@ -41,6 +46,12 @@ const POLL_MAX_MS: Record<JobType, number> = {
   'doc-recognize': 310_000,
   'answer-search': 270_000,
   'search-solve': 160_000,
+  /**
+   * P-076 / D-199：比后端 `JOB_TTL_MS['image-enhance']`（240s）宽 10s，
+   * 让**后端**先判超时并给出可读 error，前端不要抢先放弃。
+   * ⚠️ 这个值大不代表用户真的要等 250s：正常 x2 热态 ~20s、冷态 ~37s（P-074）。
+   */
+  'image-enhance': 250_000,
 }
 
 /** 单次轮询请求的超时（毫秒级任务，15s 绰绰有余） */

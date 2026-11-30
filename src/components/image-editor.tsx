@@ -7,7 +7,11 @@ import { RotateCw, RotateCcw, Crop, Undo2, X, Wand, Sparkles, Database, Maximize
 import { isRemoteImageUrl } from '@/utils/url'
 import { buildHeaders } from '@/services/net'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT, DANGER, INK, INK_MUTED } from '@/lib/theme'
-import { processImage, uploadImage, fetchImageCapabilities, cropBoxHighRes, createTimeline, ApiError, type ImageAction, type CropUploaded } from '@/services/api'
+import { processImage, processImageViaJob, uploadImage, fetchImageCapabilities, cropBoxHighRes, createTimeline, ApiError, type ImageAction, type CropUploaded, type ProcessImageOpts } from '@/services/api'
+// P-076 / D-199：x2 与 auto 的等待方式切换（jobs 轮询 vs 同步请求）
+import { readImageJobs } from '@/lib/image-jobs-flag'
+import { shouldUseImageJob, toImageJobError } from '@/lib/image-jobs-policy'
+import { isJobAborted } from '@/services/jobs'
 import { storageFileUrl } from '@/services/memory'
 import { hideLoadingSafe } from '@/lib/loading'
 // D-144：贴底主按钮/底部抽屉避开 iOS 安全区（安卓恒 0，布局不变）
@@ -1843,6 +1847,11 @@ export default function ImageEditor({
     const srcBefore = currentSrc
     // 进入处理即退出对比态，避免滑杆停留在旧结果上造成困惑
     setCompareMode(false)
+    /**
+     * P-076 / D-199：本次是否走 jobs 轮询。
+     * 必须在 try 之前声明——`catch` 里要用它做「主动放弃」判定与错误文案归一。
+     */
+    let viaJob = false
     try {
       const rawSource = sourceOverride || currentSrc
       // D-149：iOS 增亮保色路径跳过编辑器 1280 预压（上传链路自身仍有 1600 上限），
@@ -1856,13 +1865,35 @@ export default function ImageEditor({
         sourceUrl = up.url
       }
 
-      const data = await processImage(
-        action,
-        sourceUrl,
-        action === 'erase_v2'
-          ? { ...opts, erase_mode: colorPenMode ? 'color' : 'union' }
-          : opts,
-      )
+      const reqOpts: ProcessImageOpts | undefined = action === 'erase_v2'
+        ? { ...opts, erase_mode: colorPenMode ? 'color' : 'union' }
+        : opts
+      /**
+       * P-076 / D-199：x2 高清扩展与自动调正改走 **jobs 提交 + 短请求轮询**，
+       * 从结构上绕开微信 `wx.request` 的 60s 硬顶。
+       *
+       * 判据只有一处：`shouldUseImageJob()`（零依赖纯函数，M149 单编真跑）。
+       *   - 开关 off / S3 四档（sr_scale=1）/ 去手写 ⇒ 走同步 `processImage`
+       *   - auto 与 x2 ⇒ 走 jobs
+       * 两条通道的请求体由 `buildProcessImageBody()` 共用，后端执行的是同一个
+       * `imageService` ⇒ 结果结构、`verify_ocr` 守门、key 复用全部一致。
+       *
+       * `shouldAbort`：重置 / 换图 / 关闭编辑器都会让 `aiSeqRef` 自增 ⇒ 立刻停止
+       * 轮询并删掉 ticket，避免页面已走还在白烧后端配额（GK-23-19 同款探针）。
+       */
+      viaJob = shouldUseImageJob({ action, sr_scale: opts?.sr_scale, enabled: readImageJobs() })
+      if (viaJob) console.log(`[D-199] ${action} 走异步任务（绕开 60s 硬顶）`)
+      const data = viaJob
+        ? await processImageViaJob(action, sourceUrl, reqOpts, {
+            shouldAbort: () => myRun !== aiSeqRef.current,
+            onProgress: (p) => {
+              // 只显示阶段文案（不编百分比）；代次已变则不再打扰 UI
+              if (myRun === aiSeqRef.current) {
+                Taro.showLoading({ title: p.stage || `${label}处理中…`, mask: true })
+              }
+            },
+          })
+        : await processImage(action, sourceUrl, reqOpts)
       if (!data?.url) throw new Error('处理服务未返回图片')
 
       // 后端自动检测未命中且未提供四角 → 不静默返回原图，提示用户手动拉四角（方案 §2.3）
@@ -2019,7 +2050,26 @@ export default function ImageEditor({
       } else {
         Taro.showToast({ title: `${label}完成`, icon: 'success' })
       }
-    } catch (e) {
+    } catch (rawErr) {
+      /**
+       * P-076 / D-199：**主动放弃不是失败**。
+       * 用户在轮询期间重置 / 换图 / 关掉编辑器 ⇒ 代次已变，本次结果本就该丢弃；
+       * 这时若回填 `lastGoodSrc`，会把用户刚重置的图又换回「处理前」的旧图
+       * （正是 D-183 修过的那类事故）。⇒ 只收尾，不弹窗、不回填。
+       */
+      if (viaJob && isJobAborted(rawErr)) {
+        console.log(`[D-199] ${label} 已放弃等待（期间发生重置/换图/退出）`)
+        setAiBusy(false)
+        hideLoadingSafe()
+        return
+      }
+      /**
+       * P-076 / D-199：任务失败的 error 由后端 `error` 字段原样带回，
+       * 其中超时类文案带内部阈值（「任务超时（超过 240 秒未完成）」）——
+       * D-131 禁止暴露。`toImageJobError()` 把它归一成 `IMAGE_TIMEOUT_MESSAGE`，
+       * 于是下面既有的 `isImageTimeoutError()` 分支自然命中，无需第二套弹窗。
+       */
+      const e = viaJob ? toImageJobError(rawErr) : rawErr
       console.error('AI 图片处理失败', e)
       /**
        * P-073 / S1a：失败回退到处理前的图。
