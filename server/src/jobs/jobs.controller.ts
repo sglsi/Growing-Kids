@@ -8,7 +8,7 @@ interface SubmitBody {
   params?: Record<string, unknown>
 }
 
-const TABLE_OF_TYPE = new Set<JobType>(['ocr-page', 'doc-recognize', 'answer-search', 'search-solve'])
+const TABLE_OF_TYPE = new Set<JobType>(['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance'])
 
 /**
  * 异步任务接口
@@ -36,7 +36,7 @@ export class JobsController {
     let userId = requireUserId(req)
     const type = String(body?.type || '') as JobType
     if (!TABLE_OF_TYPE.has(type)) {
-      throw new BadRequestException(`不支持的任务类型：${String(body?.type)}（可选：ocr-page / doc-recognize / answer-search / search-solve）`)
+      throw new BadRequestException(`不支持的任务类型：${String(body?.type)}（可选：ocr-page / doc-recognize / answer-search / search-solve / image-enhance）`)
     }
     const params = (body?.params && typeof body.params === 'object' ? body.params : {}) as Record<string, unknown>
     // ⚠️ **闸门必须在提交阶段拦，不能留到执行阶段**。
@@ -56,6 +56,11 @@ export class JobsController {
       const kbOnly = type === 'answer-search' && params.mode === 'kb'
       if (!kbOnly) userId = requireAiEnabled(req)
     }
+    // ⚠️ `image-enhance` **刻意不过 `requireAiEnabled`**：与同步端点
+    //    `POST /api/image/process` 完全同口径（那里只 `requireUserId`）——图像
+    //    straighten/enhance 是本地几何与本地超分，不外发任何用户内容。
+    //    若在这里加 AI 闸，就会出现「同步能处理、异步被 403」的两套行为，
+    //    而灰度开关一关又恢复正常，用户只会看到「有时能用有时不能用」。
     const headers = (req.headers || {}) as Record<string, string>
     const data = await this.jobsService.submit(userId, type, params, headers)
     return { code: 200, msg: 'success', data }

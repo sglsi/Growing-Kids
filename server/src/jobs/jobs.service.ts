@@ -14,7 +14,9 @@ import {
   JOB_STAGE, JOB_TTL_MS,
   type JobRow, type JobStatus, type JobType, type JobView,
   type OcrPageJobParams, type DocRecognizeJobParams, type AnswerSearchJobParams, type SearchSolveJobParams,
+  type ImageEnhanceJobParams,
 } from './jobs.types'
+import type { ProcessImageDto } from '../image/image.types'
 
 const TABLE = 'async_jobs'
 const SELECT_COLS = 'id,user_id,type,status,dedupe_key,params,result,error,stage,attempts,created_at,updated_at,started_at,finished_at,expires_at'
@@ -28,7 +30,7 @@ const MAX_RUNNING_TOTAL = 3
 /** 单用户并发：防止一人占满全局闸门 */
 const MAX_RUNNING_PER_USER = 2
 
-const JOB_TYPES: ReadonlyArray<JobType> = ['ocr-page', 'doc-recognize', 'answer-search', 'search-solve']
+const JOB_TYPES: ReadonlyArray<JobType> = ['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance']
 
 /**
  * 异步任务服务
@@ -316,10 +318,85 @@ export class JobsService implements OnModuleInit {
         mode: p.mode === 'ai' ? 'ai' : p.mode === 'kb' ? 'kb' : 'search',
       })
     }
+    if (type === 'image-enhance') {
+      // P-076 / D-199
+      return this.executeImageEnhance(userId, params, forwardHeaders)
+    }
     // search-solve
     const p = params as unknown as SearchSolveJobParams
     if (!p?.question_content?.trim()) throw new BadRequestException('question_content 不能为空')
     return this.searchService.solveQuestion(p.question_content.trim(), userId)
+  }
+
+  /**
+   * P-076 / D-199：图像处理任务（x2 高清扩展 / 自动调正）。
+   *
+   * 🔴 必须与 `ImageController.process()` 的 dispatch **同口径**：
+   *    同一个灰度开关下，同步与异步两条通道的行为不能不一样，否则用户只会
+   *    觉得「有时能用有时不能用」。对应关系（M149 C 组锁住）：
+   *      - `action='auto'`    → `imageService.straighten`
+   *      - `action='enhance'` → `imageService.enhance`
+   *      - `IMG_PIPELINE_MODE=hybrid` 且上面失败 → `imageService.process`（图生图兜底）
+   *      - 限流类错误（429/503）**绝不兜底**：兜底等于绕过并发闸门去调更贵的图生图
+   *
+   * ⛔ 不在这里改 `verify_ocr`：缺省即不传，后端按 `IMG_OCR_VERIFY` 默认**开**；
+   *    只有前端 S3 四档快速通道会显式传 false（P-075 三条件硬闸）。
+   */
+  private async executeImageEnhance(
+    userId: string,
+    params: Record<string, unknown>,
+    forwardHeaders: Record<string, string>,
+  ) {
+    const p = params as unknown as ImageEnhanceJobParams
+    if (!p?.image_url) throw new BadRequestException('image_url 不能为空')
+    if (p.action !== 'auto' && p.action !== 'enhance') {
+      throw new BadRequestException('action 只支持 auto / enhance')
+    }
+    // ⛔ 弃用字段：同步端点在非调试环境直接 400；任务分支同样不放行，
+    //   否则一次任务会 ingest 5 张图，且请求里的 sr_scale 完全不执行。
+    if ((params as { multi_modes?: unknown }).multi_modes === true) {
+      throw new BadRequestException('multi_modes 已弃用，任务不接受')
+    }
+
+    // 只挑允许的字段，不整包透传 params（防止将来新增字段被静默带进 DTO）
+    const dto: ProcessImageDto = {
+      action: p.action,
+      image_url: p.image_url,
+      save: p.save === true,
+    }
+    if (p.action === 'enhance') {
+      if (p.sr_scale === 1 || p.sr_scale === 2) dto.sr_scale = p.sr_scale
+      if (p.sr_mode) dto.sr_mode = p.sr_mode
+      if (p.enhance_preset) dto.enhance_preset = p.enhance_preset
+      if (p.enhance_strength) dto.enhance_strength = p.enhance_strength
+      // 🔴 原样透传：'未传' ≠ false。⛔ 不要写成 `dto.verify_ocr = p.verify_ocr === true`
+      if (typeof p.verify_ocr === 'boolean') dto.verify_ocr = p.verify_ocr
+    } else {
+      if (Array.isArray(p.manual_corners) && p.manual_corners.length === 4) {
+        dto.manual_corners = p.manual_corners
+      }
+      if (p.dewarp_curved === true) dto.dewarp_curved = true
+    }
+
+    const MODE = (process.env.IMG_PIPELINE_MODE || 'hybrid').toLowerCase()
+    if (MODE === 'new' || MODE === 'hybrid') {
+      try {
+        return p.action === 'auto'
+          ? await this.imageService.straighten(userId, dto, forwardHeaders)
+          : await this.imageService.enhance(userId, dto, forwardHeaders)
+      } catch (e) {
+        if (e instanceof HttpException && this.isRateLimitError(e)) throw e
+        if (MODE === 'new') throw e
+        this.logger.warn(`[jobs] 图像处理失败，回退图生图兜底：${(e as Error)?.message ?? String(e)}`)
+      }
+    }
+    return this.imageService.process(userId, dto, forwardHeaders)
+  }
+
+  /** 限流类错误判定（与 `ImageController.isRateLimitError` 同口径） */
+  private isRateLimitError(e: HttpException): boolean {
+    const status = e.getStatus()
+    return status === 429 || status === 503
   }
 
   // ------------------------------------------------------------------
