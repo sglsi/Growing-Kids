@@ -6400,3 +6400,46 @@ exportEdited → drawAndExport → fitWhole = min(1, MAX_CANVAS_SIDE / max(natur
 ### 六、剩余（不得宣称完成）
 
 未发货 / 未真机；**P-073 §六的 C1–C7 七条像素级用例仍一条未落地**（M135 静态、M144 纯函数+静态、M70 真跑正则、M146 是几何不是保存链路）；S3 基础模式仍落本地 1365（G4 未达成）；`editorBackendExport` 灰度开关全仓 0 命中；P0-4 按思傅决定不做。
+
+> ⚠️ 以上「六、剩余」是 14:10 历史快照；C1–C7 / S3 / 灰度开关三项已由 **D-197** 补完。
+
+---
+
+## D-197 S3 基础模式后端确认 + editorBackendExport 灰度开关 + C1–C7 门禁（2026-11-30 15:20）
+
+**状态**：代码完成、本地构建通过，**未发货**（不上传、不提审、不 push；后端零改动）　**关联**：P-073 §3.4/§五/§六/§七、§十一/§十二、评审文档 §10.5、M147、D-195 / D-196
+
+**背景**：思傅在「上传新版开发版」与「先补 P-073 遗留」之间选后者——等代码更完整再一次性打包上传，避免重复传版。
+
+### 一、S3：基础模式确认改走后端（G4）
+
+- `src/lib/highres-export.ts` 新增零依赖纯函数 `planPresetConfirm()`：**四条否决**——`hd`/`original` 不接管、`backendEnabled=false`、无 `enhanceBase` 原始底稿、未知模式；其余四档（`bw`/`gray`/`brighten`/`enhance`）一律 `backend`。
+- `onConfirmEnhance()` 改为按 **`activeMode`** 统一决策，后端调用 `handleAi('enhance', label, { enhance_preset: preset, sr_scale: 1, enhance_strength, gentle_fallback: true }, false, enhanceBase || currentSrc)`。
+- 🔴 **`sourceOverride` 必须传原始底稿**：主图此刻是 `pickEnhanceModeLocal` 的 **1365 本地预览**（`applyImage(out, null)` 把 key 置空），拿它当后端输入等于把低分永久固化。旧 S3 落库恒 1365 的根因就在这。
+- 预览定位改为「选模式用」：面板加一行面客说明「预览用于选择效果；点「确定」后按原图重新处理」，不承诺所见即所得、不露 D-131 禁词，且**只在开关开启时渲染**。
+- **顺带修掉一个既有缺陷**（提案未记）：旧实现把 `shouldUseBrightenFullRes(activePreset)` 抢在最前面，而点「高清扩展」只 `setActiveMode('hd')`、不改 `activePreset`；默认档恰是 `brighten` ⇒ 点「确定」永远命中增亮路径，hd 分支进不去。按 `activeMode` 判定后一并修复。
+
+### 二、灰度开关 `editorBackendExport`（§五/§七）
+
+- **默认 on**（提案白纸黑字；默认关等于 S2/S3 没发货）。`resolveBackendExportFlag()` 只认真布尔，脏值（`''`/`'true'`/`1`/`null`）回落默认。
+- 胶水 `src/lib/editor-export-flag.ts`：`Taro.getStorageSync('gk_flag_editor_backend_export')` + try/catch；提供 `setEditorBackendExport(false)`。**免发版回滚**＝开发者工具 Storage 面板把该 key 设为布尔 `false`。仅本机、面客不加开关 UI。
+- **管辖边界**：只管本提案新引入的后端导出链路——`planHighResExport(backendEnabled)`（S2 旋转/裁剪）与 `planPresetConfirm(backendEnabled)`（S3）。**不绑 S1a/S1b 的复用 key 归档**：那条已发货、有独立 `fresh` 幂等守卫且经生产真 API 实测，绑进来会让「关开关」语义混杂。
+- 关闭后 S2 强制 `local`（连「有 key 必走后端」也让位）、不新增上传；S3 回本地预览即成品。本地加工置空 `currentRef.key` ⇒ 保存/确认自然重新上传，**行为等价于 S2/S3 之前**（M147 B2 锁）。
+
+### 三、C1–C7 七条验收用例（§6.1）
+
+新增 `server/scripts/verify/modules/147-p073-c1-c7-s3-and-backend-flag.mjs`，**11/11**（C1..C7 + A0 + B1–B3）。真跑而非数正则：单编前端决策函数、单编**后端 `enhanceImage(scale=1)` 四档**（输出长边 == 输入）、sharp 真造 2400×3200 / x2 / display 三档量长边、从组件源码抽出 `composeCrop` 函数体真跑两次/三次框叠加（不改动组件，避免破坏 M78/M144 静态锁）。
+
+⚠️ **诚实边界**：C1/C5/C6 的「从库里读 original」「真机点保存看落库条目」需要生产 API 或体验版，本地 verify 不连生产。M147 锁的是三档尺寸机理 + 决策函数 + 源码一致性；**另半边仍列在 §11.8，不得宣称端到端已验收**。
+
+### 四、三条旧断言按新语义更新（非假失败）
+
+M108 C3/C5、M143 E3 锁的是 `shouldUseBrightenFullRes(activePreset)` / `enhance_preset:'brighten'` / `handleAi('enhance','增亮')` 字面量；M145 B1 锁死双具名 import。S3 改变实现契约后统一改为「锁同一语义的新写法」，并由 M147 交叉锁。
+
+### 五、验证
+
+`M18/63/70/91/108/130/133–147` = **195/195**；`tsc` 0 错；`lint:build` 0 warning；`ui:check` 0 违规 / 98 文件；`build:weapp` ✓ 12.49s（产物 `__usePrivacyCheck__: false`，仍是开发态）。
+
+### 六、剩余（不得宣称完成）
+
+① 上传开发版 + 6.3 真机五项（当前后台 `2026.11.30.2` 不含本轮代码）；② **S3 的 p50/p95 实测与 `ocrFallback` 判据复核**（§9.6 实测曾连续三次回退、20–49s；若 p95 > 20s 须走 `POST /api/jobs`，⛔ 不建议关 `verify_ocr`）；③ B-1 真机入口尺寸取证；④ C1/C5/C6 的端到端读库半边。P0-4 按思傅决定不做；`method:check` 137 条历史不合格仍与本轮无关。

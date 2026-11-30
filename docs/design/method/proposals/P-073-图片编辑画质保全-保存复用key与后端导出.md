@@ -1,8 +1,8 @@
 # P-073 · 图片编辑画质保全：保存复用 key + 本地编辑改走后端
 
-> 状态：**S1a 已实施并上线**（2026-11-29，开发版 2026.11.29.6 + 后端 `image.service.js` 已换）；**S1b / S2 已实施、未发货**（2026-11-30，见 §十 / §十一）；**S3 未做**
+> 状态：**S1a 已实施并上线**（2026-11-29，开发版 2026.11.29.7 + 后端 `image.service.js` 已换）；**S1b / S2 / S3 已实施、未发货**（S1b/S2 2026-11-30 14:10，S3 同日 15:20，见 §十一 / §十二）
 > 级别：**分批**——S1a 为 **L1**（纯组件内）；含 S1b 的整体为 **L2**（外溢到 5 个页面）
-> ⚠️ 逐条完成情况以 **§十一** 为准；§四「不做的事」有两条已被 D-194 推翻，§六的 7 条像素级用例仍未落地
+> ⚠️ 逐条完成情况以 **§十一** 为准（已按 15:20 复核更新），实施证据见 **§十二**；§四「不做的事」有两条已被 D-194 推翻；§六的 C1–C7 已由 **M147** 落地「本地可复现半边」，**真机半边（6.3 五项）仍未做**
 > 后端：**零新增接口**（`crop-box` / `enhance` / `POST /api/timeline` 均为线上现有能力，已逐一核实）；
 > S1a 实施时发现需补 `ImageProcessResult` 的归档元数据字段（**补字段，非新接口**，见 §3.6）
 > 来源：`docs/reports/图片编辑差距分析-评审意见与修正-20261129.md` 的 D-1 + D-3（合并为一个提案）
@@ -389,10 +389,10 @@ P0-3 让**编辑器内**的旋转/裁剪产物是真高分（original 2400+）�
 
 ---
 
-## 十一、完成情况逐条核对（2026-11-30 14:10）
+## 十一、完成情况逐条核对（2026-11-30，最后复核 15:20）
 
-> 本节由**代码 + 回归结果**逐条核对，不是照抄提案进度。基准：本轮工作区（S1b / B-1 / B-2 / P3 正文勘误）。
-> **一句话结论**：S1a / S1b / S2 **代码层全部闭环**，S3 **未做**；§六承诺的 7 条**像素级验收用例一条都没落地**，灰度开关也没做。回归 **184/184**（M18/63/70/91/108/130/133~146），`tsc` 0 错、`lint:build` 0 warning、`ui:check` 0 违规。**前端未发货，不得对外宣称「回传路径已保真」**。
+> 本节由**代码 + 回归结果**逐条核对，不是照抄提案进度。基准：S1b / B-1 / B-2 / P3 正文勘误 **+ S3 / 灰度开关 / M147 补完**（§十二）。
+> **一句话结论**：S1a / S1b / S2 / S3 **代码层全部闭环**，灰度开关已实现；§六承诺的 7 条**像素级/行为级用例由 M147 落地**（本地可复现半边）；回归 **195/195**（M18/63/70/91/108/130/133~147），`tsc` 0 错、`lint:build` 0 warning、`ui:check` 0 违规、`build:weapp` 通过。**前端仍未发货、未真机，不得对外宣称「已保真」**。
 
 ### 11.1 四批拆分（§八）
 
@@ -401,27 +401,27 @@ P0-3 让**编辑器内**的旋转/裁剪产物是真高分（original 2400+）�
 | **S1a** | 唯一写入口 + key 状态 + 快照带 key + `handleSave` 复用 | ✅ 已实施并发货（2026.11.29.7） | `applyImage()` / `CurrentImage.fresh` / `handleSave` 快路径；M135 7/7；§9.2 生产真 API 实测 `original 2028×2560` |
 | **S1b** | `handleConfirm` 回传复用 key + 逐页补 `onConfirmUploaded` 取消二次上传 | ✅ **本轮补齐**（未发货） | `planConfirmReturn()` 五条串联否决；10 个挂载点接上；`replaceTimelineImageByKey()`；M145 13/13 |
 | **S2** | 旋转/裁剪走 `crop-box` | ✅ 已实施（未发货） | `planHighResExport()` 三支 + `runHighResExport()`；§十 / D-195；M144 17/17 |
-| **S3** | 基础模式确认走后端 + 预览定位 + 耗时实测 | ❌ **未做** | `onConfirmEnhance` 里 bw/gray/enhance 仍是「本地预览即成品，关面板」（`:2532`）；只有 iOS 的 `brighten` 走后端（D-150） |
+| **S3** | 基础模式确认走后端 + 预览定位 + 耗时实测 | ✅ **本轮补齐（未发货）**，⚠️ p50/p95 实测未做 | `planPresetConfirm()` 四档统一走 `enhance(sr_scale=1)` 且以 `enhanceBase` 原始底稿为源；预览定位文案已加；M147 C4 真跑后端 `enhanceImage` 四档原尺寸。**耗时实测（§3.4 / §9.6）仍是发货前阻断项** |
 
 ### 11.2 验收目标 G1–G6（§一）
 
 | # | 目标 | 判定 | 说明 |
 |---|---|---|---|
-| G1 | 后端结果高分不因保存/回传丢失 | ✅ 代码闭环 / ⚠️ 未像素级回归 | 保存出口有 §9.2 生产真 API 实测（original 2028×2560 vs display 1268×1600）；回传出口本轮补齐。**但 C1 要求的「跑一遍 x2 → 保存 → 读 original」自动化用例没有**，M135 7 条全是静态锁 |
-| G2 | 旋转不降采样 | ✅ 代码闭环 / ⚠️ 未像素级回归 | 走后端 `sharp.rotate` + PNG 直出；失败才退回 1365 本地。**C2 未实现**，真机量输出长边待做 |
-| G3 | 大幅裁剪不降采样 | ✅ 代码闭环 / ⚠️ 未像素级回归 | 同 G2；且 `highResCrop && cropOnly` 老路径（P-032/D-106）刻意不变。**C3 未实现** |
-| G4 | 基础模式落库为原尺寸 | ❌ **未达成** | S3 未做；bw/gray/enhance 确认仍是本地 1365 Canvas 图（key=null） |
-| G5 | 不许存错图 | ✅ 结构防护 / ⚠️ 用例未做 | 唯一写入口 + `src===currentSrc` 双保险 + `fresh` 幂等守卫 + 快照带身份。C5/C6/C7 三条用例未实现 |
-| G6 | 不回退既有体验 | ⚠️ 部分 | 本地预览秒切、回退/对比/四角保留；回归 184/184 是静态 + 纯函数级，**6.3 的五步真机回归未做** |
+| G1 | 后端结果高分不因保存/回传丢失 | ✅ 代码闭环 + C1 本地半边 | 保存出口有 §9.2 生产真 API 实测（original 2028×2560 vs display 1268×1600）；回传出口 S1b 补齐。**M147 C1** 真造 x2/display 三档量长边 + 真跑 `planConfirmReturn` + 源码锁「复用分支无 uploadImage」。⚠️「从库里读 original」仍需生产 API/体验版 |
+| G2 | 旋转不降采样 | ✅ 代码闭环 + C2 像素级 | 走后端 `sharp.rotate` + PNG 直出；失败才退回 1365 本地。**M147 C2** 用 sharp 真跑 2400×3200 转 90°，量输出长边 3200 ≥2400，并锁「有 key 且 display 仅 800px 仍须走后端」 |
+| G3 | 大幅裁剪不降采样 | ✅ 代码闭环 + C3 像素级 | 同 G2；`highResCrop && cropOnly` 老路径刻意不变。**M147 C3** 真跑 `extract` 3/4 幅面，量输出长边 == 选区实际像素且 >1365 |
+| G4 | 基础模式落库为原尺寸 | ✅ **本轮达成（代码层）** | S3 落地：bw/gray/enhance/brighten 四档确认统一走后端 `enhance(sr_scale=1)`，成品带 key。**M147 C4** 单编并真跑后端 `enhanceImage` 四档，断言输出长边 == 输入；⚠️ 未真机验证落库条目 |
+| G5 | 不许存错图 | ✅ 结构防护 + C5/C6/C7 行为级 | 唯一写入口 + `src===currentSrc` 双保险 + `fresh` 幂等守卫 + 快照带身份。**M147 C5/C6/C7** 真跑五步序列、快照还原模型、以及从组件源码抽出真跑的 `composeCrop` 两次框叠加 |
+| G6 | 不回退既有体验 | ⚠️ 部分 | 本地预览秒切、回退/对比/四角保留；回归 195/195 含真跑源码函数与真实像素，但 **6.3 五步真机回归仍未做**，且 S3 引入「预览 ≠ 成品」「确认变慢」两项新体验变量 |
 
 ### 11.3 §三 改动设计
 
 | 项 | 状态 | 差异 / 说明 |
 |---|---|---|
 | 3.1 唯一写入口 + 静态计数检查 | ✅ | `applyImage` 唯一，`setCurrentSrc(` 组件内 1 处（M135 A1） |
-| 3.2 各路径 key 赋值 | ✅ 主体 / ⚠️ 一处保留 | 后端结果 / 旋转 / 裁剪 / 回退 / 重置 / 本地预览都按表落地；**基础模式确认（S3）仍是本地图 ⇒ key=null**（见 G4） |
+| 3.2 各路径 key 赋值 | ✅ | 后端结果 / 旋转 / 裁剪 / 基础模式确认 / 回退 / 重置 / 本地预览都按表落地；S3 后基础模式成品也带 `data.key` |
 | 3.3 旋转与裁剪复用 `crop-box` | ✅ 实现 / ⚠️ 一处不同 | 三支规则按「有 key / 无 key 且 ≤1365 / 无 key 且 >1365」；**提案的「loading 文案改『正在按原图处理』」未做**（仍是「旋转中… / 裁剪中…」） |
-| 3.4 基础模式确认改后端 | ❌ | S3 整批未做（含预览定位文案、p50/p95 实测、jobs 兜底） |
+| 3.4 基础模式确认改后端 | ✅ 主体 / ⚠️ 实测未做 | 四档统一 `enhance(sr_scale=1)` + `enhanceBase` 原始底稿；预览定位文案已加；**p50/p95 实测、>20s 走 `POST /api/jobs` 兜底未做**（§12.4 列为发货前阻断项） |
 | 3.5 保存 / 确认出口 | ✅ | 保存走 `createTimeline({file_key})`；确认走 `onConfirmUploaded(CropUploaded)`；两处共用 `key && fresh && src 一致` 口径 |
 
 **S1b 相对提案多做的两件事**（都是实测中才暴露的）：
@@ -454,20 +454,20 @@ P0-3 让**编辑器内**的旋转/裁剪产物是真高分（original 2400+）�
 | R1 漏改 `setCurrentSrc` → 存错图 | ✅ 唯一写入口 + 确认时再加 `srcMatches` 否决 |
 | R2 快照漏带 key | ✅ `EditorSnapshot` 带 key/thumbKey/meta/fresh（M135 A4） |
 | R3 本地大图多一次上传 | ✅ ≤1365 留本地；>1365 才上传（M144 A2/A3） |
-| R4 `highResBoxRef` 框叠加 | ⚠️ 老路径未动、`composeCrop` 仍在（M144 B3 静态锁），**C7「连续两次裁剪」像素级用例未做** |
-| R5 基础模式变慢 / 预览 ≠ 成品 | ⏸ 未触发（S3 未做） |
-| R6 既有路径交互异常 | ⚠️ 回归 184/184 是静态 + 纯函数级；6.3 真机五项未做 |
+| R4 `highResBoxRef` 框叠加 | ✅ 老路径未动、`composeCrop` 仍在（M144 B3 静态锁），**M147 C7 从组件源码抽出 `composeCrop` 真跑两次/三次叠加** |
+| R5 基础模式变慢 / 预览 ≠ 成品 | ⚠️ **已触发（S3 落地）**：预览定位改为「选模式用」并加了面客说明；但 p50/p95 未实测、`ocrFallback` 判据是否过严（§9.6 连续三次回退）未复核 ⇒ **发货前阻断项** |
+| R6 既有路径交互异常 | ⚠️ 回归 195/195 含真跑源码函数与真实像素；**6.3 真机五项未做** |
 | R7 后端字节数上升 | ✅ 单次 sharp 无推理，观察日志即可 |
-| **R8 只改组件不改调用页** | ✅ **本轮解除（代码层）**；⚠️ 未发货 / 未真机 ⇒ 「不得宣称回传路径已保真」仍然有效 |
-| §七 灰度开关 `editorBackendExport` | ❌ **未实现**（全仓 0 命中）；当前回滚只能靠代码回退 |
+| **R8 只改组件不改调用页** | ✅ **已解除（代码层）**；⚠️ 未发货 / 未真机 ⇒ 「不得宣称回传路径已保真」仍然有效 |
+| §七 灰度开关 `editorBackendExport` | ✅ **本轮实现**：`src/lib/editor-export-flag.ts` + `resolveBackendExportFlag()` / `planPresetConfirm(backendEnabled)` / `planHighResExport(backendEnabled)`；默认 **on**，关闭即完全回到本地导出 + 重新上传（M147 B1/B2 锁） |
 
 ### 11.6 §六 验证计划（**最大遗留**）
 
 | 计划 | 落地 |
 |---|---|
-| 6.1 C1–C7 七条像素级/行为级用例 | ❌ **一条都没实现**。M135 7 条是静态锁，M144 17 条是纯函数 + 静态锁，M70 是「真跑正则」不是像素；本轮 M146 8 条是真跑 sharp 的几何像素断言，但覆盖的是 dewarp/白边，**不是保存/回传链路** |
-| 6.2 静态锁 | ⚠️ 部分：`setCurrentSrc` 计数 ✅、`EditorSnapshot` 带 key ✅；「`onConfirmEnhance` 的 bw/gray/enhance 调 handleAi」❌（S3 未做）、「`MAX_CANVAS_SIDE` 不再被导出路径引用」❌（本地兜底仍引用，属刻意保留） |
-| 6.3 真机回归五项 | ❌ 未做（前端未 rebuild / 未上传体验版） |
+| 6.1 C1–C7 七条像素级/行为级用例 | ✅ **M147 11/11**：C1..C7 逐条编号 + A0 单编 + B1–B3 门禁。真跑 `planHighResExport` / `planConfirmReturn` / `planPresetConfirm` / 后端 `enhanceImage(scale=1)` 四档 / 从组件源码抽出的 `composeCrop`；sharp 真造 2400×3200 与 x2/display 三档并量长边。⚠️ **C1/C5/C6 的「从库里读 original、真机点保存看落库条目」半边仍需生产 API/体验版**（模块头写清边界，不得宣称已端到端验收） |
+| 6.2 静态锁 | ✅ 四处齐：`setCurrentSrc` 计数、`EditorSnapshot` 带 key、`onConfirmEnhance` 四档走后端（M147 B3）、`MAX_CANVAS_SIDE` 仅出现在本地兜底/预览（刻意保留，M144 D1 锁双入口） |
+| 6.3 真机回归五项 | ❌ **未做**（本地 `build:weapp` 已通过，但未上传体验版；当前后台 `2026.11.30.2` 不含 S1b/S2/S3 之后的改动） |
 
 ### 11.7 §四「不做的事」现状（提案已有两条过期）
 
@@ -479,12 +479,69 @@ P0-3 让**编辑器内**的旋转/裁剪产物是真高分（original 2400+）�
 | 不动判定层 / 不面客阈值 | ✅ 遵守 |
 | **不解决入口采样（留给 P-074）** | ❌ **已被 P0-1 / D-194 做掉**：打印轨 `sizeType:['original']` + 2400，识别轨保持 1280 |
 
-### 11.8 下一步（按剩余风险排序）
+### 11.8 下一步（按剩余风险排序，15:20 重排）
 
-1. **P0｜像素级 C1/C2/C3**：用 `storage.readOriginalFor` 读回 original，断言「x2 保存」「2400 旋转」「3/4 幅面裁剪」三条链路的真实长边；这是 §六承诺但一直欠着的东西。
-2. **P0｜真机 6.3 五项**：`build:weapp` → 上传开发版 → 体验版实测（当前 `2026.11.30.2` 不含 S1b/S2 之后的本轮改动）。
-3. **P1｜B-1 入口日志取证**：`src/lib/image-entry-log.ts` 已接入 4 条 chooseMedia 链路，真机拍一张 A4 看 `[B-1][入口尺寸]` 里的 `sizeType=original` 是否真给到 2400 档。
-4. **P1｜S3**：仍按提案 3.4 走，但先做 p50/p95 实测（`enhance` 带两次 OCR 校验，别硬顶微信 60s）。
-5. **P2｜补灰度开关**：`editorBackendExport` 提案承诺过，没做；补一个纯前端开关比出问题时回退代码便宜。
-6. **P3｜文档**：B-2 已纳管（M146 + `verify/tools/` 三脚本 + fixtures）、原报告正文 2480 /「必然损失」/ 100dpi 已勘误（见评审文档 §十）。
+1. **P0｜`build:weapp` 后上传开发版 + 真机 6.3 五项**：C1–C7 的本地半边已过，剩下「从库里读 original」「预览与成品差异是否可接受」「首次拍照无 key 直裁」只能真机回答。当前后台体验版 `2026.11.30.2` 不含本轮任何代码。
+2. **P0｜S3 的 p50/p95 实测与回退判据复核（§3.4 / §9.6）**：`enhance` 默认带两次 OCR 一致性校验，实测曾连续三次 `ocrFallback=true`、20–49s。若 p95 > 20s 必须走已有 `POST /api/jobs` 轮询，**不要硬顶微信 60s**；⛔ 不建议为提速关 `verify_ocr`（唯一质量守门）。
+3. **P1｜B-1 入口日志取证**：真机拍一张 A4，看 `[B-1][入口尺寸]` 里 `sizeType=original` 实际给到的长边。
+4. **P1｜`ocrFallback` 后 S3 的收益口径**：后端原样返回时 `fresh=false`，S1a/S1b 会走重传；需真机确认「基础模式改后端」在回退图上的实际观感，别把「高清没用」放大。
+5. **P2｜C1/C5/C6 的端到端半边**：待体验版可连时，用 `storage.readOriginalFor` 补一条真读库断言（当前 M147 只锁尺寸机理 + 决策 + 源码一致性）。
+6. **P3｜文档**：B-2 / 原报告勘误 / 10.5 收口已完成，无剩余文档项。
+
+---
+
+## 十二、S3 + 灰度开关 + C1–C7 落地记录（2026-11-30 15:20，= D-197）
+
+> 状态：**已实施，未发货**（前端 `build:weapp` 本地通过；后端零改动、无需重启 `gk-api`）。验证模块 **M147 11/11**；相关全量回归 **195/195**。
+
+### 12.1 S3：基础模式确认改走后端（§3.4 / G4）
+
+| 项 | 落地 |
+|---|---|
+| 决策函数 | `src/lib/highres-export.ts` 新增零依赖纯函数 `planPresetConfirm()`：四条否决（hd / original 不接管、开关关、无原始底稿、未知模式），其余四档一律 `backend` |
+| 组件接线 | `onConfirmEnhance()` 改为按 **`activeMode`** 统一决策；后端调用 `handleAi('enhance', label, { enhance_preset: preset, sr_scale: 1, enhance_strength, gentle_fallback: true }, false, enhanceBase \|\| currentSrc)` |
+| 原始底稿 | 🔴 `sourceOverride = enhanceBase \|\| currentSrc` 是硬要求：主图此刻是 `pickEnhanceModeLocal` 产出的 **1365 本地预览**，拿它当后端输入等于把低分永久固化（M147 C4 / M108 C5 锁） |
+| 预览定位 | 面板加一行「预览用于选择效果；点「确定」后按原图重新处理」，不承诺所见即所得；不露阈值/一致性/OCR/识别率（D-131），且**只在开关开启时渲染**（关闭时本地预览即成品，说了就是撒谎） |
+| 高清扩展 | 仍走 `runEnhance(true)` → x2 超分；「原图」仍只回底稿。S3 不接管这两档 |
+
+**顺带修掉一个既有缺陷**（核对时发现的，提案未记）：旧 `onConfirmEnhance` 把 `shouldUseBrightenFullRes(activePreset)` 放在最前面抢分支。面板默认档就是 `brighten`，而点「高清扩展」只 `setActiveMode('hd')`、**不**改 `activePreset` ⇒ 点「确定」永远命中增亮路径，`activeMode === 'hd'` 分支进不去。现按 `activeMode` 判定，四档共用同一出口。
+
+### 12.2 灰度开关 `editorBackendExport`（§五 / §七）
+
+| 项 | 落地 |
+|---|---|
+| 默认 | **on**（提案白纸黑字；默认关等于 S2/S3 没发货）。`EDITOR_BACKEND_EXPORT_DEFAULT = true` |
+| 判据 | `resolveBackendExportFlag()` 只认真布尔，脏值（`'true'` / `1` / 空串 / null）一律回落默认；与 `pickRememberedFlag` 同口径但留在零依赖文件供 verify 真跑 |
+| 胶水 | `src/lib/editor-export-flag.ts`：`Taro.getStorageSync('gk_flag_editor_backend_export')` + try/catch 回落；提供 `setEditorBackendExport(false)`。**免发版回滚**：开发者工具 Storage 面板把该 key 设为布尔 `false`。仅本机、不上传、不跨设备、不进数据库，**面客不加开关 UI** |
+| 管辖 | 只管「本提案新引入的后端导出链路」：`planHighResExport(backendEnabled)`（S2 旋转/裁剪）+ `planPresetConfirm(backendEnabled)`（S3）。**不管已发货的 S1a/S1b 复用 key 归档**——那条有独立 `fresh` 幂等守卫且经生产真 API 实测，绑进来会让「关开关」语义混杂 |
+| 关闭效果 | S2 强制 `local`（连「有 key 必走后端」也让位）、不新增上传；S3 回「本地预览即成品」。本地加工会把 `currentRef.key` 置空 ⇒ 保存/确认自然重新上传，**行为完全等价于 S2/S3 之前**（M147 B2 锁） |
+
+### 12.3 C1–C7 七条验收用例（§6.1）
+
+新增 `server/scripts/verify/modules/147-p073-c1-c7-s3-and-backend-flag.mjs`，**11 条**（C1..C7 + A0 + B1–B3）。真跑而非数正则：
+
+| 用例 | 真跑内容 |
+|---|---|
+| C1 | sharp 真造 x2 成品与 1600 display，量长边差；真跑 `planConfirmReturn`；源码锁「复用分支无 `uploadImage`」 |
+| C2 | sharp 真跑 2400×3200 `rotate(90)` + `extract(FULL_BOX)`，量输出 3200；对比 1365 墙 |
+| C3 | sharp 真跑 3/4 幅面 `extract`，量输出 == 选区像素且 >1365 |
+| C4 | **单编并真跑后端 `enhanceImage(scale=1)` 四档**（bw/gray/brighten/enhance），断言输出长边 == 输入；真跑 `planPresetConfirm` 四档 |
+| C5 | 五步行为序列真跑 `planConfirmReturn`，只有「后端本次产出新图」那一步可复用 key |
+| C6 | 快照模型真跑 src/key/thumbKey/meta/fresh 还原 + 源码锁 `handleUndo` |
+| C7 | **从组件源码抽出 `composeCrop` 函数体真跑**两次/三次框叠加（不改动组件、避免破坏 M78/M144 静态锁） |
+
+⚠️ **诚实边界**：C1/C5/C6 的「从库里读 original / 真机点保存看落库条目」需要生产 API 或体验版，本地 verify 不连生产（红线）。M147 锁的是三档尺寸机理、决策函数与源码一致性；**另半边仍列在 §11.8，不得宣称端到端已验收**。
+
+### 12.4 验证、改动清单与**仍未做**
+
+```
+node scripts/verify/run.mjs M18 M63 M70 M91 M108 M130 M133..M147
+→ 195 用例 / 195 通过 / 0 失败（16.4s）
+npm run tsc        → 0 错      npm run lint:build → 0 warning
+npm run ui:check   → 违规 0 项 / 98 文件    npm run build:weapp → ✓ built in 12.49s
+```
+
+三条旧断言按 S3 新语义更新（**不是假失败，是实现契约变了**）：M108 C3/C5 锁的 `shouldUseBrightenFullRes(activePreset)` 与 `handleAi('enhance','增亮')` 字面量、M143 E3 锁的 `enhance_preset:'brighten'` 字面量、M145 B1 锁死的双具名 import。均改为「锁同一语义的新写法」，并补 M147 交叉锁。
+
+**仍未做（发货前阻断项）**：① 上传开发版 + 6.3 真机五项；② S3 的 p50/p95 实测与 `ocrFallback` 判据复核（§9.6）；③ B-1 真机入口尺寸取证；④ C1/C5/C6 的端到端读库半边。后端零改动、**未 push、未提审**。
 
