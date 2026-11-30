@@ -35,6 +35,12 @@ export interface ExportPlanInput {
   longSide: number
   /** 覆盖 Canvas 上限（测试用），缺省/非法回落 {@link CANVAS_MAX_SIDE} */
   canvasMaxSide?: number
+  /**
+   * P-073 §五/§七 灰度开关 `editorBackendExport`。
+   * `false` = 强制回到本地 Canvas 导出（真机出 R1/R5 类问题时免发版回滚）。
+   * 缺省/`true` = 按下面三支规则正常决策。
+   */
+  backendEnabled?: boolean
 }
 
 export interface ExportPlan {
@@ -56,12 +62,23 @@ export interface ExportPlan {
  * 无 key 且 longSide >  1365      → backend + 先上传（否则被 Canvas 截到 1365）
  * ```
  */
-export function planHighResExport(input: ExportPlanInput): ExportPlan {  const rawMax = Number(input?.canvasMaxSide)
+export function planHighResExport(input: ExportPlanInput): ExportPlan {
+  const rawMax = Number(input?.canvasMaxSide)
   const maxSide = Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : CANVAS_MAX_SIDE
   const rawLong = Number(input?.longSide)
   const longSide = Number.isFinite(rawLong) && rawLong > 0 ? Math.round(rawLong) : 0
   const hasKey = input?.hasKey === true
 
+  // 🔴 灰度开关否决优先于所有分支：关掉就是「完全回到现有本地导出」，
+  //    连「有 key 必须走后端」这条铁律也让位（回滚场景下本来就不该再产出新 key）。
+  if (input?.backendEnabled === false) {
+    return {
+      mode: 'local',
+      needUpload: false,
+      longSide,
+      reason: '灰度开关 editorBackendExport=false：回到本地 Canvas 导出（回滚口径）',
+    }
+  }
   if (hasKey) {
     return {
       mode: 'backend',
@@ -145,4 +162,87 @@ export function planConfirmReturn(input: ConfirmReturnInput): ConfirmReturnPlan 
     return { mode: 'local-path', reason: 'src 与 ref 不一致：key 可能配错图，退回重传' }
   }
   return { mode: 'reuse-key', reason: '后端本次新产出的图已在库：直接回传 key，调用页不再二次上传' }
+}
+
+// ============================================================
+// P-073 §五/§七：灰度开关 editorBackendExport（默认 on）
+// P-073 §3.4：S3 基础模式确认走后端还是留在本地
+// ============================================================
+
+/** storage key。集中在这里，避免组件与运维文档各写一遍拼错（拼错只会「关不掉」，很难发现） */
+export const EDITOR_BACKEND_EXPORT_KEY = 'gk_flag_editor_backend_export'
+
+/**
+ * P-073 §五/§七 白纸黑字：**默认 on**。
+ * 关闭即回到「本地 Canvas 导出 + 重新上传」，后端无需回滚（无新增接口）。
+ */
+export const EDITOR_BACKEND_EXPORT_DEFAULT = true
+
+/**
+ * 只认真正的 boolean；脏值（字符串 'true' / 数字 1 / 空串）一律回落默认。
+ * 与 `src/utils/filter-memory.ts::pickRememberedFlag` 同口径，但单独留一份供 verify 真跑
+ * （highres-export.ts 是零依赖单文件，不能反过来 import Taro 侧的工具）。
+ */
+export function resolveBackendExportFlag(raw: unknown, fallback: boolean = EDITOR_BACKEND_EXPORT_DEFAULT): boolean {
+  return typeof raw === 'boolean' ? raw : fallback
+}
+
+/** 效果面板里的画面模式（`hd` = 高清扩展，单独走 sr_scale=2） */
+export type EnhanceMode = 'original' | 'enhance' | 'brighten' | 'gray' | 'bw' | 'hd'
+/** 后端 `enhance_preset` 接受的四个基础档（normalizeEnhancePreset 全部支持） */
+export type BackendPreset = 'enhance' | 'brighten' | 'gray' | 'bw'
+const BACKEND_PRESETS: readonly string[] = ['enhance', 'brighten', 'gray', 'bw']
+
+export interface PresetConfirmInput {
+  /** 面板当前选中的模式 */
+  mode: EnhanceMode
+  /** 灰度开关；false = 完全回到现状 */
+  backendEnabled: boolean
+  /**
+   * 是否持有「原始底稿」`enhanceBase`。
+   * 🔴 没有底稿时绝不能把当前主图送后端：主图是 `pickEnhanceModeLocal` 产出的
+   *    **1365 本地预览**，拿它当输入等于把低分永久固化，比不改还糟。
+   */
+  hasBase: boolean
+}
+
+export interface PresetConfirmPlan {
+  /** backend = 调后端 enhance；local = 本地预览即成品；none = 本函数不接管 */
+  action: 'backend' | 'local' | 'none'
+  preset: BackendPreset | null
+  reason: string
+}
+
+/**
+ * S3：效果面板点「确定」时，基础画面模式该走哪条路。
+ *
+ * 旧实现（S3 之前）：主图就是 `pickEnhanceModeLocal` 的 1365 本地 Canvas 重绘，
+ * `applyImage(out, null)` 把 key 置空 ⇒ 保存/确认时重新上传，**落库长边恒 1365**（G4 未达成）。
+ * 新实现：`sr_scale=1` + `enhance_preset=<mode>` 送后端，以 `enhanceBase` 原始底稿为源，
+ * 后端 ingest 后返回 key，S1a/S1b 直接复用 ⇒ 输出长边 == 输入长边。
+ *
+ * ⚠️ 四条否决，任何一条不满足都退回现状，绝不让用户「点了确定反而拿到更差的图」。
+ */
+export function planPresetConfirm(input: PresetConfirmInput): PresetConfirmPlan {
+  const v = input || ({} as PresetConfirmInput)
+  if (v.mode === 'hd') {
+    return { action: 'none', preset: null, reason: '高清扩展：由 runEnhance 走 sr_scale=2 超分路径，不归 S3 管' }
+  }
+  if (v.mode === 'original') {
+    return { action: 'none', preset: null, reason: '原图：只回到底稿，不做任何处理（P0-1「原图不超分」）' }
+  }
+  if (v.backendEnabled === false) {
+    return { action: 'local', preset: null, reason: '灰度开关关闭：本地预览即成品，行为与 S3 之前完全一致' }
+  }
+  if (!v.hasBase) {
+    return { action: 'local', preset: null, reason: '没有原始底稿：送 1365 本地预览当输入会把低分固化，必须退化' }
+  }
+  if (!BACKEND_PRESETS.includes(v.mode)) {
+    return { action: 'local', preset: null, reason: `未知模式 ${String(v.mode)}：fail-closed 退回本地` }
+  }
+  return {
+    action: 'backend',
+    preset: v.mode as BackendPreset,
+    reason: '基础模式确认走后端 enhance：sr_scale=1 保原尺寸，成品已入库带 key（G4）',
+  }
 }

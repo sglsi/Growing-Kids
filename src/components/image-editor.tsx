@@ -15,8 +15,10 @@ import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
 import { getWindowSize } from '@/lib/device-info'
 // D-149 / P-061：iOS 拍照默认增亮 + 确认走后端保色原尺寸（平台分叉只在 camera-enhance.ts）
 import { cameraDefaultPreset, shouldUseBrightenFullRes } from '@/lib/camera-enhance'
-// P0-3 / P-073 S2：旋转与裁剪的路径决策（本地 Canvas 有 1365 硬墙，越过去的必须走后端）
-import { planHighResExport, planConfirmReturn } from '@/lib/highres-export'
+// P0-3 / P-073 S2/S3：旋转与裁剪的路径决策（本地 Canvas 有 1365 硬墙，越过去的必须走后端）
+import { planHighResExport, planConfirmReturn, planPresetConfirm } from '@/lib/highres-export'
+// P-073 §五/§七：灰度开关（默认 on，关闭即免发版回滚到本地导出）
+import { readEditorBackendExport } from '@/lib/editor-export-flag'
 
 interface ImageEditorProps {
   visible: boolean
@@ -723,6 +725,8 @@ export default function ImageEditor({
       op,
       hasKey: !!cur.key,
       longSide: Math.max(naturalW, naturalH),
+      // P-073 §五/§七 灰度开关：关掉时连「有 key 必走后端」也让位，完全回到本地 Canvas
+      backendEnabled: readEditorBackendExport(),
     })
     if (plan.mode === 'local') {
       console.log(`[editor] ${op} 走本地 Canvas：${plan.reason}`)
@@ -2495,43 +2499,80 @@ export default function ImageEditor({
   }
 
   // 面板「确定」：确认当前选中模式。
-  //  - 基础模式：主预览已实时落到所选模式（前端本地处理），直接确认即可；
-  //  - 高清扩展：以固定 x2 运行超分并应用（后端；x3/x4 已取消）。
+  //  - 高清扩展：以固定 x2 运行超分并应用（后端；x3/x4 已取消）；
+  //  - 基础模式（S3）：**预览留本地、成品走后端**（P-073 §3.4 / G4）。
   const onConfirmEnhance = () => {
-    // D-150 / P-062：两端统一的「增亮」档「确定」= 走一次后端**单图**增强：
-    //   enhance_preset=brighten（保色，红笔/彩色标注不丢） + sr_scale=1（不放大、原尺寸）。
-    //   ⚠️ 刻意不走后端五图：一次产五种模式随用户增长会吃掉算力，思傅明确不可取；
-    //   ⚠️ 刻意不主动放大：缩图是行业共识，放大只能由用户在「高清扩展」档显式发起（固定 x2）。
-    //   本地那张 1365px 灰度预览只用于看效果/选择，不落库；落库的是这张保色原尺寸成品。
-    //   原图底稿经 sourceOverride 保留，效果面板「切回原图」按钮即切回入口。
-    if (shouldUseBrightenFullRes(activePreset)) {
+    /**
+     * 🔴 P-073 S3 / D-197：决策收口到零依赖纯函数 `planPresetConfirm()`。
+     *
+     * 旧实现把 `shouldUseBrightenFullRes(activePreset)` 放在最前面抢分支：默认档就是
+     * brighten，而面板点「高清扩展」只改 `activeMode`、**不**改 `activePreset` ⇒
+     * 点「确定」会先命中增亮路径，`activeMode === 'hd'` 分支永远进不去。S3 核对时
+     * 发现的既有缺陷，这里按 `activeMode` 统一判定，一并修掉。
+     *
+     * 为什么要走后端：主图此刻是 `pickEnhanceModeLocal` 产出的 **1365 本地 Canvas 重绘**
+     * 且 `applyImage(out, null)` 已把 key 置空，直接确认就落库一张 1365 的图（G4 未达成）。
+     * 后端 `enhance` 以 `enhanceBase`（**原始底稿**，不是预览图）为源、`sr_scale=1`
+     * 不放大，ingest 后返回 key ⇒ 输出长边 == 输入长边，S1a/S1b 可直接复用。
+     */
+    const plan = planPresetConfirm({
+      mode: activeMode,
+      backendEnabled: readEditorBackendExport(),
+      hasBase: !!enhanceBase,
+    })
+    console.log(`[editor][S3] 模式=${activeMode} 决策=${plan.action}：${plan.reason}`)
+
+    // ① 不接管：高清扩展仍走 runEnhance(x2)；「原图」只回底稿、不做处理
+    if (plan.action === 'none') {
+      if (activeMode === 'hd') void runEnhance(true)
+      else setSrPanelOpen(false)
+      return
+    }
+
+    // ② 灰度关闭 / 没有原始底稿：完全保持 S3 之前的行为（本地预览即成品）
+    if (plan.action === 'local') {
+      if (activeMode === 'bw') {
+        Taro.showModal({
+          title: '黑白模式会丢失颜色',
+          content: '整张图会压成纯黑白，插图、图表和照片可能不适合阅读。处理结果会另存为新图片，原图保留。',
+          confirmText: '仍要使用',
+          cancelText: '换一种',
+          success: (r) => { if (r.confirm) setSrPanelOpen(false) },
+        })
+        return
+      }
       setSrPanelOpen(false)
-      void handleAi('enhance', '增亮', {
-        enhance_preset: 'brighten',
+      return
+    }
+
+    // ③ 后端成品：四个基础档同构（brighten 的 D-150「单图保色原尺寸」路径并入此处）
+    const preset = plan.preset as 'enhance' | 'brighten' | 'gray' | 'bw'
+    const label = ({ enhance: '增强并锐化', brighten: '增亮', gray: '灰度', bw: '黑白' } as const)[preset]
+    const runBackendPreset = () => {
+      setSrPanelOpen(false)
+      void handleAi('enhance', label, {
+        enhance_preset: preset,
+        // D-150：1 = 不放大、原尺寸（放大只能由用户在「高清扩展」显式发起）
         sr_scale: 1,
         enhance_strength: enhanceStrength,
+        // D-131：失败按人话提示，不露阈值/一致性/OCR/识别率
         gentle_fallback: true,
+        // 🔴 必须传原始底稿：主图是 1365 本地预览，拿它当输入等于把低分永久固化
       }, false, enhanceBase || currentSrc)
-      return
     }
-    if (activeMode === 'hd') {
-      void runEnhance(true)
-      return
-    }
-    if (activeMode === 'bw') {
+    if (preset === 'bw') {
       // 硬二值化丢掉全部灰阶与颜色，对几何图/图表/彩色插图是破坏性的。
-      // 即使显式选了也要先说清代价，避免「一键把卷子处理成看不懂」。
+      // 即使走后端也要先说清代价（与 S3 之前一致）。
       Taro.showModal({
         title: '黑白模式会丢失颜色',
         content: '整张图会压成纯黑白，插图、图表和照片可能不适合阅读。处理结果会另存为新图片，原图保留。',
         confirmText: '仍要使用',
         cancelText: '换一种',
-        success: (r) => { if (r.confirm) setSrPanelOpen(false) },
+        success: (r) => { if (r.confirm) runBackendPreset() },
       })
       return
     }
-    // 基础画面模式：主图已是本地处理结果，直接确认。
-    setSrPanelOpen(false)
+    runBackendPreset()
   }
 
   return (
@@ -3050,6 +3091,16 @@ export default function ImageEditor({
             style={{ boxShadow: '0 -4px 24px rgba(42,40,37,0.12)' }}
           >
             <Text className="block text-foreground text-base font-medium mb-3">智能高清</Text>
+
+            {/* P-073 §3.4 / S3：预览只用于「选模式」，不承诺所见即所得。
+                后端文档管线与本地 Canvas 算法不同，确认后成品会变；这里先说清，
+                避免用户以为「预览就是最终图」。文案不露阈值/一致性/OCR/识别率（D-131）。
+                灰度关闭时本地预览即成品，不显示这句（否则是说谎）。 */}
+            {readEditorBackendExport() && (
+              <Text className="block text-muted-foreground text-xs mb-3">
+                预览用于选择效果；点「确定」后按原图重新处理
+              </Text>
+            )}
 
             {/* 画面模式 / 高清扩展：用户直接点选 */}
             <Text className="block text-muted-foreground text-xs mb-2">画面模式（点击选择）</Text>
