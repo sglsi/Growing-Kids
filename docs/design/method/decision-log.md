@@ -6407,7 +6407,7 @@ exportEdited → drawAndExport → fitWhole = min(1, MAX_CANVAS_SIDE / max(natur
 
 ## D-197 S3 基础模式后端确认 + editorBackendExport 灰度开关 + C1–C7 门禁（2026-11-30 15:20）
 
-**状态**：代码完成、本地构建通过，**未发货**（不上传、不提审、不 push；后端零改动）　**关联**：P-073 §3.4/§五/§六/§七、§十一/§十二、评审文档 §10.5、M147、D-195 / D-196
+**状态**：代码完成、**已上传开发版 `2026.11.30.3`（2026-11-30 16:5x，见 §七）**；未提审、未发正式版、未 push、**未真机验收**；后端零改动　**关联**：P-073 §3.4/§五/§六/§七/§十一/§十二/§12.5、评审文档 §10.5、M147、D-195 / D-196
 
 **背景**：思傅在「上传新版开发版」与「先补 P-073 遗留」之间选后者——等代码更完整再一次性打包上传，避免重复传版。
 
@@ -6440,6 +6440,22 @@ M108 C3/C5、M143 E3 锁的是 `shouldUseBrightenFullRes(activePreset)` / `enhan
 
 `M18/63/70/91/108/130/133–147` = **195/195**；`tsc` 0 错；`lint:build` 0 warning；`ui:check` 0 违规 / 98 文件；`build:weapp` ✓ 12.49s（产物 `__usePrivacyCheck__: false`，仍是开发态）。
 
-### 六、剩余（不得宣称完成）
+### 六、剩余（不得宣称完成，16:5x 更新）
 
-① 上传开发版 + 6.3 真机五项（当前后台 `2026.11.30.2` 不含本轮代码）；② **S3 的 p50/p95 实测与 `ocrFallback` 判据复核**（§9.6 实测曾连续三次回退、20–49s；若 p95 > 20s 须走 `POST /api/jobs`，⛔ 不建议关 `verify_ocr`）；③ B-1 真机入口尺寸取证；④ C1/C5/C6 的端到端读库半边。P0-4 按思傅决定不做；`method:check` 137 条历史不合格仍与本轮无关。
+① ~~上传开发版~~ → 已于 16:5x 上传 `2026.11.30.3`（见 §七），但 **6.3 真机五项仍待做**；② **S3 的 p50/p95 实测与 `ocrFallback` 判据复核**（§9.6 实测曾连续三次回退、20–49s；若 p95 > 20s 须走 `POST /api/jobs`，⛔ 不建议关 `verify_ocr`）；③ B-1 真机入口尺寸取证；④ C1/C5/C6 的端到端读库半边。P0-4 按思傅决定不做；`method:check` 137 条历史不合格仍与本轮无关。
+
+### 七、发货回写：上传开发版 `2026.11.30.3`（2026-11-30 16:5x）
+
+**授权**：思傅在「上传新版开发版 / 先补 60s 兜底再传 / 暂不推进」中选**上传新版开发版**。范围严格限定「仅上传开发版」；未提审、未发正式版、未 push、未换 `server/dist`、未重启、零生产写入。
+
+**上传前门禁（先修硬阻断）**：`release-check --dev` 首跑 **10 通过 / 2 警告 / 1 阻断**——包内角标 `118b8b6` ≠ HEAD `1c8caac`，因上一轮 `dist` 是在最后 4 个 commit 之前构建的（代码在、角标对不上）。重跑 `build:weapp` ✓ 9.58s，`gen-build-meta` 刷为 `1c8caac` → 复核 **11 通过 / 2 警告 / 0 阻断**。两警告为历史常态：隐私保护校验关闭（开发/体验态允许）、本机备份副本 756h 前。主包 1053 KB / 余量 995 KB。
+
+**产物核验**：`dist` 21 个 JS 文件，`基础模式确认走后端 enhance`、`灰度开关关闭：本地预览即成品`、`没有原始底稿`、`高清扩展：由 runEnhance`、`原图：只回到底稿`、`gk_flag_editor_backend_export`、`预览用于选择效果`、`sr_scale`、`enhance_preset`、`backendEnabled`、`hasBase`、`确认回传复用库内对象`、`[B-1][入口尺寸]` 全部命中 `dist/common.js`；`__usePrivacyCheck__=false` 仍开发态。上一轮 `planPresetConfirm` / `resolveBackendExportFlag` 两个**函数名** MISS 系打包改名/内联，函数体 reason 字面量全在包内 ⇒ **不是代码没进包**。
+
+**上传**：微信 CLI（IDE 自带 `node.exe` + `cli.js`，清代理 + `NO_PROXY=127.0.0.1,localhost`，端口由 `.ide` 动态读得 `15778`、`Get-NetTCPConnection` 确认由 `wechatdevtools` 真实 LISTEN + CDP 9222 在听 ⇒ GUI 真通道非 headless，`islogin` 返回 `{"login":true}` 才传否则 exit 2）：`-v 2026.11.30.3` ⇒ **`√ upload` RC=0**，TOTAL **1.2 MB / 1,210,130 Byte**，AppID `wx48bf5ba9bae0bf39`；上传后 `cli open` 重载 RC=0。一次性脚本 `.tmp/upload-d197.mjs`；`.tmp/` 与 `src/build-meta.ts` 均 gitignore ⇒ 工作区干净、HEAD 仍 `1c8caac`、`origin/main..HEAD=130`。
+
+**🔴 本轮静态复核新查实的阻断风险（未实测）**：`onConfirmEnhance → handleAi → processImage`（`image-editor.tsx:1851` → `api.ts:2299`）走 `Network.request` 且**未传 `timeout`**；`network.ts:75` 把 option 原样透传 `Taro.request` ⇒ 微信 `wx.request` 默认/最大 **60s** 先掐断。`withTimeout(..., opts.timeout || 180000)` 是纯 JS 定时器（`api.ts:112`），管不了底层 socket，180s 是假保险丝。`jobs.ts:8-17` 早已写明该坑，但 `JobType` 只有 `ocr-page/doc-recognize/answer-search/search-solve`，**无 image** ⇒ P-073 §3.4 的 `POST /api/jobs` 轮询兜底目前做不到，补它要动后端。后端 `ocrVerifyEnabled` 默认开（`preset !== 'original'` 参与，`image.service.ts:1967`），两次 OCR 一致性校验是主要耗时；`sr_scale=1` 省放大但省不掉校验。**S3 之前此坑只在「高清扩展」偶发；S3 之后四个基础档每次点「确定」都会走** ⇒ 上传后真机首测头号观察项。异常时免发版回滚：Storage 设 `gk_flag_editor_backend_export=false`。**p50/p95 未实测，不得断言一定超 60s**。另：`processImage` 超时文案写死「90s」，实际 JS 层 180s、真机生效 60s，三处口径不一致（既有小错，本轮未动）。
+
+**顺带排除虚惊**：`handleAi` 1842 行 `compressImage(rawSource)` 看似会把 `enhanceBase` 二次压到 1280；查 diff 旧 D-150 brighten 路径同样未传 `skip_editor_compress`（**非本轮回归**），且 `compressImage` 对远程 URL 直接返回（1700）、长边 ≤ `maxSide` 直接返回（1706），底稿本就在 cap 内；2019 行还专处理「预压产出另一本地文件 ⇒ key 置 null」。**S3 未引入新劣化**。
+
+**仍未做**：6.3 真机五项、S3 p50/p95 + `ocrFallback` 判据复核、B-1 真机入口尺寸取证、C1/C5/C6 端到端读库半边。⛔ 不得宣称「已保真」或「端到端已验收」。
