@@ -53,6 +53,7 @@
 - 🔴 标签竖排（D-145）：chip 必 `whitespace-nowrap`+`flex-shrink-0` 同时有；媒体失败改部分保存。
 - 🔴 拍照增亮（D-150 取代 D-149）：预览图只看效果永不落库；确认走单图 `enhance_preset=brighten + sr_scale=1` 原尺寸不放大；高清才传 scale 2/3/4；禁说「原始像素/99%/识别率」。
 - 🟢 打印 D-091~094：底图读 `GK_PDF_RENDER_SCALE`；前端 Canvas2D `MAX_CANVAS_SIDE=1365` 硬墙，治本走 `POST /api/image/crop-box`；页图 216dpi/裁块 227dpi 已发货，存量 11 题不重裁。
+- 🔴 微信 60s 硬顶（D-198/P-075）：`processImage` 的 `Network.request` 必显式 `timeout`（`resolveImageRequestTimeout()` 封顶 **55s**），JS 层 `withTimeout` 同值；⛔ 180s 假保险丝／「90s」错文案。S3 四档 `sr_scale=1` 可显式 `verify_ocr:false` 快速通道（三条件硬闸、后端零改动），⛔ x2 高清扩展守门不拆、⛔ 全局关 OCR、⛔ 宣称「风险已解决」。明细 `rules/04` D-198。
 
 **侧车与高清（D-129/P-045）**
 - 🔴 两 OCR 侧车：`:9300` legacy 常驻（快无 blocks）/`:9301` `gk-ppsv3`（按需、带 blocks、主路径）；高清不用侧车（本地 sharp），只一致性校验调两次。
