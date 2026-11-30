@@ -315,3 +315,71 @@ C1/C5/C6 需要可读 original 的断言工具——`storage.readOriginalFor` �
 
 - **只覆盖「保存到最近题目」这一个出口**。`handleConfirm`（回传给调用页）仍走本地路径 → 调用方二次上传，高分照丢。**不得对外宣称「回传路径已保真」**。
 - 实测 `enhance x2` 对真实文档图**连续三次 `ocrFallback=true`**（回退原图），耗时 20–49s。这不是本提案引入的，但与 R5 相关：**S3 之前必须先查清回退判据是否过严**，否则「基础模式改后端」会把「高清没用」放大。
+
+---
+
+## 十、S2 实施记录：旋转与裁剪绕开 Canvas 1365（2026-11-30，= 差距评估 P0-3）
+
+> 状态：**已实施，未发货**（前端需 `build:weapp` + 上传 + 体验版验证；后端零改动）。验证模块 **M144（17/17）**。
+
+### 10.1 问题定性：这不是"参数保守"，是渲染器硬限
+
+微信 Canvas 2D 单边最大 **1365**（官方 Bug & Tip 07：最大 1365×1365；08：安卓设大了会 crash / `set width out of range`）。旧实现把「旋转」「确定裁剪」都交给本地 Canvas：
+
+```
+exportEdited → drawAndExport → fitWhole = min(1, MAX_CANVAS_SIDE / max(naturalW, naturalH))
+```
+
+⇒ 2400px 的图转 90° 出来只剩 1365px。**调参无解，只能绕开**：后端 `POST /api/image/crop-box` 在同一张图上 `sharp.rotate()` + `.extract()` + PNG 直出 + ingest，不受 1365 限制。
+
+### 10.2 分支规则（抽成零依赖纯函数 `src/lib/highres-export.ts`）
+
+```
+有 key（图已在库）        → backend，needUpload=false，源是 original
+无 key 且 longSide ≤ 1365 → local，本地更快且无质量损失，省一次上传
+无 key 且 longSide >  1365 → backend，先上传入库再裁/转
+```
+
+**🔴 最容易写错的一条：有 key 时必须走后端，不能用前端看到的尺寸判断。**
+前端 `naturalW/H` 是 `currentSrc`（display 档 ≤1600）的尺寸，而库里 original 往往大得多（后端输出 2400/3200、P0-1 放宽后的原图）。按显示尺寸判断会把「display 800px / original 2400px」误判成小图 ⇒ 高分当场丢掉。M144 **A1** 专锁这条（`hasKey:true, longSide:800` 必须仍是 backend）。
+
+### 10.3 改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `src/lib/highres-export.ts` | **新增**：`planHighResExport()` + `CANVAS_MAX_SIDE`（零依赖纯函数，M144 A 组直接跑） |
+| `src/components/image-editor.tsx` | 新增 `runHighResExport()`；`handleRotate` / `handleConfirmCrop` 改为「后端优先 + 本地兜底」；新增 `FULL_BOX` |
+
+组件内 `runHighResExport()` 职责：按 plan 决定路径 → 本地图先 `uploadImage(purpose='attach')` → `cropBoxHighRes({image_url, box, rotation})` → `applyImage(url, key, thumb, null, fresh=true)` → 重设预览尺寸。
+
+### 10.4 三个必须写明的实现细节
+
+**① 上传用 `purpose='attach'`，不能用 `temp`。**
+`temp` 是 `ref_count=0`、24h 被孤儿 GC 回收的中间态；而这个 key 接下来会成为 `currentRef.key` 被「保存」直接复用（S1a），被回收就等于存了一张空图。M144 B4 锁死。
+
+**② 预览尺寸要按 display 取，不能用后端返回的 `width/height`。**
+后端返回的是 **original** 尺寸，`res.url` 指向 **display** 档（`displayMaxEdge=1600`）。两者不等时（旋转后 2400×3200），拿 original 尺寸当预览尺寸 ⇒ 裁剪框与真实显示图错位、框选整体偏移。故 `Taro.getImageInfo({src: res.url})` 取实际显示尺寸。M144 B5 锁死。
+
+**③ 裁剪要带上当前 `rotation`。**
+本地 `exportEdited()` 默认 `rot = rotation` 会把未烘焙视角一起算进去；后端路径若固定传 0，就会丢掉这个视角。故传 `rotation`（正常烘焙后恒为 0，两者等价）。
+
+### 10.5 失败不阻断：本地兜底保留
+
+后端失败（网络 / 超时 / 侧车异常）时 `runHighResExport` 抛错 → 调用方 `catch` 记 `console.warn` → `done=false` → **仍走本地 `exportEdited`**。会触发 1365 截断，但功能不失效、用户不卡死。M144 D1 锁「两个入口都在，不是二选一」。
+
+### 10.6 detail 页「插图裁剪」老路径保持不变
+
+`highResCrop && cropOnly`（P-032/D-106）仍走原逻辑：`handleConfirmCrop` 只**记框** + 出本地预览，真正的后端高分直裁发生在底部确认 `onConfirmUploaded`。M144 B3 锁死这条分支与 `composeCrop` 叠加逻辑（否则重现「第二次框被当原图框」）。
+
+### 10.7 ⚠️ 收益仍受 S1b 缺口限制（必须说清，不得宣称已保真）
+
+P0-3 让**编辑器内**的旋转/裁剪产物是真高分（original 2400+）。但：
+
+| 出口 | 现状 |
+|---|---|
+| 「保存图片」（`handleSave`，S1a） | ✅ 复用 key 归档，**真保真** |
+| 「使用此图 / 保存并替换原图」（`handleConfirm` → 调用页） | ❌ 仍丢：`onConfirm` 只传本地路径，调用页 `uploadImage` 再压一次 |
+
+即：**旋转/裁剪的高分在「确认回传」这条出口上会被二次上传压回 ≤1600**。根因是 S1b 未做，与 P0-3 无关——`onConfirmUploaded({key,url})` 接口早已存在，只是 `index` / `library` / `subject` 三页没接。
+
+⇒ 下一步（S1b）一旦落地，P0-3 的收益才在回传路径上完整兑现。

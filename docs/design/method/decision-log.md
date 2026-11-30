@@ -6295,3 +6295,63 @@ DTO 标 `@deprecated`；`ImageController.process` 在 enhance 分支**之前**�
 2. **P0-3 1365 墙未动**：旋转/确认/裁剪仍落本地 Canvas。P0-1 放宽的是**采样与上传**，不是渲染器上限——M143 E2 专门守 `MAX_CANVAS_SIDE` 不得被顺手改大（安卓会 crash）。
 3. **P0-4 / P1-4 不做**：按思傅决定。P0-4 风险面已由 `keepFullCanvas`（D-183）缩到「用户自己拉四角」。
 4. **P0-A 未做**：四个常量仍分处两文件，只加了互指注释；真要收口得建 `image-budget.ts` 并前后端同源。
+
+---
+
+## D-195 旋转与裁剪绕开 Canvas 1365 硬墙（P0-3 = P-073 S2）
+
+**日期**：2026-11-30 13:50　**状态**：已实施，**未发货**（前端需发版；后端零改动）　**关联**：P-073 §十、M144、差距评估 §D-3
+
+### 一、定性：1365 是渲染器硬限，不是参数取舍
+
+微信 Canvas 2D 单边最大 **1365**（官方 Bug & Tip 07；08 说安卓设大了会 crash / `set width out of range`）。旧实现「旋转」「确定裁剪」都走本地 Canvas：
+
+```
+exportEdited → drawAndExport → fitWhole = min(1, MAX_CANVAS_SIDE / max(naturalW, naturalH))
+```
+
+⇒ 2400px 的图转 90° 出来只剩 1365px。**调参无解**，只能绕开：后端 `crop-box` 用 sharp `rotate` + `extract` + PNG 直出 + ingest。
+
+### 二、分支规则（纯函数 `planHighResExport`，零依赖）
+
+| 条件 | 路径 | 理由 |
+|---|---|---|
+| 有 key | backend | 源是 original；结果也带 key，后续保存可就地归档 |
+| 无 key 且 longSide ≤ 1365 | local | 本地更快且无质量损失，省一次上传 |
+| 无 key 且 longSide > 1365 | backend + 先上传 | 否则被 Canvas 截到 1365 |
+
+🔴 **有 key 时必须走后端，不能用前端尺寸判断。** 前端 `naturalW/H` 是 display 档（≤1600）的尺寸，库里 original 可能 2400/3200。按显示尺寸判会把「display 800 / original 2400」当小图 ⇒ 高分丢掉。M144 A1 专锁。
+
+### 三、三个实现细节（都是踩过才知道的）
+
+1. **上传用 `purpose='attach'` 不用 `temp`**：temp 是 ref_count=0、24h 被孤儿 GC 回收的中间态，而这个 key 要被「保存」复用，被回收＝存了张空图。
+2. **预览尺寸按 display 取**：后端返回的 `width/height` 是 original 尺寸，`url` 指向 display（1600）。不等时（2400×3200）拿 original 当预览尺寸 ⇒ 裁剪框与显示图错位。用 `getImageInfo(res.url)`。
+3. **裁剪要带当前 `rotation`**：本地 `exportEdited()` 默认 `rot=rotation`，后端固定传 0 会丢掉未烘焙视角。
+
+### 四、失败不阻断
+
+后端失败 → `console.warn` → 退回本地 `exportEdited`（会截断到 1365，但功能不失效）。M144 D1 锁「两个入口都在，不是二选一」。
+
+### 五、detail 页插图裁剪老路径不动
+
+`highResCrop && cropOnly` 仍只记框 + 出本地预览，真正的后端直裁在底部确认 `onConfirmUploaded`。M144 B3 锁 `composeCrop` 叠加，防重现 D-106「第二次框被当原图框」。
+
+### 六、⚠️ 收益仍受 S1b 限制（不得宣称已保真）
+
+| 出口 | 现状 |
+|---|---|
+| 「保存图片」（S1a） | ✅ 复用 key 归档，真保真 |
+| 「使用此图 / 保存并替换原图」 | ❌ `onConfirm` 只传本地路径，调用页再 `uploadImage` 压回 ≤1600 |
+
+根因是 **S1b 未做**（`index` / `library` / `subject` 三页没接 `onConfirmUploaded`），与 P0-3 无关。S1b 落地后 P0-3 收益才在回传路径完整兑现。
+
+### 七、验证
+
+- **M144 新增 17/17**：A 组 7 条跑真函数（`planHighResExport` 分支/边界/非法值）；B 组 5 条锁接线与三个细节；C 组 3 条后端不变量（crop-box 读 original、rotate 早于 extract、PNG 直出）；D 组 1 条双入口；C3 锁 Canvas 1365 真源 / 阈值 0.85 / 倍率仍 1|2。
+- 回归 M136/139/140/141/142/143 + M108/130/18/63/91 = **106/106**；`tsc` 0 错；`lint:build` 通过。
+
+### 八、未做
+
+1. **未发货**：前端要 `build:weapp` → 上传 → 体验版真机验证（旋转大图看输出尺寸是否 >1365）。
+2. **S1b 未做**：回传出口仍丢高分（见六）。
+3. **S3 未做**：基础模式（bw/gray/enhance）确认仍落本地 1365。
