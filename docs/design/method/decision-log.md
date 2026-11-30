@@ -6355,3 +6355,48 @@ exportEdited → drawAndExport → fitWhole = min(1, MAX_CANVAS_SIDE / max(natur
 1. **未发货**：前端要 `build:weapp` → 上传 → 体验版真机验证（旋转大图看输出尺寸是否 >1365）。
 2. **S1b 未做**：回传出口仍丢高分（见六）。
 3. **S3 未做**：基础模式（bw/gray/enhance）确认仍落本地 1365。
+
+---
+
+## D-196 S1b 回传出口复用 key + B-1/B-2/P3 收口（2026-11-30 14:10）
+
+**状态**：代码完成，**未发货**（前端需 `build:weapp` + 上传体验版；后端零改动）　**关联**：P-073 §十一、评审文档 §十、M145 / M146、D-194 / D-195
+
+### 一、S1b：确认回传不再二次上传
+
+`handleConfirm` 之前只 `onConfirm(本地路径)`，调用页自己 `uploadImage` 再传一次 ⇒ 用 display 档（≤1600）或 1365 Canvas 重绘覆盖掉后端刚产出的高分 original（P-073 R8，S1a 只修了「保存」出口）。
+
+- 新增零依赖纯函数 `planConfirmReturn()`（`src/lib/highres-export.ts`）：**五条串联否决**——`hasCallback` / `hasKey` / `fresh` / `srcMatches` / `!pendingCrop`，缺一即退回老路径。32 组穷举只有 1 组复用 key（M145 A4）。
+- `pendingCrop` 是本轮新发现的坑：`cropOnly` 编辑器底部按钮本身要按实时框裁一刀，若直接回传整图 key 会**丢掉用户画的框**。
+- 分支顺序固定：**P-032 高分直裁 → S1b key 复用 → 本地 Canvas 兜底**（M145 B2 锁）。
+- `api.ts` 新增 `replaceTimelineImageByKey()`，`replaceTimelineImage()` 委托它，两条链路共用同一段写库逻辑（将来加字段不会只改一边）。
+- 调用页统一 `string | CropUploaded` 归一（沿用 recognize 既有 `resolveCropResult` 范式）：`index` / `subject` 用 `asUpload(purpose)`，`detail` / `recognize` 就地判断；收到 key 时**不再 uploadImage**。
+
+**挂载点共 10 处**（detail×3、index×1、subject×1、recognize×4、answer-editor×1）。两处**刻意不接**并写进门禁（M145 B6）：`library` 合成页的 `composeItems[i].path` 必须能喂 `uploadFile`；recognize 主编辑器只回填内存 slot、不落库。
+
+⇒ 提案 §3.5 写的「index/library/subject 三页没接」不准确：library 结构不适用，真缺口是 detail 与 recognize 的另 4 处。
+
+### 二、B-1 入口尺寸直接取证
+
+新增 `src/lib/image-entry-log.ts`，四条 chooseMedia 链路各一行 `void logImageEntry(...)`：识别轨（recognize，`default(压缩)`）与打印轨（detail / library / doc-editor，`original`）。输出 `[B-1][入口尺寸] track=… sizeType=… first=WxH bytes=… longSide=…`，只写 debug、不面客、getImageInfo 失败也不阻断。**真机拍一张 A4 才能回答「sizeType=original 到底给不给 2400 档」**，代码写了不等于手机真给了。
+
+### 三、B-2 三个实测脚本纳管
+
+- **M146 8/8**：tsc 单编 `image-dewarp.ts` / `image-rectify.ts` 到 `server/.tmp/`（放在 server 下才能解析 `sharp`），真跑 `straightenImage` / `dewarpBuffer` / `rectifyBySidecar` + sharp 墨迹包围盒像素断言。复现历史结论：自动调正保留 100%、默认裁边 88.3% vs 全画布 110.0%、4% 白边四边各加 42px 且暗像素总数不变。
+- 两张源图入 `verify/fixtures/`；三份原脚本修好路径后搬进 `verify/tools/`（`rectify-probe.cjs` 本地默认 `OCR_RECTIFY=0` 离线，避免 supervisor spawn 等 120s 把人卡住）。
+- ⚠️ 诚实边界：UVDoc 端到端的 `6/0/0/15 → 60/39/13/67` 是 11-29 生产同侧车实测，本地无侧车不重跑；M146 只锁可复现的那一半 + 源码事故档案。
+
+### 四、P3 正文勘误 + 两条假失败
+
+- 原报告正文的 `2480` /「打印必然损失」/ `100dpi` 全部就地改正。**顺带纠正评审 §8.4 自己的推导错误**：2525px 来自 A4 **长边** 297mm ÷ 25.4 × 216，不是「短边 210mm」；2480 是 A4 短边 @**300dpi** 的数，原报告把两个口径混了。P0-A 代码块标 ⛔ 已撤回。
+- **M134 A2**：固定 1600 字符窗口找 `commitHistory(before)`，P0-3 补注释把它推到 +1835 ⇒ 假失败；改用下一个函数做右边界。
+- **M144 B1**：import 正则锁死单具名导入，S1b 加 `planConfirmReturn` 后失配；放宽为「含 planHighResExport 即可」。
+
+### 五、验证
+
+`M18/63/70/91/108/130/133–146` = **184/184**；`tsc` 0 错；`lint:build` 0 warning；`ui:check` 0 违规。
+`method:check` 仍有 137 条历史不合格（旧提案缺 20b 六要素），与本轮无关。
+
+### 六、剩余（不得宣称完成）
+
+未发货 / 未真机；**P-073 §六的 C1–C7 七条像素级用例仍一条未落地**（M135 静态、M144 纯函数+静态、M70 真跑正则、M146 是几何不是保存链路）；S3 基础模式仍落本地 1365（G4 未达成）；`editorBackendExport` 灰度开关全仓 0 命中；P0-4 按思傅决定不做。
