@@ -63,11 +63,14 @@ m.test('C3 增亮「确定」走单图 + 不放大 + 保色，不走五图', (c)
 
 m.test('C4 后端契约 sr_scale 接受 1，scale=1 不放大 + brighten 保色', (c) => {
   const dto = read('server/src/image/image.types.ts')
-  c.ok(/sr_scale\?: 1 \| 2 \| 3 \| 4/.test(dto), 'DTO 契约须接受 scale=1')
+  // 2026-11-30：x3/x4 取消 ⇒ 契约收窄为 1 | 2。本用例守的是「必须接受 1」，
+  // 不是「必须接受 3/4」；上限收窄由 M143 B2 单独守。
+  c.ok(/sr_scale\?: 1 \| 2\b/.test(dto), 'DTO 契约须接受 scale=1（且 2026-11-30 起只到 2）')
   const gate = read('server/src/image/sr-gate.ts')
   c.ok(/export type SrScale = 1 \| 2 \| 3 \| 4/.test(gate), 'SrScale 类型须含 1')
   const svc = read('server/src/image/image.service.ts')
-  c.ok(/\[1, 2, 3, 4\]\.includes\(dto\.sr_scale\)/.test(svc), 'service 须接受 scale=1 而非回落默认 2')
+  c.ok(/normalizeSrScale\(dto\.sr_scale\)/.test(svc),
+    'service 须经 normalizeSrScale 归一（1 原样保留、不会回落成默认 2）')
   const sr = read('server/src/image/image-superres.ts')
   c.ok(/if \(scale === 1\) \{[\s\S]{0,80}lumaUp = Float32Array\.from\(Yn\)/.test(sr), 'scale=1 必须不放大（亮度原尺寸直用）')
   c.ok(/const neutral = preset === 'bw' \|\| preset === 'gray'/.test(sr), 'brighten 不能进中性化名单，否则丢彩色标注')
