@@ -19,6 +19,8 @@ import { cameraDefaultPreset, shouldUseBrightenFullRes } from '@/lib/camera-enha
 import { planHighResExport, planConfirmReturn, planPresetConfirm } from '@/lib/highres-export'
 // P-073 §五/§七：灰度开关（默认 on，关闭即免发版回滚到本地导出）
 import { readEditorBackendExport } from '@/lib/editor-export-flag'
+// P-075 / D-198：微信 60s 硬顶下的超时判据与面客文案（与 api.ts 同源）
+import { IMAGE_TIMEOUT_MESSAGE, isImageTimeoutError } from '@/lib/image-request-policy'
 
 interface ImageEditorProps {
   visible: boolean
@@ -1814,6 +1816,12 @@ export default function ImageEditor({
       skip_editor_compress?: boolean
       /** D-149：失败按 D-131 口径说人话，不弹 HTTP 状态等技术详情 */
       gentle_fallback?: boolean
+      /**
+       * P-075 / D-198：S3 四档快速通道专用。只有 `sr_scale:1` 同时成立时
+       * `api.ts` 才会把后端 verify_ocr 置为 false（三条件硬闸）。
+       * ⛔ 高清扩展 / 其它动作一律不传，OCR 守门不拆。
+       */
+      verify_ocr?: boolean
     },
     /** true = 本次为「限流降级重试」，不再二次降级（防循环） */
     degradedRetry = false,
@@ -2032,7 +2040,19 @@ export default function ImageEditor({
         const info = await Taro.getImageInfo({ src: lastGoodSrc })
         resetBox(info.width, info.height)
       } catch { /* ignore */ }
-      if (opts?.gentle_fallback) {
+      if (isImageTimeoutError(e)) {
+        // P-075 / D-198：微信 60s 硬顶下，55s 显式超时让失败**提前明确发生**。
+        // ⚠️ 不复用 D-150「文字不易识别」：超时的真实含义是「这次没处理完」，
+        //    服务端可能仍在处理；说「文字不易识别」等于把服务侧耗时甩锅给用户的
+        //    照片（P-074 R2 明令禁止的误归因）。文案不露阈值/OCR/秒数（D-131）。
+        console.error('[D-198] 图片处理超时，已保留原图', e)
+        await Taro.showModal({
+          title: '处理时间有点长',
+          content: IMAGE_TIMEOUT_MESSAGE,
+          confirmText: '知道了',
+          showCancel: false,
+        })
+      } else if (opts?.gentle_fallback) {
         // D-149 / D-131：拍照增亮这条路径的失败提示只说人话——
         // 不露 HTTP 状态、阈值、一致性、OCR、识别率或耗时；技术细节只进 console。
         console.error('[D-149] 增亮保色处理失败，已保留原图', e)
@@ -2557,6 +2577,10 @@ export default function ImageEditor({
         enhance_strength: enhanceStrength,
         // D-131：失败按人话提示，不露阈值/一致性/OCR/识别率
         gentle_fallback: true,
+        // P-075 / D-198：S3 四档确认 = 用户已看本地预览并主动选档 + sr_scale=1 不放大
+        // ⇒ 走后端快速通道，跳过两次 OCR 一致性校验（微信 60s 硬顶的主要耗时）。
+        // ⛔ 只此一处声明；x2 高清扩展的 runEnhance 不带，守门一字不动。
+        verify_ocr: false,
         // 🔴 必须传原始底稿：主图是 1365 本地预览，拿它当输入等于把低分永久固化
       }, false, enhanceBase || currentSrc)
     }

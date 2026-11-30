@@ -23,6 +23,12 @@ import type {
 } from '@/types'
 // P-028 / D-045：知识点讲解标签只读字典（Q1② 独立端点，主 result 零改动）
 import type { CurriculumTopicsPayload, CurriculumTopicRow } from '@/lib/curriculum-tags'
+// P-075 / D-198：微信 60s 硬顶下的显式超时 + OCR 守门快速通道硬闸（零依赖纯函数）
+import {
+  IMAGE_TIMEOUT_MESSAGE,
+  resolveImageRequestTimeout,
+  resolveVerifyOcrFlag,
+} from '@/lib/image-request-policy'
 
 export type {
   TimelineItem, Subject, LibraryDoc, DocItem, DocumentFolder, Overview, Paged, ReviewSummary, ReviewPlan, GradeScope,
@@ -108,6 +114,11 @@ async function unwrapResponse<T>(p: Promise<ReqResult>): Promise<T> {
 
 /**
  * 给一个 Promise 加超时：超时则 reject（附带友好文案），避免智能处理/网络请求无限转圈。
+ *
+ * ⚠️ P-075 / D-198：**这是纯 JS `setTimeout`，管不了底层 socket**。
+ * 调用方必须同时给 `Taro.request` 传同一个 `timeout`，否则微信 `wx.request`
+ * 会在 60s 先掐断，而这里还假装能等更久（历史上就是 180s 假保险丝）。
+ * `processImage()` 已把两者统一为 `resolveImageRequestTimeout()` 的同一个值。
  */
 function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -2205,8 +2216,22 @@ async function ensureImageUrl(filePathOrUrl: string): Promise<string> {
 export interface ProcessImageOpts {
   /** true=处理完成后归档进「最近题目」；默认 false=仅预览 */
   save?: boolean
-  /** 整体超时（毫秒），到点直接失败而不无限转圈，默认 90s */
+  /**
+   * 整体超时（毫秒）。🔴 P-075 / D-198：微信 `wx.request` 默认/最大都是 **60s**
+   * （平台硬顶，调不大），本值一律由 `resolveImageRequestTimeout()` 封顶 **55s**，
+   * 且同时传给 `Taro.request` 与 JS 层 `withTimeout`。写远大于硬顶的值不会生效。
+   */
   timeout?: number
+  /**
+   * P-075 / D-198：**enhance 快速通道**。后端契约 `ProcessImageDto.verify_ocr?: boolean`
+   * 早已存在（`image.types.ts`），置 false 可跳过两次 OCR 一致性校验。
+   *
+   * 🔴 不是「随便关守门」：`api.ts` 用 `resolveVerifyOcrFlag()` 三条件硬闸
+   * （`action==='enhance' && sr_scale===1 && 本字段===false`）才透传，
+   * 其余一律不传（fail-closed）。**x2 高清扩展的 OCR 守门一字不动**。
+   * 适用面仅限 P-073 S3 四档基础模式确认（不放大、用户已看本地预览并主动选档）。
+   */
+  verify_ocr?: boolean
   /**
    * 智能高清(enhance)专用：升采样倍率，默认 2，**只支持 1/2**。
    *  - 1 = 不放大（D-150：增亮确认走「原尺寸 + 保色」，不主动增加图片大小）
@@ -2275,6 +2300,8 @@ export interface ProcessImageOpts {
 
 export async function processImage(action: ImageAction, filePathOrUrl: string, opts: ProcessImageOpts = {}) {
   const image_url = await ensureImageUrl(filePathOrUrl)
+  // P-075 / D-198：底层 socket 与 JS 保险丝共用同一个值，杜绝「60s / 90s / 180s」三口径。
+  const requestTimeout = resolveImageRequestTimeout(opts.timeout)
   // 仅按动作携带对应参数，避免污染其它动作的请求体
   const extra: Record<string, unknown> = {}
   if (action === 'enhance') {
@@ -2284,6 +2311,14 @@ export async function processImage(action: ImageAction, filePathOrUrl: string, o
     if (opts.enhance_preset) extra.enhance_preset = opts.enhance_preset
     if (opts.enhance_strength) extra.enhance_strength = opts.enhance_strength
     if (opts.multi_modes) extra.multi_modes = true
+    // 🔴 P-075 D1：只有「enhance + sr_scale=1 + 调用点显式声明」才跳过 OCR 守门。
+    //    x2 高清扩展（runEnhance）永不进这个分支；后端无需改动，契约早已存在。
+    const skipOcr = resolveVerifyOcrFlag({
+      action,
+      sr_scale: opts.sr_scale,
+      verify_ocr: opts.verify_ocr,
+    })
+    if (skipOcr === false) extra.verify_ocr = false
   }
   if (action === 'auto') {
     if (opts.manual_corners?.length === 4) extra.manual_corners = opts.manual_corners
@@ -2303,12 +2338,13 @@ export async function processImage(action: ImageAction, filePathOrUrl: string, o
         method: 'POST',
         data: { action, image_url, save: opts.save === true, ...extra },
         header: authHeaders(),
+        // 🔴 必须显式传：`network.ts` 把 option 原样透传 `Taro.request`，不会自动补。
+        //    不传 = 微信在 60s 无声掐断 socket，JS 层再等也等不到结果。
+        timeout: requestTimeout,
       }),
     ),
-    // 180s：高清扩展（SR + OCR 一致性校验）实测 54s（x2/classical），
-    // x3/x4 与神经网络模式更久，90s 默认值会在真机上被掐断（思傅 2026-10-19 实测）。
-    opts.timeout || 180000,
-    '图片处理超时（90s），可能是原图过大或网络较慢。建议先用「编辑裁剪」缩小图片后重试。',
+    requestTimeout,
+    IMAGE_TIMEOUT_MESSAGE,
   )
 }
 
