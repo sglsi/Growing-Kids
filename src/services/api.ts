@@ -2214,6 +2214,10 @@ async function ensureImageUrl(filePathOrUrl: string): Promise<string> {
 }
 
 export interface ProcessImageOpts {
+  /** D-200/P-077：画面模式滑杆值（0~1）。不传则后端用默认强度 */
+  preset_slider?: number
+  /** D-200/P-077：像素引擎。传 shared 表示用与预览同一份实现出图；不传走旧管线（可回滚） */
+  preset_engine?: 'shared'
   /** true=处理完成后归档进「最近题目」；默认 false=仅预览 */
   save?: boolean
   /**
@@ -2320,6 +2324,13 @@ export function buildProcessImageBody(
     if (opts.enhance_preset) extra.enhance_preset = opts.enhance_preset
     if (opts.enhance_strength) extra.enhance_strength = opts.enhance_strength
     if (opts.multi_modes) extra.multi_modes = true
+    // D-200/P-077：滑杆值必须送到后端，否则「成品」用的永远是默认强度，
+    // 用户在面板里拖到的位置不会生效（此前后端根本没有承接字段）。
+    if (typeof opts.preset_slider === 'number') extra.preset_slider = opts.preset_slider
+    // D-200/P-077：声明「按与预览同一份像素代码出图」。
+    // 后端据此走 shared 引擎（server/src/shared/preset-pixels.ts），而不是它自己那套；
+    // 不传则维持旧行为（可回滚）。
+    if (opts.preset_engine) extra.preset_engine = opts.preset_engine
     // 🔴 P-075 D1：只有「enhance + sr_scale=1 + 调用点显式声明」才跳过 OCR 守门。
     //    x2 高清扩展（runEnhance）永不进这个分支；后端无需改动，契约早已存在。
     const skipOcr = resolveVerifyOcrFlag({

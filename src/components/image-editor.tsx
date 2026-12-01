@@ -20,11 +20,14 @@ import { getWindowSize } from '@/lib/device-info'
 // D-149 / P-061：iOS 拍照默认增亮 + 确认走后端保色原尺寸（平台分叉只在 camera-enhance.ts）
 import { cameraDefaultPreset, shouldUseBrightenFullRes } from '@/lib/camera-enhance'
 // P0-3 / P-073 S2/S3：旋转与裁剪的路径决策（本地 Canvas 有 1365 硬墙，越过去的必须走后端）
-import { planHighResExport, planConfirmReturn, planPresetConfirm } from '@/lib/highres-export'
+import { planHighResExport, planConfirmReturn, planPresetConfirm, type EnhanceMode } from '@/lib/highres-export'
 // P-073 §五/§七：灰度开关（默认 on，关闭即免发版回滚到本地导出）
 import { readEditorBackendExport } from '@/lib/editor-export-flag'
 // P-075 / D-198：微信 60s 硬顶下的超时判据与面客文案（与 api.ts 同源）
+import { applyPresetPixels, PRESET_SLIDER_DEFAULT } from '@/lib/preset-pixels'
 import { IMAGE_TIMEOUT_MESSAGE, isImageTimeoutError } from '@/lib/image-request-policy'
+// D-200/P-077：像素级滤镜的实现已移到 src/lib/preset-pixels.ts（真源 server/src/shared/preset-pixels.ts），
+// 后端成品调用同一份代码，保证「预览 = 成品」。⛔ 不要在本文件里再写一套。
 
 interface ImageEditorProps {
   visible: boolean
@@ -400,7 +403,6 @@ const ENHANCE_STRENGTHS: { value: 'weak' | 'medium' | 'strong'; label: string }[
  *  - gray（灰度）：s 叠加轻微对比，让不同明暗的原图层次都合适
  *  - original：无效果，不展示滑杆
  */
-const PRESET_SLIDER_DEFAULT = 0.5
 
 const SR_MODES: { value: SRMode; label: string; hint: string }[] = [
   { value: 'classical', label: '标准', hint: '轻量锐化 · CPU 友好' },
@@ -441,17 +443,31 @@ export default function ImageEditor({
   const [activePreset, setActivePreset] = useState<string>(cameraDefaultPreset())
   /** 强度档位 */
   const [enhanceStrength, setEnhanceStrength] = useState<'weak' | 'medium' | 'strong'>('medium')
-  /** ⭐ 思傅 2026-10-21：画面模式强度滑杆（0~1，默认 0.5），实时重算预览 */
-  const [presetSlider, setPresetSlider] = useState(PRESET_SLIDER_DEFAULT)
+  /**
+   * ⭐ 画面模式强度滑杆（0~1，默认 0.5），实时重算预览。
+   * D-200/P-077：改为**按档独立**（此前四档共用一个值，拖一档四档全变）。
+   * 未设置过的档一律取 PRESET_SLIDER_DEFAULT；只在本次编辑会话内保留，不跨图持久化。
+   */
+  const [presetSliderByMode, setPresetSliderByMode] = useState<Record<string, number>>({})
+  /** 取某档的滑杆值（缺省 0.5） */
+  const sliderFor = (preset: string): number => {
+    const v = presetSliderByMode[preset]
+    return typeof v === 'number' ? v : PRESET_SLIDER_DEFAULT
+  }
+  /**
+   * 「高清扩展」要放大的基础档。合并 activeMode 后 hd 自身不再携带底层档信息，
+   * 这里显式记住用户最后选中的增强档（默认 enhance），避免又退化成恒 original。
+   */
+  const [hdBasePreset, setHdBasePreset] = useState<'enhance' | 'brighten' | 'gray' | 'bw'>('enhance')
+  /** 允许被「高清扩展」放大的档：原图不在其中（P0-1） */
+  const HD_BASE_PRESETS = ['enhance', 'brighten', 'gray', 'bw'] as const
   /** 多模式预览的「原图底稿」：换模式时以它为输入重新生成，避免在处理结果上二次叠加增强 */
   const [enhanceBase, setEnhanceBase] = useState<string>('')
   const [srPanelOpen, setSrPanelOpen] = useState(false)
-  /**
-   * 智能高清面板中选中的模式：基础画面模式（'original'|'enhance'|'brighten'|'gray'|'bw'）
-   * 或「高清扩展」('hd')。默认 'original'——点开不做任何处理，
-   * 由用户显式选模式；点「确定」时据此决定走 enhance_preset 还是 sr_scale 路径。
-   */
-  const [activeMode, setActiveMode] = useState<'original' | 'enhance' | 'brighten' | 'gray' | 'bw' | 'hd'>('original')
+  // D-200/P-077（2026-12-01）：删掉旧的 `activePreset` 死状态。
+  // 它全文件没有任何 setActivePreset 调用，恒为初始值 'original'——面板里选什么都不会写进去，
+  // 而「点确定」读的正是它 ⇒ 确认效果与用户在面板里看到的效果必然脱钩。
+  // 现在「当前档」只有 activePreset 一个真源，预览与确认同源。
 
   // ── 去手写：框选补擦 + 对比 + 撤销（方案 §5.10 R1/R2）────────────────────
   // eraseMode=true：用户在 result 图上划框，圈出「自动漏擦的手写」
@@ -917,9 +933,9 @@ export default function ImageEditor({
     // D-149：iOS 默认档为增亮（与 dispatchAi 的默认预览一致），其它端保持原默认
     setActivePreset(cameraDefaultPreset())
     setEnhanceStrength('medium')
-    setPresetSlider(PRESET_SLIDER_DEFAULT)
+    setPresetSliderByMode({})
     setEnhanceBase('')
-    setActiveMode('bw')
+    setActivePreset('bw')
     setSrPanelOpen(false)
     setSrMode('classical')
     // 去手写步骤栈 / 框选
@@ -2374,12 +2390,12 @@ export default function ImageEditor({
       // 平台判断集中在 camera-enhance.ts（D-143 台账，M102/M108 有点名断言）。
       const defaultPreset = cameraDefaultPreset()
       if (shouldUseBrightenFullRes(defaultPreset)) {
-        setActiveMode('brighten')
+        setActivePreset('brighten')
         setActivePreset(defaultPreset)
         setSrPanelOpen(true)
         setTimeout(() => { void pickEnhanceModeLocal(defaultPreset) }, 0)
       } else {
-        setActiveMode('original')
+        setActivePreset('original')
         setActivePreset('original')
         setSrPanelOpen(true)
       }
@@ -2407,6 +2423,10 @@ export default function ImageEditor({
   const pickEnhanceModeLocal = async (preset: string, sliderVal?: number) => {
     if (aiBusy || busy) return
     setActivePreset(preset)
+    // 记住基础档，供「高清扩展」放大时使用（D-200：hd 不再自带底层档）
+    if (preset !== 'hd' && preset !== 'original') {
+      setHdBasePreset(preset as 'enhance' | 'brighten' | 'gray' | 'bw')
+    }
     // 原图模式直接回退底稿（无需计算）
     if (preset === 'original') {
       const base = enhanceBase || currentSrc
@@ -2415,7 +2435,7 @@ export default function ImageEditor({
       return
     }
     // 缓存命中：直接切换主图（秒切，无等待）。⚠️ 键必须带滑杆值，否则拖杆后会拿到旧档结果
-    const s = sliderVal !== undefined ? sliderVal : presetSlider
+    const s = sliderVal !== undefined ? sliderVal : sliderFor(preset)
     const cached = modeThumbs[`${preset}@${s.toFixed(2)}`]?.url
     if (cached) {
       // P-073 / S1a：本地预览图库里没有 ⇒ key 必须置空（否则会把预览档当成品归档）
@@ -2447,12 +2467,13 @@ export default function ImageEditor({
    * 节流 160ms（拖动中不逐帧重算，松手立即出最终图），复用 pickEnhanceModeLocal 的缓存。
    */
   const onPresetSliderChange = (val: number) => {
-    setPresetSlider(val)
-    if (activeMode === 'hd' || activeMode === 'original') return
+    // F2/D-200：滑杆按档独立——只写当前档，切档不互相污染（此前四档共用一个值）
+    setPresetSliderByMode((prev) => ({ ...prev, [activePreset]: val }))
+    if (activePreset === 'hd' || activePreset === 'original') return
     if (sliderTimerRef.current) clearTimeout(sliderTimerRef.current)
     sliderTimerRef.current = setTimeout(() => {
       // 重算时不复用「旧滑杆值」的缓存，也不受 modeThumbs 旧键影响（键已带 s）
-      void pickEnhanceModeLocal(activePreset === 'enhance' && activeMode ? activeMode : activePreset, val)
+      void pickEnhanceModeLocal(activePreset, val)
     }, 160)
   }
 
@@ -2529,7 +2550,14 @@ export default function ImageEditor({
   // closePanel=false：处理完保留面板（用于点开即出默认预览 / 切换模式实时预览）。
   const runEnhance = (closePanel = true) => {
     if (closePanel) setSrPanelOpen(false)
-    if (activeMode === 'hd') {
+    if (activePreset === 'hd') {
+      // 🔴 「原图」绝不进超分路径（思傅 2026-11-30 / P0-1）。
+      // D-200 合并状态后，hd 的底层档来自 hdBasePreset —— 它已由类型与写入点限定为四个增强档，
+      // 这里仍保留显式守卫：将来若有人放宽类型或新增写入点，不能让它静默退化成放大原图。
+      if (!(HD_BASE_PRESETS as readonly string[]).includes(hdBasePreset)) {
+        Taro.showToast({ title: '「原图」不放大，请先选一个增强模式', icon: 'none', duration: 2500 })
+        return
+      }
       // 高清扩展：固定 x2 超分 + 推理模式（后端）。
       // ⚠️ multi_modes 必须缺省/false：true 会让服务端返回五模式「预览」
       //   （内部固定 scale=1），真正的超分永远不跑——思傅 2026-10-19 实测
@@ -2537,25 +2565,23 @@ export default function ImageEditor({
       //   P0-1/2026-11-30 起后端已在 controller 层拒绝 multi_modes（见「弃用」注释）。
       //
       // 🔴 「原图」不进这条路径（思傅 2026-11-30）：原图 = 不增强也不放大。
-      //   旧实现把 'original' 从白名单里漏掉 ⇒ 传 undefined ⇒ 服务端 auto 判 mono
-      //   ⇒ 把用户明确要的「原图」静默做成 bw/enhance（可能是硬二值化）。现在
-      //   这里直接拦下并说明，UI 侧也把「高清扩展」置灰（双保险）。
-      if (activePreset === 'original') {
-        Taro.showToast({ title: '「原图」不放大，请先选一个增强模式', icon: 'none', duration: 2500 })
-        return
-      }
-      // 高清扩展 = 当前选中增强模式的放大版，模式原样透传（不再有 undefined 分支）
-      const hdPreset = activePreset as 'enhance' | 'bw' | 'brighten' | 'gray'
+      //   D-200 起 hd 用 hdBasePreset（用户最后选中的增强档），不再有 undefined 分支；
+      //   选中「原图」时 UI 侧已把「高清扩展」置灰（双保险），这里不再需要不可达判断。
+      // 高清扩展 = 当前选中增强模式的放大版，模式原样透传
+      const hdPreset = hdBasePreset
       void handleAi('enhance', '智能高清', {
         sr_scale: SR_SCALE,
         sr_mode: srMode,
         enhance_preset: hdPreset,
         enhance_strength: enhanceStrength,
+        // D-200/P-077：放大后的成品同样走共享像素引擎，保证与预览同源
+        preset_slider: sliderFor(hdPreset),
+        preset_engine: 'shared',
       })
     } else {
       // 基础画面模式已改为前端本地实时处理（见 pickEnhanceModeLocal），
       // 此处仅作兜底：若尚未生成预览则补一次本地渲染（正常不应走到）。
-      void pickEnhanceModeLocal(activeMode)
+      void pickEnhanceModeLocal(activePreset)
     }
   }
 
@@ -2576,9 +2602,9 @@ export default function ImageEditor({
      * 🔴 P-073 S3 / D-197：决策收口到零依赖纯函数 `planPresetConfirm()`。
      *
      * 旧实现把 `shouldUseBrightenFullRes(activePreset)` 放在最前面抢分支：默认档就是
-     * brighten，而面板点「高清扩展」只改 `activeMode`、**不**改 `activePreset` ⇒
-     * 点「确定」会先命中增亮路径，`activeMode === 'hd'` 分支永远进不去。S3 核对时
-     * 发现的既有缺陷，这里按 `activeMode` 统一判定，一并修掉。
+     * brighten，而面板点「高清扩展」只改 `activePreset`、**不**改 `activePreset` ⇒
+     * 点「确定」会先命中增亮路径，`activePreset === 'hd'` 分支永远进不去。S3 核对时
+     * 发现的既有缺陷，这里按 `activePreset` 统一判定，一并修掉。
      *
      * 为什么要走后端：主图此刻是 `pickEnhanceModeLocal` 产出的 **1365 本地 Canvas 重绘**
      * 且 `applyImage(out, null)` 已把 key 置空，直接确认就落库一张 1365 的图（G4 未达成）。
@@ -2586,22 +2612,23 @@ export default function ImageEditor({
      * 不放大，ingest 后返回 key ⇒ 输出长边 == 输入长边，S1a/S1b 可直接复用。
      */
     const plan = planPresetConfirm({
-      mode: activeMode,
+      // activePreset 是 string（面板值可能来自后端默认），此处断言到面板白名单类型
+      mode: activePreset as EnhanceMode,
       backendEnabled: readEditorBackendExport(),
       hasBase: !!enhanceBase,
     })
-    console.log(`[editor][S3] 模式=${activeMode} 决策=${plan.action}：${plan.reason}`)
+    console.log(`[editor][S3] 模式=${activePreset} 决策=${plan.action}：${plan.reason}`)
 
     // ① 不接管：高清扩展仍走 runEnhance(x2)；「原图」只回底稿、不做处理
     if (plan.action === 'none') {
-      if (activeMode === 'hd') void runEnhance(true)
+      if (activePreset === 'hd') void runEnhance(true)
       else setSrPanelOpen(false)
       return
     }
 
     // ② 灰度关闭 / 没有原始底稿：完全保持 S3 之前的行为（本地预览即成品）
     if (plan.action === 'local') {
-      if (activeMode === 'bw') {
+      if (activePreset === 'bw') {
         Taro.showModal({
           title: '黑白模式会丢失颜色',
           content: '整张图会压成纯黑白，插图、图表和照片可能不适合阅读。处理结果会另存为新图片，原图保留。',
@@ -2625,6 +2652,10 @@ export default function ImageEditor({
         // D-150：1 = 不放大、原尺寸（放大只能由用户在「高清扩展」显式发起）
         sr_scale: 1,
         enhance_strength: enhanceStrength,
+        // D-200/P-077：滑杆值 + 引擎声明。后端据此按**同一份像素代码**出图，
+        // 否则用户在面板里拖到的强度根本到不了成品（此前后端连承接字段都没有）。
+        preset_slider: sliderFor(preset),
+        preset_engine: 'shared',
         // D-131：失败按人话提示，不露阈值/一致性/OCR/识别率
         gentle_fallback: true,
         // P-075 / D-198：S3 四档确认 = 用户已看本地预览并主动选档 + sr_scale=1 不放大
@@ -2635,12 +2666,14 @@ export default function ImageEditor({
       }, false, enhanceBase || currentSrc)
     }
     if (preset === 'bw') {
-      // 硬二值化丢掉全部灰阶与颜色，对几何图/图表/彩色插图是破坏性的。
-      // 即使走后端也要先说清代价（与 S3 之前一致）。
+      // D-200/Q3：黑白档已从「硬二值化」改为「文档级高对比灰阶」（实测硬二值化
+      // 会把 OCR 锚点召回从 100% 打到 69%，所谓「文档最清晰」反而最差）。
+      // 不再丢失灰阶 ⇒ 不再需要「会丢颜色/插图不可读」的劝退弹窗；
+      // 只保留「去色」这一条真实代价的提示（面客口径，不露识别率/阈值）。
       Taro.showModal({
-        title: '黑白模式会丢失颜色',
-        content: '整张图会压成纯黑白，插图、图表和照片可能不适合阅读。处理结果会另存为新图片，原图保留。',
-        confirmText: '仍要使用',
+        title: '黑白模式会去掉颜色',
+        content: '整张图转为高对比黑白（背景纯白、文字加深），彩色插图会变成灰色调。处理结果另存为新图片，原图保留。',
+        confirmText: '继续',
         cancelText: '换一种',
         success: (r) => { if (r.confirm) runBackendPreset() },
       })
@@ -2997,7 +3030,7 @@ export default function ImageEditor({
               {ENHANCE_PRESETS.map((p) => {
                 const active = activePreset === p.value
                 // 缓存键带滑杆值（preset@0.50），取当前滑杆档下的图；没有就用该模式任意一张缩略
-                const thumb = modeThumbs[`${p.value}@${presetSlider.toFixed(2)}`]
+                const thumb = modeThumbs[`${p.value}@${sliderFor(p.value).toFixed(2)}`]
                   || Object.entries(modeThumbs).find(([k]) => k.startsWith(`${p.value}@`))?.[1]
                 if (!thumb?.url) return null
                 return (
@@ -3027,13 +3060,13 @@ export default function ImageEditor({
                   <Text className="block text-muted-foreground text-xs">
                     {(SLIDER_HINT[activePreset] || SLIDER_HINT.enhance).title}
                   </Text>
-                  <Text className="block text-foreground text-xs">{Math.round(presetSlider * 100)}</Text>
+                  <Text className="block text-foreground text-xs">{Math.round(sliderFor(activePreset) * 100)}</Text>
                 </View>
                 <Slider
                   min={0}
                   max={100}
                   step={1}
-                  value={Math.round(presetSlider * 100)}
+                  value={Math.round(sliderFor(activePreset) * 100)}
                   activeColor={BRAND}
                   backgroundColor="#E4DED1"
                   blockSize={18}
@@ -3166,13 +3199,12 @@ export default function ImageEditor({
           >
             <Text className="block text-foreground text-base font-medium mb-3">智能高清</Text>
 
-            {/* P-073 §3.4 / S3：预览只用于「选模式」，不承诺所见即所得。
-                后端文档管线与本地 Canvas 算法不同，确认后成品会变；这里先说清，
-                避免用户以为「预览就是最终图」。文案不露阈值/一致性/OCR/识别率（D-131）。
-                灰度关闭时本地预览即成品，不显示这句（否则是说谎）。 */}
+            {/* D-200/P-077：同源后原来的「预览≠成品」免责声明不再成立，已删除。
+                现在后端成品调用与本地预览同一份像素代码（server/src/shared/preset-pixels.ts），
+                ⛔ 不要再写回「按原图重新处理，效果会变」这类提示。 */}
             {readEditorBackendExport() && (
               <Text className="block text-muted-foreground text-xs mb-3">
-                预览用于选择效果；点「确定」后按原图重新处理
+                你调好的模式与强度会一并应用到成品
               </Text>
             )}
 
@@ -3180,7 +3212,7 @@ export default function ImageEditor({
             <Text className="block text-muted-foreground text-xs mb-2">画面模式（点击选择）</Text>
             <View className="flex flex-row flex-wrap gap-2 mb-1">
               {[...ENHANCE_PRESETS, HD_EXTENSION].map((m) => {
-                const active = activeMode === m.value
+                const active = activePreset === m.value
                 // 「原图」与「高清扩展」互斥（思傅 2026-11-30）：原图＝不增强也不放大，
                 // 所以选中原图时高清扩展置灰；点了给原因，不做静默切换。
                 const hdBlocked = m.value === 'hd' && activePreset === 'original'
@@ -3195,7 +3227,7 @@ export default function ImageEditor({
                         Taro.showToast({ title: '「原图」不放大，请先选一个增强模式', icon: 'none', duration: 2500 })
                         return
                       }
-                      setActiveMode(m.value as 'original' | 'enhance' | 'brighten' | 'gray' | 'bw' | 'hd')
+                      setActivePreset(m.value as 'original' | 'enhance' | 'brighten' | 'gray' | 'bw' | 'hd')
                       // 高清扩展：仅展开处理模式子选项（倍率固定 x2），不触发预览
                       if (m.value === 'hd') return
                       // 基础模式：前端本地即时预览（秒切主图），不走后端
@@ -3210,7 +3242,7 @@ export default function ImageEditor({
             </View>
 
             {/* 高清扩展专属：处理模式（倍率固定 x2，x3/x4 已取消 ⇒ 不再有倍率选择器） */}
-            {activeMode === 'hd' && (
+            {activePreset === 'hd' && (
               <View className="mb-1">
                 <Text className="block text-muted-foreground text-xs mb-2 mt-3">处理模式</Text>
                 <View className="flex flex-row gap-2 mb-1">
@@ -3233,19 +3265,19 @@ export default function ImageEditor({
 
             {/* ⭐ 思傅 2026-10-21：强度滑杆（默认 0.5），拖动实时重算当前模式预览——
                 不同来源图片明暗/清晰度不同，三档不够用，交给用户自己调到满意 */}
-            {activeMode !== 'hd' && activeMode !== 'original' ? (
+            {activePreset !== 'hd' && activePreset !== 'original' ? (
               <View className="mb-4 mt-3">
                 <View className="flex flex-row items-center justify-between mb-2">
                   <Text className="block text-muted-foreground text-xs">
-                    效果强度（{activeMode === 'bw' ? '黑白' : activeMode === 'gray' ? '灰度' : activeMode === 'brighten' ? '增亮' : '增强并锐化'}）
+                    效果强度（{activePreset === 'bw' ? '黑白' : activePreset === 'gray' ? '灰度' : activePreset === 'brighten' ? '增亮' : '增强并锐化'}）
                   </Text>
-                  <Text className="block text-foreground text-xs">{Math.round(presetSlider * 100)}</Text>
+                  <Text className="block text-foreground text-xs">{Math.round(sliderFor(activePreset) * 100)}</Text>
                 </View>
                 <Slider
                   min={0}
                   max={100}
                   step={1}
-                  value={Math.round(presetSlider * 100)}
+                  value={Math.round(sliderFor(activePreset) * 100)}
                   activeColor={BRAND}
                   backgroundColor="#E4DED1"
                   blockSize={18}
@@ -3256,7 +3288,7 @@ export default function ImageEditor({
                 />
                 <View className="flex flex-row items-center justify-between mt-1">
                   <Text className="block text-muted-foreground text-xs">
-                    {(SLIDER_HINT[activeMode] || SLIDER_HINT.enhance).left}
+                    {(SLIDER_HINT[activePreset] || SLIDER_HINT.enhance).left}
                   </Text>
                   <View
                     className="block text-muted-foreground text-xs"
@@ -3265,14 +3297,14 @@ export default function ImageEditor({
                     恢复默认
                   </View>
                   <Text className="block text-muted-foreground text-xs">
-                    {(SLIDER_HINT[activeMode] || SLIDER_HINT.enhance).right}
+                    {(SLIDER_HINT[activePreset] || SLIDER_HINT.enhance).right}
                   </Text>
                 </View>
               </View>
             ) : null}
 
             {/* 增强强度（P1）：把"是否过头"的把控权交给用户 */}
-            {activeMode === 'hd' && (
+            {activePreset === 'hd' && (
               <>
             <Text className="block text-muted-foreground text-xs mb-2 mt-3">增强强度</Text>
             <View className="flex flex-row gap-2 mb-4">
@@ -3497,494 +3529,4 @@ function clampCrop(r: Rect): Rect {
   x = clamp(x, 0, 1 - w)
   y = clamp(y, 0, 1 - h)
   return { x, y, w, h }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 智能高清·基础画面模式：前端像素级滤镜（对标扫描王/夸克的即时预览）
-// 这些运算在客户端 Canvas 完成，点击即出预览，不依赖后端推理与网络往返。
-// 仅「高清扩展」(x2/x3/x4 超分) 才走后端模型。
-// ─────────────────────────────────────────────────────────────────────────────
-
-function clamp255(v: number): number {
-  return v < 0 ? 0 : v > 255 ? 255 : v
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 光照归一化（思傅 2026-10-22 引入，对标主流扫描App的「Magic Color」管线）
-//
-// 主流应用（扫描全能王 Magic Color / Adobe Scan 增强 / Microsoft Lens）与本地实现
-// 的最大差距**不在二值化算法本身**，而在前置的光照归一化：
-//
-//   手机照片 I(x,y) = 纸面反射率 R(x,y) × 空间非均匀光照 L(x,y)（手影/灯影/渐变）
-//   直接对 I 做阈值或对比处理，阴影区背景被一起压暗 ⇒ 文字与背景同时变灰
-//   ⇒ 花斑、黑团、淡字丢失（此前 Sauvola 只能部分补救）。
-//
-// 业界标准做法（Retinex 分解）：
-//   ① 估计背景面 I_bg：灰度**形态学膨胀**（核 > 笔画宽，把深色笔画「填掉」，只留纸面）
-//      + **大半径平滑**（去掉残留笔画边缘与纸纹）⇒「如果没有墨迹，纸在这里该有多亮」
-//   ② 归一化 I_norm = I × 255 / max(I_bg, ε)
-//      阴影是**乘性**衰减（L_shadow = 0.25·L_ambient），该标量在分子分母中完全抵消
-//      ⇒ 阴影区被拉回与亮区一致；三通道共用同一标量 ⇒ 彩色不偏色（色度不变性）
-//   ③ 之后再做对比拉伸 / 自适应二值化，输入已是一片「光照均匀的白纸」。
-//
-// 实测参考参数（10万+文档图像口径）：膨胀核 11×11（7–21，必须 > 笔画宽）；
-// 平滑核 31×31（21–51，取膨胀核 3~5 倍）。
-//
-// 性能：背景面是低频场，在 1/4 降采样网格上算再双线性插回，内存与耗时降 ~16×。
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** 可分离最大值滤波（灰度膨胀）：行→列两遍，O(n)。src/tmp/out 互不重叠 */
-function maxFilter(src: Float32Array, w: number, h: number, k: number, tmp: Float32Array, out: Float32Array) {
-  const r = (k - 1) >> 1
-  const dq = new Int32Array(Math.max(w, h))
-  for (let y = 0; y < h; y++) {
-    const row = y * w
-    let head = 0, tail = 0, next = 0
-    for (let x = 0; x < w; x++) {
-      const hi = x + r < w ? x + r : w - 1
-      while (next <= hi) {
-        const v = src[row + next]
-        while (tail > head && src[row + dq[tail - 1]] <= v) tail--
-        dq[tail++] = next++
-      }
-      const lo = x - r
-      while (head < tail && dq[head] < lo) head++
-      tmp[row + x] = src[row + dq[head]]
-    }
-  }
-  for (let x = 0; x < w; x++) {
-    let head = 0, tail = 0, next = 0
-    for (let y = 0; y < h; y++) {
-      const hi = y + r < h ? y + r : h - 1
-      while (next <= hi) {
-        const v = tmp[next * w + x]
-        while (tail > head && tmp[dq[tail - 1] * w + x] <= v) tail--
-        dq[tail++] = next++
-      }
-      const lo = y - r
-      while (head < tail && dq[head] < lo) head++
-      out[y * w + x] = tmp[dq[head] * w + x]
-    }
-  }
-}
-
-/** 可分离盒式模糊（滑动求和），O(n)。用大盒式近似中值——背景面本就该平滑 */
-function boxBlur(src: Float32Array, w: number, h: number, k: number, tmp: Float32Array, out: Float32Array) {
-  const r = (k - 1) >> 1
-  const inv = 1 / k
-  for (let y = 0; y < h; y++) {
-    const row = y * w
-    let sum = 0
-    for (let i = -r; i <= r; i++) { const xi = i < 0 ? 0 : i >= w ? w - 1 : i; sum += src[row + xi] }
-    for (let x = 0; x < w; x++) {
-      tmp[row + x] = sum * inv
-      const ai = x + r + 1
-      sum += src[row + (ai >= w ? w - 1 : ai)] - src[row + (x - r < 0 ? 0 : x - r)]
-    }
-  }
-  for (let x = 0; x < w; x++) {
-    let sum = 0
-    for (let i = -r; i <= r; i++) { const yi = i < 0 ? 0 : i >= h ? h - 1 : i; sum += tmp[yi * w + x] }
-    for (let y = 0; y < h; y++) {
-      out[y * w + x] = sum * inv
-      const ai = y + r + 1
-      sum += tmp[(ai >= h ? h - 1 : ai) * w + x] - tmp[(y - r < 0 ? 0 : y - r) * w + x]
-    }
-  }
-}
-
-/**
- * 光照归一化主入口：估计纸面背景并按除法拉平光照（去阴影 / 光照不均）。
- * @param strength 0=不处理，1=完全归一化；中间值按比例混合，避免过度抹掉纸纹与淡印
- */
-function normalizeIllumination(d: Uint8ClampedArray, w: number, h: number, strength = 1) {
-  if (strength <= 0 || w < 32 || h < 32) return
-  const DS = 4
-  const gw = Math.max(6, Math.ceil(w / DS))
-  const gh = Math.max(6, Math.ceil(h / DS))
-  const odd = (v: number) => (v % 2 === 0 ? v + 1 : v)
-  // 核随降采样后的短边自适应：膨胀核必须 > 笔画宽（1/4 尺度上笔画约 1~2px）
-  const shortS = Math.min(gw, gh)
-  const kDil = odd(Math.max(5, Math.min(15, Math.round(shortS / 30))))
-  const kBlur = odd(Math.max(15, Math.min(41, Math.round(shortS / 8))))
-
-  // ① 降采样灰度（盒式平均，天然抗噪）
-  const small = new Float32Array(gw * gh)
-  for (let y = 0; y < gh; y++) {
-    const y0 = y * DS
-    const y1 = Math.min(h, y0 + DS)
-    for (let x = 0; x < gw; x++) {
-      const x0 = x * DS
-      const x1 = Math.min(w, x0 + DS)
-      let s = 0, c = 0
-      for (let yy = y0; yy < y1; yy++) {
-        const row = yy * w
-        for (let xx = x0; xx < x1; xx++) {
-          const i = row + xx
-          s += 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
-          c++
-        }
-      }
-      small[y * gw + x] = c ? s / c : 0
-    }
-  }
-  // ② 背景面：膨胀抹笔画 → 大半径平滑
-  const t1 = new Float32Array(gw * gh)
-  const dil = new Float32Array(gw * gh)
-  const bg = new Float32Array(gw * gh)
-  maxFilter(small, gw, gh, kDil, t1, dil)
-  boxBlur(dil, gw, gh, kBlur, t1, bg)
-
-  // ③ 双线性插回全图，逐像素乘增益（三通道同一标量 ⇒ 不偏色）
-  const GAIN_MAX = 2.0 // 原 3.5：暗背景/大面积中间调被整体洗白、层次压平
-  const GAIN_MIN = 0.5
-  for (let y = 0; y < h; y++) {
-    const sy = (y + 0.5) / DS - 0.5
-    let y0 = Math.floor(sy)
-    let ty = sy - y0
-    if (y0 < 0) { y0 = 0; ty = 0 }
-    if (y0 > gh - 2) { y0 = gh - 2; ty = 1 }
-    for (let x = 0; x < w; x++) {
-      const sx = (x + 0.5) / DS - 0.5
-      let x0 = Math.floor(sx)
-      let tx = sx - x0
-      if (x0 < 0) { x0 = 0; tx = 0 }
-      if (x0 > gw - 2) { x0 = gw - 2; tx = 1 }
-      const b00 = bg[y0 * gw + x0]
-      const b01 = bg[y0 * gw + x0 + 1]
-      const b10 = bg[(y0 + 1) * gw + x0]
-      const b11 = bg[(y0 + 1) * gw + x0 + 1]
-      const bgv = b00 * (1 - tx) * (1 - ty) + b01 * tx * (1 - ty) + b10 * (1 - tx) * ty + b11 * tx * ty
-      let a = 255 / (bgv > 1 ? bgv : 1)
-      if (a > GAIN_MAX) a = GAIN_MAX
-      else if (a < GAIN_MIN) a = GAIN_MIN
-      const gain = 1 + (a - 1) * strength
-      const i = y * w + x
-      d[4 * i] = clamp255(d[4 * i] * gain)
-      d[4 * i + 1] = clamp255(d[4 * i + 1] * gain)
-      d[4 * i + 2] = clamp255(d[4 * i + 2] * gain)
-      d[4 * i + 3] = 255
-    }
-  }
-}
-
-/**
- * 百分位对比拉伸：用 low%~high% 分位（而非 min/max，抗极值）把有效灰度区间拉到 0..255。
- * 动态范围本来就不宽（hi-lo<16）时不动，避免放大噪点。
- */
-function stretchPercentileGray(gray: Float32Array | Float64Array, n: number, lowPct = 0.02, highPct = 0.98) {
-  const hist = new Uint32Array(256)
-  for (let i = 0; i < n; i++) {
-    const v = gray[i] | 0
-    hist[v < 0 ? 0 : v > 255 ? 255 : v]++
-  }
-  let lo = 0, hi = 255, acc = 0
-  const loTarget = n * lowPct
-  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= loTarget) { lo = v; break } }
-  acc = 0
-  const hiTarget = n * (1 - highPct)
-  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= hiTarget) { hi = v; break } }
-  if (hi - lo < 16) return
-  const scale = 255 / (hi - lo)
-  for (let i = 0; i < n; i++) gray[i] = (gray[i] - lo) * scale
-}
-
-/**
- * 文档曲线（对标保色分段 S 曲线）：
- *   v ≥ thetaHigh → 255（背景白化：纸纹 / 背面透印字压白）
- *   v <  thetaLow  → v·gammaDark（墨迹加深，压暗铅笔/圆珠笔）
- *   中间调线性拉伸到 [betaFloor, 255]，斜率 >1 扩展对比
- */
-function applyDocumentCurve(gray: Float32Array, n: number, thetaHigh = 214, thetaLow = 40, gammaDark = 0.78, betaFloor = 30) {
-  const slope = (255 - betaFloor) / (thetaHigh - thetaLow)
-  for (let i = 0; i < n; i++) {
-    const v = gray[i]
-    gray[i] = v >= thetaHigh ? 255 : v < thetaLow ? v * gammaDark : betaFloor + (v - thetaLow) * slope
-  }
-}
-
-/** 把灰度数组写回 RGBA（三通道同值） */
-function writeGrayToRgba(d: Uint8ClampedArray, gray: Float32Array, n: number) {
-  for (let i = 0; i < n; i++) {
-    const v = clamp255(gray[i])
-    d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = v
-    d[4 * i + 3] = 255
-  }
-}
-
-/** 从 RGBA 取灰度 */
-function readGray(d: Uint8ClampedArray, n: number): Float32Array {
-  const g = new Float32Array(n)
-  for (let i = 0; i < n; i++) g[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
-  return g
-}
-
-/**
- * 基础模式像素处理：
- *  - original：原样直出
- *  - gray：灰度（保留层次）
- *  - brighten：增亮 + 轻度提对比（偏暗/阴影图）
- *  - enhance：增强并锐化（提对比 + 3x3 非锐化，让印刷体更清晰）
- *  - bw：白底黑字二值化（Sauvola 局部自适应阈值 + 中值去斑 + 自动反相纠正，
- *    确保背景白、文字黑、干净清晰；对阴影/噪点照片鲁棒，实测见 binarizeWhiteBgBlackInk 注释）
- *
- * ⚠️ 所有模式共用前置 `normalizeIllumination`（去阴影/光照不均）——
- *    2026-10-22 对标主流扫描App补上的关键一环。此前各模式直接吃原始照片，
- *    一遇手影/灯影就被带崩；现在输入已是一片「光照均匀的白纸」。
- */
-function applyPresetPixels(
-  d: Uint8ClampedArray,
-  n: number,
-  w: number,
-  h: number,
-  preset: string,
-  strength: 'weak' | 'medium' | 'strong',
-  slider: number = PRESET_SLIDER_DEFAULT,
-) {
-  if (preset === 'original') return
-
-  // ── 共用前置：光照归一化（去阴影/光照不均）──────────────────────────────
-  // 固定较强力度 0.9：Retinex 分解的纯增益步，不做反而把手影留给后续处理。
-  normalizeIllumination(d, w, h, 0.5) // 原固定 0.9：光照归一化过强会洗掉浅色笔迹
-
-  if (preset === 'gray') {
-    // 灰度 + 文档曲线（背景白化 + 中间调对比扩展），滑杆再叠一层用户对比
-    const g = readGray(d, n)
-    stretchPercentileGray(g, n)
-    applyDocumentCurve(g, n)
-    const contrast = 1.0 + slider * 0.55
-    for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
-    writeGrayToRgba(d, g, n)
-    return
-  }
-
-  if (preset === 'brighten') {
-    // 思傅 2026-10-22 反馈「增亮把文字处理得比较淡、看不清」。
-    //
-    // 根因：Gamma 提亮是**全画面**抬升，文字（暗）也被一起抬亮（实测 40 → 61）；
-    // 而旧文档曲线 thetaLow=46 又把 61 判进「中间调」继续抬到 66
-    // ⇒ 文字比原图还淡（背景 240→255，对比反而从 200 掉到 188）。
-    //
-    // 修法：增亮只管**背景**，文字必须更深。
-    //  ① 提亮幅度收敛（阴影已由前置光照归一化处理，不必再猛提）：gamma 1→0.70
-    //  ② 文档曲线把「墨」的判定阈值抬到 90 并加强压暗（gammaDark 0.55）
-    //     ⇒ 文字落在墨区被压暗（实测 40 → ~22），比原图更深更清晰；
-    //        背景 ≥214 一律拉到纯白 255。
-    // 净效果：画面更亮更干净，且文字对比从 200 提升到 ~233。
-    const g = readGray(d, n)
-    const gamma = 1 - slider * 0.30 // s=0 → 1（不动）；s=1 → 0.70（明显提亮）
-    for (let i = 0; i < n; i++) g[i] = 255 * Math.pow(g[i] / 255, gamma)
-    applyDocumentCurve(g, n, 214, 90, 0.55, 30)
-    const contrast = 1.0 + slider * 0.15
-    for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
-    writeGrayToRgba(d, g, n)
-    return
-  }
-
-  if (preset === 'enhance') {
-    // 对比拉伸 + 非锐化；保色（不动色度），只拉亮度与边缘
-    const g = readGray(d, n)
-    stretchPercentileGray(g, n, 0.02, 0.98) // 原 0.01/0.995 极值分位把淡色内容一起拉向 0/255
-    const a = 1.0 + slider * 0.6 + (strength === 'strong' ? 0.2 : strength === 'weak' ? -0.15 : 0)
-    const b = slider * 20
-    for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * a + 128 + b
-    writeGrayToRgba(d, g, n)
-    sharpen3x3(d, w, h, Math.min(0.6, 0.15 + slider * 0.45)) // 原上限 1.65 且无 halo 限幅，产生白边/笔画粘连
-    return
-  }
-
-  if (preset === 'bw') {
-    // 思傅 2026-10-21：纯扫 Sauvola k 会让两端崩（s 小→字糊成黑团，s 大→全白）。
-    // 改为「稳健基线 + 滑块控制墨迹粗细」，两端都保持可读。
-    binarizeWhiteBgBlackInk(d, n, w, h, slider)
-    return
-  }
-}
-
-/**
- * 白底黑字二值化（Sauvola 局部自适应阈值 + 3x3 中值去斑 + 自动反相兜底）。
- *
- * ── 为什么必须用局部自适应（思傅 2026-10-19 实测换来的） ─────────────────
- * 旧实现是「3x3 模糊 + 全局 Otsu」：在**光照不均**（阴影渐变）或**高噪点**
- * （屏拍/翻拍/压缩 artifacts）照片上，全局阈值无法适应画面各区域亮度差异，
- * 整张图会变成花斑噪点——用户截图实证：数学试卷拍屏后点「黑白」直接成花屏。
- *
- * Sauvola 是文档二值化的业界标准：逐像素按「局部均值 μ 与局部标准差 σ」
- * 计算阈值 T = μ·(1 + k·(σ/R − 1))，阴影区/噪点区都能正确分离墨迹与背景。
- * 积分图（summed-area table）把窗口统计从 O(n·win²) 降到 O(n)，手机端可跑。
- * 参数经真实故障图 A/B 实测定型：k=0.2、窗口 = max(15, 短边/15) 取奇、
- * R=128、3x3 中值去孤立斑（保标点：中值阈 5/9 邻域）。
- */
-/**
- * 白底黑字二值化（思傅 2026-10-21 重做：稳健基线 + 滑块微调墨迹粗细）。
- *
- * 完整管线（2026-10-22 对标主流扫描App补强）：
- *   ① 光照归一化（由调用方 applyPresetPixels 前置完成）——去手影/灯影/光照渐变
- *   ② 百分位对比拉伸——把淡印的低动态范围拉开，Sauvola 才判得出细笔画
- *   ③ Sauvola 局部自适应阈值（固定 k=0.2，窗口随短边自适应）
- *   ④ 3x3 中值去斑（孤立噪点抹掉，成片笔画保留，标点不误伤）
- *   ⑤ 滑块控制墨迹粗细（±2px 形态学）
- *   ⑥ 自动反相兜底（暗背景照片）
- *
- * ── 为什么不用「扫 Sauvola k」调滑块（2026-10-21 教训）────────────────
- * 旧实现滑块线性映射到 Sauvola 的 k（自适应程度）：s→0 时阈值抬高、判墨暴增，
- * 字糊成黑团；s→1 时阈值压低、判墨几乎为零，图近乎全白——两端都不可用。
- * k 是「局部自适应程度」，不是「黑白对比」，拿它当滑块等于把整图推向极端。
- *
- * 新做法：
- *  1. 先用**固定 k=0.2**（历史真实故障图 A/B 定型值）跑 Sauvola 局部自适应，
- *     得到一张稳健可读的基准二值图（背景白、文字黑）。
- *  2. 滑块 s∈[0,1] 只做**小幅墨迹粗细微调**（膨胀/侵蚀墨迹 + 阈值偏置）：
- *     s=0.5 恰好 = 基准原样；s<0.5 墨迹略收（字变细、防糊）；s>0.5 墨迹略放
- *     （字变粗、防断笔）。幅度克制（±），保证两端依旧可读、不会崩成黑团/全白。
- *  3. 3x3 中值去斑保标点；自动反相兜底（暗背景照片）。
- */
-function binarizeWhiteBgBlackInk(d: Uint8ClampedArray, n: number, w: number, h: number, slider: number = PRESET_SLIDER_DEFAULT) {
-  const gray = new Float32Array(n)
-  for (let i = 0; i < n; i++) {
-    gray[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
-  }
-  // ② 百分位对比拉伸：淡印/低动态范围原图先拉开，Sauvola 才判得出细笔画
-  stretchPercentileGray(gray, n)
-  // 窗口随图尺寸自适应（思傅 2026-10-22 调：旧公式 短边/15 对手机大图给出 80+，
-  // 窗口过大 → 局部统计被大片背景主导 → 细笔画判不出 → **文字发糊**）。
-  // 研究口径：300DPI 扫描 15~25；>31 会糊。这里 短边/45 并夹在 [15,31]，
-  // 对 1600×1200 得 27（约 0.7 个汉字高，足够稳定又不糊），强制奇数。
-  let win = Math.round(Math.min(w, h) / 45)
-  if (win < 15) win = 15
-  if (win > 31) win = 31
-  if (win % 2 === 0) win += 1
-  const r = (win - 1) / 2
-  const area = win * win
-  // 积分图（边缘复制 padding）
-  const pw = w + 2 * r
-  const ph = h + 2 * r
-  const SW = pw + 1
-  const intSum = new Float64Array(SW * (ph + 1))
-  const intSq = new Float64Array(SW * (ph + 1))
-  for (let i = 0; i < ph; i++) {
-    const rowBase = (i + 1) * SW
-    const prevBase = i * SW
-    const gy = i < r ? 0 : i >= ph - r ? h - 1 : i - r
-    for (let j = 0; j < pw; j++) {
-      const gx = j < r ? 0 : j >= pw - r ? w - 1 : j - r
-      const v = gray[gy * w + gx]
-      const idx = rowBase + j + 1
-      intSum[idx] = v + intSum[prevBase + j + 1] + intSum[rowBase + j] - intSum[prevBase + j]
-      const v2 = v * v
-      intSq[idx] = v2 + intSq[prevBase + j + 1] + intSq[rowBase + j] - intSq[prevBase + j]
-    }
-  }
-  // ⭐ 固定稳健基线 k（不再随滑块扫），只做局部自适应。
-  // 思傅 2026-10-22 调：0.2 → 0.30。Sauvola T = μ(1 + k(σ/R − 1))，σ/R−1 为负，
-  // k 越大阈值越低 ⇒ 判墨越少 ⇒ 笔画更细更利落。研究口径：0.2=干净现代文档（保守）、
-  // 0.3=典型文档、0.32 为文档扫描实测最优。已做光照归一化 + 保细线去斑，可放心用 0.30。
-  const K = 0.3
-  const R = 128
-  // 滑块 → 阈值偏置（小幅，两端不崩）：s=0.5 → 0；s<0.5 → 阈值略降(墨少=字细)
-  // s>0.5 → 阈值略升(墨多=字粗)。偏置幅度控制在 ±14 亮度，保证可读。
-  const bias = (slider - 0.5) * 28
-  const bin = new Uint8Array(n)
-  let ink = 0
-  for (let y = 0; y < h; y++) {
-    const y1 = y
-    const y2 = y + 2 * r + 1
-    for (let x = 0; x < w; x++) {
-      const x1 = x
-      const x2 = x + 2 * r + 1
-      const s = intSum[y2 * SW + x2] - intSum[y1 * SW + x2] - intSum[y2 * SW + x1] + intSum[y1 * SW + x1]
-      const sq = intSq[y2 * SW + x2] - intSq[y1 * SW + x2] - intSq[y2 * SW + x1] + intSq[y1 * SW + x1]
-      const mean = s / area
-      const variance = sq / area - mean * mean
-      const std = variance > 0 ? Math.sqrt(variance) : 0
-      const T = mean * (1 + K * (std / R - 1)) + bias
-      const isInk = gray[y * w + x] < T
-      if (isInk) ink++
-      bin[y * w + x] = isInk ? 0 : 255
-    }
-  }
-  // 保细线的条件形态学（对标「3x3 开运算去噪点 + 闭运算补断裂」）。
-  //
-  // ⚠️ 旧版写的是「3x3 邻域黑数 >= 5 才判黑」——那是**中值滤波**，而中值滤波会
-  //    把 1px 细笔画整条抹掉（一条竖线在 3x3 里只有上/中/下 3 个黑，< 5 ⇒ 判白）。
-  //    这正是思傅 2026-10-22 反馈「黑白后文字发糊」的主因。
-  //
-  // 新规则（只对明显不该存在的像素动手，其余原样保留）：
-  //   中心黑 & 邻域黑数 ≤ 2 ⇒ 孤立噪点，抹白（开运算）
-  //   中心白 & 邻域黑数 ≥ 7 ⇒ 笔画内的空洞/断口，补黑（闭运算）
-  //   其余保持原样 ⇒ 1px 细笔画（邻域 3 个黑 > 2）完整保留
-  const med = new Uint8Array(n)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let black = 0
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = y + dy
-        if (ny < 0 || ny >= h) continue
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx
-          if (nx < 0 || nx >= w) continue
-          if (bin[ny * w + nx] === 0) black++
-        }
-      }
-      const i = y * w + x
-      if (bin[i] === 0) {
-        // 本身是墨：邻域墨太少 ⇒ 孤立噪点
-        med[i] = black <= 2 ? 255 : 0
-      } else {
-        // 本身是白：邻域墨极多 ⇒ 笔画中间被判白的空洞/断口，补回来
-        med[i] = black >= 7 ? 0 : 255
-      }
-    }
-  }
-  // ⭐ 滑块控制墨迹粗细：s>0.5 轻微膨胀（保断笔、字稍粗），s<0.5 轻微侵蚀（防糊、字稍细）
-  //    幅度克制（1~2 像素内），两端仍可读。s=0.5 不做形态学，保持基准。
-  const morph = Math.round((slider - 0.5) * 4) // -2..2，0=不动
-  const out = new Uint8Array(n)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x
-      if (morph === 0) { out[i] = med[i]; continue }
-      // 取邻域墨迹数（3x3），按 morph 方向判定
-      let black = 0
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = y + dy
-        if (ny < 0 || ny >= h) continue
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx
-          if (nx < 0 || nx >= w) continue
-          if (med[ny * w + nx] === 0) black++
-        }
-      }
-      // morph>0 膨胀：black>=阈值即变黑（阈值随 morph 降低→更易黑=变粗）
-      // morph<0 侵蚀：black>阈值才保黑（阈值随 morph 升高→更易白=变细）
-      const need = morph > 0 ? Math.max(1, 5 - morph) : 5 - morph
-      out[i] = black >= need ? 0 : 255
-    }
-  }
-  // 自动反相兜底：暗背景/曝光异常照片（墨迹过半 → 实际是黑底白字）
-  const invert = ink / n > 0.55
-  for (let i = 0; i < n; i++) {
-    let v = out[i]
-    if (invert) v = 255 - v
-    d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = v
-    d[4 * i + 3] = 255
-  }
-}
-
-/** 3x3 非锐化（拉普拉斯边缘增强），amount 控制强度，不过冲 */
-function sharpen3x3(d: Uint8ClampedArray, w: number, h: number, amount: number) {
-  const lum = new Float64Array(w * h)
-  for (let i = 0; i < w * h; i++) {
-    lum[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
-  }
-  for (let y = 1; y < h - 1; y++) {
-    for (let x = 1; x < w - 1; x++) {
-      const i = y * w + x
-      const lap = lum[i] * 4 - lum[i - 1] - lum[i + 1] - lum[i - w] - lum[i + w]
-      const add = lap * amount
-      d[4 * i] = clamp255(d[4 * i] + add)
-      d[4 * i + 1] = clamp255(d[4 * i + 1] + add)
-      d[4 * i + 2] = clamp255(d[4 * i + 2] + add)
-    }
-  }
 }
