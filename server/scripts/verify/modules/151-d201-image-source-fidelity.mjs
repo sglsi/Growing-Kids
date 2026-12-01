@@ -130,7 +130,11 @@ m.test('D 编辑器开图必须过 upgradeThumbUrl（首帧与异步加载两条
   c.ok(openIdx > 0, '须有 openImage()')
   const openBody = src.slice(openIdx, openIdx + 700)
   c.ok(/upgradeThumbUrl\(target\)/.test(openBody), 'openImage 须对 target 做缩略图升级')
-  c.ok(/keyFromStorageUrl\(best\)/.test(openBody), '升级后的 URL 才是库内身份（否则 key 指向 thumb）')
+  // 升级后的 URL 才是库内身份；只有「展示档下载失败退回原始 URL」时才认回原身份
+  c.ok(
+    /keyFromStorageUrl\(usedFallback \? target : best\)/.test(openBody),
+    '升级后的 URL 才是库内身份（否则 key 指向 thumb）',
+  )
 
   // ② 打开/换图的 effect（决定首帧 currentSrc）。锚点取代码本身，别用注释行——
   //    stripComments 已把注释剥掉，用注释当锚点会永远判红。

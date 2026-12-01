@@ -888,9 +888,22 @@ export default function ImageEditor({
     highResBoxRef.current = undefined
     // 🔴 D-201：绝不拿缩略图当编辑底图（400px 的 thumb 上做纠偏，输出必然糊）
     const best = upgradeThumbUrl(target)
-    // P-073 / S1a：库内图（自家 storage URL）打开时保留 key ⇒ 第一次保存就能复用它
-    const originKey = keyFromStorageUrl(best)
-    const local = await toLocalIfRemote(best)
+    /**
+     * 升级失败要退回原 URL，而不是直接报「图片读取失败」：
+     * 极老的 blob 可能只有 original（没有 display 派生物），换档后 404。
+     * `toLocalIfRemote` 成功返回本地临时路径、失败原样返回远程 URL ⇒ 用它判定，
+     * 失败再取一次 `target`（缩略图总比什么都打不开好）。
+     */
+    let local = await toLocalIfRemote(best)
+    let usedFallback = false
+    if (best !== target && isRemoteImageUrl(local)) {
+      console.warn('[editor] 展示档下载失败，回退原始 URL', target)
+      local = await toLocalIfRemote(target)
+      usedFallback = true
+    }
+    // P-073 / S1a：库内图（自家 storage URL）打开时保留 key ⇒ 第一次保存就能复用它。
+    // 走了回退就必须认回原始 URL 的身份，否则「看到的图」与「记下的 key」不是同一份。
+    const originKey = keyFromStorageUrl(usedFallback ? target : best)
     try {
       const info = await Taro.getImageInfo({ src: local })
       applyImage(local, originKey)
