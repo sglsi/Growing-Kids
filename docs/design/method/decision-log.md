@@ -6606,4 +6606,18 @@ D-198 的 55s 止血与 `verify_ocr:false` 快速通道**继续有效**：前者
 
 **前端（后发）**：`pnpm build:weapp` 刷角标 → `release-check --dev` **11 通过 / 2 警告 / 0 阻断**（角标 `03a6375` = HEAD）→ 微信 CLI 上传版本 **`2026.12.1.1`**、`√ upload` RC=0、**1,212,672 Byte**、AppID `wx48bf5ba9bae0bf39`、IDE 真通道 15778、`islogin {"login":true}`。
 
-**⛔ 仍未做**：mp 后台「设为体验版」需思傅手动操作；真机矩阵（冷态 x2 / 热态 x2 / auto 含手动四角 / 中途离开无幽灵轮询 / 灰度关闭回同步）**未执行**；`M17` 的三条运行时用例本轮只手工等价跑了前两条，第三条（x2 真跑 + 结果结构）**未跑**。仍不得宣称「60s 已解决」。未 push、未提审、未发正式版。
+**⛔ 仍未做**：mp 后台「设为体验版」需思傅手动操作；真机矩阵（冷态 x2 / 热态 x2 / auto 含手动四角 / 中途离开无幽灵轮询 / 灰度关闭回同步）**未执行**。仍不得宣称「60s 已解决」。未 push、未提审、未发正式版。
+
+### 十、M17 全模块真跑（2026-12-01 08:1x，对生产）
+
+`GK_API_BASE=https://deep-root.cn/api node scripts/verify/run.mjs M17` → **16/16，24.15s**。P-076 三条全部通过：
+
+| 用例 | 耗时 | 结论 |
+|---|---|---|
+| 非法 action（`erase`） | 83ms | 提交 202 → 收敛 `failed`，`error=action 只支持 auto / enhance` |
+| 弃用的 `multi_modes` | 81ms | 提交 202 → 收敛 `failed`，`error=multi_modes 已弃用，任务不接受` |
+| **x2 真跑（`sr_scale=2` + `enhance_preset=enhance`）** | **6162ms** | 收敛 `done`，`result` 含 `url` / `key` / `width` / `height` —— **与同步端点同构** |
+
+⚠️ 6.2s 不代表真实冷态：本次同一张真值图在模块前一条「成功链路」里已被 OCR 过，命中 OCR 缓存且侧车已预热。**冷态 ~37s 与「是否真的不撞 60s」仍只能靠真机验证**，本条只证明「通道打通、结果结构对」。
+
+**首跑 15/16，唯一 FAIL 是用例假设过严（非回归）**：「同参数重复提交命中幂等」原注释假定「fast 模式 1~3s，此刻前一个必然还在 pending/running」。生产实测：热缓存下第一条 **161ms 就 done**，第二次提交时无 `pending/running` 行可复用 ⇒ `deduped=false`；换一张本次未用过的图（`word-problem.png`）立刻 `deduped=true` 且同 id。归因探针证据在案（`.tmp/m17-dedupe-probe.mjs`，不入库）。已把判据改为「命中幂等 **或** 第一条已完成」，仍能守住「还在跑却新建任务」这个真失败。

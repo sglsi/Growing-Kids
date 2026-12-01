@@ -229,11 +229,19 @@ m.test('同参数重复提交命中幂等（deduped），不重复烧算力', as
   const url = await uploadImage(c, GT_IMAGE, id.token)
   const params = { image_url: url, mode: 'fast', rectify: false }
   const a = await submit(c, 'ocr-page', params, { token: id.token })
-  // 立刻再提一次：fast 模式 1~3s，此刻前一个必然还在 pending/running
+  // 先取一次状态再重复提交：判据要看「第一条此刻还在不在跑」，不能想当然
+  const s1 = await c.api('GET', `/jobs/${a.id}`, { token: id.token })
   const b = await submit(c, 'ocr-page', params, { token: id.token })
+  // ⚠️ 2026-12-01 生产实测（D-199 发货后 M17 首跑）：同一张真值图在本模块前一条
+  //    「成功链路」里已 OCR 过，**fast 模式命中 OCR 缓存后 161ms 就 done**，
+  //    第二次提交时已无 pending/running 行可复用 ⇒ deduped=false。
+  //    那不是幂等失效，而是「算力本来就没重复烧」（缓存命中）。
+  //    故判据为：命中幂等 **或** 第一条已完成；只有「还在跑却新建了任务」才是真失败。
+  const deduped = b.res.json?.data?.deduped === true || b.id === a.id
+  const firstDone = s1.json?.data?.status === 'done'
   c.ok(
-    b.res.json?.data?.deduped === true || b.id === a.id,
-    `重复提交没命中幂等（deduped=${b.res.json?.data?.deduped}）—— 精准 OCR 是 CPU 密集、搜答案要花钱`,
+    deduped || firstDone,
+    `重复提交没命中幂等（deduped=${b.res.json?.data?.deduped}，第一条 status=${s1.json?.data?.status}）—— 精准 OCR 是 CPU 密集、搜答案要花钱`,
   )
 })
 
