@@ -53,6 +53,7 @@
 - 🔴 标签竖排（D-145）：chip 必 `whitespace-nowrap`+`flex-shrink-0` 同时有；媒体失败改部分保存。
 - 🔴 拍照增亮（D-150 取代 D-149）：预览图只看效果永不落库；确认走单图 `enhance_preset=brighten + sr_scale=1` 原尺寸不放大；高清才传 scale 2/3/4；禁说「原始像素/99%/识别率」。
 - 🟢 打印 D-091~094：底图读 `GK_PDF_RENDER_SCALE`；前端 Canvas2D `MAX_CANVAS_SIDE=1365` 硬墙，治本走 `POST /api/image/crop-box`；页图 216dpi/裁块 227dpi 已发货，存量 11 题不重裁。
+- 🔴 **D-200/P-077 图片编辑「预览=成品」（2026-12-01）**：唯一像素实现在 `server/src/shared/preset-pixels.ts`，前端副本由 `scripts/sync-preset-pixels.mjs` 生成、`preset:check` 已进上传门禁（阻断级）——⛔ 别在 `image-editor.tsx` 再写第二套（已删 10 函数）。当前档只有 `activePreset`（`activeMode` 死状态已删）；滑杆 `Record<preset,number>`+`sliderFor()`；`hdBasePreset` 承接高清扩展底层档。请求带 `preset_slider`+`preset_engine:'shared'`，不传即回滚旧管线。**同源实测四档 MAE 0.00**。**黑白按 Q3 改为高对比灰阶**（旧 Sauvola 锚点召回仅 69.2% → 现 100%），⛔ 不再硬二值化。明细 `rules/04`。⛔ 未换 dist／未发版／未真机。
 - 🔴 微信 60s 硬顶（D-198/P-075 止血 → **D-199/P-076 结构性修复**）：止血＝`processImage` 的 `Network.request` 必显式 `timeout`（`resolveImageRequestTimeout()` 封顶 **55s**），JS 层 `withTimeout` 同值；⛔ 180s 假保险丝／「90s」错文案。S3 四档 `sr_scale=1` 可显式 `verify_ocr:false` 快速通道（三条件硬闸）。**D-199：`auto` 与 `enhance+sr_scale=2` 改走 `POST /api/jobs` 的 `image-enhance`（含 `shouldUseImageJob()` 单一判据、`gk_flag_image_jobs` 灰度默认 on、`buildProcessImageBody()` 两通道同源）**；⛔ S3 四档不接、⛔ x2 守门不拆、⛔ 全局关 OCR、**发货必须后端先前端后**。明细 `rules/04` D-198/D-199。✅ **2026-12-01 08:0x 已发货**（后端换 6 文件 + 重启 + 冒烟 9/10 → 前端上传 `2026.12.1.1`）；⛔ 但真机五条矩阵、M17 第三条（x2 真跑+结果结构）、mp 后台设体验版**未做** ⇒ 仍不得宣称「60s 已解决」。
 
 **侧车与高清（D-129/P-045）**
