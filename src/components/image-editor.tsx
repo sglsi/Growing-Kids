@@ -969,6 +969,25 @@ export default function ImageEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, src, cropKey])
 
+  /**
+   * 🔴 D-201：**关闭编辑器 ⇒ 立即作废在途处理**（幽灵轮询的兜底口）。
+   *
+   * 为什么不能只靠 `handleForceExit`：有的关闭路径是父层直接把 `visible` 置 false
+   * （如「保存并替换原图」后的收尾、外层模态把编辑器收掉），不一定经过那只「退出」按钮。
+   * 这里统一在 visible 由 true→false 时自增代次 + 收掉全局 loading：
+   *   - `runJob` 的 shouldAbort 下一跳即 true ⇒ 删 ticket（不留在表里当 running）；
+   *   - catch 里 `isJobAborted` 分支**不回填 lastGoodSrc**，旧图不会被换回处理前的样子；
+   *   - 遮罩不会盖在上一层页面上（否则用户会觉得「退出来了还在转圈」）。
+   * ⛔ 不要把它合并进上面那个「打开/换图」effect：那个 effect 在 `!visible` 时是早退的，
+   *    正因为它早退，关闭动作此前一条代次都没加过。
+   */
+  useEffect(() => {
+    if (visible) return
+    aiSeqRef.current += 1
+    openSeqRef.current += 1
+    hideLoadingSafe()
+  }, [visible])
+
   // 打开后自动执行指定 AI 处理（等图片尺寸就绪后再跑，避免基于空图）
   useEffect(() => {
     if (!visible || !autoAction || aiBusy || busy) return
@@ -2391,6 +2410,16 @@ export default function ImageEditor({
     setAiBusy(false)
     dragRef.current = null
     setActiveCorner(null)
+    /**
+     * 🔴 D-201：**退出 = 本次处理作废**，必须同时作废在途请求。
+     *
+     * 此前只有「重置 / 回退 / 换图」会自增 `aiSeqRef`，关闭编辑器不会 —— 于是一条
+     * 还在轮询的图像任务会继续跑（`shouldAbort()` 恒 false），表现为「页面已经退回去了，
+     * 加载圈还在转」，后端配额也在白烧（GK-23-19 同款）。作废后：`runJob` 的 shouldAbort
+     * 在下一跳返回 true ⇒ 删 ticket + 抛 JobAbortedError ⇒ catch 走「主动放弃」分支，
+     * **既不弹错误、也不把结果回填到旧图**（D-183 的同类事故就是被这一条堵住的）。
+     */
+    aiSeqRef.current += 1
     onCancel()
   }
 

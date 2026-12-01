@@ -6730,6 +6730,11 @@ D-198 的 55s 止血与 `verify_ocr:false` 快速通道**继续有效**：前者
 - **F3 几何不吃预压**：`geometryAction = action === 'auto'` 时不走 `compressImage`，直接交上传链路
   （`UPLOAD_MAX_SIDE=2400` 仍是上限）；`enhance` 一字未动。
 - **F4 补类型**：内联 opts 补 `preset_slider?: number` / `preset_engine?: 'shared'`。
+- **F5 退出即作废**：此前只有「重置/回退/换图」会自增 `aiSeqRef`，**关闭编辑器不会** ⇒
+  页面已退回、加载圈还在转、后端配额还在烧（`shouldAbort()` 恒 false）。现在两条路都堵上：
+  `handleForceExit` 先自增代次再交给父层关闭；另有 `visible=true→false` 的清理 effect 兜住
+  「父层直接收掉编辑器」的路径。作废后 `runJob` 抛 `JobAbortedError` ⇒ catch 走「主动放弃」
+  分支，**不弹错、不回填旧图**（D-183 同类事故）。
 
 ### 四、验证
 

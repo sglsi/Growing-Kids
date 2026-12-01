@@ -156,7 +156,28 @@ m.test('E 几何类动作不吃 1280 预压（enhance 保持原样）', (c) => {
   c.ok(/const DEFAULT_MAX_SIDE = 1280/.test(src), '编辑器默认预压上限仍为 1280')
 })
 
-m.test('F 文档：台账 D-201 与取证报告都在', (c) => {
+m.test('F 处理中退出编辑器：停止轮询、不回填旧图', (c) => {
+  const src = stripComments(read(FE_EDITOR))
+  // 「退出」按钮：先作废代次再交给父层关闭
+  const exitIdx = src.indexOf('const handleForceExit = ')
+  c.ok(exitIdx > 0, '须有 handleForceExit()')
+  const exitBody = src.slice(exitIdx, exitIdx + 1200)
+  c.ok(/aiSeqRef\.current \+= 1/.test(exitBody), '退出时必须自增 aiSeqRef（否则轮询不受影响）')
+
+  // 父层直接置 visible=false 的路径：须有独立清理 effect
+  c.ok(
+    /useEffect\(\(\) => \{\s*if \(visible\) return\s*aiSeqRef\.current \+= 1/.test(src.replace(/\n\s*/g, '\n')),
+    '须有「visible=false 即作废代次」的清理 effect（替代路径不能漏）',
+  )
+  // 主动放弃不得回填旧图（D-183 同类事故）
+  c.ok(/isJobAborted\(rawErr\)/.test(src), 'catch 里须识别 JobAbortedError')
+  const abortIdx = src.indexOf('if (viaJob && isJobAborted(rawErr))')
+  c.ok(abortIdx > 0, '须有 viaJob + isJobAborted 的「主动放弃」分支')
+  const abortBody = src.slice(abortIdx, abortIdx + 420)
+  c.ok(!/applyImage\(/.test(abortBody), '主动放弃分支里不得 applyImage（那就是「回填旧图」）')
+})
+
+m.test('G 文档：台账 D-201 与取证报告都在', (c) => {
   const log = read(DECISION)
   c.ok(/## D-201/.test(log), 'decision-log 须有 D-201')
   c.ok(/400×330|400x330/.test(log), 'D-201 须写明取证实测（输入 400×330）')
