@@ -6717,8 +6717,9 @@ D-198 的 55s 止血与 `verify_ocr:false` 快速通道**继续有效**：前者
 | R3 | **1280 预压覆盖了几何动作**：`handleAi` 对所有动作先 `compressImage(1280/q80)` | 代码；几何动作只重采样不放大，先压 1280 = 永久丢细节 | `image-editor.tsx` `sourceForProcess` |
 | R4 | `handleAi` 内联 opts 类型缺 `preset_slider` / `preset_engine` | HEAD 上 `tsc --skipLibCheck` 报 TS2353 两条（D-200 的「tsc 0 错」在 HEAD 不成立） | `image-editor.tsx` 内联类型 |
 
-为什么 438 宽上屏必然糊：编辑器按 contain 渲染且 `scale ≤ 1`（不放大），但 CSS px 与设备 px 是 3:1，
-438 CSS px 的盒子在 3x 屏上要 ~1314 设备像素 ⇒ **≈3× 拉伸**。长边 1600 的结果在同一块屏上只需 ~1125 ⇒ 缩小渲染。
+为什么 438 宽上屏必然糊：编辑器按 contain 渲染且 `scale ≤ 1`（不放大），但 CSS px 与设备 px 是 3:1——
+438×369 在 375pt 屏上排成 ~351 CSS px 宽 ⇒ 3x 屏 ≈1053 设备像素，而位图只有 438 px ⇒ **≈2.4× 拉伸**
+（屏幕更宽时不缩，拉伸到 3× 也成立）。长边 1600 的结果在同一块屏上只需 ~1053 ⇒ 缩小渲染。
 
 ### 三、处置
 
