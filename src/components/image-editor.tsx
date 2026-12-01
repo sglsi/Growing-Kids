@@ -26,6 +26,8 @@ import { readEditorBackendExport } from '@/lib/editor-export-flag'
 // P-075 / D-198：微信 60s 硬顶下的超时判据与面客文案（与 api.ts 同源）
 import { applyPresetPixels, PRESET_SLIDER_DEFAULT } from '@/lib/preset-pixels'
 import { IMAGE_TIMEOUT_MESSAGE, isImageTimeoutError } from '@/lib/image-request-policy'
+// D-201：缩略图 → 展示档（编辑器绝不在 400px 的 thumb 上动刀）
+import { upgradeThumbUrl } from '@/lib/media-variant'
 // D-200/P-077：像素级滤镜的实现已移到 src/lib/preset-pixels.ts（真源 server/src/shared/preset-pixels.ts），
 // 后端成品调用同一份代码，保证「预览 = 成品」。⛔ 不要在本文件里再写一套。
 
@@ -884,9 +886,11 @@ export default function ImageEditor({
     setPreviewError(false)
     // D-106：换图/重置 ⇒ 原图坐标系重建，旧的高分裁框作废
     highResBoxRef.current = undefined
+    // 🔴 D-201：绝不拿缩略图当编辑底图（400px 的 thumb 上做纠偏，输出必然糊）
+    const best = upgradeThumbUrl(target)
     // P-073 / S1a：库内图（自家 storage URL）打开时保留 key ⇒ 第一次保存就能复用它
-    const originKey = keyFromStorageUrl(target)
-    const local = await toLocalIfRemote(target)
+    const originKey = keyFromStorageUrl(best)
+    const local = await toLocalIfRemote(best)
     try {
       const info = await Taro.getImageInfo({ src: local })
       applyImage(local, originKey)
@@ -906,7 +910,10 @@ export default function ImageEditor({
   useEffect(() => {
     if (!visible || !src) return
     // P-073 / S1a：开图即记下「这张图在库里的身份」（自家 storage URL 才有 key）
-    applyImage(src, keyFromStorageUrl(src))
+    // 🔴 D-201：缩略图先升到展示档——否则首帧的 currentSrc 就是 400px 的 thumb，
+    //    用户在此状态下直接点「自动调正」就等于在缩略图上做几何纠偏。
+    const openSrc = upgradeThumbUrl(src)
+    applyImage(openSrc, keyFromStorageUrl(openSrc))
     enhanceBaseKeyRef.current = null
     // 基础编辑态
     setRotation(0)
@@ -1842,6 +1849,13 @@ export default function ImageEditor({
        * ⛔ 高清扩展 / 其它动作一律不传，OCR 守门不拆。
        */
       verify_ocr?: boolean
+      /**
+       * P-077 / D-200：强度滑杆（0~1）与像素引擎标记。
+       * ⚠️ 此前这两个字段只写在 `ProcessImageOpts`（api.ts）里，本函数的**内联** opts
+       *    类型漏了它们 ⇒ tsc 报 TS2353。别再把内联类型和 ProcessImageOpts 当同一份。
+       */
+      preset_slider?: number
+      preset_engine?: 'shared'
     },
     /** true = 本次为「限流降级重试」，不再二次降级（防循环） */
     degradedRetry = false,
@@ -1870,9 +1884,21 @@ export default function ImageEditor({
     let viaJob = false
     try {
       const rawSource = sourceOverride || currentSrc
-      // D-149：iOS 增亮保色路径跳过编辑器 1280 预压（上传链路自身仍有 1600 上限），
-      // 其余路径逐字节保持原行为。
-      const sourceForProcess = opts?.skip_editor_compress ? rawSource : await compressImage(rawSource)
+      /**
+       * 🔴 D-201：**几何类动作（自动调正 / 手动四角）不吃编辑器的 1280 预压。**
+       *
+       * 为什么：`compressImage` 默认把长边压到 1280 / q80（识别轨的取舍，见 DEFAULT_MAX_SIDE
+       * 的注释）。但 `auto` 是**内容保真**的几何变换——它只重采样、不放大，输入多清晰输出
+       * 就多清晰。先压到 1280 再摆正，等于把「原图的细节」永久丢掉，而且用户下一步就把这张
+       * 图存进题库/打印。上传链路本身已有 2400 上限（`UPLOAD_MAX_SIDE`，compressForUpload），
+       * 所以这里跳过预压**不会**让请求无界变大。
+       *
+       * ⛔ 智能高清（enhance）保持原样：它的 x2 路径依赖 1280 这个尺度做时间/质量的折中，
+       *    动它属于另一件事（P-075/P-076 的预算），别顺手改。
+       */
+      const geometryAction = action === 'auto'
+      const sourceForProcess =
+        opts?.skip_editor_compress || geometryAction ? rawSource : await compressImage(rawSource)
       lastGoodSrc = sourceForProcess
 
       let sourceUrl = sourceForProcess
