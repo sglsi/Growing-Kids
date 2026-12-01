@@ -63,6 +63,27 @@ export const JOB_STAGE: Record<JobType, { queue: string; run: string }> = {
   'image-enhance': { queue: '排队中', run: '正在处理图片（高清扩展较慢，请稍等）' },
 }
 
+/**
+ * 运行中的阶段文案（**按 action 细分**）。
+ *
+ * 🔴 D-201（思傅 2026-12-01 真机）：`image-enhance` 一个 type 承载两件事——
+ *    `action='auto'`（自动调正 / 手动四角）与 `action='enhance'`（智能高清 / 高清扩展）。
+ *    旧实现直接取 `JOB_STAGE[type].run`，于是**点「自动调正」时进度条写着「高清扩展较慢」**。
+ *    用户据此认定「自动调正偷偷做了超分，是超分把字弄糊的」——实际 auto 全程只做几何
+ *    变换（dewarp / UVDoc / deskew / 透视），**不含任何放大**（见 image.service.straighten）。
+ *    文案串档属于「说错话」，比不显示进度更糟：它把人引到了错误的方向上。
+ *
+ * ⛔ 不要再退回「一个 type 一句话」：新增 image-enhance 的 action 时，这里必须同步给文案。
+ */
+export function jobRunStage(type: JobType, params?: Record<string, unknown> | null): string {
+  if (type === 'image-enhance') {
+    return params?.action === 'auto'
+      ? '正在摆正画面（几何压平，不放大）'
+      : JOB_STAGE[type].run
+  }
+  return JOB_STAGE[type].run
+}
+
 export interface JobRow {
   id: string
   user_id: string

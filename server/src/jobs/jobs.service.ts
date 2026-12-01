@@ -11,7 +11,7 @@ import { OcrService } from '../ocr/ocr.service'
 import { AnswerSearchService } from '../answer-search/answer-search.service'
 import { SearchService } from '../search/search.service'
 import {
-  JOB_STAGE, JOB_TTL_MS,
+  JOB_STAGE, JOB_TTL_MS, jobRunStage,
   type JobRow, type JobStatus, type JobType, type JobView,
   type OcrPageJobParams, type DocRecognizeJobParams, type AnswerSearchJobParams, type SearchSolveJobParams,
   type ImageEnhanceJobParams,
@@ -237,7 +237,13 @@ export class JobsService implements OnModuleInit {
 
     await client
       .from(TABLE)
-      .update({ status: 'running' as JobStatus, started_at: startedAt, stage: JOB_STAGE[type].run, updated_at: startedAt })
+      .update({
+        status: 'running' as JobStatus,
+        started_at: startedAt,
+        // D-201：阶段文案按 action 细分（auto ≠ 高清扩展），见 jobRunStage 的注释
+        stage: jobRunStage(type, params),
+        updated_at: startedAt,
+      })
       .eq('id', id)
       .eq('user_id', userId)
 
