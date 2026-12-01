@@ -96,7 +96,12 @@ m.test('A3b 幂等守卫：打开已有图 / 原样返回不得直接建条目',
   const open = fnBody(s, 'const openImage = async (target: string) =>')
   c.ok(/applyImage\(local, originKey\)/.test(open), '打开图只带 key，不带 fresh（默认 false）')
   const openEff = s.slice(s.indexOf('// 打开/换图：复位所有状态并加载'), s.indexOf('}, [visible, src, cropKey])'))
-  c.ok(/applyImage\(src, keyFromStorageUrl\(src\)\)/.test(openEff), '开图 effect 同样不得标 fresh')
+  // D-201：开图前会先把 thumb URL 升到 display（变量名 openSrc），断言只锚「两参、无 fresh」，
+  // 不锁变量名——否则一次无害的重命名就会把这条门禁判红（放宽的是写法，不是语义）。
+  c.ok(
+    /applyImage\((?:src|openSrc),\s*keyFromStorageUrl\((?:src|openSrc)\)\)/.test(openEff),
+    '开图 effect 同样不得标 fresh',
+  )
   // 后端「原样返回」（高清回退原图 / 未检出手写）必须按 passThrough 处理
   c.ok(/const passThrough =/.test(s), '需要 passThrough 判据')
   c.ok(/dbg\.ocrFallback === true/.test(s) && /dbg\.needManual === true/.test(s), 'ocrFallback / needManual 属原样返回')
