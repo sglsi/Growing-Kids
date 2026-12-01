@@ -53,7 +53,7 @@
 - 🔴 标签竖排（D-145）：chip 必 `whitespace-nowrap`+`flex-shrink-0` 同时有；媒体失败改部分保存。
 - 🔴 拍照增亮（D-150 取代 D-149）：预览图只看效果永不落库；确认走单图 `enhance_preset=brighten + sr_scale=1` 原尺寸不放大；高清才传 scale 2/3/4；禁说「原始像素/99%/识别率」。
 - 🟢 打印 D-091~094：底图读 `GK_PDF_RENDER_SCALE`；前端 Canvas2D `MAX_CANVAS_SIDE=1365` 硬墙，治本走 `POST /api/image/crop-box`；页图 216dpi/裁块 227dpi 已发货，存量 11 题不重裁。
-- 🔴 微信 60s 硬顶（D-198/P-075 止血 → **D-199/P-076 结构性修复**）：止血＝`processImage` 的 `Network.request` 必显式 `timeout`（`resolveImageRequestTimeout()` 封顶 **55s**），JS 层 `withTimeout` 同值；⛔ 180s 假保险丝／「90s」错文案。S3 四档 `sr_scale=1` 可显式 `verify_ocr:false` 快速通道（三条件硬闸）。**D-199：`auto` 与 `enhance+sr_scale=2` 改走 `POST /api/jobs` 的 `image-enhance`（含 `shouldUseImageJob()` 单一判据、`gk_flag_image_jobs` 灰度默认 on、`buildProcessImageBody()` 两通道同源）**；⛔ S3 四档不接、⛔ x2 守门不拆、⛔ 全局关 OCR、**发货必须后端先前端后**。明细 `rules/04` D-198/D-199。⚠️ 后端未换 dist、前端未发版 ⇒ 端到端未跑通，⛔ 宣称「风险已解决」。
+- 🔴 微信 60s 硬顶（D-198/P-075 止血 → **D-199/P-076 结构性修复**）：止血＝`processImage` 的 `Network.request` 必显式 `timeout`（`resolveImageRequestTimeout()` 封顶 **55s**），JS 层 `withTimeout` 同值；⛔ 180s 假保险丝／「90s」错文案。S3 四档 `sr_scale=1` 可显式 `verify_ocr:false` 快速通道（三条件硬闸）。**D-199：`auto` 与 `enhance+sr_scale=2` 改走 `POST /api/jobs` 的 `image-enhance`（含 `shouldUseImageJob()` 单一判据、`gk_flag_image_jobs` 灰度默认 on、`buildProcessImageBody()` 两通道同源）**；⛔ S3 四档不接、⛔ x2 守门不拆、⛔ 全局关 OCR、**发货必须后端先前端后**。明细 `rules/04` D-198/D-199。✅ **2026-12-01 08:0x 已发货**（后端换 6 文件 + 重启 + 冒烟 9/10 → 前端上传 `2026.12.1.1`）；⛔ 但真机五条矩阵、M17 第三条（x2 真跑+结果结构）、mp 后台设体验版**未做** ⇒ 仍不得宣称「60s 已解决」。
 
 **侧车与高清（D-129/P-045）**
 - 🔴 两 OCR 侧车：`:9300` legacy 常驻（快无 blocks）/`:9301` `gk-ppsv3`（按需、带 blocks、主路径）；高清不用侧车（本地 sharp），只一致性校验调两次。

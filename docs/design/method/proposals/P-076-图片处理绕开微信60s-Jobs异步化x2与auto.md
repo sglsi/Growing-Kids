@@ -231,3 +231,13 @@
 **首跑两条都是门禁自身的问题（不是产品缺陷）**：① M149 C4 负向断言把源码里「⛔ 不要写成 `dto.verify_ocr = p.verify_ocr === true`」这句**反例注释**当成了代码 ⇒ 先剥注释行再断言（与 M148 首跑同类坑，已固化为写法）；② M148 的 B3/D2 因 `buildProcessImageBody()` 抽取与新增 JobType 而失配 ⇒ 按新契约改锁「构造器内 + 同步端点复用它」「P-075 自身边界未被稀释」，属契约变更随动，非业务回归。
 
 **⛔ 未做（Q4 明确边界）**：未换 `server/dist`、未重启 `gk-api`、未上传开发版、未 push、未提审、未真机。**M17 的运行时三条（image-enhance 提交/收敛/结构）当前跑不了——本地无后端监听（3001/3000 不可达），且已部署的后端尚不含本提案代码**。这几条没有任何本地替代品，不许用 M149 的静态锁冒充。
+
+### 6.1 发货与冒烟（2026-12-01 08:0x，思傅选「后端 + 前端一起发」）
+
+**后端**：整目录差集后**只 6 个文件**（`jobs/*.js` 三个 + `image/image-{compat,controller,service}.js`；后三个是早前已批准但未发货的 `multi_modes` 拒绝与 x3/x4 取消，非本轮夹带）→ 备份 `/opt/gk/server/backups/dist-20261201_080400/` → 覆盖 + `chown gk:gk` + `chmod 644` → `sha256sum` **6/6 零差异** → 重启 `gk-api`（08:04:35、`NRestarts=0`）→ `:3000/api/health` 与公网 `/api/health` 均 **200**。
+
+**生产冒烟 9/10**（真通道）：`POST /api/jobs` `image-enhance` 返回 **202**；非法 `action` 收敛 `failed`，`error=action 只支持 auto / enhance`；`multi_modes:true` 收敛 `failed`，`error=multi_modes 已弃用，任务不接受`。唯一 FAIL 是我自加的「同步端点拒绝文案含 multi_modes」——功能正确（400 已拒），但 `AllExceptionsFilter.messageOf()` 只读 `message` 而本仓全用 `msg`，文案被洗成 `Http Exception`。**既有问题，不夹带修**，已记入 D-199 §九。
+
+**前端**：`build:weapp` → 门禁 **11 通过 / 2 警告 / 0 阻断**（角标 `03a6375` = HEAD）→ 上传 **`2026.12.1.1`**、`√ upload` RC=0、1,212,672 Byte。
+
+**边界更新**：M17 前两条已用等价手工冒烟在生产跑过；**第三条（x2 真跑 + 结果结构）仍未跑**。真机五条矩阵与 mp 后台「设为体验版」未做 ⇒ 仍不得说「60s 已解决」。

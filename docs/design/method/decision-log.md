@@ -6584,3 +6584,26 @@ D-198 的 55s 止血与 `verify_ocr:false` 快速通道**继续有效**：前者
 **门禁自身两处修正（非产品缺陷）**：① M149 C4 负向断言误把反例注释当代码 ⇒ 先剥注释行；② M148 B3/D2 因请求体构造器抽取与新增类型失配 ⇒ 改锁新契约。
 
 **⛔ 不得宣称**：未换 dist、未重启、未上传开发版、未 push、未提审、未真机；真机墙钟、轮询开销、冷启是否触发 240s、端到端结果结构**全部未取**。「60s 已解决」这句话只有在「后端换 dist + 前端发版 + 真机 x2 冷态通过」三件都做完后才能说。
+
+### 九、发货记录（2026-12-01 08:0x，思傅选「后端 + 前端一起发」）
+
+**后端（先发）**：`pnpm --dir server build` 后把生产 `dist` 整目录拉回做全量差集（214 个 `.js`），**仅 5 个有实质差异 + 1 个本地新增**：
+
+| 文件 | 差异 | 归属 |
+|---|---|---|
+| `jobs/jobs.service.js` | 60 行 | D-199 执行器 |
+| `jobs/jobs.controller.js` | 4 行 | D-199 白名单 |
+| `jobs/jobs.types.js` | 2 行 | D-199 类型/TTL/阶段 |
+| `image/image.controller.js` | 5 行 | 早前已批准未发货的 `multi_modes` 拒绝 |
+| `image/image.service.js` | 3 行 | `normalizeSrScale()` 取代 `[1,2,3,4]`（x3/x4 取消） |
+| `image/image-compat.js` | 新增 | 上述两条的纯函数真源 |
+
+其余差异全部是生产侧历史备份残留（`.backup-P2-*`、`*.bak-p074r*` 等），未触碰。**零历史改动夹带**。备份 `/opt/gk/server/backups/dist-20261201_080400/`（5 个旧文件）→ 只覆盖点名 6 文件 + `chown gk:gk` + `chmod 644` → `sha256sum` **6/6 与本地完全一致** → `systemctl restart gk-api`（`ExecMainStartTimestamp=2026-12-01 08:04:35 CST`、`NRestarts=0`、`:3000/api/health` **200**、公网 `https://deep-root.cn/api/health` **200**）。
+
+**生产冒烟（真通道，非静态锁）**：新建匿名测试身份 → `POST /api/jobs` `image-enhance` **202**（证明白名单生效）；非法 `action:erase` 收敛 `failed` 且 `error=action 只支持 auto / enhance`；`multi_modes:true` 收敛 `failed` 且 `error=multi_modes 已弃用，任务不接受`。**9/10 通过**。
+
+**冒烟顺带查出的既有缺陷（未修，不夹带）**：`AllExceptionsFilter.messageOf()` 只读 payload 的 `message`，而本仓 5 处对象 payload（`throttle.guard` 429、`auth.controller` 429、`upload.controller` 配额、`image.service` 队列超时、`image.controller` multi_modes）全用 `msg` ⇒ 文案被洗成 `Http Exception`，且 payload 里的 `data` 被过滤器整体丢弃。本轮只实证了 `multi_modes` 这一处（同步端点 `POST /api/image/process` 返 400 但 body 无原因）。属**既有**问题、面客不可达（前端从不传该字段），但会吞掉限流文案，待思傅决定是否单独立项。
+
+**前端（后发）**：`pnpm build:weapp` 刷角标 → `release-check --dev` **11 通过 / 2 警告 / 0 阻断**（角标 `03a6375` = HEAD）→ 微信 CLI 上传版本 **`2026.12.1.1`**、`√ upload` RC=0、**1,212,672 Byte**、AppID `wx48bf5ba9bae0bf39`、IDE 真通道 15778、`islogin {"login":true}`。
+
+**⛔ 仍未做**：mp 后台「设为体验版」需思傅手动操作；真机矩阵（冷态 x2 / 热态 x2 / auto 含手动四角 / 中途离开无幽灵轮询 / 灰度关闭回同步）**未执行**；`M17` 的三条运行时用例本轮只手工等价跑了前两条，第三条（x2 真跑 + 结果结构）**未跑**。仍不得宣称「60s 已解决」。未 push、未提审、未发正式版。
