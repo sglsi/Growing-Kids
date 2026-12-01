@@ -8,6 +8,15 @@ import {
   type EnhanceStrength,
 } from './image-doc-enhance'
 import { estimateCharMetricsFromLuma, type CharMetrics } from './image-layout'
+// D-200 / P-077：与前端预览同源的像素引擎（单一真源：server/src/shared/preset-pixels.ts）
+import { applyPresetPixels, PRESET_SLIDER_DEFAULT } from '../shared/preset-pixels'
+
+/** 预设渲染方式：legacy = 本文件原有文档增强管线（保色）；shared = 与前端预览同源 */
+export interface PresetRenderOpts {
+  engine?: 'legacy' | 'shared'
+  /** 共享引擎的画面强度滑杆（0~1） */
+  slider?: number
+}
 
 /**
  * Phase 2 智能高清（Super-Resolution）核心。
@@ -65,6 +74,13 @@ export interface SROptions {
    * 仅用于 A/B 对照与问题排查，生产不要开。
    */
   legacy?: boolean
+  /**
+   * 【D-200 / P-077】预设渲染方式。'shared' = 走 server/src/shared/preset-pixels.ts，
+   * 与前端本地预览同一份像素代码，保证「预览 = 成品」；缺省 'legacy' 保持旧管线（可回滚）。
+   */
+  engine?: 'legacy' | 'shared'
+  /** 【D-200】共享引擎的画面强度滑杆（0~1）；缺省 0.5 */
+  slider?: number
 }
 
 export interface SRResult {
@@ -628,8 +644,27 @@ async function renderPreset(
   preset: EnhancePreset,
   strength: EnhanceStrength,
   debug?: Record<string, unknown>,
+  po: PresetRenderOpts = {},
 ): Promise<Buffer> {
   if (preset === 'original') return sharp(ctx.rawBuf).png().toBuffer()
+  // D-200 / P-077（2026-12-01）：shared 引擎 —— 与前端本地预览**同一份像素代码**。
+  //
+  // 为什么必须这样做：真机取证证实同一档「增亮」两端效果完全不同——
+  //   本地预览：去色 + 强白平衡 → 背景纯白（亮像素 90.96%、彩度 0）
+  //   旧后端：  保色 → 保留纸张黄（亮 86.20%、彩度 16.8），暗像素反升到 3 倍
+  // 用户观感即「点确定后图变成另一个效果、有文字的地方背景变黑」。
+  // ⛔ 不要在这里「顺便」复用 enhanceDocumentLuma：那是另一套算法，正是分裂的来源。
+  if (po.engine === 'shared') {
+    // scale=1（S3 四档确认）时**直接用原始图**跑共享引擎：这样与前端预览真正同源。
+    // 若先走 ctx 的归一化再套共享引擎，等于做两遍光照归一化，实测 brighten 仍差 MAE 6.65。
+    // scale>1（高清扩展）保留超分结果——超分本身就是与预览的既定差异，不再叠加算法差异。
+    const meta = await sharp(ctx.rawBuf).metadata()
+    const sameSize = (meta.width || 0) === ctx.tW && (meta.height || 0) === ctx.tH
+    const src = sameSize
+      ? ctx.rawBuf
+      : await recombineToPng(ctx.lumaUp, ctx.tW, ctx.tH, false, ctx.cbUp, ctx.crUp)
+    return renderPresetShared(src, ctx.tW, ctx.tH, preset, strength, po.slider ?? PRESET_SLIDER_DEFAULT)
+  }
   // 所有预设统一在「目标分辨率」上处理：lumaUp 已是（归一化 + 超分后）的亮度，
   // metricsUp 是同步放大后的字符度量，文档增强/二值化按目标尺度执行。
   // ⚠️ 2026-10-19 修复：此前 bw 在 scale>1 时回退到 lumaBase（原分辨率），
@@ -648,6 +683,34 @@ async function renderPreset(
   })
   const neutral = preset === 'bw' || preset === 'gray'
   return recombineToPng(r.luma, w, h, neutral, ctx.cbUp, ctx.crUp)
+}
+
+/**
+ * D-200：用共享像素引擎（与前端预览同源）对图套预设。
+ * 输入可以是原始图（scale=1）或超分后的彩色 PNG（scale>1）；
+ * 共享引擎内部自行决定是否去色（bw/gray 去色，其它保色）。
+ */
+async function renderPresetShared(
+  src: Buffer,
+  tW: number,
+  tH: number,
+  preset: EnhancePreset,
+  strength: EnhanceStrength,
+  slider: number,
+): Promise<Buffer> {
+  const meta = await sharp(src).metadata()
+  const needScale = (meta.width || 0) !== tW || (meta.height || 0) !== tH
+  const pipe = needScale ? sharp(src).resize(tW, tH, { kernel: 'lanczos3', fit: 'fill' }) : sharp(src)
+  const { data, info } = await pipe.ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  // 复制到独立的 Uint8ClampedArray：共享引擎内部有越界赋值，必须 Clamped 语义
+  const px = new Uint8ClampedArray(info.width * info.height * 4)
+  px.set(data.subarray(0, px.length))
+  applyPresetPixels(px, info.width * info.height, info.width, info.height, preset, strength, slider)
+  return sharp(Buffer.from(px.buffer), {
+    raw: { width: info.width, height: info.height, channels: 4 },
+  })
+    .png()
+    .toBuffer()
 }
 
 export async function enhanceImage(buf: Buffer, opts: SROptions = {}): Promise<SRResult> {
@@ -672,7 +735,10 @@ export async function enhanceImage(buf: Buffer, opts: SROptions = {}): Promise<S
   //   （自动判定默认 bw）的「高清扩展」x2/x3/x4 全部静默失效（思傅实测）。
   const effScale = opts.scale
   const ctx = await prepareEnhanceContext(buf, { ...opts, scale: effScale })
-  const buffer = await renderPreset(ctx, preset, normalizeStrength(opts.strength), ctx.debug)
+  const buffer = await renderPreset(ctx, preset, normalizeStrength(opts.strength), ctx.debug, {
+    engine: opts.engine,
+    slider: opts.slider,
+  })
   return { buffer, width: ctx.tW, height: ctx.tH, mode: ctx.mode, preset, debug: ctx.debug }
 }
 

@@ -43,7 +43,7 @@ import {
 } from './image-quality'
 // P-074 R9：图像域指标（对比度/锐度/截断/平坦块）。**只观测，不参与判定**。
 import { measureImageDomain, formatImageMetrics, type ImageDomainMetrics } from './image-domain-quality'
-import { normalizeSrScale } from './image-compat'
+import { normalizeSrScale, normalizePresetSlider } from './image-compat'
 import { classifySr, srGate, srUserQuota, srGateEnabled } from './sr-gate'
 import { OcrService } from '../ocr/ocr.service'
 import { OcrCacheService, contentHashFromRef } from '../ocr/ocr-cache.service'
@@ -1954,7 +1954,16 @@ export class ImageService {
 
     let result: Awaited<ReturnType<typeof enhanceImage>>
     try {
-      result = await enhanceImage(srcBuffer, { scale, mode, weightsUrl, preset, strength })
+      result = await enhanceImage(srcBuffer, {
+        scale,
+        mode,
+        weightsUrl,
+        preset,
+        strength,
+        // D-200/P-077：前端声明 shared 时走与预览同源的像素引擎，并带上用户拖到的强度
+        engine: dto.preset_engine === 'shared' ? 'shared' : 'legacy',
+        slider: normalizePresetSlider(dto.preset_slider),
+      })
     } finally {
       // 额度必须归还（异常路径也不能泄漏）
       if (acquired) srGate.release(cls.cost, cls.lane)

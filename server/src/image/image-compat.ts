@@ -57,3 +57,20 @@ export function guardMultiModes(
 export function normalizeSrScale(v: unknown): 1 | 2 {
   return v === 1 ? 1 : 2
 }
+
+/**
+ * `preset_slider` 归一：画面强度滑杆（0~1），非法值一律回落到 **0.5**。
+ *
+ * 为什么要归一而不是直接透传（D-200 / P-077，2026-12-01）：
+ * 这个值直接喂给像素引擎，脏数据会造成静默画质事故——
+ *   `NaN` ⇒ 所有比较为 false，曲线退化成「全白」；
+ *   `-1 / 5 / '0.7'` ⇒ 输出过曝或全黑，用户只看到「图坏了」，日志里什么都没有。
+ * 旧包（未更新前端）根本不传该字段 ⇒ 缺省 0.5，与历史行为一致。
+ */
+export function normalizePresetSlider(v: unknown): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
+  if (!Number.isFinite(n)) return 0.5
+  if (n < 0) return 0
+  if (n > 1) return 1
+  return n
+}

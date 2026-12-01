@@ -1,0 +1,549 @@
+// ============================================================================
+// 预设像素引擎（单一真源）
+//
+// 为什么要有这个文件（D-200 / P-077）：
+//   2026-12-01 真机取证证实——同一档「增亮」，前端本地预览与后端成品是**两套算法**：
+//     本地：去色 + 强白平衡 → 背景纯白（亮像素 90.96%，彩度 0）
+//     后端：保色 → 保留纸张黄（亮 86.20%，彩度 16.8），暗像素反升到 3 倍
+//   用户观感就是「点确定后图变成另一个效果、有文字的地方背景变黑」。
+//   本文件是唯一实现：前端预览 import 生成副本，后端成品直接调用它。
+//
+// ⛔ 不要在前端另写一份：`src/lib/preset-pixels.ts` 由 `scripts/sync-preset-pixels.mjs`
+//    从本文件生成，`npm run preset:check` 会校验两者零差异。
+//
+// 纯函数、零依赖、无 Node API —— 前端 Canvas 与后端 Node 都能跑。
+// ============================================================================
+
+/** 滑杆默认值（0~1，0.5 为基准） */
+export const PRESET_SLIDER_DEFAULT = 0.5
+
+// 智能高清·基础画面模式：前端像素级滤镜（对标扫描王/夸克的即时预览）
+// 这些运算在客户端 Canvas 完成，点击即出预览，不依赖后端推理与网络往返。
+// 仅「高清扩展」(x2/x3/x4 超分) 才走后端模型。
+// ─────────────────────────────────────────────────────────────────────────────
+
+export function clamp255(v: number): number {
+  return v < 0 ? 0 : v > 255 ? 255 : v
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 光照归一化（思傅 2026-10-22 引入，对标主流扫描App的「Magic Color」管线）
+//
+// 主流应用（扫描全能王 Magic Color / Adobe Scan 增强 / Microsoft Lens）与本地实现
+// 的最大差距**不在二值化算法本身**，而在前置的光照归一化：
+//
+//   手机照片 I(x,y) = 纸面反射率 R(x,y) × 空间非均匀光照 L(x,y)（手影/灯影/渐变）
+//   直接对 I 做阈值或对比处理，阴影区背景被一起压暗 ⇒ 文字与背景同时变灰
+//   ⇒ 花斑、黑团、淡字丢失（此前 Sauvola 只能部分补救）。
+//
+// 业界标准做法（Retinex 分解）：
+//   ① 估计背景面 I_bg：灰度**形态学膨胀**（核 > 笔画宽，把深色笔画「填掉」，只留纸面）
+//      + **大半径平滑**（去掉残留笔画边缘与纸纹）⇒「如果没有墨迹，纸在这里该有多亮」
+//   ② 归一化 I_norm = I × 255 / max(I_bg, ε)
+//      阴影是**乘性**衰减（L_shadow = 0.25·L_ambient），该标量在分子分母中完全抵消
+//      ⇒ 阴影区被拉回与亮区一致；三通道共用同一标量 ⇒ 彩色不偏色（色度不变性）
+//   ③ 之后再做对比拉伸 / 自适应二值化，输入已是一片「光照均匀的白纸」。
+//
+// 实测参考参数（10万+文档图像口径）：膨胀核 11×11（7–21，必须 > 笔画宽）；
+// 平滑核 31×31（21–51，取膨胀核 3~5 倍）。
+//
+// 性能：背景面是低频场，在 1/4 降采样网格上算再双线性插回，内存与耗时降 ~16×。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 可分离最大值滤波（灰度膨胀）：行→列两遍，O(n)。src/tmp/out 互不重叠 */
+export function maxFilter(src: Float32Array, w: number, h: number, k: number, tmp: Float32Array, out: Float32Array) {
+  const r = (k - 1) >> 1
+  const dq = new Int32Array(Math.max(w, h))
+  for (let y = 0; y < h; y++) {
+    const row = y * w
+    let head = 0, tail = 0, next = 0
+    for (let x = 0; x < w; x++) {
+      const hi = x + r < w ? x + r : w - 1
+      while (next <= hi) {
+        const v = src[row + next]
+        while (tail > head && src[row + dq[tail - 1]] <= v) tail--
+        dq[tail++] = next++
+      }
+      const lo = x - r
+      while (head < tail && dq[head] < lo) head++
+      tmp[row + x] = src[row + dq[head]]
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let head = 0, tail = 0, next = 0
+    for (let y = 0; y < h; y++) {
+      const hi = y + r < h ? y + r : h - 1
+      while (next <= hi) {
+        const v = tmp[next * w + x]
+        while (tail > head && tmp[dq[tail - 1] * w + x] <= v) tail--
+        dq[tail++] = next++
+      }
+      const lo = y - r
+      while (head < tail && dq[head] < lo) head++
+      out[y * w + x] = tmp[dq[head] * w + x]
+    }
+  }
+}
+
+/** 可分离盒式模糊（滑动求和），O(n)。用大盒式近似中值——背景面本就该平滑 */
+export function boxBlur(src: Float32Array, w: number, h: number, k: number, tmp: Float32Array, out: Float32Array) {
+  const r = (k - 1) >> 1
+  const inv = 1 / k
+  for (let y = 0; y < h; y++) {
+    const row = y * w
+    let sum = 0
+    for (let i = -r; i <= r; i++) { const xi = i < 0 ? 0 : i >= w ? w - 1 : i; sum += src[row + xi] }
+    for (let x = 0; x < w; x++) {
+      tmp[row + x] = sum * inv
+      const ai = x + r + 1
+      sum += src[row + (ai >= w ? w - 1 : ai)] - src[row + (x - r < 0 ? 0 : x - r)]
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let sum = 0
+    for (let i = -r; i <= r; i++) { const yi = i < 0 ? 0 : i >= h ? h - 1 : i; sum += tmp[yi * w + x] }
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = sum * inv
+      const ai = y + r + 1
+      sum += tmp[(ai >= h ? h - 1 : ai) * w + x] - tmp[(y - r < 0 ? 0 : y - r) * w + x]
+    }
+  }
+}
+
+/**
+ * 光照归一化主入口：估计纸面背景并按除法拉平光照（去阴影 / 光照不均）。
+ * @param strength 0=不处理，1=完全归一化；中间值按比例混合，避免过度抹掉纸纹与淡印
+ */
+export function normalizeIllumination(d: Uint8ClampedArray, w: number, h: number, strength = 1) {
+  if (strength <= 0 || w < 32 || h < 32) return
+  const DS = 4
+  const gw = Math.max(6, Math.ceil(w / DS))
+  const gh = Math.max(6, Math.ceil(h / DS))
+  const odd = (v: number) => (v % 2 === 0 ? v + 1 : v)
+  // 核随降采样后的短边自适应：膨胀核必须 > 笔画宽（1/4 尺度上笔画约 1~2px）
+  const shortS = Math.min(gw, gh)
+  const kDil = odd(Math.max(5, Math.min(15, Math.round(shortS / 30))))
+  const kBlur = odd(Math.max(15, Math.min(41, Math.round(shortS / 8))))
+
+  // ① 降采样灰度（盒式平均，天然抗噪）
+  const small = new Float32Array(gw * gh)
+  for (let y = 0; y < gh; y++) {
+    const y0 = y * DS
+    const y1 = Math.min(h, y0 + DS)
+    for (let x = 0; x < gw; x++) {
+      const x0 = x * DS
+      const x1 = Math.min(w, x0 + DS)
+      let s = 0, c = 0
+      for (let yy = y0; yy < y1; yy++) {
+        const row = yy * w
+        for (let xx = x0; xx < x1; xx++) {
+          const i = row + xx
+          s += 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
+          c++
+        }
+      }
+      small[y * gw + x] = c ? s / c : 0
+    }
+  }
+  // ② 背景面：膨胀抹笔画 → 大半径平滑
+  const t1 = new Float32Array(gw * gh)
+  const dil = new Float32Array(gw * gh)
+  const bg = new Float32Array(gw * gh)
+  maxFilter(small, gw, gh, kDil, t1, dil)
+  boxBlur(dil, gw, gh, kBlur, t1, bg)
+
+  // ③ 双线性插回全图，逐像素乘增益（三通道同一标量 ⇒ 不偏色）
+  const GAIN_MAX = 2.0 // 原 3.5：暗背景/大面积中间调被整体洗白、层次压平
+  const GAIN_MIN = 0.5
+  for (let y = 0; y < h; y++) {
+    const sy = (y + 0.5) / DS - 0.5
+    let y0 = Math.floor(sy)
+    let ty = sy - y0
+    if (y0 < 0) { y0 = 0; ty = 0 }
+    if (y0 > gh - 2) { y0 = gh - 2; ty = 1 }
+    for (let x = 0; x < w; x++) {
+      const sx = (x + 0.5) / DS - 0.5
+      let x0 = Math.floor(sx)
+      let tx = sx - x0
+      if (x0 < 0) { x0 = 0; tx = 0 }
+      if (x0 > gw - 2) { x0 = gw - 2; tx = 1 }
+      const b00 = bg[y0 * gw + x0]
+      const b01 = bg[y0 * gw + x0 + 1]
+      const b10 = bg[(y0 + 1) * gw + x0]
+      const b11 = bg[(y0 + 1) * gw + x0 + 1]
+      const bgv = b00 * (1 - tx) * (1 - ty) + b01 * tx * (1 - ty) + b10 * (1 - tx) * ty + b11 * tx * ty
+      let a = 255 / (bgv > 1 ? bgv : 1)
+      if (a > GAIN_MAX) a = GAIN_MAX
+      else if (a < GAIN_MIN) a = GAIN_MIN
+      const gain = 1 + (a - 1) * strength
+      const i = y * w + x
+      d[4 * i] = clamp255(d[4 * i] * gain)
+      d[4 * i + 1] = clamp255(d[4 * i + 1] * gain)
+      d[4 * i + 2] = clamp255(d[4 * i + 2] * gain)
+      d[4 * i + 3] = 255
+    }
+  }
+}
+
+/**
+ * 百分位对比拉伸：用 low%~high% 分位（而非 min/max，抗极值）把有效灰度区间拉到 0..255。
+ * 动态范围本来就不宽（hi-lo<16）时不动，避免放大噪点。
+ */
+export function stretchPercentileGray(gray: Float32Array | Float64Array, n: number, lowPct = 0.02, highPct = 0.98) {
+  const hist = new Uint32Array(256)
+  for (let i = 0; i < n; i++) {
+    const v = gray[i] | 0
+    hist[v < 0 ? 0 : v > 255 ? 255 : v]++
+  }
+  let lo = 0, hi = 255, acc = 0
+  const loTarget = n * lowPct
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= loTarget) { lo = v; break } }
+  acc = 0
+  const hiTarget = n * (1 - highPct)
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= hiTarget) { hi = v; break } }
+  if (hi - lo < 16) return
+  const scale = 255 / (hi - lo)
+  for (let i = 0; i < n; i++) gray[i] = (gray[i] - lo) * scale
+}
+
+/**
+ * 文档曲线（对标保色分段 S 曲线）：
+ *   v ≥ thetaHigh → 255（背景白化：纸纹 / 背面透印字压白）
+ *   v <  thetaLow  → v·gammaDark（墨迹加深，压暗铅笔/圆珠笔）
+ *   中间调线性拉伸到 [betaFloor, 255]，斜率 >1 扩展对比
+ */
+export function applyDocumentCurve(gray: Float32Array, n: number, thetaHigh = 214, thetaLow = 40, gammaDark = 0.78, betaFloor = 30) {
+  const slope = (255 - betaFloor) / (thetaHigh - thetaLow)
+  for (let i = 0; i < n; i++) {
+    const v = gray[i]
+    gray[i] = v >= thetaHigh ? 255 : v < thetaLow ? v * gammaDark : betaFloor + (v - thetaLow) * slope
+  }
+}
+
+/** 把灰度数组写回 RGBA（三通道同值） */
+export function writeGrayToRgba(d: Uint8ClampedArray, gray: Float32Array, n: number) {
+  for (let i = 0; i < n; i++) {
+    const v = clamp255(gray[i])
+    d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = v
+    d[4 * i + 3] = 255
+  }
+}
+
+/** 从 RGBA 取灰度 */
+export function readGray(d: Uint8ClampedArray, n: number): Float32Array {
+  const g = new Float32Array(n)
+  for (let i = 0; i < n; i++) g[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
+  return g
+}
+
+/**
+ * 基础模式像素处理：
+ *  - original：原样直出
+ *  - gray：灰度（保留层次）
+ *  - brighten：增亮 + 轻度提对比（偏暗/阴影图）
+ *  - enhance：增强并锐化（提对比 + 3x3 非锐化，让印刷体更清晰）
+ *  - bw：白底黑字二值化（Sauvola 局部自适应阈值 + 中值去斑 + 自动反相纠正，
+ *    确保背景白、文字黑、干净清晰；对阴影/噪点照片鲁棒，实测见 binarizeWhiteBgBlackInk 注释）
+ *
+ * ⚠️ 所有模式共用前置 `normalizeIllumination`（去阴影/光照不均）——
+ *    2026-10-22 对标主流扫描App补上的关键一环。此前各模式直接吃原始照片，
+ *    一遇手影/灯影就被带崩；现在输入已是一片「光照均匀的白纸」。
+ */
+export function applyPresetPixels(
+  d: Uint8ClampedArray,
+  n: number,
+  w: number,
+  h: number,
+  preset: string,
+  strength: 'weak' | 'medium' | 'strong',
+  slider: number = PRESET_SLIDER_DEFAULT,
+) {
+  if (preset === 'original') return
+
+  // ── 共用前置：光照归一化（去阴影/光照不均）──────────────────────────────
+  // 固定较强力度 0.9：Retinex 分解的纯增益步，不做反而把手影留给后续处理。
+  normalizeIllumination(d, w, h, 0.5) // 原固定 0.9：光照归一化过强会洗掉浅色笔迹
+
+  if (preset === 'gray') {
+    // 灰度 + 文档曲线（背景白化 + 中间调对比扩展），滑杆再叠一层用户对比
+    const g = readGray(d, n)
+    stretchPercentileGray(g, n)
+    applyDocumentCurve(g, n)
+    const contrast = 1.0 + slider * 0.55
+    for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
+    writeGrayToRgba(d, g, n)
+    return
+  }
+
+  if (preset === 'brighten') {
+    // 思傅 2026-10-22 反馈「增亮把文字处理得比较淡、看不清」。
+    //
+    // 根因：Gamma 提亮是**全画面**抬升，文字（暗）也被一起抬亮（实测 40 → 61）；
+    // 而旧文档曲线 thetaLow=46 又把 61 判进「中间调」继续抬到 66
+    // ⇒ 文字比原图还淡（背景 240→255，对比反而从 200 掉到 188）。
+    //
+    // 修法：增亮只管**背景**，文字必须更深。
+    //  ① 提亮幅度收敛（阴影已由前置光照归一化处理，不必再猛提）：gamma 1→0.70
+    //  ② 文档曲线把「墨」的判定阈值抬到 90 并加强压暗（gammaDark 0.55）
+    //     ⇒ 文字落在墨区被压暗（实测 40 → ~22），比原图更深更清晰；
+    //        背景 ≥214 一律拉到纯白 255。
+    // 净效果：画面更亮更干净，且文字对比从 200 提升到 ~233。
+    const g = readGray(d, n)
+    const gamma = 1 - slider * 0.30 // s=0 → 1（不动）；s=1 → 0.70（明显提亮）
+    for (let i = 0; i < n; i++) g[i] = 255 * Math.pow(g[i] / 255, gamma)
+    applyDocumentCurve(g, n, 214, 90, 0.55, 30)
+    const contrast = 1.0 + slider * 0.15
+    for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
+    writeGrayToRgba(d, g, n)
+    return
+  }
+
+  if (preset === 'enhance') {
+    // 对比拉伸 + 非锐化；保色（不动色度），只拉亮度与边缘
+    const g = readGray(d, n)
+    stretchPercentileGray(g, n, 0.02, 0.98) // 原 0.01/0.995 极值分位把淡色内容一起拉向 0/255
+    const a = 1.0 + slider * 0.6 + (strength === 'strong' ? 0.2 : strength === 'weak' ? -0.15 : 0)
+    const b = slider * 20
+    for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * a + 128 + b
+    writeGrayToRgba(d, g, n)
+    sharpen3x3(d, w, h, Math.min(0.6, 0.15 + slider * 0.45)) // 原上限 1.65 且无 halo 限幅，产生白边/笔画粘连
+    return
+  }
+
+  if (preset === 'bw') {
+    // ── D-200（2026-12-01）：黑白档从「硬二值化」改为「文档级高对比灰阶」 ──
+    //
+    // 实测依据（同一张真机试卷 690×569，滑杆 0.5，生产 OCR 侧车 /ocr-page fast）：
+    //   原图            锚点召回 100.0%（26/26）、CER 0.000
+    //   全局 Otsu 二值   锚点召回  76.9%（20/26）、CER 0.308
+    //   现行 Sauvola     锚点召回  69.2%（18/26）、CER 0.310
+    //   二值+抗锯齿      锚点召回  57.7%（15/26）、CER 0.400
+    //   软二值           锚点召回  26.9%（ 7/26）、CER 0.738
+    //   高对比灰阶(r2)   锚点召回 100.0%（26/26）、CER 0.202  ← 采用
+    //   r3/r4 更强对比   锚点召回  92.3%（24/26）            ← 对比再强就掉字
+    // ⇒ 硬二值化本身就是掉识别率的主因；「文档最清晰」应当是「背景纯白 + 墨迹更实 +
+    //   保留极窄灰阶过渡」，而不是把像素砍成 0/255。故 bw 不再二值化。
+    // ⛔ 边界：以上是单张图的方向性证据，不是「黑白在所有图上最优」的证明。
+    applyDocumentBwPixels(d, n, w, h, slider)
+    return
+  }
+}
+
+/**
+ * 「黑白·文档最清晰」的像素实现：去色 + 背景纯白 + 墨迹压深 + 保留灰阶过渡。
+ *
+ * 与 brighten 的差别：亮度曲线更陡（墨更深、背景更早转白），且输出恒为灰阶。
+ * 滑杆 0~1 控制对比强度，0.5 = 实测最优点（OCR 召回 100%、视觉近黑白）。
+ */
+export function applyDocumentBwPixels(
+  d: Uint8ClampedArray,
+  n: number,
+  w: number,
+  h: number,
+  slider: number = PRESET_SLIDER_DEFAULT,
+) {
+  void w
+  void h
+  const g = readGray(d, n)
+  // 提亮底子（与 brighten 同源的 gamma），把纸张推到白
+  const gamma = 1 - slider * 0.30
+  for (let i = 0; i < n; i++) g[i] = 255 * Math.pow(g[i] / 255, gamma)
+  // 文档曲线：背景 ≥thetaHigh 直接纯白；墨 <thetaLow 再压暗；中间线性抬底
+  const thetaHigh = 205
+  const thetaLow = 70 + slider * 70 // 0.5 → 105（实测最优配方 r2）
+  const gammaDark = 0.6 - slider * 0.36 // 0.5 → 0.42
+  const betaFloor = 26
+  applyDocumentCurve(g, n, thetaHigh, thetaLow, gammaDark, betaFloor)
+  // 轻度对比（滑杆联动），过大反而掉字（r5 实测 80.8%）
+  const contrast = 1.0 + slider * 0.24 // 0.5 → 1.12
+  for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
+  writeGrayToRgba(d, g, n)
+}
+
+/**
+ * 白底黑字二值化（Sauvola 局部自适应阈值 + 3x3 中值去斑 + 自动反相兜底）。
+ *
+ * ── 为什么必须用局部自适应（思傅 2026-10-19 实测换来的） ─────────────────
+ * 旧实现是「3x3 模糊 + 全局 Otsu」：在**光照不均**（阴影渐变）或**高噪点**
+ * （屏拍/翻拍/压缩 artifacts）照片上，全局阈值无法适应画面各区域亮度差异，
+ * 整张图会变成花斑噪点——用户截图实证：数学试卷拍屏后点「黑白」直接成花屏。
+ *
+ * Sauvola 是文档二值化的业界标准：逐像素按「局部均值 μ 与局部标准差 σ」
+ * 计算阈值 T = μ·(1 + k·(σ/R − 1))，阴影区/噪点区都能正确分离墨迹与背景。
+ * 积分图（summed-area table）把窗口统计从 O(n·win²) 降到 O(n)，手机端可跑。
+ * 参数经真实故障图 A/B 实测定型：k=0.2、窗口 = max(15, 短边/15) 取奇、
+ * R=128、3x3 中值去孤立斑（保标点：中值阈 5/9 邻域）。
+ */
+/**
+ * 白底黑字二值化（思傅 2026-10-21 重做：稳健基线 + 滑块微调墨迹粗细）。
+ *
+ * 完整管线（2026-10-22 对标主流扫描App补强）：
+ *   ① 光照归一化（由调用方 applyPresetPixels 前置完成）——去手影/灯影/光照渐变
+ *   ② 百分位对比拉伸——把淡印的低动态范围拉开，Sauvola 才判得出细笔画
+ *   ③ Sauvola 局部自适应阈值（固定 k=0.2，窗口随短边自适应）
+ *   ④ 3x3 中值去斑（孤立噪点抹掉，成片笔画保留，标点不误伤）
+ *   ⑤ 滑块控制墨迹粗细（±2px 形态学）
+ *   ⑥ 自动反相兜底（暗背景照片）
+ *
+ * ── 为什么不用「扫 Sauvola k」调滑块（2026-10-21 教训）────────────────
+ * 旧实现滑块线性映射到 Sauvola 的 k（自适应程度）：s→0 时阈值抬高、判墨暴增，
+ * 字糊成黑团；s→1 时阈值压低、判墨几乎为零，图近乎全白——两端都不可用。
+ * k 是「局部自适应程度」，不是「黑白对比」，拿它当滑块等于把整图推向极端。
+ *
+ * 新做法：
+ *  1. 先用**固定 k=0.2**（历史真实故障图 A/B 定型值）跑 Sauvola 局部自适应，
+ *     得到一张稳健可读的基准二值图（背景白、文字黑）。
+ *  2. 滑块 s∈[0,1] 只做**小幅墨迹粗细微调**（膨胀/侵蚀墨迹 + 阈值偏置）：
+ *     s=0.5 恰好 = 基准原样；s<0.5 墨迹略收（字变细、防糊）；s>0.5 墨迹略放
+ *     （字变粗、防断笔）。幅度克制（±），保证两端依旧可读、不会崩成黑团/全白。
+ *  3. 3x3 中值去斑保标点；自动反相兜底（暗背景照片）。
+ */
+export function binarizeWhiteBgBlackInk(d: Uint8ClampedArray, n: number, w: number, h: number, slider: number = PRESET_SLIDER_DEFAULT) {
+  const gray = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    gray[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
+  }
+  // ② 百分位对比拉伸：淡印/低动态范围原图先拉开，Sauvola 才判得出细笔画
+  stretchPercentileGray(gray, n)
+  // 窗口随图尺寸自适应（思傅 2026-10-22 调：旧公式 短边/15 对手机大图给出 80+，
+  // 窗口过大 → 局部统计被大片背景主导 → 细笔画判不出 → **文字发糊**）。
+  // 研究口径：300DPI 扫描 15~25；>31 会糊。这里 短边/45 并夹在 [15,31]，
+  // 对 1600×1200 得 27（约 0.7 个汉字高，足够稳定又不糊），强制奇数。
+  let win = Math.round(Math.min(w, h) / 45)
+  if (win < 15) win = 15
+  if (win > 31) win = 31
+  if (win % 2 === 0) win += 1
+  const r = (win - 1) / 2
+  const area = win * win
+  // 积分图（边缘复制 padding）
+  const pw = w + 2 * r
+  const ph = h + 2 * r
+  const SW = pw + 1
+  const intSum = new Float64Array(SW * (ph + 1))
+  const intSq = new Float64Array(SW * (ph + 1))
+  for (let i = 0; i < ph; i++) {
+    const rowBase = (i + 1) * SW
+    const prevBase = i * SW
+    const gy = i < r ? 0 : i >= ph - r ? h - 1 : i - r
+    for (let j = 0; j < pw; j++) {
+      const gx = j < r ? 0 : j >= pw - r ? w - 1 : j - r
+      const v = gray[gy * w + gx]
+      const idx = rowBase + j + 1
+      intSum[idx] = v + intSum[prevBase + j + 1] + intSum[rowBase + j] - intSum[prevBase + j]
+      const v2 = v * v
+      intSq[idx] = v2 + intSq[prevBase + j + 1] + intSq[rowBase + j] - intSq[prevBase + j]
+    }
+  }
+  // ⭐ 固定稳健基线 k（不再随滑块扫），只做局部自适应。
+  // 思傅 2026-10-22 调：0.2 → 0.30。Sauvola T = μ(1 + k(σ/R − 1))，σ/R−1 为负，
+  // k 越大阈值越低 ⇒ 判墨越少 ⇒ 笔画更细更利落。研究口径：0.2=干净现代文档（保守）、
+  // 0.3=典型文档、0.32 为文档扫描实测最优。已做光照归一化 + 保细线去斑，可放心用 0.30。
+  const K = 0.3
+  const R = 128
+  // 滑块 → 阈值偏置（小幅，两端不崩）：s=0.5 → 0；s<0.5 → 阈值略降(墨少=字细)
+  // s>0.5 → 阈值略升(墨多=字粗)。偏置幅度控制在 ±14 亮度，保证可读。
+  const bias = (slider - 0.5) * 28
+  const bin = new Uint8Array(n)
+  let ink = 0
+  for (let y = 0; y < h; y++) {
+    const y1 = y
+    const y2 = y + 2 * r + 1
+    for (let x = 0; x < w; x++) {
+      const x1 = x
+      const x2 = x + 2 * r + 1
+      const s = intSum[y2 * SW + x2] - intSum[y1 * SW + x2] - intSum[y2 * SW + x1] + intSum[y1 * SW + x1]
+      const sq = intSq[y2 * SW + x2] - intSq[y1 * SW + x2] - intSq[y2 * SW + x1] + intSq[y1 * SW + x1]
+      const mean = s / area
+      const variance = sq / area - mean * mean
+      const std = variance > 0 ? Math.sqrt(variance) : 0
+      const T = mean * (1 + K * (std / R - 1)) + bias
+      const isInk = gray[y * w + x] < T
+      if (isInk) ink++
+      bin[y * w + x] = isInk ? 0 : 255
+    }
+  }
+  // 保细线的条件形态学（对标「3x3 开运算去噪点 + 闭运算补断裂」）。
+  //
+  // ⚠️ 旧版写的是「3x3 邻域黑数 >= 5 才判黑」——那是**中值滤波**，而中值滤波会
+  //    把 1px 细笔画整条抹掉（一条竖线在 3x3 里只有上/中/下 3 个黑，< 5 ⇒ 判白）。
+  //    这正是思傅 2026-10-22 反馈「黑白后文字发糊」的主因。
+  //
+  // 新规则（只对明显不该存在的像素动手，其余原样保留）：
+  //   中心黑 & 邻域黑数 ≤ 2 ⇒ 孤立噪点，抹白（开运算）
+  //   中心白 & 邻域黑数 ≥ 7 ⇒ 笔画内的空洞/断口，补黑（闭运算）
+  //   其余保持原样 ⇒ 1px 细笔画（邻域 3 个黑 > 2）完整保留
+  const med = new Uint8Array(n)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let black = 0
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy
+        if (ny < 0 || ny >= h) continue
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx
+          if (nx < 0 || nx >= w) continue
+          if (bin[ny * w + nx] === 0) black++
+        }
+      }
+      const i = y * w + x
+      if (bin[i] === 0) {
+        // 本身是墨：邻域墨太少 ⇒ 孤立噪点
+        med[i] = black <= 2 ? 255 : 0
+      } else {
+        // 本身是白：邻域墨极多 ⇒ 笔画中间被判白的空洞/断口，补回来
+        med[i] = black >= 7 ? 0 : 255
+      }
+    }
+  }
+  // ⭐ 滑块控制墨迹粗细：s>0.5 轻微膨胀（保断笔、字稍粗），s<0.5 轻微侵蚀（防糊、字稍细）
+  //    幅度克制（1~2 像素内），两端仍可读。s=0.5 不做形态学，保持基准。
+  const morph = Math.round((slider - 0.5) * 4) // -2..2，0=不动
+  const out = new Uint8Array(n)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x
+      if (morph === 0) { out[i] = med[i]; continue }
+      // 取邻域墨迹数（3x3），按 morph 方向判定
+      let black = 0
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy
+        if (ny < 0 || ny >= h) continue
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx
+          if (nx < 0 || nx >= w) continue
+          if (med[ny * w + nx] === 0) black++
+        }
+      }
+      // morph>0 膨胀：black>=阈值即变黑（阈值随 morph 降低→更易黑=变粗）
+      // morph<0 侵蚀：black>阈值才保黑（阈值随 morph 升高→更易白=变细）
+      const need = morph > 0 ? Math.max(1, 5 - morph) : 5 - morph
+      out[i] = black >= need ? 0 : 255
+    }
+  }
+  // 自动反相兜底：暗背景/曝光异常照片（墨迹过半 → 实际是黑底白字）
+  const invert = ink / n > 0.55
+  for (let i = 0; i < n; i++) {
+    let v = out[i]
+    if (invert) v = 255 - v
+    d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = v
+    d[4 * i + 3] = 255
+  }
+}
+
+/** 3x3 非锐化（拉普拉斯边缘增强），amount 控制强度，不过冲 */
+export function sharpen3x3(d: Uint8ClampedArray, w: number, h: number, amount: number) {
+  const lum = new Float64Array(w * h)
+  for (let i = 0; i < w * h; i++) {
+    lum[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
+  }
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x
+      const lap = lum[i] * 4 - lum[i - 1] - lum[i + 1] - lum[i - w] - lum[i + w]
+      const add = lap * amount
+      d[4 * i] = clamp255(d[4 * i] + add)
+      d[4 * i + 1] = clamp255(d[4 * i + 1] + add)
+      d[4 * i + 2] = clamp255(d[4 * i + 2] + add)
+    }
+  }
+}
