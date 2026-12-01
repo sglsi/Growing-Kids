@@ -37,6 +37,8 @@
     "verify:fe": "cd server && node scripts/verify/run.mjs M18",
     "verify:gate": "cd server && node scripts/verify/run.mjs M12 M13 M16 M18",
     "method:check": "node server/scripts/method-gates.mjs",
+    "preset:sync": "node scripts/sync-preset-pixels.mjs",
+    "preset:check": "node scripts/sync-preset-pixels.mjs --check",
     "release:check": "node scripts/release-check.mjs",
     "release:prepare": "pnpm build:weapp && node scripts/release-check.mjs --prepare",
     "release:revert": "node scripts/release-check.mjs --revert",

@@ -231,15 +231,24 @@ m.test('C1 选「原图」时高清扩展置灰并给出原因', (c) => {
 m.test('C2 runEnhance 有守卫：原图绝不进超分路径', (c) => {
   const ed = read(EDITOR)
   const body = ed.slice(ed.indexOf('const runEnhance'), ed.indexOf('const cancelEnhancePanel'))
-  c.ok(/if\s*\(\s*activePreset === 'original'\s*\)/.test(body), 'runEnhance 必须先拦 activePreset===\'original\'')
-  c.ok(/return/.test(body.slice(body.indexOf("if (activePreset === 'original')"), body.indexOf("if (activePreset === 'original')") + 260)),
-    '拦下后必须 return（不能继续往下发超分请求）')
+  // D-200（2026-12-01）：合并 activeMode 后，hd 的底层档来自 hdBasePreset。
+  // 守卫从「拦 activePreset==='original'」改为「拦 hdBasePreset 不在放宽白名单里」——
+  // 语义不变：原图绝不进超分路径，且将来放宽类型也不会静默退化。
+  c.ok(
+    /if \(!\(HD_BASE_PRESETS as readonly string\[\]\)\.includes\(hdBasePreset\)\)/.test(body),
+    'runEnhance 必须先拦「非增强档」（原图不放大）',
+  )
+  const at = body.indexOf('includes(hdBasePreset)')
+  c.ok(at > 0 && /return/.test(body.slice(at, at + 260)), '拦下后必须 return（不能继续往下发超分请求）')
+  c.ok(/HD_BASE_PRESETS = \['enhance', 'brighten', 'gray', 'bw'\] as const/.test(ed),
+    '白名单只能含四个增强档，不得把 original 放进去')
 })
 
 m.test('C3 hdPreset 不得再留 undefined 分支（那正是静默 bw 化的来源）', (c) => {
   const ed = read(EDITOR)
   const seg = ed.slice(ed.indexOf('const hdPreset'), ed.indexOf('const hdPreset') + 400)
-  c.ok(/activePreset as 'enhance' \| 'bw' \| 'brighten' \| 'gray'/.test(seg), 'hdPreset 应直接透传当前增强模式')
+  // D-200：hd 不再从 activePreset 推导底层档（那正是它恒为 original 的原因），改取 hdBasePreset
+  c.ok(/const hdPreset = hdBasePreset/.test(seg), 'hdPreset 应直接取 hdBasePreset（合并状态后的显式底层档）')
   c.ok(!/hdPreset[\s\S]{0,200}\?\s*\(?activePreset/.test(seg) && !/includes\(activePreset/.test(seg),
     '不得再用 includes(activePreset) 白名单（它会漏掉 original ⇒ undefined ⇒ 服务端 auto 判 mono）')
   c.ok(!/: undefined/.test(seg), 'hdPreset 不得再有 undefined 分支')

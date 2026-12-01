@@ -42,7 +42,7 @@ m.test('C2 两端进效果面板都默认增亮 + 自动预览', (c) => {
   const dispatch = editor.slice(editor.indexOf('const dispatchAi'), editor.indexOf('const pickEnhanceModeLocal'))
   c.ok(/const defaultPreset = cameraDefaultPreset\(\)/.test(dispatch), '打开面板先取统一默认档')
   c.ok(/if \(shouldUseBrightenFullRes\(defaultPreset\)\)/.test(dispatch), '增亮档走默认分支')
-  c.ok(/setActiveMode\('brighten'\)/.test(dispatch) && /setSrPanelOpen\(true\)/.test(dispatch),
+  c.ok(/setActivePreset\('brighten'\)/.test(dispatch) && /setSrPanelOpen\(true\)/.test(dispatch),
     '面板默认高亮增亮档')
   c.ok(/setTimeout\(\(\) => \{ void pickEnhanceModeLocal\(defaultPreset\) \}, 0\)/.test(dispatch),
     '必须自动生成洁净预览（两端用户一进来就看到效果）')
@@ -55,8 +55,8 @@ m.test('C3 增亮「确定」走单图 + 不放大 + 保色，不走五图', (c)
   // P-073 S3 / D-197：确认入口已收口到 planPresetConfirm（按 activeMode 决策）。
   // 旧版把 shouldUseBrightenFullRes(activePreset) 抢在最前面，默认档是 brighten ⇒
   // 点「高清扩展」时 hd 分支永远进不去；这里改为统一决策，brighten 仍是后端单图。
-  c.ok(/planPresetConfirm\(\{/.test(confirm) && /mode: activeMode/.test(confirm),
-    '确认入口按面板选中的 activeMode 统一决策（增亮抢 hd 分支的缺陷已修）')
+  c.ok(/planPresetConfirm\(\{/.test(confirm) && /mode: activePreset/.test(confirm),
+    '确认入口按面板选中的 activePreset 统一决策（D-200 起当前档只有一个真源）')
   c.ok(/enhance_preset: preset/.test(confirm) && /brighten: '增亮'/.test(confirm),
     '后端预设由决策函数给出，增亮档仍是保色单图')
   c.ok(/sr_scale: 1/.test(confirm), '必须传 scale=1：不放大、原尺寸')

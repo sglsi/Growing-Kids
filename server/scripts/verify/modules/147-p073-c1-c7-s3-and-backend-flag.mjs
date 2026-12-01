@@ -291,15 +291,20 @@ m.test('B2 关闭开关 = 完全回到现状（含「有 key 必走后端」也�
 m.test('B3 S3 接线与面客文案：不露阈值/一致性/OCR/识别率（D-131）', (c) => {
   const ed = read(EDITOR)
   const confirm = ed.slice(ed.indexOf('const onConfirmEnhance'), ed.indexOf('return (\n    <View className="fixed'))
-  c.ok(/planPresetConfirm\(\{/.test(confirm) && /mode: activeMode/.test(confirm),
-    '按 activeMode 决策（修掉 brighten 抢 hd 分支的既有缺陷）')
+  c.ok(/planPresetConfirm\(\{/.test(confirm) && /mode: activePreset/.test(confirm),
+    '按 activePreset 决策（D-200 起单一真源，修掉 brighten 抢 hd 分支的既有缺陷）')
   c.ok(/gentle_fallback: true/.test(confirm), '失败按 D-131 说人话')
-  c.ok(/if \(activeMode === 'hd'\) void runEnhance\(true\)/.test(confirm), '高清扩展仍走 x2 超分')
+  c.ok(/if \(activePreset === 'hd'\) void runEnhance\(true\)/.test(confirm), '高清扩展仍走 x2 超分')
   // ⚠️ 只取 JSX 块本身：上方注释里写了「不露阈值/一致性/OCR/识别率」是给开发者的说明，
   //    把注释算进窗口会把「说明里出现了这些词」误判成面客文案违规。
   const jsx = (ed.match(/\{readEditorBackendExport\(\) && \([\s\S]{0,400}?\)\}/) || [''])[0]
-  c.ok(jsx.includes('预览用于选择效果；点「确定」后按原图重新处理'),
-    '预览定位文案须在、且只在开关开启时显示（关闭时本地预览即成品，说了就是撒谎）')
+  // D-200（2026-12-01）：同源后「预览≠成品」已不成立，旧免责文案（「点确定后按原图重新处理」）
+  // 反而是错的 —— 改为正面告知「你调好的模式与强度会一并应用到成品」。
+  // 判据保留原意：这句只在开关开启时显示（关闭时走本地，预览即成品）。
+  c.ok(jsx.includes('你调好的模式与强度会一并应用到成品'),
+    '预览定位文案须在、且只在开关开启时显示')
+  c.ok(!jsx.includes('按原图重新处理'),
+    '⛔ 不得再写回「点确定后按原图重新处理」（D-200 起前后端同一份像素引擎，这句已成误导）')
   for (const bad of ['阈值', '一致性', 'OCR', '识别率', '1365', '1600']) {
     c.ok(!jsx.includes(bad), `面客文案不得出现「${bad}」`)
   }

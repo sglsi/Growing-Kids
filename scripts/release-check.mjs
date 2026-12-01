@@ -397,6 +397,21 @@ if (fs.existsSync(backupDir)) {
   ok('备份', '本机无备份目录（生产备份在服务器，用 systemctl list-timers gk-backup-db.timer 核对）')
 }
 
+// ── D-200：预设像素引擎双端一致性 ────────────────────────────
+// 前端预览与后端成品共用同一份实现（真源 server/src/shared/preset-pixels.ts，
+// 前端副本 src/lib/preset-pixels.ts 由脚本生成）。副本一旦被手改，两端会静默漂移，
+// 表现就是「预览一个样、成品另一个样」——正是 D-200 修的毛病，必须在发版前拦住。
+try {
+  execSync('node scripts/sync-preset-pixels.mjs --check', { cwd: ROOT, stdio: 'pipe' })
+  ok('预设像素引擎', '双端一致（真源 = 前端副本）')
+} catch {
+  block(
+    '预设像素引擎双端漂移',
+    'src/lib/preset-pixels.ts 与真源不一致',
+    'pnpm preset:sync 重新生成（勿手改副本，改 server/src/shared/preset-pixels.ts）',
+  )
+}
+
 // ── 输出 ────────────────────────────────────────────────────
 console.log('\n发布前置校验' + (MODE_DEV ? '（开发态）' : '（发布态）') + ' — ' + new Date().toISOString().slice(0, 19).replace('T', ' '))
 console.log('─'.repeat(72))
