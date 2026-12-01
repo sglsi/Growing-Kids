@@ -6687,3 +6687,68 @@ D-198 的 55s 止血与 `verify_ocr:false` 快速通道**继续有效**：前者
 ### 六、发货顺序
 
 **后端先、前端后**。后端按 D-147 差集只覆盖点名文件（本轮新增 `dist/shared/preset-pixels.js`，改动 `image-superres.js` / `image.service.js` / `image.types.js` / `image-compat.js`），`sha256` 零差异后重启，冒烟 `/api/health` + `POST /api/image/process`（shared 与 legacy 各一次）；前端 `build:weapp` 刷角标 → `release-check --dev` 0 阻断 → 上传 → mp 后台设体验版 → 真机复测。
+
+---
+
+## D-201 图片编辑「自动调正后文字变模糊」：源分辨率 + 阶段文案串档（2026-12-01）
+
+**提案**：P-078 ｜ **触发**：思傅真机三条（自动调正后字变糊 / 手动四角同样糊 / 两者都显示「高清扩展」）
+
+### 一、先否掉「超分导致模糊」这个假设
+
+自动调正与超分是两条互不相干的路径，代码可证：`image.service.straighten()` 只调 `straightenImage()`，
+内部是朝向摆正 → 四角透视（homography + 双线性）→ UVDoc → deskew → 透视残留，**没有一处放大**，
+函数体内不存在 `sr_scale` / `superRes` / `enhance(`。日志也印证「输出≈输入」：
+
+| 时间 | 操作 | 输入 → 输出 |
+|---|---|---|
+| 12:11:26 | 自动调正 | `690×603 → 765×681`（rectify+skew） |
+| 12:17:39 | 手动四角 | `690×603 → 657×540`（manual，按框裁） |
+| 22:59:21 | 自动调正 | **`400×330 → 438×369`**（rectify+skew） |
+
+⇒ 「先摆正再放大」不可能更糊；**糊只可能来自「源本来就小」或「中途被降采样」**。
+
+### 二、根因（四条，全部可核查）
+
+| # | 根因 | 证据 | 位置 |
+|---|---|---|---|
+| R1 | **缩略图当了编辑底图**：那一次的输入就是 400×330 | 22:58:29 上传 **19,286 B** ＝ `blobs/4b/4bf94812…/thumb.webp` 的字节数；400×330 正是 690×569 的 thumb（`thumbWidth=400`）；`deduped:false` 证明是派生档而非原图 | 编辑器 `openImage` / 首帧 `applyImage` |
+| R2 | **阶段文案串档**：`image-enhance` 一个 type 承载 auto 与 enhance，`runJob` 只按 type 取文案 | 点「自动调正」→「正在处理图片（高清扩展较慢，请稍等）」 | `jobs.types.ts:63` / `jobs.service.ts` 写 stage 处 |
+| R3 | **1280 预压覆盖了几何动作**：`handleAi` 对所有动作先 `compressImage(1280/q80)` | 代码；几何动作只重采样不放大，先压 1280 = 永久丢细节 | `image-editor.tsx` `sourceForProcess` |
+| R4 | `handleAi` 内联 opts 类型缺 `preset_slider` / `preset_engine` | HEAD 上 `tsc --skipLibCheck` 报 TS2353 两条（D-200 的「tsc 0 错」在 HEAD 不成立） | `image-editor.tsx` 内联类型 |
+
+为什么 438 宽上屏必然糊：编辑器按 contain 渲染且 `scale ≤ 1`（不放大），但 CSS px 与设备 px 是 3:1，
+438 CSS px 的盒子在 3x 屏上要 ~1314 设备像素 ⇒ **≈3× 拉伸**。长边 1600 的结果在同一块屏上只需 ~1125 ⇒ 缩小渲染。
+
+### 三、处置
+
+- **F1 文案分档**：`jobs.types.ts` 新增 `jobRunStage(type, params)`，auto ⇒「正在摆正画面（几何压平，不放大）」；
+  enhance ⇒ 保留原文案；`runJob` 唯一写 stage 处改调它。⛔ 不再保留「一个 type 一句话」。
+- **F2 缩略图升级**：新增纯函数 `src/lib/media-variant.ts#upgradeThumbUrl`（`/thumb.webp→/display.webp`，
+  同目录同哈希、纯路径寻址 ⇒ 替换安全），编辑器**首帧 effect 与异步 openImage 两条路径**都过它，
+  且 key 取升级后的 URL。
+- **F3 几何不吃预压**：`geometryAction = action === 'auto'` 时不走 `compressImage`，直接交上传链路
+  （`UPLOAD_MAX_SIDE=2400` 仍是上限）；`enhance` 一字未动。
+- **F4 补类型**：内联 opts 补 `preset_slider?: number` / `preset_engine?: 'shared'`。
+
+### 四、验证
+
+- 门禁 **M151**（6 组）：阶段文案真跑 4 组断言 / straighten 无超分 / `upgradeThumbUrl` 真跑 8 组 /
+  编辑器两条路径 / 几何不吃预压且 `DEFAULT_MAX_SIDE` 仍 1280 / 文档在场。
+- 前后端 `tsc`：前端修完 R4 后 **0 错**；后端 0 错。
+- ⛔ **未做**：生产换 dist、上传体验版、提审、push、真机验证。
+
+### 五、边界（必须带着走）
+
+- 本轮**不宣称「更清晰」**，只宣称「不再因为我们的预处理而变得更差」：没有引入任何放大或锐化。
+- **入口分辨率是另一层且未改**：识别页 `chooseMedia` 默认压缩档，整页实测 ≈828×1061（A4 ≈100dpi）。
+  改它要连带 OCR 耗时与存储，方案见 P-078 §四（A/B/C 三选，建议 B）。
+- **本地预览 1365 反写主图**（`pickEnhanceModeLocal → applyImage(out, null)`）未拆：点过任一档预览再摆正，
+  源就是 1365 的预览图（且 key=null 要重传）。已列待办。
+- 只证到「那一次确实用了 thumb」，**未定位具体入口**（`index/subject/detail` 均为 `item.url || item.thumb_url`，
+  需 `url` 缺失才回落）⇒ 兜底放在编辑器里，而不是只改某几个入口。
+
+### 六、发货顺序（未执行）
+
+**后端先、前端后**：后端只改 `dist/jobs/jobs.types.js` + `dist/jobs/jobs.service.js` 两文件（差集 + sha256 + 重启 + 冒烟）；
+前端 `build:weapp` 刷角标 → `release-check --dev` → 上传 → 体验版 → 真机三条（源尺寸 / 文案 / 观感）。
