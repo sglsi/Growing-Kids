@@ -6983,8 +6983,12 @@ OCR 与展示图不同尺度，错位只在真机偶发、极难复查。
 - 三处入口接入：`recognizePageFast`、`recognizePageForPanel`、`recognizePage`；
   ⚠️ 精准通道补回的行**必须同时 `blocks.unshift(...extra)`**（`buildSegments` 优先 blocks，
   只补 regions 等于白补）。
-- 附带：缩图 `fit:'cover'` → 显式 `fit:'inside'`（cover 在比例微差时裁边缘 1px，边缘即首/末行）；
-  `ocrPage` 缓存键 `fig-v1` → `fig-v2-topgap`（旧缓存存的是缺首行的结果，不 bump 用户会以为没修）。
+- 附带（**必须项**）：`ocrPage` 缓存键 `fig-v1` → `fig-v2-topgap`——旧缓存存的是缺首行的结果，
+  不 bump 则同一张图重试仍拿旧结果，正确的修复会被缓存盖掉，表现为「问题回归」。
+- 附带（**仅语义显式，不算修复**）：缩图 `fit:'cover'` → `fit:'inside'`。实测同一尺寸
+  （2498×3200 → 1561×2000）两种 fit 输出相同、顶端墨迹行同为 `y=0`；生产实证页图 1164×1270
+  长边未过 2000 根本不缩图，`rescueTopGap` 内也无 resize ⇒ **对顶行丢失无可测收益**，
+  ⛔ 不得计入修复手段，保留只为不依赖 sharp 默认值。
 
 ### 六、实测（生产）
 

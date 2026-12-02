@@ -171,8 +171,11 @@ m.test('D 源码契约：三条入口都接补检，精准通道必须补进 blo
   // D3 快速通道返回值必须用补检后的 regions
   c.ok(/text_regions: fixed\.regions/.test(svc), '快速/缩放路径必须用补检后的 regions')
 
-  // D4 缩图不得再出现默认 cover（会把首/末行边缘裁掉 1px）
-  //    判据：凡**同时**给了 width 与 height 的 resize，必须显式写 fit，否则 sharp 默认 cover
+  // D4 缩图必须显式写 fit（不依赖 sharp 默认 cover 的裁切语义）
+  //    判据：凡**同时**给了 width 与 height 的 resize，必须显式写 fit，否则 sharp 默认 cover。
+  //    ⚠️ 诚实口径：本项是防「未来改目标尺寸时悄悄裁边」的语义显式，
+  //    实测对顶行丢失无可测收益（两种 fit 输出同尺寸、顶端墨迹行同为 y=0），
+  //    ⛔ 不得据本项宣称「顶行漏检已修」。
   const resizes = [...svc.matchAll(/\.resize\(\{([^}]*)\}\)/g)].map((x) => x[1])
   const coverRisk = resizes.filter((s) => /width:/.test(s) && /height:/.test(s) && !/fit:/.test(s))
   c.eq(coverRisk.length, 0, `同时给 width+height 的 resize 必须写 fit（默认 cover 会裁边）：${coverRisk.join(' || ').slice(0, 120)}`)

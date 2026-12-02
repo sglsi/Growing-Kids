@@ -1306,8 +1306,10 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     if (ow <= maxEdge && oh <= maxEdge) return { ocrBuf: buf, sx: 1, sy: 1 }
     const scale = maxEdge / Math.max(ow, oh)
     const ocrBuf = await sharp(buf)
-      // fit:'inside' 显式声明：默认 cover 在四舍五入比例微差时会裁掉边缘 1px，
-      // 而这里缩的正是整页图，边缘就是首/末行文字（D-205 相关）。
+      // fit:'inside' 显式声明：不依赖 sharp 默认值（默认 cover 语义上允许裁切，
+      // 目标尺寸比例与原图有微差时可能吃掉边缘几个像素）。注意：实测对 D-205 的
+      // 顶行丢失**没有可测收益**（两种 fit 输出同尺寸、顶端墨迹行同为 y=0），
+      // 这条是防未来改目标尺寸时悄悄裁边的语义显式，不是修复手段。
       .resize({ width: Math.round(ow * scale), height: Math.round(oh * scale), fit: 'inside' })
       .png()
       .toBuffer()
