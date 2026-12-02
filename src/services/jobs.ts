@@ -156,7 +156,25 @@ export async function runJob<T = Record<string, unknown>>(
   params: Record<string, unknown>,
   opts: RunJobOptions = {},
 ): Promise<T> {
+  /**
+   * 🔴 D-203：**提交之前先判一次「还要不要这个任务」。**
+   *
+   * 此前只在轮询循环里检查取消探针，于是「点了确定、随即退出编辑器」这条路径
+   * 依然会把 POST /api/jobs 发出去：前端已经走了，后端把整条流水线
+   * （UVDoc / 超分 / OCR，最长 240s）跑完 —— 配额、存储、侧车内存全部白烧。
+   * 提交是不可撤销的副作用，必须在它发生**之前**用同一把尺子量一次。
+   */
+  if (opts.shouldAbort?.()) throw new JobAbortedError()
   const { id, status, stage, deduped } = await submitJob(type, params)
+  /**
+   * 提交本身也是一次在途请求（几百毫秒到数秒），期间用户完全可能已经退出。
+   * 拿到 ticket 后立刻再判一次：已作废就删 ticket 并直接抛放弃，
+   * **不再进入轮询**（否则等于用 N 次请求替一个已经没人要的结果续命）。
+   */
+  if (opts.shouldAbort?.()) {
+    void removeJob(id).catch((e) => console.warn('[jobs] 作废后删除 ticket 失败', id, e))
+    throw new JobAbortedError()
+  }
   const maxWait = opts.maxWaitMs ?? POLL_MAX_MS[type] ?? 190_000
   const deadline = Date.now() + maxWait
 

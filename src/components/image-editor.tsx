@@ -1943,6 +1943,21 @@ export default function ImageEditor({
         const up = await uploadImage(sourceForProcess, { purpose: 'temp' })
         sourceUrl = up.url
       }
+      /**
+       * 🔴 D-203：**上传完先验代次，再决定要不要提交任务。**
+       *
+       * 上传大图要 1~5s（入口归一后 1600 长边约 300KB），这段时间正好覆盖
+       * 「点了自动调正、觉得不对、马上退出」的真实操作。此前退出只作废了轮询，
+       * 上传完成后的 POST /api/jobs 照样发出去 —— 用户早已离开，后端还在跑整条链路。
+       * 代次已变 ⇒ 静默收尾（不抛异常：此处 `viaJob` 尚未赋值，抛 JobAbortedError
+       * 会落进「失败回退」分支，把旧图回填 + 弹错，正是要避免的）。
+       */
+      if (myRun !== aiSeqRef.current) {
+        console.log(`[editor] ${label} 上传期间已退出，不再提交任务`)
+        setAiBusy(false)
+        hideLoadingSafe()
+        return
+      }
 
       const reqOpts: ProcessImageOpts | undefined = action === 'erase_v2'
         ? { ...opts, erase_mode: colorPenMode ? 'color' : 'union' }
@@ -2130,6 +2145,20 @@ export default function ImageEditor({
         Taro.showToast({ title: `${label}完成`, icon: 'success' })
       }
     } catch (rawErr) {
+      /**
+       * 🔴 D-203：**代次已变 = 本次运行已作废**（退出 / 重置 / 换图），一律静默收尾。
+       *
+       * 此前只判 `viaJob && isJobAborted`，于是**同步通道**（S3 四档 / 去手写，
+       * 最长 55s）在退出后抛错仍会走下面的「失败回退」：把 `lastGoodSrc` 回填 +
+       * 弹错误提示 —— 用户已经退回上一层，却在那里收到一个弹窗、图也被换回处理前。
+       * 代次是本文件的唯一真相源，作废后两条通道的行为必须一致。
+       */
+      if (myRun !== aiSeqRef.current) {
+        console.log(`[editor] ${label} 已作废（期间退出/重置/换图），丢弃结果与错误`)
+        setAiBusy(false)
+        hideLoadingSafe()
+        return
+      }
       /**
        * P-076 / D-199：**主动放弃不是失败**。
        * 用户在轮询期间重置 / 换图 / 关掉编辑器 ⇒ 代次已变，本次结果本就该丢弃；
