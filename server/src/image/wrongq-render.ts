@@ -44,6 +44,10 @@ export async function renderBlockAssets(
     try {
       const mono = await detectMonoSource(raw)
       const preset = mono.isMono ? 'bw' : 'enhance'
+      // D-204 / P-080：这里的 `scale: 2` **仅打印导出专用**——错题块裁出来常常只有
+      // 几百像素高，打印时 2× 观感更好，且块小、成本可控（有 bigEnough 降级保护）。
+      // ⛔ 接入屏幕展示时必须改 `scale: 1`：展示侧靠设备 DPR 放大，2× 只是白占存储、
+      //    不增加信息量（纯插值）。当前 `wrongq_assets` 默认 false、前端未接入。
       const sr = await enhanceImage(raw, { preset, scale: 2 })
       enhanced = sr.buffer ?? undefined
       if (!enhanced) notes.push('enhanced: 增强未返回产物')
