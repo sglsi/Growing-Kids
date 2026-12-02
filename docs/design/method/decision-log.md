@@ -6877,3 +6877,65 @@ OCR 与展示图不同尺度，错位只在真机偶发、极难复查。
 
 后端先（`image-dewarp.js` / `image-perspective.js` / 新增 `image-perspective-guard.js`），
 前端后（`build:weapp` → `release-check --dev` → 上传 → 体验版 → 真机四条）。
+
+## D-204 系统不主动放大：`sr_scale` 缺省改 1、`conformSize` 只缩不放、高清扩展存储保尺寸（2026-12-02）
+
+> 授权：思傅 2026-12-02「1、2、4 按建议进行修改；3 如果是用户主动进行了高清放大功能并存储，
+> 则以该尺寸进行输出，即输出主要以用户存储的功能图为主」。
+> 提案：P-080 ｜ 承接 D-200（单一像素引擎）/ D-201（源分辨率）/ D-202（入口归一）/ D-203（二次射影）。
+
+### 一、决策
+
+| # | 口子 | 旧行为 | 决定 |
+|---|---|---|---|
+| ① | `normalizeSrScale()` | 非 1 一律 2（漏传即静默 x2） | **缺省改 1**，旧包 3/4 仍降 2 |
+| ② | `wrongq-render.ts` `scale: 2` | 每块错题图 2× | **保留能力**，注释改「仅打印导出用」 |
+| ③ | `conformSize()` | 无条件 `fill` 回原图尺寸 | **只缩不放**，返回真实尺寸 |
+| ③b | 高清扩展成品的存储档 | `display` 1600 上限把 x2 砍回去 | **`scale=2 && !ocrFallback` 时放宽到 3200** |
+| ④ | PDF `GK_PDF_RENDER_SCALE=3.0`（216dpi） | 扫描件按 216dpi 重采样 | **保留**，自适应后续另议 |
+
+原则一句话：**除用户主动点的「高清扩展」，系统任何环节都不放大。**
+
+### 二、根因
+
+- ① 的旧语义是「非 1 一律 2」——一个漏参数的低级错误就会触发 ×2.2 耗时、×4 体积，日志里完全看不出来；
+- ③ 的 `fit:'fill'` 会把**模型返回的小图插值放大**到原图尺寸（不增信息），大图则被缩，比例容差内还会拉伸；
+  且 `process()` 的日志无条件打 `srcMeta.width x srcMeta.height`，输出被缩时日志是假的；
+- ③b 是**用户看得见的浪费**：x2 成品 2498×3200 入库时，`display` 档按 1600 又缩回去，
+  对外 `key` 指向的就是这张 1600 —— 用户点了「高清扩展」，拿到的文件与没点一样大。
+  这正是思傅指出的「前端显示与后端存储两条路径，关键在后一条」。
+
+### 三、修法
+
+- `image-compat.ts#normalizeSrScale`：数字/可解析字符串归一；`1→1`、`2→2`、`3/4→2`、其余 `→1`。
+- `image-preprocess.ts#conformSize`：返回 `{buffer,width,height,action}`；
+  任一边不超过源 ⇒ 逐字节原样返回；两边都超 ⇒ `inside + withoutEnlargement` 等比缩回（不 `fill`）。
+- `image.service.ts#process`：入库用 `aligned.buffer`，日志打 `aligned.width x aligned.height` + 是否缩回。
+- `image-pipeline.ts`：`preprocessImage(..., {displayMaxEdge?})` + 导出 `resolveHdDisplayMaxEdge(env)`（默认 3200，夹 [1600,4800]）；
+- `ingest.service.ts#ingest`：透传 `opts.displayMaxEdge`；
+- `image.service.ts#enhance`：`hdKeepFullRes = scale === 2 && !ocrFallback` 才放宽，日志标注。
+- `wrongq-render.ts`：注释写明「仅打印导出用；接入展示必须 scale:1」。
+
+### 四、实测（`fixtures/page-photo-828x1061.webp`）
+
+| 环节 | 尺寸 | 体积 |
+|---|---|---|
+| 入口归一 | 1249×1600 | PNG 2545KB |
+| x2 成品 | 2498×3200 | PNG 9028KB（`original` 档**现状就在存**） |
+| `display` 现状（1600） | 1249×1600 | WebP q80 **162KB** |
+| `display` 放宽（3200） | 2498×3200 | WebP q80 **319KB**（1.98×，+157KB/张） |
+| 若 `key` 指 `original` | — | 9028KB（55.9×，**否决**） |
+
+结论：`original` 的 9MB 是既有开销；放宽 `display` 只多约 157KB/张，换来「放大后的图真的拿到手」。
+回退开关：`GK_HD_DISPLAY_MAX_EDGE=1600`。
+
+### 五、验证
+
+- 新增门禁 **M155**（A–G 七组；三模块现场编译真跑、`conformSize` 四例、`preprocessImage` 三例、上限夹取七例、源码契约、文档在场）；
+- M143 B1 断言按新口径反转；关键回归 `M108 M135 M143–M155`。
+
+### 六、边界
+
+- ⛔ 未换 dist、未重启 `gk-api`、未上传、未提审、未发版、未 push、未真机。
+- ⛔ 门禁只锁代码契约与管线真跑；存储账单按单张估算，未做全量统计。
+- ② 与 ④ 按决策**不动逻辑**（②只加注释，④保留 3.0）。
