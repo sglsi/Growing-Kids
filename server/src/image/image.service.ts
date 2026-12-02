@@ -10,6 +10,7 @@ import sharp from 'sharp'
 import { StorageService } from '../storage/storage.service'
 import { IngestService } from '../storage/ingest.service'
 import type { IngestResult } from '../storage/ingest.service'
+import { resolveHdDisplayMaxEdge } from '../storage/image-pipeline'
 import { assertSafeHttpUrl } from '../shared/ssrf-guard'
 import { TimelineService } from '../timeline/timeline.service'
 import type { ImageAction, ProcessImageDto, ImageProcessResult, ExtractWrongDto, ExtractWrongResult, WrongqBlockSource, RecropWrongDto, RecropWrongResult, BoxFeedback, PageBox, PageTextSegment, OcrPageDto, OcrPageResult, CropBoxDto, CropBoxResult } from './image.types'
@@ -2012,11 +2013,20 @@ export class ImageService {
       }
     }
 
-    const ing = await this.ingestService.ingest(outputBuffer, 'image/png')
+    // D-204/P-080：用户**主动**点「高清扩展」（scale=2）时，display 档放宽到 3200。
+    // 否则 x2 的成品会被日常 1600 档直接砍回去 —— 用户拿到的文件与没放大时一样大。
+    // scale=1、以及 OCR 一致性回退原图（outputBuffer=srcBuffer，本来就 ≤1600）都不放宽。
+    const hdKeepFullRes = scale === 2 && !ocrFallback
+    const ing = await this.ingestService.ingest(
+      outputBuffer,
+      'image/png',
+      hdKeepFullRes ? { displayMaxEdge: resolveHdDisplayMaxEdge() } : undefined,
+    )
     const url = await this.storageService.getPublicUrl(ing.key)
     console.log(
       `[image] 智能高清(SR) 完成：${srcMeta.width}x${srcMeta.height} → ` +
         `${result.width}x${result.height}；模式 ${result.mode} 倍率 x${scale}` +
+        (hdKeepFullRes ? '；存储保放大尺寸(display≤' + resolveHdDisplayMaxEdge() + ')' : '') +
         (useGate ? `；闸 lane=${cls.lane} cost=${cls.cost}` : '；轻任务(未过闸)') +
         (ocrVerifyEnabled
           ? `；OCR一致性${
@@ -2105,7 +2115,8 @@ export class ImageService {
    *  2. 处理前统计原图**色调**，处理用 `matchTone` 把 AI 结果**拉回**原图色调
    *     （对齐"纸张底色 / 墨色 / 对比度"，消除重绘导致的整体偏色）；
    *  3. `verifyResult` 校验结果长宽比偏差，超阈值**直接判失败**（不再静默存坏图）；
-   *  4. `conformSize` 把结果等比对齐到原图尺寸，观感一致。
+   *  4. `conformSize` 只把**偏大**的结果等比缩回原图尺寸，偏小的一律原样保留（绝不放大，
+   *     见 D-204/P-080）；旧行为是无条件 `fill` 到原尺寸，属假放大。
    *
    * 关于落库（最近题目）：
    *  - 默认【不】写入 timeline，仅返回 url/key 供前端预览；
@@ -2183,19 +2194,22 @@ export class ImageService {
     // —— ④ 色调一致性：把 AI 结果拉回原图色调（对齐纸张底色与墨色）——
     const tone = await matchTone(rawBuffer, srcTone, { strength: 0.85 })
 
-    // —— ⑤ 尺寸对齐到原图，观感与操作前一致 ——
+    // —— ⑤ 尺寸对齐：**只缩不放**（D-204/P-080）——
+    //    模型输出比源大 ⇒ 等比缩回源尺寸；比源小 ⇒ 原样保留，绝不插值放大。
+    //    旧实现无条件 fill 到源尺寸，等于给小输出做假放大、给大输出丢细节。
     const aligned = await conformSize(tone.buffer, srcMeta)
 
     // 存储优化：结果图统一压缩转 WebP + 生成缩略图 + 内容去重
-    const ing = await this.ingestService.ingest(aligned, 'image/png')
+    const ing = await this.ingestService.ingest(aligned.buffer, 'image/png')
     const key = ing.key
     const url = await this.storageService.getPublicUrl(key)
 
     console.log(
-      `[image] ${cfg.desc} 完成：原图 ${verify.srcSize} → 模型 ${verify.outSize} → 输出 ${srcMeta.width}x${srcMeta.height}；` +
+      `[image] ${cfg.desc} 完成：原图 ${verify.srcSize} → 模型 ${verify.outSize} → 输出 ${aligned.width}x${aligned.height}` +
+        `${aligned.action === 'down' ? '（已等比缩回源尺寸）' : '（未放大）'}；` +
         `比例偏差 ${(verify.ratioDeviation * 100).toFixed(2)}%；` +
         `色调校正 ${tone.applied ? `已应用（偏差 ${tone.deltaBefore.toFixed(1)} → ${tone.deltaAfter.toFixed(1)}）` : '无需（偏差已很小）'}；` +
-        `存储 ${(aligned.length / 1024).toFixed(0)}KB → ${(ing.sizeBytes / 1024).toFixed(0)}KB`,
+        `存储 ${(aligned.buffer.length / 1024).toFixed(0)}KB → ${(ing.sizeBytes / 1024).toFixed(0)}KB`,
     )
 
     // 仅在用户显式保存时才归档进 timeline（最近题目）

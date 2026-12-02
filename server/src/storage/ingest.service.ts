@@ -48,11 +48,17 @@ export class IngestService {
    * 入库一份文件。
    * @param buffer 原始字节
    * @param mimeType MIME（决定是否走图片管线）
+   * @param opts.displayMaxEdge display 档长边上限覆盖（**仅**用户主动高清扩展传 3200，
+   *        其余路径一律不传 = 按 IMAGE_POLICY.displayMaxEdge 1600；见 D-204/P-080）
    */
-  async ingest(buffer: Buffer, mimeType: string): Promise<IngestResult> {
+  async ingest(
+    buffer: Buffer,
+    mimeType: string,
+    opts?: { displayMaxEdge?: number },
+  ): Promise<IngestResult> {
     let pre: PreprocessResult
     try {
-      pre = await preprocessImage(buffer, mimeType || 'application/octet-stream')
+      pre = await preprocessImage(buffer, mimeType || 'application/octet-stream', opts)
     } catch (e) {
       // preprocessImage 内部已 try/catch，这里只是双保险
       this.logger.warn(`[ingest] 预处理异常，按原文件处理: ${e}`)

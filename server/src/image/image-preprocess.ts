@@ -258,12 +258,37 @@ export function verifyResult(
   return { ok: true, ...base }
 }
 
+export interface ConformResult {
+  buffer: Buffer
+  width: number
+  height: number
+  /** none = 原样保留（不放大也不缩）；down = 等比缩回源尺寸（不拉伸） */
+  action: 'none' | 'down'
+}
+
 /**
- * 把结果**等比缩放**到与原图完全一致的尺寸（在原比例已通过校验的前提下）。
- * 用于消除模型输出尺寸与原图不一致带来的观感差异。
+ * 尺寸对齐：**只缩不放**。
+ *
+ * D-204 / P-080（2026-12-02）：旧实现无条件 `resize(src.width, src.height, {fit:'fill'})`，
+ * 把模型输出**强行拉**到原图尺寸——小输出被插值放大（假放大，不增信息）、大输出被缩，
+ * 且 `fill` 在比例容差内还会轻微拉伸。现改为：
+ *   - 输出任一边不超过源 → 原样保留（绝不放大，也绝不改比例）；
+ *   - 输出两边都超过源 → 等比缩回源尺寸（`inside` + `withoutEnlargement`，不拉伸）。
+ *
+ * 语义是「以交给本次处理的那张图的尺寸为准」：用户主动高清扩展后的成品本身就是放大尺寸，
+ * 它作为下一次处理的源时 `src` 就是放大后的尺寸 ⇒ 不会被压回原始拍照尺寸。
+ * ⛔ 不要把这里改回无条件 `fit:'fill'` —— 那会在模型返回小图时凭空放大、返回大图时丢细节。
  */
-export async function conformSize(buf: Buffer, src: ImageMeta): Promise<Buffer> {
+export async function conformSize(buf: Buffer, src: ImageMeta): Promise<ConformResult> {
   const m = await readMeta(buf)
-  if (m.width === src.width && m.height === src.height) return buf
-  return sharp(buf).resize(src.width, src.height, { fit: 'fill' }).png().toBuffer()
+  // 任一边不超过源 ⇒ 原样保留（唯一不做放大处理的出口）
+  if (m.width <= src.width && m.height <= src.height) {
+    return { buffer: buf, width: m.width, height: m.height, action: 'none' }
+  }
+  const out = await sharp(buf)
+    .resize({ width: src.width, height: src.height, fit: 'inside', withoutEnlargement: true })
+    .png()
+    .toBuffer()
+  const om = await readMeta(out)
+  return { buffer: out, width: om.width, height: om.height, action: 'down' }
 }

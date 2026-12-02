@@ -29,6 +29,23 @@ export const IMAGE_POLICY = {
   alreadyOptimizedMaxEdge: 1600,
 } as const
 
+/**
+ * 用户主动「高清扩展 x2」时，display 档允许的长边上限（默认 3200，env 可调）。
+ *
+ * D-204 / P-080（2026-12-02）：日常档 1600 会把 x2 的成品直接砍回去 ——
+ * 入口归一到 1600 后 x2 = 3200，而 `key`（对外 URL）指向 display 档，
+ * 于是「点了高清扩展」拿到的还是 1600 的文件，放大等于白做。
+ * 这里只放宽**用户主动选择**的这一条路径；`scale=1`、拍照、上传、文档导入一字不动。
+ *
+ * ⛔ 不要把全局 `displayMaxEdge` 抬到 3200：日常路径没有放大需求，只会白占存储。
+ * ⛔ 上限夹在 [1600, 4800]：低于日常档会把「放宽」变成「收紧」，高于 4800 只有成本没有收益。
+ */
+export function resolveHdDisplayMaxEdge(env: Record<string, string | undefined> = process.env): number {
+  const raw = Number(env?.GK_HD_DISPLAY_MAX_EDGE ?? '')
+  if (!Number.isFinite(raw) || raw <= 0) return 3200
+  return Math.max(IMAGE_POLICY.displayMaxEdge, Math.min(4800, Math.round(raw)))
+}
+
 export interface DerivedVariant {
   buffer: Buffer
   ext: string
@@ -98,9 +115,12 @@ function orientedSize(meta: { width?: number; height?: number; orientation?: num
 export async function preprocessImage(
   input: Buffer,
   mime: string,
+  opts?: { displayMaxEdge?: number },
 ): Promise<PreprocessResult> {
   const hash = sha256(input)
   const originalBytes = input.length
+  // display 档长边上限：默认 1600；**只有**用户主动高清扩展的调用方会放宽（D-204/P-080）
+  const displayMaxEdge = Math.max(1, Math.round(opts?.displayMaxEdge || IMAGE_POLICY.displayMaxEdge))
 
   // 非图片 ⇒ 不进管线，原样透传
   if (!isProcessableImage(mime)) {
@@ -121,12 +141,12 @@ export async function preprocessImage(
     }
 
     // 统一走 .rotate() —— 按 EXIF 自动纠正方向；手机竖拍照片必须做，否则会躺倒
-    const needResize = Math.max(outW, outH) > IMAGE_POLICY.displayMaxEdge
+    const needResize = Math.max(outW, outH) > displayMaxEdge
     const displayPipeline = sharp(input).rotate()
     if (needResize) {
       displayPipeline.resize({
-        width: IMAGE_POLICY.displayMaxEdge,
-        height: IMAGE_POLICY.displayMaxEdge,
+        width: displayMaxEdge,
+        height: displayMaxEdge,
         fit: 'inside',
         withoutEnlargement: true,
       })
