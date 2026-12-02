@@ -8,20 +8,21 @@
 //   ③ `conformSize` 从「无条件 fill 到原图尺寸」改为 **只缩不放** ——
 //      小输出被插值放大是假放大（不增信息），`fill` 还会在比例容差内轻微拉伸；
 //   ③b 高清扩展（scale=2）的成品此前会被入库 display 档（长边 1600）砍回去，
-//      用户点了「高清扩展」拿到的文件与没点一样大 —— 现改为该路径放宽到 3200。
+//      用户点了「高清扩展」拿到的文件与没点一样大 —— 现改为该路径放宽到 **2400**
+//      （思傅定稿：2400 已看得出比 1600 清楚，3200 体积接近翻倍、收益递减）。
 // ②（题块增强固定 2×）保留能力、只加「仅打印导出」注释；④（PDF 216dpi）按决策保留 3.0。
 //
 // ── 锁的是什么 ────────────────────────────────────────────────────────────
 //   A 三个真实模块现场编译（不照抄逻辑）
 //   B `normalizeSrScale`：缺省/非法 ⇒ 1；显式 2 或旧包 3/4 ⇒ 2
 //   C `conformSize` **真跑**：小输出原样保留、大输出等比缩回、单边超框也等比
-//   D `preprocessImage` **真跑**：displayMaxEdge 覆盖生效，且不放大
-//   E `resolveHdDisplayMaxEdge`：默认 3200、夹在 [1600, 4800]、脏值回落
+//   D `preprocessImage` **真跑**：displayMaxEdge 覆盖生效、x2 成品在 2400 档等比 1873x2400、且不放大
+//   E `resolveHdDisplayMaxEdge`：默认 2400、夹在 [1600, 4800]、脏值回落
 //   F 源码契约：只有 scale=2 且非回退才放宽存储；wrongq 2× 标注仅打印；文档在场
 //
 // ── 诚实边界 ──────────────────────────────────────────────────────────────
 // 这里锁的是**代码契约 + 纯函数/管线真跑**。⛔ 不得据 M155 宣称「存储体积可接受」：
-// 3200 长边 WebP 的实际体积必须实测（见报告），且真机观感仍需真机验收。
+// 2400 长边 WebP 的实际体积必须实测（见报告），且真机观感仍需真机验收。
 
 import fs from 'fs'
 import path from 'path'
@@ -193,18 +194,32 @@ m.test('D preprocessImage：高清扩展放宽 display 档，且任何情况下�
     const r = await PL.preprocessImage(buf, 'image/png', { displayMaxEdge: 3200 })
     c.eq(Math.max(r.display.width, r.display.height), 1200, '放宽上限不等于允许放大：小图仍保持原尺寸')
   }
+
+  // D4 真实口径：x2 成品 2498x3200 + 默认上限 2400 ⇒ display 等比缩到 1874x2400（不裁切、不拉伸）
+  {
+    const buf = await plainPng(2498, 3200)
+    const r = await PL.preprocessImage(buf, 'image/png', { displayMaxEdge: PL.resolveHdDisplayMaxEdge({}) })
+    c.eq(r.display.height, 2400, `默认档 display 高须 2400（实际 ${r.display.height}）`)
+    // 2498 × 2400 / 3200 = 1873.5 ⇒ sharp 向上圆整到 1874，属等比而非 fill
+    c.eq(r.display.width, 1874, `宽按等比 1874（实际 ${r.display.width}），不得裁切或拉伸`)
+    const ratio = r.display.width / r.display.height
+    c.ok(Math.abs(ratio - 2498 / 3200) < 0.002, `宽高比须保持（${ratio.toFixed(4)} vs ${(2498 / 3200).toFixed(4)}）`)
+    c.eq(r.original.width, 2498, 'original 仍留档 2498x3200（放宽只影响 display，不动留档）')
+  }
 })
 
 /* ==================== E 组：上限解析与夹取 ==================== */
 
-m.test('E resolveHdDisplayMaxEdge：默认 3200，夹在 [1600, 4800]', (c) => {
-  c.eq(PL.resolveHdDisplayMaxEdge({}), 3200, '未配置 ⇒ 3200')
-  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '' }), 3200, '空值 ⇒ 3200')
-  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '2400' }), 2400, '合法值原样生效')
+m.test('E resolveHdDisplayMaxEdge：默认 2400，夹在 [1600, 4800]', (c) => {
+  c.eq(PL.HD_DISPLAY_MAX_EDGE, 2400, '常量默认值须 2400（D-204 定稿口径）')
+  c.eq(PL.resolveHdDisplayMaxEdge({}), 2400, '未配置 ⇒ 2400')
+  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '' }), 2400, '空值 ⇒ 2400')
+  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '3000' }), 3000, '合法值原样生效')
+  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '1600' }), 1600, '可回退到日常档 1600')
   c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '800' }), 1600, '低于日常档须夹到 1600（否则「放宽」变「收紧」）')
   c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '99999' }), 4800, '超高值夹到 4800（只有成本没有收益）')
-  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: 'abc' }), 3200, '脏值回落 3200')
-  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '0' }), 3200, '0 视为未配置')
+  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: 'abc' }), 2400, '脏值回落 2400')
+  c.eq(PL.resolveHdDisplayMaxEdge({ GK_HD_DISPLAY_MAX_EDGE: '0' }), 2400, '0 视为未配置')
 })
 
 /* ==================== F 组：源码契约 + 文档在场 ==================== */

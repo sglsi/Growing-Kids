@@ -30,19 +30,29 @@ export const IMAGE_POLICY = {
 } as const
 
 /**
- * 用户主动「高清扩展 x2」时，display 档允许的长边上限（默认 3200，env 可调）。
+ * 用户主动「高清扩展 x2」时 display 档的长边上限（默认值，env `GK_HD_DISPLAY_MAX_EDGE` 可覆盖）。
+ * 取 2400 而非 3200 的理由见 `resolveHdDisplayMaxEdge` 注释。
+ */
+export const HD_DISPLAY_MAX_EDGE = 2400
+
+/**
+ * 用户主动「高清扩展 x2」时，display 档允许的长边上限（默认 **2400**，env 可调）。
  *
  * D-204 / P-080（2026-12-02）：日常档 1600 会把 x2 的成品直接砍回去 ——
  * 入口归一到 1600 后 x2 = 3200，而 `key`（对外 URL）指向 display 档，
  * 于是「点了高清扩展」拿到的还是 1600 的文件，放大等于白做。
  * 这里只放宽**用户主动选择**的这一条路径；`scale=1`、拍照、上传、文档导入一字不动。
  *
- * ⛔ 不要把全局 `displayMaxEdge` 抬到 3200：日常路径没有放大需求，只会白占存储。
+ * 为什么默认取 2400 而不是 3200（思傅 2026-12-02 深夜定）：2400 已足够「看得出比 1600 清楚」
+ * （1.5×，屏上 2400/1600 = 像素量 2.25×），而 3200 的显示体积接近翻倍、收益边际递减。
+ * x2 成品 2498×3200 在 2400 档会被等比缩到 1873×2400（inside，不裁切、不拉伸）。
+ *
+ * ⛔ 不要把全局 `displayMaxEdge` 抬到 2400：日常路径没有放大需求，只会白占存储。
  * ⛔ 上限夹在 [1600, 4800]：低于日常档会把「放宽」变成「收紧」，高于 4800 只有成本没有收益。
  */
 export function resolveHdDisplayMaxEdge(env: Record<string, string | undefined> = process.env): number {
   const raw = Number(env?.GK_HD_DISPLAY_MAX_EDGE ?? '')
-  if (!Number.isFinite(raw) || raw <= 0) return 3200
+  if (!Number.isFinite(raw) || raw <= 0) return HD_DISPLAY_MAX_EDGE
   return Math.max(IMAGE_POLICY.displayMaxEdge, Math.min(4800, Math.round(raw)))
 }
 

@@ -2013,7 +2013,7 @@ export class ImageService {
       }
     }
 
-    // D-204/P-080：用户**主动**点「高清扩展」（scale=2）时，display 档放宽到 3200。
+    // D-204/P-080：用户**主动**点「高清扩展」（scale=2）时，display 档放宽到 2400（HD_DISPLAY_MAX_EDGE）。
     // 否则 x2 的成品会被日常 1600 档直接砍回去 —— 用户拿到的文件与没放大时一样大。
     // scale=1、以及 OCR 一致性回退原图（outputBuffer=srcBuffer，本来就 ≤1600）都不放宽。
     const hdKeepFullRes = scale === 2 && !ocrFallback
