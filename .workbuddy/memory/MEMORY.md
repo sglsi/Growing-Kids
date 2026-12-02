@@ -3,18 +3,9 @@
 > **结构**：本文件＝索引＋最高优先级红线（自动注入）。明细在 `.workbuddy/memory/rules/NN-*.md`（**动相关领域前必读**）；证据在 `docs/reports/`、`proposals/P-NNN`、`docs/design/method/decision-log.md`（D-NNN）、`MEMORY-full-archive.md`。
 > **维护**：新规则先写 `rules/`；本文件只留「闯祸级红线＋指针」，目标 <10KB。🔴/⛔ 不得从两层丢失。
 
-## 导航：动什么 → 先读哪个 rules
-| 领域 | 文件 |
-|---|---|
-| 学习行为/流程/评审 | `rules/00-流程红线.md` |
-| 生产/SSH/部署/侧车/转换/微信CLI | `rules/01-环境与发货.md` |
-| 数据库/备份/去重/RLS | `rules/02-数据红线.md` |
-| 检索判定/P0硬闸/图形/课标 | `rules/03-检索与判定.md` |
-| 前端/图片编辑/令牌/隐私 | `rules/04-接口与前端.md` |
-| AI开关/品牌/存储/Caddy | `rules/05-AI与品牌.md` |
-| 发布/备案/PIPL/真机验证 | `rules/06-发布与验证.md` |
-| 排程/年级/CI/本机删除守卫 | `rules/07-其它.md` |
-
+## 导航：动什么 → 先读哪个 rules（均在 `.workbuddy/memory/rules/`，动前必读）
+`00` 学习行为/流程/评审 · `01` 生产/SSH/部署/侧车 · `02` 数据库/备份/去重 · `03` 检索判定/P0硬闸/图形
+`04` 前端/图片编辑/令牌/隐私 · `05` AI开关/品牌/存储 · `06` 发布/备案/真机验证 · `07` 排程/年级/CI/删除守卫
 ## 🔴 环境与发货
 - 生产＝L3 `42.192.36.120`，SSH **`ubuntu@42.192.36.120`**（非 root）；查删必 ssh、删前备份。本地 `.env` 是云开发库**非现网**。微信 IDE 唯一目录 `D:\AI\Growing-Kids`。
 - **commit ≠ 发货 ≠ 生产有代码**：前端 `build:weapp`→上传→提审→发版；后端换 `server/dist` 后重启 `gk-api`。
@@ -36,17 +27,18 @@
 - 图形：定位不到不入库不下发、⛔ 拿相邻题顶替；公式必须 PDF 渲染；⛔ WMF／`≤→£` 假证伪。
 
 ## 🔴 接口与前端（rules/04，最近活跃，动前必读全文）
-- **图片编辑单一像素源（D-200）**：`server/src/shared/preset-pixels.ts` 是唯一实现，前端副本由 `sync-preset-pixels.mjs` 生成、`preset:check` 为阻断级门禁；⛔ 在 `image-editor.tsx` 再写第二套。请求带 `preset_slider`+`preset_engine:'shared'`；黑白＝高对比灰阶，⛔ 硬二值化。
-- **源保真（D-201）**：打开编辑器必 `upgradeThumbUrl`（thumb→display）；几何动作（auto／确认四角）不吃 1280 预压；关闭编辑器即 `aiSeqRef++`（防幽灵轮询回填旧图）。
-- **入口归一（D-202）**：`chooseMedia` 带 `sizeType:['original']` → `normalizeEntryImage()` 压 1600 **单一副本**（`ENTRY_MAX_SIDE` 必须＝服务端 `displayMaxEdge`）。
+- **图片编辑单一像素源（D-200）**：`preset-pixels.ts` 唯一实现，前端副本由 `sync-preset-pixels.mjs` 生成、`preset:check` 阻断级；⛔ 在 `image-editor.tsx` 再写一套。黑白＝高对比灰阶，⛔ 硬二值化。
+- **源保真（D-201）**：打开编辑器必 `upgradeThumbUrl`；几何动作不吃 1280 预压；关闭编辑器即 `aiSeqRef++`（防幽灵轮询回填）。
+- **入口归一（D-202）**：`chooseMedia` 带 `sizeType:['original']` → `normalizeEntryImage()` 压 1600 **单一副本**（＝服务端 `displayMaxEdge`）。
 - **不主动放大（D-204）**：`sr_scale` 缺省 **1**；`conformSize` **只缩不放**；仅高清扩展（`scale===2 && !ocrFallback`）才 `displayMaxEdge=HD_DISPLAY_MAX_EDGE`（2400，夹 [1600,4800]）。⛔ 让 `key` 指 `original`。✅ 已发：dist 5 文件 22:48＋开发版 `2026.12.2.4`。
-- **自动调正（D-203）**：UVDoc 成功后 ⛔ 再跑文本行射影；护栏 `image-perspective-guard.ts`（两方向覆盖 ≥78%、宽高比 ±10%、长边 ≤1.25×）；`keepFullCanvas` 白边 1.0~1.1× 保留（思傅决定不去）。
+- **OCR 顶行丢失（D-205）**：贴图边整行被文本检测漏框（快速/精准同病）；⛔ 加白边不可靠（pad 16/32/40/48 命中、24/64 漏）⇒ 顶部缺口补检 `ocr-top-gap.ts`＋`rescueTopGap`（三入口；精准须同时补 `blocks`）；改结果必 bump 缓存键 `fig-v2-topgap`。明细 `rules/04`。
+- **自动调正（D-203）**：UVDoc 成功后 ⛔ 再跑文本行射影；护栏 `image-perspective-guard.ts`（覆盖 ≥78%、宽高比 ±10%、长边 ≤1.25×）；白边 1.0~1.1× 保留。
 - **微信 60s 硬顶（D-198/199）**：`Network.request` 必显式 timeout、封顶 **55s**；`auto` 与 `enhance+x2` 走 `POST /api/jobs`（`shouldUseImageJob()` 单一判据）；⛔ 全局关 OCR、⛔ 拆 x2 守门；**发货必后端先前端后**。⛔ 未真机 ⇒ 不得宣称「60s 已解决」。
 - **令牌（D-135/145/146）**：未登录可用≠无鉴权；401 一律无条件清牌＋`ensureAuthToken(true)`；正式号 401/过期一律 `silentRelogin()`（回同账号），⛔ 换匿名牌；首发前必 `tokenForRequest()` 带牌（旧靠 401 重放被早退掐断⇒页面全空）；失败落 `gk_auth_last_fail`。
 - **隐私真拦写**：`guardPolicy(action)` 与 `guardPrivacy` 串行两道；`<PolicyConsent/>` 首帧；隐私接口失败禁 `catch {}`；面客说「资料库」；tab 页只能 `switchTab`。
-- 其它易犯：页码后端 0 基⇒唯一 `+1`；`avatarUrl` 存对象 key⇒先 `downloadFile`；>60s 走 jobs＋轮询；判图用 `getImageInfo` 不看扩展名（19MB 守卫）；iOS HEIC 魔数＋录音 AAC/M4A；⛔ 裸 `new Date('yyyy-MM-ddTHH:mm')`（用 `localDateTimeToIso`）；chip 必 `whitespace-nowrap`+`flex-shrink-0`；贴边按钮让开安全区（`lib/safe-area.ts`）；资料索引图片正文不进检索（`ocr_text` 不进判定层）；LaTeX 展示过 `latexToReadable()`；高清失败文案只说「文字不易识别→已保留原图」；键盘避让 `kb.reveal('#容器id')`（量容器）。
-- **其余已定稿条目一律在 `rules/04` 按 D 号索引，动前必读**。关键词速查：光标＝两个 pnpm 补丁＋`flushSync()`＋丢非字符串 `detail.value`＋全仓 `ui/Textarea`；身份/记忆写链（D-137/138）＝匿名壳占 `device_id` 原地升级、记忆写必 header+unwrap、多图串行＋iOS compressed；文档/上传（D-139/140）＝列表必刷新＋序号守卫、跨号看不到是正确隔离；混合勾选（D-142）＝勾几条带几条、⛔ 按 kind 丢整页图；草稿（D-144）＝只在进程被杀/误滑恢复、主动返回走 `clearDraft`；拍照增亮（D-150 取代 D-149）＝预览图永不落库、确认走 `enhance_preset=brighten`+`sr_scale=1` 原尺寸；资料索引侧车 `:9302` 并发 1、withUrls 必剥。
-- 🟢 打印 D-091~094：Canvas2D 硬墙 1365，治本走 `POST /api/image/crop-box`；页图 216dpi／裁块 227dpi。
+- 其它易犯：页码后端 0 基⇒唯一 `+1`；`avatarUrl` 存对象 key⇒先 `downloadFile`；>60s 走 jobs＋轮询；判图用 `getImageInfo`（19MB 守卫）；iOS HEIC 魔数＋录音 AAC/M4A；⛔ 裸 `new Date('yyyy-MM-ddTHH:mm')`（用 `localDateTimeToIso`）；chip 必 `whitespace-nowrap`+`flex-shrink-0`；贴边按钮让开安全区；资料索引图片正文不进检索（`ocr_text` 不进判定层）；LaTeX 展示过 `latexToReadable()`；高清失败文案只说「文字不易识别→已保留原图」；键盘避让 `kb.reveal('#容器id')`（量容器）。
+- **其余已定稿条目一律在 `rules/04` 按 D 号索引，动前必读**。关键词速查：光标＝两个 pnpm 补丁＋`flushSync()`＋丢非字符串 `detail.value`＋全仓 `ui/Textarea`；身份/记忆写链（D-137/138）＝匿名壳占 `device_id` 原地升级、记忆写必 header+unwrap；文档/上传（D-139/140）＝列表必刷新＋序号守卫；混合勾选（D-142）＝勾几条带几条、⛔ 按 kind 丢整页图；草稿（D-144）＝只在进程被杀/误滑恢复、主动返回走 `clearDraft`；拍照增亮（D-150 取代 D-149）＝预览图永不落库、确认走 `enhance_preset=brighten`+`sr_scale=1`；资料索引侧车 `:9302` 并发 1、withUrls 必剥。
+- 🟢 打印 D-091~094：Canvas2D 硬墙 1365，治本走 `POST /api/image/crop-box`；页图 216dpi。
 
 ## 🔴 侧车与高清
 - `:9300` legacy 常驻（快、无 blocks）／`:9301` `gk-ppsv3` 主路径（按需、带 blocks）；高清不用侧车（本地 sharp），只一致性校验调两次。`/healthz` 200≠能用：连续失败计数→重启；先看 `/ppsv3` 是否 500。校验归一长边 1280、阈值 0.75、fail-closed 未动。
