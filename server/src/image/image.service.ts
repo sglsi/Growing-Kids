@@ -1157,7 +1157,9 @@ export class ImageService {
           // ⚠️ `fig-v1`：P-031 r4 起结果里多了 page_figures。不把它写进缓存键，
           //    旧的精确模式缓存会继续命中「没有图块」的旧结果 ⇒ 补图永远拿不到东西，
           //    且用户会觉得「改了跟没改一样」。改结果结构就要让它自然失效。
-          extra: `${dto.rectify === false ? 'no-rectify' : 'rectify'}|fig-v1`,
+          // `fig-v2-topgap`（D-205）：开启顶部漏检补检后，旧缓存里**缺首行**的结果必须失效，
+          //    否则用户重试同一张图仍拿到旧结果，等于修复没生效。
+          extra: `${dto.rectify === false ? 'no-rectify' : 'rectify'}|fig-v2-topgap`,
         }
       : null
     if (ref) {

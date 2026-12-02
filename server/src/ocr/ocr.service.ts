@@ -29,6 +29,7 @@ import {
   type Ppsv3TextRegion,
 } from './ppsv3.client'
 import { toolOcr, resolvePython, warmupFastOcr, shutdownFastOcr, restartFastOcr } from './ocr-tool'
+import { decideTopGap, mergeRescuedTopLines } from './ocr-top-gap'
 import { extractDocContent } from './pdf-tool'
 import { EnvRecoveryService } from './env-recovery.service'
 import { getDiagnoseProbeBuffer } from './diagnose-probe'
@@ -1250,14 +1251,16 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         sx = 1 / scale
         sy = 1 / scale
         ocrBuf = await sharp(buf)
-          .resize({ width: Math.round(ow * scale), height: Math.round(oh * scale) })
+          .resize({ width: Math.round(ow * scale), height: Math.round(oh * scale), fit: 'inside' })
           .png()
           .toBuffer()
       }
       const r = await this.ppsv3.parseByBase64(ocrBuf.toString('base64'))
       if (!r) return { regions: [], layout: [] }
       const local = ppsv3ToLocal(r)
-      const regions = (Array.isArray(local.text_regions) ? local.text_regions : [])
+      // D-205：贴边首行补检（错题提取的题号定界同样依赖首行，漏了会把整题框错位）
+      const fixed = await this.rescueTopGap(ocrBuf, local.text_regions ?? [])
+      const regions = (Array.isArray(fixed.regions) ? fixed.regions : [])
         .filter((t) => (t.text || '').trim().length > 0)
         .map((t) => ({
           ...t,
@@ -1303,7 +1306,9 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     if (ow <= maxEdge && oh <= maxEdge) return { ocrBuf: buf, sx: 1, sy: 1 }
     const scale = maxEdge / Math.max(ow, oh)
     const ocrBuf = await sharp(buf)
-      .resize({ width: Math.round(ow * scale), height: Math.round(oh * scale) })
+      // fit:'inside' 显式声明：默认 cover 在四舍五入比例微差时会裁掉边缘 1px，
+      // 而这里缩的正是整页图，边缘就是首/末行文字（D-205 相关）。
+      .resize({ width: Math.round(ow * scale), height: Math.round(oh * scale), fit: 'inside' })
       .png()
       .toBuffer()
     return { ocrBuf, sx: 1 / scale, sy: 1 / scale }
@@ -1359,6 +1364,86 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
           ] as [number, number, number, number],
         }
       })
+  }
+
+  /**
+   * 顶部漏检兜底（D-205）：首行框之上若仍有墨迹，裁出该条带单独再识别一次。
+   *
+   * 生产实证（2026-12-02，用户「最上面一行丢失」）：整页试卷第一行 y≈13~55 完整存在，
+   * 但快速通道（RapidOCR）只给到 y0=63 起的行、精准通道（PP-StructureV3）的版面块
+   * `bbox=[65,18,1088,94]` 跨两行却只出第二行内容 —— 两条通道都会漏掉**贴边那行**。
+   * 补检：把 `[0, topY)` 条带裁出 + 16px 白边再跑轻量 rapid，实测立刻补回（坐标回算正确）。
+   *
+   * 为什么不改用「先加白边」：实测同图 pad 16/32/40/48 能命中，但 24/64 又漏 ——
+   * DB 检测对「离边界距离 + 输入尺度对齐」高度敏感，调 pad 值等于撞运气；
+   * 补检只依赖「上方有墨迹」这一事实，与尺度无关。
+   *
+   * 代价：仅当判定成立时才多一次推理（rapid 常驻进程，约 0.5~2s），留白页零开销。
+   * 失败一律静默保留原结果（OCR 主链路绝不因兜底而失败）。
+   */
+  private async rescueTopGap(
+    ocrBuf: Buffer,
+    regions: LocalOcrTextRegion[],
+  ): Promise<{ regions: LocalOcrTextRegion[]; added: LocalOcrTextRegion[] }> {
+    try {
+      if (!regions.length) return { regions, added: [] }
+      const meta = await sharp(ocrBuf).metadata()
+      const w = meta.width ?? 0
+      const h = meta.height ?? 0
+      if (!w || !h) return { regions, added: [] }
+
+      const boxes = regions.map((r) => (Array.isArray(r.box) ? (r.box as number[]) : [0, 0, 0, 0]))
+      // 先用「墨迹必然达标」预判，几何不成立就不去解码像素（省掉每页一次 raw 解码）
+      if (!decideTopGap({ boxes, width: w, height: h, stripInkRatio: 1 }).stripH) {
+        return { regions, added: [] }
+      }
+      const { data } = await sharp(ocrBuf)
+        .extract({ left: 0, top: 0, width: w, height: Math.floor(Math.min(...boxes.map((b) => b[1]))) })
+        .greyscale()
+        .raw()
+        .toBuffer({ resolveWithObject: true })
+      let dark = 0
+      for (let i = 0; i < data.length; i++) if (data[i] < 128) dark += 1
+      const ink = data.length ? dark / data.length : 0
+
+      const d = decideTopGap({ boxes, width: w, height: h, stripInkRatio: ink })
+      if (!d.stripH) return { regions, added: [] }
+
+      const PAD = 16
+      const strip = await sharp(ocrBuf)
+        .extract({ left: 0, top: 0, width: w, height: d.stripH })
+        .png()
+        .toBuffer()
+      const padded = await sharp(strip)
+        .extend({ top: PAD, bottom: PAD, left: PAD, right: PAD, background: { r: 255, g: 255, b: 255 } })
+        .png()
+        .toBuffer()
+      const r = await toolOcr(padded, {
+        op: 'recognize',
+        engine: 'legacy',
+        mode: 'rapid',
+        timeoutMs: Number(process.env.OCR_TOP_GAP_TIMEOUT_MS ?? 60_000),
+      })
+      if (!r.ok || !r.data) return { regions, added: [] }
+
+      const raw = ((r.data as unknown as LocalOcrResult).text_regions ?? []).map((t) => ({
+        ...t,
+        box: [t.box[0] - PAD, t.box[1] - PAD, t.box[2] - PAD, t.box[3] - PAD] as OcrBox,
+      }))
+      const merged = mergeRescuedTopLines(regions, raw, d.stripH) as LocalOcrTextRegion[]
+      const before = new Set(regions.map((x) => `${x.text}|${Math.round(x.box[1])}`))
+      const added = merged.filter((x) => !before.has(`${x.text}|${Math.round(x.box[1])}`))
+      if (added.length) {
+        console.log(
+          `[ocr-top-gap] 顶部补检补回 ${added.length} 行（${d.reason}）：` +
+            added.map((a) => `y0=${Math.round(a.box[1])} ${a.text.slice(0, 20)}`).join(' ｜ '),
+        )
+      }
+      return { regions: merged, added }
+    } catch (e) {
+      console.warn('[ocr-top-gap] 补检失败，保留原结果：', (e as Error)?.message ?? e)
+      return { regions, added: [] }
+    }
   }
 
   /**
@@ -1422,7 +1507,9 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     // ⚠️ RapidOCR 是纯行级引擎，没有版面/段落概念——blocks 恒空，分段走行级算法
     //    （见 ocr-segment.ts segmentsFromTextRegions）。
     const local = r.data as unknown as LocalOcrResult
-    return { ...this.scaleRegions(local, sx, sy), blocks: [] }
+    // D-205：贴边首行会被行级检测漏掉，这里补检一次（无缺口时零开销）
+    const fixed = await this.rescueTopGap(ocrBuf, local.text_regions ?? [])
+    return { ...this.scaleRegions({ ...local, text_regions: fixed.regions }, sx, sy), blocks: [] }
   }
 
   /**
@@ -1472,7 +1559,21 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     //   「版面区域 + 区内行合并成段 + 阅读序排序」，直接用它即是最成熟的分段
     //   （此前只把它塞进 layout、再用行级 regions 出文本栏，故一行一段）。
     const { regions, layout } = this.scaleRegions(ppsv3ToLocal(r), sx, sy)
-    return { regions, layout, blocks: this.scaleBlocks(r.blocks ?? [], sx, sy) }
+    const fixed = await this.rescueTopGap(ocrBuf, regions)
+    const blocks = this.scaleBlocks(r.blocks ?? [], sx, sy)
+    if (fixed.added.length) {
+      // ⚠️ 必须同时补进 blocks：buildSegments 优先用版面块，只补 regions 等于白补
+      //    （精准通道的块 bbox 跨了两行、content 却只有第二行，正是本次丢行的形态）。
+      const extra = fixed.added.map((a, i) => ({
+        label: 'text',
+        bbox: [a.box[0], a.box[1], a.box[2], a.box[3]] as [number, number, number, number],
+        order: String(-1 - (fixed.added.length - 1 - i)), // 负序 → 排在引擎块之前
+        num_lines: 1,
+        content: a.text,
+      }))
+      blocks.unshift(...extra)
+    }
+    return { regions: fixed.regions, layout, blocks }
   }
 
   /**
