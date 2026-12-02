@@ -194,15 +194,18 @@ m.test('A7 运行时：2400px 源过预处理后 original 仍是原尺寸，disp
 
 /* ============================ B 组：倍率只留 x2 ============================ */
 
-m.test('B1 normalizeSrScale：1 保留、其余一律 2（含旧包发的 3/4）', (c) => {
+m.test('B1 normalizeSrScale：缺省 = 1（不放大），只有显式 2 或旧包 3/4 才放大', (c) => {
   c.eq(C.normalizeSrScale(1), 1, '1 = 不放大，必须原样保留（D-150 增亮确认路径依赖它）')
   c.eq(C.normalizeSrScale(2), 2, '2 = 高清扩展固定倍率')
   c.eq(C.normalizeSrScale(3), 2, 'x3 已取消，旧包发 3 必须静默降为 2（不能 400）')
   c.eq(C.normalizeSrScale(4), 2, 'x4 已取消，旧包发 4 必须静默降为 2')
-  c.eq(C.normalizeSrScale(undefined), 2, '缺省应为 2（与历史默认一致，不改既有语义）')
-  c.eq(C.normalizeSrScale(0), 2, '非法值 0 不得透传（会让超分逻辑除零/跳过）')
-  c.eq(C.normalizeSrScale('3'), 2, '字符串 "3" 也不得被当成 3')
-  c.eq(C.normalizeSrScale(null), 2, 'null 应为 2')
+  // D-204/P-080（2026-12-02）口径反转：旧断言是「缺省=2」，等于漏传参数就静默 x2。
+  c.eq(C.normalizeSrScale(undefined), 1, '缺省必须为 1 —— 漏传参数不得静默放大（耗时×2.2、体积×4）')
+  c.eq(C.normalizeSrScale(null), 1, 'null 等同缺省 ⇒ 1，不放大')
+  c.eq(C.normalizeSrScale(0), 1, '非法值 0 不得透传（会让超分逻辑除零/跳过），也不得变成 2')
+  c.eq(C.normalizeSrScale('3'), 2, '字符串 "3" 按数字解析 ⇒ 走旧包兼容降为 2')
+  c.eq(C.normalizeSrScale('2'), 2, '字符串 "2" 按数字解析（部分外部客户端会把数字塞进字符串）')
+  c.eq(C.normalizeSrScale('abc'), 1, '无法解析的字符串一律 1（不放大）')
 })
 
 m.test('B2 服务端使用该函数，且不再留 [1,2,3,4] 白名单', (c) => {
