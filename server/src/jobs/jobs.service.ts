@@ -43,6 +43,15 @@ export class JobsService implements OnModuleInit {
   private readonly logger = new Logger(JobsService.name)
   /** 内存中正在执行的任务：user_id → Set<job_id> */
   private readonly runningByUser = new Map<string, Set<string>>()
+  /**
+   * 已被调用方放弃、但本进程还在跑的 job id（D-203）。
+   *
+   * 前端「退出编辑器」会 `DELETE /api/jobs/:id`（`abandon()`）。Node 无法安全中断
+   * sharp / ONNX 的 CPU 段，但可以在 `execute()` **进入重活之前**收手，
+   * 避免为一个已经没人等的任务把 UVDoc / 超分 / OCR 跑满四分钟。
+   * 只在内存里放「正在跑的那几个」，job 结束时立刻移除（见 runJob 的 finally）。
+   */
+  private readonly cancelRequested = new Set<string>()
   private runningTotal = 0
 
   constructor(
@@ -208,9 +217,18 @@ export class JobsService implements OnModuleInit {
     return ((data || []) as JobRow[]).map((r) => this.toView(r))
   }
 
-  /** 删除记录（清理用；不提供「取消正在跑的任务」——Node 无法安全中断） */
+  /** 删除记录（清理用）。⚠️ 不能中断已在 CPU 段里的任务，但会让它「下一站收手」——见 D-203 */
   async remove(userId: string, id: string): Promise<{ deleted: boolean }> {
     const client = getSupabaseClient()
+    /**
+     * 🔴 D-203：删掉一条**正在跑**的记录 = 调用方已经不想要这个结果了
+     * （前端退出编辑器时正是这么做：`runJob` 的 `abandon()`）。
+     * 记下来，交给 `execute()` 在进入重活前判一次，能省一次完整的图像流水线。
+     */
+    if (this.runningByUser.get(userId)?.has(id)) {
+      this.cancelRequested.add(id)
+      this.logger.log(`[jobs] 收到放弃信号，将在下一阶段边界停止 id=${id}`)
+    }
     const { data, error } = await client
       .from(TABLE)
       .delete()
@@ -266,7 +284,7 @@ export class JobsService implements OnModuleInit {
     }, ttl)
 
     try {
-      const result = await this.execute(type, userId, params, forwardHeaders)
+      const result = await this.execute(id, type, userId, params, forwardHeaders)
       const now = new Date().toISOString()
       await client
         .from(TABLE)
@@ -293,16 +311,29 @@ export class JobsService implements OnModuleInit {
         .eq('user_id', userId)
     } finally {
       clearTimeout(timer)
+      this.cancelRequested.delete(id)
       this.unmarkRunning(userId, id)
     }
   }
 
   private async execute(
+    jobId: string,
     type: JobType,
     userId: string,
     params: Record<string, unknown>,
     forwardHeaders: Record<string, string>,
   ): Promise<unknown> {
+    /**
+     * 🔴 D-203：进入重活之前的最后一道闸。
+     *
+     * 到达这里时用户可能已经删掉 ticket（退出编辑器）。再往下就是
+     * UVDoc / 超分 / OCR 这类几十秒到四分钟的活，为一个没人要的结果跑完毫无意义。
+     * ⚠️ 只能拦在「阶段边界」——一旦进了 sharp/ONNX 的同步段，Node 无法安全中断，
+     *    那种情况按 TTL 自然收敛（结果写不回已删除的记录，客户端也不会再看到）。
+     */
+    if (this.cancelRequested.has(jobId)) {
+      throw new HttpException('任务已被用户放弃', HttpStatus.CONFLICT)
+    }
     if (type === 'ocr-page') {
       const p = params as unknown as OcrPageJobParams
       if (!p?.image_url) throw new BadRequestException('image_url 不能为空')
