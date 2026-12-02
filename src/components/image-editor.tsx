@@ -312,6 +312,11 @@ const MIN_QUAD_AREA = 0.05
 //   ⚠️ 只改这里不够：入口 `chooseMedia` 必须带 `sizeType:['original']`，
 //      否则微信默认给压缩图，1280/2400 都无从谈起；上传侧 `UPLOAD_MAX_SIDE`
 //      也已同步放宽到 2400，否则会被下一道当场吃回去。
+//
+// 🔴 P-079 / D-202（2026-12-02 方案 B）：识别轨的**源**已由入口统一成 1600
+//   （`src/lib/image-entry.ts#ENTRY_MAX_SIDE`，与服务端 `displayMaxEdge=1600` 对齐），
+//   本处的 1280 现在只作用于 **enhance（智能高清）送 AI 前那一道**（x2 预算属 P-075/P-076）；
+//   几何动作（`action='auto'`，含确认四角）已明确**不吃**这一压（见 handleAi 的 geometryAction）。
 const DEFAULT_MAX_SIDE = 1280
 /** 打印/二次裁剪轨的预压上限（与 services/api.ts 的 UPLOAD_MAX_SIDE 对齐） */
 export const PRINT_MAX_SIDE = 2400

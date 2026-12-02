@@ -23,6 +23,8 @@ import { setLeaveGuard } from '@/lib/leave-guard'
 import { useEdgeSwipeGuard } from '@/lib/edge-swipe'
 import { bottomBarPadding } from '@/lib/safe-area'
 import { logImageEntry } from '@/lib/image-entry-log'
+// P-079 / D-202：入口取原图后一次性归一到 1600，全流程共用这一份副本
+import { normalizeEntryImage, ENTRY_MAX_SIDE } from '@/lib/image-entry'
 import { CheckDot } from '@/components/selection-bar'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
@@ -564,14 +566,27 @@ export default function RecognizePage() {
     if (!(await guardPolicy('选择图片'))) return
     if (!(await guardPrivacy('选择图片'))) return
     try {
+      // 🔴 P-079 / D-202（思傅 2026-12-02 拍板方案 B）：**取原图**，再在本页一次性压到 1600。
+      // 旧写法不传 sizeType ⇒ 微信给默认压缩档（真机整页 ≈828×1061，A4 ≈100dpi），
+      // 而几何纠偏只重采样不放大 ⇒ 摆正后仍是 828 宽，屏上拉伸发虚（D-201 取证）。
+      // 现在预览 / 几何动作 / OCR / 保存**共用这一份 1600** 的副本，零坐标分裂风险。
       const res = await Taro.chooseMedia({
         count: 1,
         mediaType: ['image'],
         sourceType: ['camera', 'album'],
+        sizeType: ['original'],
       })
-      // B-1：入口尺寸直接取证（识别轨刻意不传 sizeType ⇒ 默认压缩档）。只写 debug，不面客。
-      void logImageEntry('recognize', `slot=${slot}`, res.tempFiles || [], 'default(压缩)')
-      setEditor({ slot, src: res.tempFiles[0].tempFilePath })
+      const picked = res.tempFiles?.[0]?.tempFilePath || ''
+      if (!picked) throw new Error('empty tempFilePath')
+      const entry = await normalizeEntryImage(picked, ENTRY_MAX_SIDE, `recognize:${slot}`)
+      // B-1 取证：这里记的是**归一后**的最终路径与尺寸（P-079 之后这就是全流程的源）
+      void logImageEntry(
+        'recognize',
+        `slot=${slot}`,
+        [{ tempFilePath: entry.path, size: res.tempFiles?.[0]?.size }],
+        `original→${ENTRY_MAX_SIDE}`,
+      )
+      setEditor({ slot, src: entry.path })
     } catch (e) {
       reportChooseFail(e, '选择图片')
     }
