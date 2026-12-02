@@ -68,8 +68,10 @@ return { buffer: out, action: 'down', width: om.width, height: om.height }
 
 - `preprocessImage(input, mime, opts?: { displayMaxEdge?: number })`：`display` 档上限可覆盖；
 - `ingest(buffer, mimeType, opts?)` 透传；
-- `resolveHdDisplayMaxEdge(env)`（新纯函数，`image-pipeline.ts`）：默认 **3200**，`GK_HD_DISPLAY_MAX_EDGE` 可调，
-  夹在 `[1600, 4800]`——低于日常档会把「放宽」变成「收紧」，高于 4800 只有成本没有收益；
+- `resolveHdDisplayMaxEdge(env)`（新纯函数，`image-pipeline.ts`）：默认 **2400**（`HD_DISPLAY_MAX_EDGE`），
+  `GK_HD_DISPLAY_MAX_EDGE` 可调，夹在 `[1600, 4800]`——低于日常档会把「放宽」变成「收紧」，高于 4800 只有成本没有收益；
+  取 2400 而非 3200 是思傅 2026-12-02 定稿：2400 对 1600 已是 1.5 倍长边（像素量 2.25×），
+  屏上「看得出更清楚」已达标；再上到 3200，体积从 239KB 涨到 319KB（+33%）而观感收益边际递减。
 - `enhance()` 里唯一放宽条件：**`scale === 2 && !ocrFallback`**。
   OCR 一致性不达标回退原图时不放宽（回退的本来就是 ≤1600 的原图，放宽无意义）。
   `scale === 1`、拍照、上传、文档导入、去手写**一字未动**。
@@ -108,7 +110,7 @@ L1 / L3 不适用。
 | `conformSize` 旧实现无条件 `fit:'fill'` 回原尺寸 | `image-preprocess.ts:265`（改前） | 强（代码确定） |
 | `process()` 日志无条件打 `srcMeta.width x srcMeta.height`（输出被缩时日志失真） | `image.service.ts`（改前） | 强（代码确定） |
 | 入库 `display` 档上限 1600，对外 `key` 指向它 | `image-pipeline.ts:19` + `ingest.service.ts` | 强（代码确定） |
-| x2 成品 2498×3200：`display` 现状 162KB / 放宽 319KB（1.98×） | 本机 sharp 实测（`page-photo-828x1061.webp`） | 中（单样本） |
+| x2 成品 2498×3200：`display` 现状 162KB / 放宽 2400 档 239KB（1.48×）/ 3200 对照 319KB（1.98×） | 本机 sharp 实测（`page-photo-828x1061.webp`） | 中（单样本） |
 | `original` 档 PNG 9028KB **现状就在存** | 同上（`ingest` 不转码） | 强（代码 + 实测） |
 | 前端 5 处 `sr_scale` 全部显式传值 | `image-editor.tsx` 1855/2675/2755 等 | 强（代码确定） |
 
@@ -116,7 +118,7 @@ L1 / L3 不适用。
 
 - **T（变换）**：
   ① `normalizeSrScale`：`unknown → 1 | 2`；② `conformSize`：`Buffer → {buffer,width,height,action}`；
-  ③ `resolveHdDisplayMaxEdge`：`env → number`（默认 3200，夹 `[1600,4800]`）。
+  ③ `resolveHdDisplayMaxEdge`：`env → number`（默认 2400，夹 `[1600,4800]`）。
 - **D（判定）**：
   ① `n===1 → 1`、`n===2 → 2`、`n∈{3,4} → 2`、其余 → 1；
   ② `m.width ≤ src.width && m.height ≤ src.height` ⇒ `none`（原样返回），否则 `down`（等比缩回）；
@@ -132,7 +134,7 @@ L1 / L3 不适用。
 2. 用户点击「高清扩展」后，库内该条 `variants.display` 长边 < 输入长边 × 1.8（说明某处仍有 1600 硬闸）；
 3. 未传 `sr_scale` 的请求在生产日志里仍打出 `倍率 x2`（说明还有第二处缺省为 2 的入口）；
 4. `process()` 日志里再次出现「输出 = 原图尺寸」而模型尺寸不同（说明 `conformSize` 改回 fill 或被绕过）；
-5. `display@3200` 实测体积 > 输入 PNG 的 1/2（说明 WebP 档失效或质量参数被改），或单张 > 800KB（体积不可接受）。
+5. `display@2400` 实测体积 > 输入 PNG 的 1/2（说明 WebP 档失效或质量参数被改），或单张 > 800KB（体积不可接受）。
 
 ### ⑥ 验收断言
 
@@ -143,8 +145,9 @@ L1 / L3 不适用。
   且源码不得恢复 `v === 1 ? 1 : 2`；
 - C `conformSize` **真跑像素**：小输出逐字节原样（1200×900 保持）/ 大输出缩回 1600×1200 /
   单边超框等比 1600×1129（不是 fill 的 1200）/ 同尺寸零重编码；
-- D `preprocessImage` **真跑**：3200 源默认 display 1600、放宽后 3200、小图 + 放宽仍不放大；
-- E `resolveHdDisplayMaxEdge`：默认 3200、`2400→2400`、`800→1600`、`99999→4800`、`abc→3200`、`0→3200`；
+- D `preprocessImage` **真跑**：3200 源默认 display 1600、显式放宽到 3200 生效、小图 + 放宽仍不放大、
+  x2 真实成品 2498×3200 在默认 2400 档等比收到 1874×2400（宽高比误差 <0.2%，不裁切不拉伸）；
+- E `resolveHdDisplayMaxEdge`：默认 **2400**、`3000→3000`、`1600→1600`、`800→1600`、`99999→4800`、`abc→2400`、`0→2400`；
 - F 源码契约：放宽条件必须 `scale === 2 && !ocrFallback`；`process` 入库必须 `aligned.buffer`、日志打 `aligned.*`；
   题块 2× 必须标注「仅打印导出」；
 - G 文档在场：本提案 + 台账 D-204。
@@ -156,17 +159,19 @@ L1 / L3 不适用。
 | 入口归一（D-202 典型档） | 1249×1600 | PNG 2545KB |
 | 高清扩展 x2 成品 | 2498×3200 | PNG 9028KB（`original` 档，**现状就已经在存**） |
 | `display` 档 现状（1600 上限） | 1249×1600 | WebP q80 **162KB** |
-| `display` 档 放宽后（3200 上限） | 2498×3200 | WebP q80 **319KB**（**1.98×**，+157KB/张） |
+| `display` 档 放宽后（**2400 上限，定稿**） | 1874×2400 | WebP q80 **239KB**（**1.48×**，+77KB/张） |
+| `display` 档 对照（3200 上限，未采） | 2498×3200 | WebP q80 319KB（1.98×，比 2400 多 80KB） |
 | 若改让 `key` 指 `original` | 2498×3200 | PNG 9028KB（**55.9×**，不可接受） |
 
 **结论**：`original` 档本来就在存 9MB 的 PNG（这是现状既有开销，与本提案无关）；
-放宽 `display` 只增加约 157KB/张，换来「用户点了高清扩展，拿到的确实是放大后的图」。
+放宽 `display` 到 2400 只增加约 **77KB/张**（160KB → 239KB），换来「用户点了高清扩展，拿到的确实是放大后的图」。
+对比 3200（319KB）：多花 80KB 只换来长边再多 800px，思傅据此定稿 2400。
 ⛔ 不采用「`key` 指向 original」的做法 —— 前端加载 9MB PNG 会直接卡住。
 
 ## 六、验证
 
 - 门禁新增 **M155**（A–G 七组）：三模块现场编译真跑、`conformSize` 真跑像素（4 例）、
-  `preprocessImage` 放宽与不放大（3 例）、上限夹取（7 例）、源码契约、文档在场；
+  `preprocessImage` 放宽与不放大（4 例）、上限夹取（7 例 + 常量）、源码契约、文档在场；
 - M143 的 B1 四条断言按新口径反转（缺省 `undefined → 1`，`'2' → 2`，`'abc' → 1`）；
 - 关键回归 `M108 M135 M143–M155`；`tsc` / `lint` / server build。
 

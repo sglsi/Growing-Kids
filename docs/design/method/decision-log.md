@@ -6891,7 +6891,7 @@ OCR 与展示图不同尺度，错位只在真机偶发、极难复查。
 | ① | `normalizeSrScale()` | 非 1 一律 2（漏传即静默 x2） | **缺省改 1**，旧包 3/4 仍降 2 |
 | ② | `wrongq-render.ts` `scale: 2` | 每块错题图 2× | **保留能力**，注释改「仅打印导出用」 |
 | ③ | `conformSize()` | 无条件 `fill` 回原图尺寸 | **只缩不放**，返回真实尺寸 |
-| ③b | 高清扩展成品的存储档 | `display` 1600 上限把 x2 砍回去 | **`scale=2 && !ocrFallback` 时放宽到 3200** |
+| ③b | 高清扩展成品的存储档 | `display` 1600 上限把 x2 砍回去 | **`scale=2 && !ocrFallback` 时放宽到 2400** |
 | ④ | PDF `GK_PDF_RENDER_SCALE=3.0`（216dpi） | 扫描件按 216dpi 重采样 | **保留**，自适应后续另议 |
 
 原则一句话：**除用户主动点的「高清扩展」，系统任何环节都不放大。**
@@ -6911,7 +6911,7 @@ OCR 与展示图不同尺度，错位只在真机偶发、极难复查。
 - `image-preprocess.ts#conformSize`：返回 `{buffer,width,height,action}`；
   任一边不超过源 ⇒ 逐字节原样返回；两边都超 ⇒ `inside + withoutEnlargement` 等比缩回（不 `fill`）。
 - `image.service.ts#process`：入库用 `aligned.buffer`，日志打 `aligned.width x aligned.height` + 是否缩回。
-- `image-pipeline.ts`：`preprocessImage(..., {displayMaxEdge?})` + 导出 `resolveHdDisplayMaxEdge(env)`（默认 3200，夹 [1600,4800]）；
+- `image-pipeline.ts`：`preprocessImage(..., {displayMaxEdge?})` + 导出 `resolveHdDisplayMaxEdge(env)`（默认 **2400**，夹 [1600,4800]）；
 - `ingest.service.ts#ingest`：透传 `opts.displayMaxEdge`；
 - `image.service.ts#enhance`：`hdKeepFullRes = scale === 2 && !ocrFallback` 才放宽，日志标注。
 - `wrongq-render.ts`：注释写明「仅打印导出用；接入展示必须 scale:1」。
@@ -6923,11 +6923,13 @@ OCR 与展示图不同尺度，错位只在真机偶发、极难复查。
 | 入口归一 | 1249×1600 | PNG 2545KB |
 | x2 成品 | 2498×3200 | PNG 9028KB（`original` 档**现状就在存**） |
 | `display` 现状（1600） | 1249×1600 | WebP q80 **162KB** |
-| `display` 放宽（3200） | 2498×3200 | WebP q80 **319KB**（1.98×，+157KB/张） |
+| `display` 放宽（**2400，定稿**） | 1874×2400 | WebP q80 **239KB**（1.48×，+77KB/张） |
+| `display` 对照（3200，未采） | 2498×3200 | WebP q80 319KB（1.98×，比 2400 多 80KB） |
 | 若 `key` 指 `original` | — | 9028KB（55.9×，**否决**） |
 
-结论：`original` 的 9MB 是既有开销；放宽 `display` 只多约 157KB/张，换来「放大后的图真的拿到手」。
-回退开关：`GK_HD_DISPLAY_MAX_EDGE=1600`。
+结论：`original` 的 9MB 是既有开销；放宽 `display` 到 **2400** 只多约 **77KB/张**（162KB → 239KB），换来「放大后的图真的拿到手」。
+3200 对照（319KB）多花 80KB 只换长边再 +800px —— 思傅 22:43 定稿取 2400，像素密度已够、体积更省。
+回退开关：`GK_HD_DISPLAY_MAX_EDGE=1600`；如需回到 3200：`GK_HD_DISPLAY_MAX_EDGE=3200`。
 
 ### 五、验证
 
