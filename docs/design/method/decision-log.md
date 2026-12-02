@@ -6754,10 +6754,13 @@ D-198 的 55s 止血与 `verify_ocr:false` 快速通道**继续有效**：前者
 - 只证到「那一次确实用了 thumb」，**未定位具体入口**（`index/subject/detail` 均为 `item.url || item.thumb_url`，
   需 `url` 缺失才回落）⇒ 兜底放在编辑器里，而不是只改某几个入口。
 
-### 六、发货顺序（未执行）
+### 六、发货（2026-12-02 已执行，见 D-202 §六）
 
-**后端先、前端后**：后端只改 `dist/jobs/jobs.types.js` + `dist/jobs/jobs.service.js` 两文件（差集 + sha256 + 重启 + 冒烟）；
-前端 `build:weapp` 刷角标 → `release-check --dev` → 上传 → 体验版 → 真机三条（源尺寸 / 文案 / 观感）。
+**后端先**：`dist/jobs/jobs.types.js` + `dist/jobs/jobs.service.js` 两文件（全量差集比对零夹带、备份
+`backups/dist-d201-20261202_172420`、sha256 2/2、重启 17:24:32、`NRestarts=0`、公网 health 200、
+生产实跑 auto 文案＝「正在摆正画面（几何压平，不放大）」）；**前端后**：`build:weapp` 刷角标（`376c554`）→
+`release-check --dev` 0 阻断 → 上传开发版 **`2026.12.2.1`**（1,214,956 B）。
+⛔ 体验版／提审／发版／真机三条仍未做。
 
 ---
 
