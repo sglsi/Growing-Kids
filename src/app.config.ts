@@ -35,7 +35,13 @@ export default defineAppConfig({
    * （按需注入漏声明时的故障是「页面白屏 + Component is not found」，编译期不报错）。
    */
   lazyCodeLoading: 'requiredComponents',
-  __usePrivacyCheck__: PRIVACY_CHECK_ENABLED,
+  /**
+   * 基础库 3.7+ 已把该字段从 app.json schema 移除：只要出现（true 或 false）都会被判
+   * `无效的 app.json ["__usePrivacyCheck__"]`（真机调试面板 / 模拟器 console 的警告来源）。
+   * 2023-10-17 起隐私机制默认启用，**不写**与写 false 语义等价 ⇒ 开发/体验态直接省略；
+   * 只有发布态（GK_PRIVACY_CHECK=1）才写 true，保住 release-check 4.1 的合规门禁。
+   */
+  ...(PRIVACY_CHECK_ENABLED ? { __usePrivacyCheck__: true } : {}),
   pages: [
     'pages/index/index',
     'pages/subject/index',
