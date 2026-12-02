@@ -109,7 +109,7 @@ m.test('A3 预压真的用了 maxSide，而不是继续写死常量', (c) => {
   c.ok(/longSide\s*<=\s*cap/.test(body), '必须按 cap（分轨后的上限）判定是否要压')
 })
 
-m.test('A4 打印轨三个入口都向微信要原图；识别轨保持不动', (c) => {
+m.test('A4 打印轨三个入口都向微信要原图；识别轨要原图后归一到 1600（P-079）', (c) => {
   const tracks = {
     'src/pages/detail/index.tsx': true,
     'src/pages/library/index.tsx': true,
@@ -119,9 +119,17 @@ m.test('A4 打印轨三个入口都向微信要原图；识别轨保持不动', 
     const src = read(f)
     c.ok(/sizeType:\s*\[\s*'original'\s*\]/.test(src), `${f} 的 chooseMedia 必须带 sizeType:['original']`)
   }
+  // 🔴 P-079 / D-202（思傅 2026-12-02 拍板方案 B）：本条契约**已反转**。
+  // 旧写法「识别轨不得加 sizeType」的理由是「源更大零收益且拖慢上传与识别」，
+  // 但 D-201 证明了反面：默认压缩档给的是 ≈828 长边，几何纠偏只重采样不放大
+  // ⇒ 摆正后仍是 828 宽，屏上必然发虚。现在识别轨也要原图，但**必须在入口一次性
+  // 归一到 1600**（`ENTRY_MAX_SIDE`，与服务端 display 档同值），否则白拿原图只增体积。
+  // 归一细节（只缩不放 / 失败回退 / 三道闸对齐）由 M152 锁，这里只锚入口契约。
   const rec = read('src/pages/recognize/index.tsx')
-  c.ok(!/sizeType:\s*\[/.test(rec),
-    'recognize（识别轨）**不得**加 sizeType：它只做 OCR，源更大零收益且拖慢上传与识别')
+  c.ok(/sizeType:\s*\[\s*'original'\s*\]/.test(rec),
+    'recognize（识别轨）必须带 sizeType:[\'original\']——否则微信给默认压缩档（≈828），摆正后必糊')
+  c.ok(/normalizeEntryImage\(/.test(rec),
+    'recognize 取到原图后必须过 normalizeEntryImage 归一到 ENTRY_MAX_SIDE（单一副本，P-079）')
 })
 
 m.test('A5 打印轨的编辑器都显式传了 maxSide', (c) => {

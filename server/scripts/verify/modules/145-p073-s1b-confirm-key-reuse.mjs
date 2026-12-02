@@ -205,17 +205,20 @@ m.test('B7 B-1 入口尺寸取证：四条链路都打点，且日志不得阻�
   c.ok(/catch \{/.test(helper), '取证失败不得抛错、不得阻断选图')
   c.ok(/console\.log\(/.test(helper) && !/showToast|showModal/.test(helper),
     '只写 debug，不面客')
+  // 🔴 P-079 / D-202：识别轨已改「取原图 → 归一到 1600」（方案 B），
+  // 取证标签随之从 `default(压缩)` 变成 `original→1600`（模板里带 ENTRY_MAX_SIDE 常量，
+  // 这里锚的是「声明了 original 且写出归一后的上限」，不写死 1600 以免与常量漂移）。
   const sites = [
-    [RECOGNIZE, 'recognize', 'default(压缩)'],
-    [DETAIL, 'print', 'original'],
-    [LIBRARY, 'print', 'original'],
-    ['src/pages/doc-editor/index.tsx', 'print', 'original'],
+    [RECOGNIZE, 'recognize', /`original→\$\{ENTRY_MAX_SIDE\}`/, 'original→1600'],
+    [DETAIL, 'print', /'original'/, 'original'],
+    [LIBRARY, 'print', /'original'/, 'original'],
+    ['src/pages/doc-editor/index.tsx', 'print', /'original'/, 'original'],
   ]
-  for (const [f, track, st] of sites) {
+  for (const [f, track, stRe, stLabel] of sites) {
     const s = read(f)
     c.ok(/logImageEntry\(/.test(s), `${f} 须在 chooseMedia 回调里打点`)
     c.ok(s.includes(`'${track}'`), `${f} 须标 ${track} 轨`)
-    c.ok(s.includes(`'${st}'`), `${f} 须标 sizeType=${st}`)
+    c.ok(stRe.test(s), `${f} 须标 sizeType=${stLabel}`)
   }
 })
 
