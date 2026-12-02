@@ -442,12 +442,27 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
     }
   }
 
-  // ⭐ 透视残留校正（默认开启，继旋转之后——coarse-to-fine）：
+  // ⭐ 透视残留校正（**仅在没有 UVDoc 时**开启，见下方 D-203）：
   //   旋转模型修不了「行与行互不平行」，那是透视的指纹。此时整体角度往往≈0，
   //   deskew 会判定"本来就正"而放手不管，用户看到的就是"点了没反应"。
   //   在旋转后的图上继续校正（先去掉整体旋转，剩下的 σ 才干净地代表透视）。
+  //
+  // 🔴 D-203（2026-12-02 思傅真机「自动调正后变形严重」）：
+  //   `rectInfo` 非空 = UVDoc 已经**用学习的展平模型**把整页压平了。此时再叠加
+  //   「文本行投影 + 内容包络四角」这套**兜底**方法，等于在已经正确的几何上做二次射影。
+  //   生产实证（18:39:23~24，同一张 1164×1270 的试卷）：
+  //     UVDoc 输出 1266×1372（展平，pad 51px）；
+  //     残余行不平行度 0.88°（阈值 0.4°）⇒ fixPerspectiveFromText 判定"还有透视"；
+  //     它用内容包络估出上边横跨 1043px、下边只有 630px 的**梯形**（把版面当纸角），
+  //     射影后输出 2495×1594 ⇒ 宽高比 0.92 → 1.57、面积 2.7×、文字行被斜切拉宽。
+  //   文本行投影的定位是「没有更强模型时」的兜底（本文件 399-403 的注释已写明
+  //   UVDoc 是治本、deskew 只是旋转模型）；两个几何模型串联只会放大彼此的误差。
+  //   ⇒ 有 rectInfo 就**跳过**，只保留 deskew（纯刚体旋转，不改变形状）。
   const baseForPersp = rotBuf ?? workBuf
-  if (opts.perspective !== false) {
+  if (rectInfo && opts.perspective !== false) {
+    console.log('[image-dewarp] UVDoc 已展平，跳过文本行透视校正（D-203：二次射影会拉变形）')
+  }
+  if (opts.perspective !== false && !rectInfo) {
     try {
       const { fixPerspectiveFromText } = await import('./image-perspective')
       const p = await fixPerspectiveFromText(baseForPersp)

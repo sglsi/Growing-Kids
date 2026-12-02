@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { dewarpBuffer, type Corner } from './image-dewarp'
+import { coverageVerdict, shapeVerdict } from './image-perspective-guard'
 import { connectedComponents, otsuThreshold, metricsFromGray, type CharMetrics } from './image-layout'
 
 /**
@@ -357,12 +358,37 @@ export async function fixPerspectiveFromText(
   const by0 = Math.min(...ys), by1 = Math.max(...ys)
   const bboxArea = (bx1 - bx0) * (by1 - by0)
   if (bboxArea < imgArea * 0.5) return null
+  /**
+   * 🔴 D-203（2026-12-02 真机「自动调正后变形严重」）：**单维跨度也要满幅**。
+   *
+   * 上面那条是**面积**判据（bx·by），0.7×0.98 就有 0.69，照样能过 —— 事故当次正是
+   * 如此：上下边只覆盖画面 70.8%（顶部大段白边被当成"纸外"），左右却覆盖 97.8%，
+   * 乘积 0.69 > 0.5 ⇒ 放行 ⇒ 把「内容区」当成「页面四角」拉成整张画布。
+   * 判据与阈值见 `image-perspective-guard.ts`（纯函数，M153 真跑）。
+   */
+  const cover = coverageVerdict((bx1 - bx0) / first.width, (by1 - by0) / first.height)
+  if (!cover.ok) {
+    console.log(`[image-perspective] 跳过：${cover.reason}`)
+    return null
+  }
 
   let warped
   try {
     // keepFullCanvas：透视校正只拉直、不裁边（保留页面边距与四周文字，见 image-dewarp）
     warped = await dewarpBuffer(buf, corners, { keepFullCanvas: true })
   } catch {
+    return null
+  }
+  /**
+   * 🔴 D-203：**几何保真门**（射影前后形状不许突变）。
+   *
+   * 一条射影变换可以让「行不平行度」从 0.88° 降到 0.20°（下面那条自检会通过），
+   * 代价却是整页宽高比 0.92 → 1.57、面积 2.7×。所以「更平行」之外还必须独立守住形状。
+   */
+  const srcMeta = await sharp(buf).metadata()
+  const shape = shapeVerdict(srcMeta.width || 0, srcMeta.height || 0, warped.width, warped.height)
+  if (!shape.ok) {
+    console.log(`[image-perspective] 跳过：${shape.reason}`)
     return null
   }
   // 结果自检：没改善就回退（宁可不做，不可做错）
