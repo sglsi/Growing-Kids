@@ -20,6 +20,18 @@ import { cn } from "@/lib/utils"
  *    注意：`autoHeight` 时 `height` 不生效，只能靠 `minHeight` 保底，
  *    所以传了 `style={{minHeight}}` 的调用方要把同一个值也写给内层（见下）。
  *
+ * 🔴 **⛔ 不要给这个组件传 `style.height`（D-209，思傅 2026-12-03 报「最后一行有半行浮在框外」）**
+ *
+ * 固定高度在小程序里是个**无法两全**的用法，三条路都实测过：
+ *  - 内层照抄壳的 `height`：壳是 `border-box` 且带 `padding` + `border`
+ *    （壳 `p-3` + 1px 边 ⇒ 内容盒比 `height` 小 20px），内层画到壳底下方，
+ *    多出的**半行字**露在框外（原生组件不裁剪）——就是思傅报的那个现象；
+ *  - 内层 `height:'100%'`：微信 textarea 不按父级内容盒解析百分比，塌成 16px；
+ *  - 内层 `flex:1 1 auto` / `align-self:stretch`：也不撑开（宿主高度由它自己决定）。
+ *
+ * ⇒ 想要「一开始别太矮」就写 `autoHeight` + `style={{minHeight: 160}}`：
+ *   框随内容长高，**不存在文字超出框**这种情况。调用点一律不给 `height`（门禁 M159 会扫）。
+ *
  * ⚠️ 不要给外壳加 `onTouchStart` 之类的触摸处理：
  *    每次触摸都触发一次渲染会让小程序 setData，长按选择文字时正好打断系统选区菜单，
  *    表现就是"选不中/一选就没了"。聚焦态一律用 CSS 的 `focus-within` 维护 ——

@@ -790,23 +790,48 @@ export default function MemoryEditPage() {
 
         <Label className="block text-xs text-muted-foreground mb-1 mt-3">内容</Label>
         {/*
-          ⚠️ 「点图片/录音/视频没反应、光标却跑进内容栏」的真凶不在这一行的 style，
-          而在 `ui/textarea` 的壳：它原来把壳固定成 h-20（80px），却把 `style` 透传给
-          里面的**原生** textarea。这里传 height:160 ⇒ 原生层 160px、壳 80px，
-          多出的 80px 溢出到壳外（原生组件不裁剪），正好压住下面的媒体按钮。
-          已在组件里修掉（style 落壳、内层同步同一份高度、壳改 min-h-20）。
-          这里保持显式高度是**故意**的：内容框固定 160px，页面滚动范围稳定。
+          ## 这里没有特殊需求：跟题干框/答案框用**同一套** `autoHeight`（D-209）
+
+          思傅 2026-12-03 报「内容文字较多时，最后一行有一半浮在文本框外侧」。
+          真因不是这个框特殊，而是它原来写的是**固定 160px**：
+
+          - 壳是 `box-sizing:border-box` 且带 `p-3` + `border`，实测壳 outer 160、
+            padding 9×2、border 1×2 ⇒ **内容盒只有 140**；
+          - 组件按「同一份数值写两遍」的旧口径把 160 也写给内层原生 textarea
+            ⇒ 内层底边落到壳底下方 **10px**，正好是半行字高；原生组件不裁剪 ⇒
+            「最后一行半行露在框外」。
+
+          三条修法都实测过，只有最后一条成立：
+          - 内层 `height:'100%'` ⇒ 微信 textarea 不解析百分比，塌成 16px；
+          - 内层 `flex:1 1 auto` / `align-self:stretch` ⇒ 不撑开（宿主高度自己决定）；
+          - **`autoHeight` + `minHeight:160`** ⇒ 框随内容长高，文字永远在框内（实测 600 字：
+            壳 180→400、内层 380 = 壳内容盒，溢出 0、内层无内部滚动）✅
+
+          顺带解决两件老问题：文字多了不用在原生组件内部滚动（选字手柄和文字对不上的
+          老毛病），页面滚动范围也由内容自然决定。最小高度仍给 160px，初始观感不变。
+
+          ⚠️ `autoHeight` 时 `height` 不生效，只能给 `minHeight`（组件会把同一个值写给内层）。
+          ⛔ 不要再改成固定高度（门禁 M159 会扫所有调用点）。
         */}
         <View id="memory-content-box">
         <Textarea
+          autoHeight
           value={content}
           placeholder="写下今天的小发现 / 心得 / 感悟"
           maxlength={2000}
+          /**
+           * 聚焦时把框顶进可见区。
+           *
+           * ⚠️ 不传 `caretRatio`：微信 `bindfocus` 的 detail 没有 cursor（D-208 实测），
+           * 页面这边也没有别的事件能拿到光标。按 D-208 的兜底口径：
+           * 框短（整块塞得进可见区）⇒ 顶到键盘上方；框长（内容多）⇒ 一 px 不滚
+           * —— 用户点的行本来就在眼前，盲滚只会把它推走。⛔ 别用「框底边」硬算。
+           */
           onFocus={() => kb.reveal('#memory-content-box')}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => { setContent(e.detail.value); contentRef.current = e.detail.value }}
           className="bg-muted rounded-xl p-3 text-sm"
-          style={{ width: '100%', height: '160px' }}
+          style={{ minHeight: 160 }}
         />
         </View>
       </View>
