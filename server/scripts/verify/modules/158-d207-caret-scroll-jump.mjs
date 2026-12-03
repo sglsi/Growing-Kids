@@ -1,4 +1,4 @@
-// 模块 158：D-207「点一下题干，页面就跳走」+ 编辑时界面上下跳（2026-12-03）
+// 模块 158：D-207/D-208「点一下题干，页面就跳走」+ 编辑时界面上下跳（2026-12-03）
 //
 // ── 为什么有这个模块 ──────────────────────────────────────────────────────
 // 思傅报两件事，其实是两个独立病根：
@@ -8,30 +8,38 @@
 // ① 在 `useKeyboardAvoid.reveal` 的滚动量口径：旧公式只回答「让容器**底边**浮到键盘
 //    上沿之上要滚多少」。短输入框没问题；题干/答案是 autoHeight 长文本，框高随内容
 //    增长（1028 字已 448px，超长题干几千 px），溢出量跟着变成几百上千 px ⇒ 用户点的
-//    那一行早滚出屏幕。改成「按光标位置只保证那一行露出」，并把计算抽成零依赖纯函数
-//    `src/lib/scroll-reveal.ts`（B 组真跑真值表 —— 开发者工具不弹软键盘，真实键盘高度
-//    在这里复现不了，只能靠真值表锁死）。
+//    那一行早滚出屏幕。计算抽成零依赖纯函数 `src/lib/scroll-reveal.ts`
+//    （B 组真跑真值表 —— 开发者工具不弹软键盘，真实键盘高度在这里复现不了）。
 // ② 在 `autoHeight`：框高完全由内容决定，删一个换行就矮一行，下面整片（配图/学科/
 //    解答区）跟着上移。治法是在 `ui/textarea.tsx` 里加「编辑期高度地板」：聚焦那一刻
 //    把内容高度锁成 min-height，编辑期间只增不减，失焦立刻解除。
 //
+// ── D-208：D-207 第一版为什么没治住（2026-12-03 晚，模拟器实测）──────────────
+// 第一版指望 `caretRatio`（光标 ÷ 文本长度）算「光标那一行」，但微信 WebView 的
+// `textarea` **`bindfocus` 事件 detail 只有 `{value, height}`，没有 `cursor`**
+// （cursor 只在 bindblur / bindinput 里给）⇒ `caretRatio` 恒为 undefined ⇒ 每次聚焦
+// 都退回底边口径。实测：同一张图同一个框（box 75→964、窗口 504），点**第 19 字**与
+// 点**第 186 字**，页面向下滚的都是 **476px**（＝ 964 − (504 − 16)）—— 与光标无关。
+// ⇒ 兜底口径必须自己就是安全的：**拿不到光标就不许盲滚**（长文本框聚焦一 px 不滚）。
+// B 组 B9~B13 就是这条铁律的真值表。
+//
 // ── 锁的是什么 ────────────────────────────────────────────────────────────
 //   A 现场编译 scroll-reveal.ts（B 组跑真函数）
-//   B computeRevealScroll 真值表：已在可见区不滚 / 被键盘盖住只滚刚好 / 长框不滚一屏 /
-//     无 ratio 保留底边语义并夹紧 / 键盘为 0 / 非法输入
-//   C 源码契约：三处调用点必须真的把光标位置传进去；高度地板必须在 lineChange 与 blur 上成立
-//   D 文档：D-207 与 P-083 存在
+//   B computeRevealScroll 真值表：已在可见区不滚 / 有光标只滚刚好 / 无光标时长框不滚 /
+//     短框顶上来且整块仍可见 / 整块被盖住时最小上移 / 顶边不许滚出屏幕上沿 / 非法输入
+//   C 源码契约：调用点只在**真有光标**时才给 ratio；高度地板必须在 lineChange 与 blur 上成立
+//   D 文档：D-207 / D-208 与 P-083 / P-084 存在
 //
 // ── 诚实边界 ──────────────────────────────────────────────────────────────
 // ⛔ 本模块不验证「真机手感」：开发者工具不弹软键盘（`windowHeight` 不变），键盘高度只
-// 能在真机出现。真机验收项写在 P-083。⛔ 也不得据本模块宣称「跳屏已彻底消除」。
+// 能在真机出现。真机验收项写在 P-083 / P-084。⛔ 也不得据本模块宣称「跳屏已彻底消除」。
 
 import fs from 'fs'
 import path from 'path'
 import { execFileSync } from 'child_process'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M158', 'D-207 光标定位跳屏 + 编辑期界面跳动：滚动量口径 / 高度地板')
+const m = new Module('M158', 'D-207/D-208 光标定位跳屏 + 编辑期界面跳动：滚动量口径 / 高度地板')
 
 const ROOT = path.resolve(process.cwd(), '..')
 const TMP = path.join(process.cwd(), '.tmp', 'verify-158')
@@ -42,6 +50,7 @@ const DETAIL = 'src/pages/detail/index.tsx'
 const ANS_EDITOR = 'src/components/answer-solution-editor.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
 const PROPOSAL = 'docs/design/method/proposals/P-083-光标定位跳屏与编辑期跳动.md'
+const PROPOSAL2 = 'docs/design/method/proposals/P-084-聚焦滚动兜底口径-拿不到光标就不许盲滚.md'
 
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 const stripComments = (src) =>
@@ -120,11 +129,17 @@ m.test('B computeRevealScroll：不滚 / 只滚刚好 / 长框不滚一屏', (c)
     c.ok(dy * 10 < legacy, `新口径必须比旧口径小一个量级（新 ${dy} vs 旧 ${legacy}）`)
   }
 
-  // B4 没给 ratio（短输入框）⇒ 保留「底边」语义，但滚动量夹紧到容器高度
+  // B4 没给 ratio、但容器塞得进可见区（短输入框）⇒ 顶到键盘上方，且整块仍在屏幕内
   {
-    const dy = calc({ top: 400, bottom: 600, height: 200, windowHeight: 700, keyboardHeight: 300 })
-    c.ok(dy > 0, '旧语义下需要滚')
-    c.ok(dy <= 200, `滚动量不得超过容器高度（实际 ${dy}）`)
+    const top = 400
+    const height = 200
+    const bottom = top + height
+    const wh = 700
+    const kb = 300
+    const dy = calc({ top, bottom, height, windowHeight: wh, keyboardHeight: kb })
+    c.ok(dy > 0, '短框被键盘盖住时必须滚')
+    c.eq(dy, bottom - (wh - kb - T.REVEAL_GAP), `短框应正好把底边顶到键盘上沿之上（实际 ${dy}）`)
+    c.ok(top - dy >= 0 && bottom - dy <= wh - kb, `滚完整块仍须在屏幕内（顶 ${top - dy}，底 ${bottom - dy}）`)
   }
 
   // B5 键盘未弹起（kb=0）⇒ 可见底边就是 windowHeight
@@ -157,6 +172,49 @@ m.test('B computeRevealScroll：不滚 / 只滚刚好 / 长框不滚一屏', (c)
     const dy = calc({ top: -50, bottom: 20, height: 70, windowHeight: 700, keyboardHeight: 300, caretRatio: 0 })
     c.eq(dy, 0, '负溢出必须归零，不能反向滚')
   }
+
+  /* ---- B9~B13：D-208「拿不到光标就不许盲滚」（真机就是这个分支） ---- */
+
+  // B9 报障现场：长题干框（box 75→964、窗口 504、无键盘），点中间一行
+  //    旧口径＝964 − (504 − 16) = 476px ⇒ 框尾被顶到屏幕底，点的那行滚出屏幕
+  {
+    const dy = calc({ top: 75, bottom: 964, height: 889, windowHeight: 504, keyboardHeight: 0 })
+    c.eq(dy, 0, `长文本框无光标时必须一 px 不滚（实测报障位移 476px，实际算出 ${dy}）`)
+    const legacy = Math.min(964 - (504 - 16), 889)
+    c.eq(legacy, 476, '旧口径在这组输入下必须复现 476px，否则本用例失去意义')
+  }
+
+  // B10 同一长框 + 键盘弹起（vb=204）：仍然不滚 —— 用户点的行本来就在眼前
+  {
+    const dy = calc({ top: 75, bottom: 964, height: 889, windowHeight: 504, keyboardHeight: 300 })
+    c.eq(dy, 0, '长文本框 + 键盘弹起也不许盲滚')
+  }
+
+  // B11 长框但整块被键盘完全盖住（top 都在可见区底之下）⇒ 最少地把它顶边露出来
+  {
+    const top = 500
+    const bottom = 1300
+    const wh = 700
+    const kb = 350
+    const dy = calc({ top, bottom, height: 800, windowHeight: wh, keyboardHeight: kb })
+    c.ok(dy > 0, '一行都看不见时必须顶上来')
+    c.eq(top - dy, wh - kb - T.REVEAL_GAP, '顶上来后容器顶边应贴到键盘上沿之上 16px（不多滚）')
+  }
+
+  // B12 短框但顶边贴着屏幕上沿 ⇒ 不许把顶边滚出屏幕上沿（护栏）
+  {
+    const top = 60
+    const height = 400
+    const dy = calc({ top, bottom: top + height, height, windowHeight: 700, keyboardHeight: 300 })
+    c.ok(dy <= top, `滚动量不得超过容器顶边位置（顶 ${top}，算出 ${dy}）`)
+    c.ok(top - dy >= 0, '容器顶边不许滚出屏幕上沿')
+  }
+
+  // B13 短框已经完整可见（底边在键盘上方）⇒ 不滚
+  {
+    const dy = calc({ top: 100, bottom: 300, height: 200, windowHeight: 700, keyboardHeight: 300 })
+    c.eq(dy, 0, '整块已可见时不滚')
+  }
 })
 
 /* ==================== C 组：源码契约 ==================== */
@@ -172,8 +230,8 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
   c.ok(!/rect\.bottom\s*-\s*visibleBottom/.test(kb), '⛔ 不得残留「底边 − 可见底」旧公式')
   c.ok(/caretRatio:\s*opts\?\.caretRatio/.test(kb), 'reveal 必须把 caretRatio 透传进纯函数')
 
-  // C2 题干：两个分支都要走 revealQuestionBox（带 ratio），不许直接 kb.reveal
-  c.ok(/caretRatio:\s*typeof cursor === 'number'[^\n]*cursor \/ len/.test(detail), '题干滚动必须用「光标 / 文本长度」算比例')
+  // C2 题干：两个分支都要走 revealQuestionBox；且只有**真拿到数字光标**才给比例
+  c.ok(/caretRatio:\s*typeof cursor === 'number'[^\n]*cursor \/ len/.test(detail), '题干滚动只在拿到数字光标时才给 caretRatio')
   c.ok((detail.match(/revealQuestionBox\(c\)/g) || []).length >= 2, '题干两个分支（question / image）都必须调 revealQuestionBox')
   c.ok(!/kb\.reveal\('#question-box'\)/.test(detail), '⛔ 不得再出现无 ratio 的 kb.reveal(\'#question-box\')')
 
@@ -198,14 +256,42 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
   c.ok(!/autoHeight\s*\?[^\n]*height:\s*css\.height/.test(ta), '⛔ autoHeight 分支不得下发 height（那会变成固定高度内部滚动）')
 })
 
+/* ==================== C2 组：D-208 兜底口径（防复发） ==================== */
+
+m.test('C2 D-208：兜底口径必须自己安全，且事实必须写进源码', (c) => {
+  const src = read(SCROLL)
+  const code = stripComments(src)
+  const kbRaw = read(KB)
+  const kb = stripComments(kbRaw)
+
+  // C2-1 「拿不到光标就不许盲滚」的分支必须在场（长框 ≥ 可见区高 ⇒ 不滚）
+  c.ok(/h\s*>\s*visibleBottom/.test(code), '必须有「容器比可见区还高」的分支')
+  c.ok(/h\s*>\s*visibleBottom\)\s*\{[\s\S]{0,600}return 0/.test(code), '该分支必须能返回 0（长文本框不盲滚）')
+  // C2-2 护栏：短框分支不许把容器顶边滚出屏幕上沿
+  c.ok(/Math\.min\(desired,\s*Math\.max\(0,\s*top\)\)/.test(code), '短框分支必须夹紧「不把顶边滚出屏幕上沿」')
+  // C2-3 只有 h 为 0（没量到高）时才可以退化，不许拿 bottom 当唯一目标去滚长框
+  c.ok(!/targetY\s*=\s*bottom/.test(code), '⛔ 不许再出现「把容器底边当唯一目标」的老口径')
+
+  // C2-4 事实必须留在源码里：focus 事件没有 cursor（下一个人照着注释改代码，注释错了就再犯一次）
+  c.ok(/bindfocus/.test(src) && /没有\s*`?cursor`?/.test(src), 'scroll-reveal.ts 顶部必须写明「bindfocus 没有 cursor」的实测事实')
+  c.ok(/bindfocus|focus 事件里没有光标/.test(kbRaw), 'use-keyboard-avoid.ts 必须写明同一事实（否则又会把它当光标来源）')
+  // C2-5 兜底口径必须在纯函数里（hook 只负责量位置、传参数，不自己算位移）
+  c.ok(/caretRatio:\s*opts\?\.caretRatio/.test(kb), 'reveal 必须把 caretRatio 交给纯函数')
+  c.ok(!/rect\.bottom\s*-\s*visibleBottom/.test(kb), '⛔ 不得在 hook 里再写一套「底边 − 可见底」')
+})
+
 /* ==================== D 组：文档 ==================== */
 
-m.test('D 文档：决策日志 D-207 与提案 P-083', (c) => {
+m.test('D 文档：决策日志 D-207/D-208 与提案 P-083/P-084', (c) => {
   const log = read(DECISION)
   c.ok(/## D-207/.test(log), '决策日志必须有 D-207')
   c.ok(/computeRevealScroll|scroll-reveal/.test(log), 'D-207 必须写明滚动量口径的落点')
   c.ok(/高度地板|lockMin|onLineChange/.test(log), 'D-207 必须写明编辑期高度地板的做法')
   c.ok(fs.existsSync(path.join(ROOT, PROPOSAL)), '必须留下提案 P-083')
+  // D-208：D-207 第一版没治住的真因与兜底口径
+  c.ok(/## D-208/.test(log), '决策日志必须有 D-208（兜底口径）')
+  c.ok(/bindfocus/.test(log), 'D-208 必须写明「bindfocus 无 cursor」这条实测事实')
+  c.ok(fs.existsSync(path.join(ROOT, PROPOSAL2)), '必须留下提案 P-084')
 })
 
 export default m

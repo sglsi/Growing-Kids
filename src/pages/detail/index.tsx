@@ -183,18 +183,25 @@ export default function DetailPage() {
    * 聚焦时把**光标所在那一行**顶进可见区（2026-12-03 思傅报的 BUG）。
    *
    * ## 病症
-   * 把光标点到题干中间某处，屏幕却跳到别的位置，还得自己上下滑回来找光标。
+   * 把光标点到题干中间某处，屏幕却跳到别的位置（主要是**跳到文本框结尾**），
+   * 还得自己上下滑回来找光标。连续在同一个位置插入/删除反而正常。
    *
-   * ## 病根在 `reveal` 的滚动量口径，不在光标
-   * 旧实现按「让容器**底边**浮到键盘上沿之上」算位移（`rect.bottom − 可见区底 + 16`）。
-   * 这对短输入框成立，但题干框是 `autoHeight`：内容一多就有几百上千 px，
-   * 于是 `溢出量 = 框底 − 可见区底` 也是个天文数字 —— 一次聚焦能把页面滚掉一屏，
-   * 用户点的那一行早被推出屏幕（长题干尤其明显）。
+   * ## 病根在 `reveal` 的滚动量口径，而且「按光标算」在真机上拿不到光标
+   *
+   * ① 旧口径按「让容器**底边**浮到键盘上沿之上」算位移（`rect.bottom − 可见区底 + 16`）。
+   *    题干框是 `autoHeight`：1028 字已 448px、超长题干几千 px，于是溢出量也是天文数字，
+   *    一次聚焦把框的**末尾**顶到键盘上沿 ⇒ 看起来就是「跳到文本结尾」。
+   * ② D-207 第一版想改成「只露出光标那一行」，但微信 WebView 的 `textarea`
+   *    **focus 事件里没有 cursor**（`detail` 只有 `{value, height}`）。实测：同一位置
+   *    点第 19 字与第 186 字，滚出来的位移一模一样（476px），与光标无关。
    *
    * ## 治法
-   * 传 `caretRatio = 光标位置 / 文本长度`，让 `useKeyboardAvoid` 改成「只保证光标那一行露出」：
-   * 光标本来就在可见区时位移为 0（点了就停在那儿），被键盘盖住时才滚**刚好**一段。
-   * 比例法对等宽折行的整段文字足够准；混排的误差由 `CARET_GAP`（两行余量）吸收。
+   * 兜底口径改成**「拿不到光标就不许盲滚」**（详见 `lib/scroll-reveal.ts`）：
+   * 长文本框（比可见区还高）聚焦时**一 px 都不滚** —— 用户能点到那一行，说明它本来
+   * 就在视口里，此刻滚多少都是把他正在看的行推走；只有「整块塞得进可见区」的短输入框
+   * 才顶到键盘上方（滚完整块仍在屏幕内，绝对安全）。
+   *
+   * `cursor` 参数仍保留并透传：真机拿不到，H5 等运行时能拿到时按「光标行」精算。
    */
   const revealQuestionBox = (cursor?: number) => {
     /**
@@ -1101,6 +1108,11 @@ export default function DetailPage() {
                   onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
                   // 失焦/聚焦补记光标：手指点选位置没有 input 事件，只有 blur/focus 的
                   // detail 带 cursor（否则符号会插到上一次打字的位置，思傅 2026-10-29）
+                  // ⚠️ 2026-12-03 实测更正：微信 WebView 的 **focus 事件 detail 只有
+                  //   {value, height}，没有 cursor**（只有 blur / input 带）。所以下面
+                  //   聚焦这一路在真机拿到的 `c` 是 undefined —— 「插符号插到上次位置」
+                  //   仍靠 blur 记下的位置兜底，而不是靠 focus。别再把「focus 带 cursor」
+                  //   当成前提去改 `reveal` 的口径（D-207 第一版就栽在这里）。
                   // 失焦还要把受控 focus 一起落下，否则状态与原生不一致，用户会收不起键盘
                   onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
                   onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}

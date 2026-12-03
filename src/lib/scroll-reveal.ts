@@ -7,15 +7,32 @@
  * （M158 B 组），把「只滚刚好、别滚过头」这件事钉死。
  *
  * ## 它修的是什么 BUG（思傅 2026-12-03）
- * 点一下题干中间某个字，屏幕跳到别处，得自己上下滑回来找光标。
+ * 点一下题干中间某个字，屏幕跳到别处（**主要是跳到文本框的结尾**），得自己上下滑回来找光标。
  *
  * 旧实现只回答「让容器**底边**浮到键盘上沿之上要滚多少」：
  * `overflow = rect.bottom − (windowHeight − 键盘高) + 16`。
  * 这对「整个框塞得进可见区」的短输入框成立；但题干/答案是 `autoHeight` 长文本，
- * 框高随内容增长（实测 1028 字的题干框已 448px，超长题干可达几千 px），
- * 于是溢出量也跟着变成几百上千 px —— 用户点的那一行早被滚出屏幕。
+ * 框高随内容增长（实测 1028 字已 448px，超长题干几千 px），
+ * 于是溢出量也跟着变成几百上千 px —— 一次聚焦把框的**末尾**顶到键盘上沿，
+ * 用户点的那一行早被滚出屏幕。
  *
- * 新口径：给定光标在文本中的相对位置，只保证**那一行**露出，多一 px 都不滚。
+ * ## D-207 的第一版为什么没治住（2026-12-03 晚实测）
+ * 第一版想按 `caretRatio`（光标位置 ÷ 文本长度）只滚「光标那一行」，但**拿不到光标**：
+ * 微信 `textarea` 的 `bindfocus` 事件 `detail` 只有 `{value, height}`，
+ * **没有 `cursor`**（`cursor` 只在 `bindblur` / `bindinput` 里给）。
+ * 于是 `caretRatio` 恒为 `undefined`，每次都退回底边口径 —— 现象原封不动。
+ * 实测：同一张图、同一个框（box 75→964），点**第 19 字**和点**第 186 字**，
+ * 页面向下滚的都是 **476px**（＝ 964 − (504 − 16)），与光标位置无关。
+ *
+ * ## 现在的口径：**拿不到光标就不许盲滚**
+ * 判据不是「算得准不准」，而是「**任何盲目的滚动都是破坏**」：
+ * 用户能点到某一行，说明那一行本来就在视口里，此刻滚多少都是把他正在看的行推走。
+ * 所以没有光标时只做两种**有界**动作：
+ * 1. 短输入框（整块高度 ≤ 可见区高）⇒ 顶到键盘上方（滚完整块仍在屏幕内，绝对安全）；
+ * 2. 整块被键盘完全盖住（一行都看不见）⇒ 最少地把它顶边露出来；
+ * 3. 其余情况（长文本框）⇒ **一 px 都不滚**。
+ *
+ * 有光标时（H5 / 将来 Skyline 的 `selectionchange` 能给）仍走「只保证光标那一行露出」。
  */
 
 /** 容器底边与键盘上沿之间的空隙（px）—— 短输入框用 */
@@ -37,11 +54,11 @@ export interface RevealScrollInput {
   bottom: number
   /** 容器高度 */
   height: number
-  /** 可用视口高（`getWindowInfo().windowHeight`） */
+  /** 可用视口高（`getWindowInfo().windowHeight`）—— 键盘弹起时它不变，别拿它当可见区底 */
   windowHeight: number
   /** 当前键盘高度（0 = 未弹起） */
   keyboardHeight: number
-  /** 光标在容器文本中的相对位置（0~1）；不给则按容器底边算 */
+  /** 光标在容器文本中的相对位置（0~1）；不给则走「不许盲滚」的兜底口径 */
   caretRatio?: number
 }
 
@@ -50,22 +67,46 @@ export interface RevealScrollInput {
  *
  * 返回值语义：
  * - `> 0`：向下滚这么多；
- * - `0`：**目标行已经可见，不要动** —— 这是本函数存在的理由：用户能点到某一行，
- *   说明那一行本来就在视口里，此刻任何滚动都是破坏。
+ * - `0`：**不要动** —— 这是本函数存在的理由：用户能点到某一行，说明那一行本来就在视口里，
+ *   此刻任何滚动都是破坏。
  */
 export function computeRevealScroll(input: RevealScrollInput): number {
   const { top, bottom, height, windowHeight, keyboardHeight } = input
   if (!Number.isFinite(windowHeight) || windowHeight <= 0) return 0
   const visibleBottom = windowHeight - Math.max(0, keyboardHeight || 0)
   if (!(visibleBottom > 0)) return 0
+  const h = Number.isFinite(height) && height > 0 ? height : 0
   const ratio = input.caretRatio
   const hasRatio = typeof ratio === 'number' && Number.isFinite(ratio)
-  const gap = hasRatio ? REVEAL_CARET_GAP : REVEAL_GAP
-  const h = Number.isFinite(height) && height > 0 ? height : 0
-  const targetY = hasRatio && h > 0 ? top + Math.min(1, Math.max(0, ratio as number)) * h : bottom
-  let overflow = targetY - (visibleBottom - gap)
-  if (!Number.isFinite(overflow) || overflow <= 0) return 0
-  // 滚动量不超过容器自身高度：再大也只为一个目的（让框里那条线露出来）
-  if (h > 0) overflow = Math.min(overflow, h)
-  return Math.round(overflow)
+
+  /* ---------- ① 知道光标在哪：只保证那一行露出 ---------- */
+  if (hasRatio && h > 0) {
+    const clamped = Math.min(1, Math.max(0, ratio as number))
+    const targetY = top + clamped * h
+    const overflow = targetY - (visibleBottom - REVEAL_CARET_GAP)
+    if (!Number.isFinite(overflow) || overflow <= 0) return 0
+    // 夹一道：一次聚焦不为一个框滚超过框高
+    return Math.round(Math.min(overflow, h))
+  }
+
+  /* ---------- ② 不知道光标在哪 ---------- */
+  if (h > visibleBottom) {
+    /**
+     * 长文本框（比可见区还高）：内容有相当一部分本来就在屏幕外，用户是自己滑到某一行才点下去的。
+     * 此时任何盲滚都可能把他点的那一行推走 ⇒ 不滚。
+     * 唯一例外：整块都在键盘下面（`top` 都过了可见区底），一行都看不见，只能把它顶上来。
+     */
+    if (top >= visibleBottom) return Math.round(Math.max(0, top - (visibleBottom - REVEAL_GAP)))
+    return 0
+  }
+
+  /**
+   * 短输入框（整块塞得进可见区）：顶到键盘上方。滚完 `top' = top − dy ≥ 0`、
+   * `bottom' = visibleBottom − REVEAL_GAP`，整块一定仍在屏幕里 —— 这类滚动是安全的，
+   * 也是 2026-11-02「答案框被键盘整片盖住」的修法。
+   * `Math.min(desired, max(0, top))` 是硬护栏：**绝不把容器顶边滚出屏幕上沿**。
+   */
+  const desired = bottom - (visibleBottom - REVEAL_GAP)
+  if (!Number.isFinite(desired) || desired <= 0) return 0
+  return Math.round(Math.min(desired, Math.max(0, top)))
 }

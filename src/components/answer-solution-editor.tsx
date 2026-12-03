@@ -39,9 +39,11 @@ interface Props {
   /**
    * 光标位置回调（聚焦时给一次）。
    *
-   * 为什么需要（思傅 2026-10-29「符号插到上一次编辑的位置」）：
-   * 用户**用手指点**到句子中间换位置时没有任何输入事件 ⇒ useCaret 记的还是
-   * 上一次打字的位置，点符号就插错地方。focus 事件的 detail 里带 cursor，补上即可。
+   * ⚠️ **真机上这里几乎总是 `undefined`**：微信 WebView 的 `textarea` `bindfocus`
+   * 事件 `detail` 只有 `{value, height}`，**没有 `cursor`**（`cursor` 只在 `bindblur`
+   * 与 `bindinput` 里给）。2026-12-03 实测：同一位置点第 19 字与第 186 字，
+   * `reveal` 算出的位移完全相同，证明这条路在真机拿不到光标。
+   * 保留参数是为了 H5 端等确实会给 cursor 的运行时；页面侧**不得依赖它存在**。
    */
   onCaret?: (cursor?: number) => void
   /**
@@ -56,9 +58,9 @@ interface Props {
    * 聚焦时通知页面（2026-11-02）：这个框在页面最下端，手机键盘一弹就把它盖住。
    * 页面接 `useKeyboardAvoid().reveal('#answer-box')` 把它滚到键盘上方。
    *
-   * ⚠️ 必须把光标位置一起传出去（2026-12-03）：这个框也是 `autoHeight` 长文本，
-   * 页面只有拿到 `cursor` 才能算出「光标在第几行」，否则 `reveal` 会按框底边算位移，
-   * 一次聚焦把页面滚掉一大截（同题干框那个 bug）。
+   * 参数是**光标位置**（可能为 `undefined`，真机基本如此，见 `onCaret` 的说明）。
+   * 页面拿到就按「只露出光标那一行」算；拿不到则走兜底口径（本框高度通常塞得进
+   * 可见区 ⇒ 顶到键盘上方；长到超过可见区则一 px 不滚，绝不盲滚到框末尾）。
    */
   onBoxFocus?: (cursor?: number) => void
   /**

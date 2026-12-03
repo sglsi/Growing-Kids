@@ -26,8 +26,10 @@ import { decideBlurCursor, diffCursor } from './caret-decision'
  *   打字期间它一次 setState 都不做，正是为了不制造多余的 commit。
  *
  * ## 接口
- *   1. `track(cursor?, value?)`：onInput / onFocus 里调用，**只记录**。
+ *   1. `track(cursor?, value?)`：onInput / onBlur 里调用，**只记录**。
  *      用 `diffCursor(上一次文本, 这一次文本)` 算（`detail.cursor` 在中间输入时不可信）。
+ *      ⚠️ onFocus 也会调它，但**真机上那次一个 cursor 都没有**（`bindfocus` 的 detail
+ *      只有 `{value, height}`，2026-12-03 实测）—— 所以它只是"没信号可记"，不是 bug。
  *   2. `request(pos, value?)`：程序化插入后调用（插入数学符号 / OCR 回填）。
  *   3. `blur(cursor?)`：onBlur 里调用 —— 记录并把真实光标写下去。
  *   4. `position(len)`：当前可用的插入位置。
@@ -39,7 +41,7 @@ export interface Caret {
   /** 传给 Textarea 的 focus：插入符号后要把输入态还回去，否则得再点一次输入框 */
   focus: boolean
   /**
-   * onInput / onFocus 里调用。
+   * onInput / onBlur 里调用（onFocus 也调，但真机那次没有 cursor）。
    * @param cursor 事件 detail 里的光标位置（只在差值算不出时兜底）
    * @param value  本次输入后的完整文本（给了才按差值算光标）
    */
@@ -109,8 +111,10 @@ export function useCaret(): Caret {
   }, [])
 
   const track = useCallback((cursor?: number, value?: string) => {
-    // 只给了光标没给文本：focus 事件（手指点选换位，文本没变）。
-    // 记下来即可 —— 它是后续"插入符号插到哪儿"的依据。
+    // 只给了光标没给文本：目前**只有 blur / input 会走到这里**。
+    // ⚠️ 2026-12-03 实测更正：微信 WebView 的 textarea `bindfocus` 事件 detail 只有
+    //    `{value, height}`，**没有 cursor** —— 所以「手指点选换位置」这件事拿不到任何
+    //    光标信号，只能靠上一次 blur 记下的位置兜底（插符号的落点就是这么来的）。
     if (typeof value !== 'string') {
       if (typeof cursor === 'number' && cursor >= 0) live.current = cursor
       return
