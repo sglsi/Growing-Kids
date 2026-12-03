@@ -141,13 +141,17 @@ export function useCaret(): Caret {
   const refocus = useCallback(() => {
     setFocused(false)
     /**
-     * 60ms 才做 true 的边沿（原为 30ms）。
+     * 90ms 才做 true 的边沿（原为 60ms）。
      *
-     * 顺序必须是「value 的 setData 落地 → 再聚焦」：`cursor` 是"focus 时的光标位置"，
+     * 顺序必须是「value + cursor 的 setData 落地 → 再聚焦」：`cursor` 是"focus 时的光标位置"，
      * 聚焦时微信按它定位；若 value 的 setData 晚于这次聚焦到达，光标又会被甩到末尾，
-     * 而此后再没有 cursor 变化去纠正它。多等 30ms 是给长文本 autoHeight 重排留余量。
+     * 而此后再没有 cursor 变化去纠正它。
+     *
+     * 2026-12-03（D-210）加到 90ms：iOS 上这条竞态是「插符号后偶尔跳到结尾」的直接来源 ——
+     * 插一整段长文本时 setData 更大、落地更慢，60ms 不够。安卓上只是晚 30ms 收键盘，
+     * 用户无感（键盘动画本来就是 250ms 量级）。
      */
-    setTimeout(() => setFocused(true), 60)
+    setTimeout(() => setFocused(true), 90)
   }, [])
 
   const blur = useCallback((cursor?: number) => {

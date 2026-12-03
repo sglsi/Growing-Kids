@@ -4,6 +4,8 @@ import { Textarea as TaroTextarea, View } from "@tarojs/components"
 import { flushSync } from "@tarojs/react"
 
 import { cn } from "@/lib/utils"
+import { applyHeightFloor } from "@/lib/textarea-floor"
+import { getSafeAreaInsets } from "@/lib/safe-area"
 
 /**
  * 多行输入框（Taro 版 shadcn Textarea）
@@ -31,6 +33,23 @@ import { cn } from "@/lib/utils"
  *
  * ⇒ 想要「一开始别太矮」就写 `autoHeight` + `style={{minHeight: 160}}`：
  *   框随内容长高，**不存在文字超出框**这种情况。调用点一律不给 `height`（门禁 M159 会扫）。
+ *
+ * 🔴 **聚焦之后，一个字节都不许再写给原生节点（D-210，思傅 2026-12-03 报 iOS 光标乱跑）**
+ *
+ * iOS 上点文本框任意位置，光标都落在**文本框顶部**；插数学符号后**偶尔跳到结尾**。
+ * 两条都源于「原生控件在聚焦后又被改了一次」：
+ *  - `handleFocus` 必然 `setLockMin(...)`（编辑期高度地板）⇒ 重渲染 ⇒ 老实现把新的
+ *    `minHeight` 写进 `innerStyle` ⇒ **setData 到原生 textarea**；
+ *  - iOS 的 textarea 是原生 UITextView，重新布局时选区会被平台重置（开头 / 末尾），
+ *    **用户点的那一行随之丢失**；安卓侧被 Taro 的补丁与时序盖住，所以只在 iOS 稳定复现。
+ *
+ * ⇒ 高度地板**只压外壳**（`View`，WebView 层，见 `@/lib/textarea-floor`），
+ *   原生节点的 `value` / `style` / `cursor` 在聚焦期间一律不动。
+ *   ⛔ 别再把 `lockMin` 塞回 `innerStyle` —— 页面确实不跳了，但 iOS 的光标就没了。
+ *
+ * 顺带：`cursorSpacing` 默认值里加了**底部安全区**。iOS 的 home indicator 区会把
+ * 原生「光标与键盘的距离」算少 34px，表现为键盘压住输入框下半截；安卓安全区为 0，
+ * 取值与改动前**逐像素一致**（`getSafeAreaInsets()` 的行为见 `@/lib/safe-area`）。
  *
  * ⚠️ 不要给外壳加 `onTouchStart` 之类的触摸处理：
  *    每次触摸都触发一次渲染会让小程序 setData，长按选择文字时正好打断系统选区菜单，
@@ -150,7 +169,13 @@ const Textarea = React.forwardRef<
     onBlur,
     onLineChange,
     // 微信输入习惯的三件套：给默认值，调用方显式传则覆盖
-    cursorSpacing = 24,
+    /**
+     * 光标与键盘的距离。26 = 24（观感留白）+ iOS 底部安全区（home indicator 约 34px）。
+     * 微信的文档口径是「取 Textarea 距底距离与 cursorSpacing 的较小值」，iOS 上不算安全区
+     * 就会少留那一截，表现为键盘压住输入框最下面一两行（思傅 2026-12-03 报）。
+     * 安卓/无安全区信息时 inset = 0 ⇒ 仍然是 24，与改动前逐像素一致。
+     */
+    cursorSpacing = 24 + getSafeAreaInsets().bottom,
     showConfirmBar = true,
     adjustPosition = true,
     // 去掉 iOS 原生内边距：壳已经给了 px-3 py-2，再叠一层原生 padding 会让
@@ -188,11 +213,26 @@ const Textarea = React.forwardRef<
    *
    * 为什么不做「固定高度 + 内部滚动」：那会让长按选字时手柄和文字对不上
    * （2026-10-31 已实测过的老问题），而本方案完全不改滚动归属，长按/选字手感不变。
+   *
+   * ## 🔴 地板只压**外壳**，绝不写内层原生 textarea（D-210）
+   * 老实现把 `minHeight` 也写进 `innerStyle` ⇒ 每次聚焦都会 setData 到原生节点
+   * ⇒ iOS 重新布局时把选区重置（光标跑到开头 / 偶尔到结尾，见文件顶部）。
+   * 现在地板由 `applyHeightFloor()` 并进外壳（`View`）的 `style`：外壳高度不变 ⇒
+   * 页面照样不跳，而原生节点的属性一个都不动 ⇒ 光标留在用户点的地方。
    */
   const autoHeightRef = React.useRef(false)
   autoHeightRef.current = !!(rest as { autoHeight?: boolean }).autoHeight
-  /** 量高度用的选择器锚点（调用方传 id 时 rest 会覆盖它，量不到就不锁，行为等同修改前） */
-  const innerIdRef = React.useRef(`gk-ta-${Math.random().toString(36).slice(2, 8)}`)
+  /**
+   * 量高度用的选择器锚点：量的是**包裹层**（`boxStyle` 那层，没有 padding，高度＝内容高度）。
+   * 原生 textarea 的 `boundingClientRect` 在部分机型上是「原生层坐标」，不能用来定地板。
+   */
+  const boxIdRef = React.useRef(`gk-ta-box-${Math.random().toString(36).slice(2, 8)}`)
+  /**
+   * 地板高度（px）：取「内容高度」的原点，所以必须压在一层**没有 padding/border** 的
+   * 包裹层上（见下 `boxStyle`）。老实现压在内层原生 textarea 上，是 iOS 光标乱跑的根源（D-210）。
+   *
+   * 语义保持不变（D-207）：聚焦期只增不减；失焦立刻解除。
+   */
   const [lockMin, setLockMin] = React.useState<number | null>(null)
   /**
    * 最近一次由原生上报的内容高度（`onLineChange` 的 `detail.height`）。
@@ -259,12 +299,13 @@ const Textarea = React.forwardRef<
       /**
        * 地板初值：优先用 `onLineChange` 已经上报过的内容高度 —— 同步、零查询、必然可用。
        * 之后再叠一次查询兜底（有些页面首次渲染时 lineChange 还没来过）。
+       * 查询量的是**包裹层**（`boxIdRef`）—— 它没有 padding/border，读到的就是内容高度。
        */
       if (seenHRef.current > 0) setLockMin(seenHRef.current)
       setTimeout(() => {
         try {
           Taro.createSelectorQuery()
-            .select(`#${innerIdRef.current}`)
+            .select(`#${boxIdRef.current}`)
             .boundingClientRect((r) => {
               const h = Math.round((r as { height?: number } | null)?.height || 0)
               if (h > 0) setLockMin((prev) => (prev == null || h > prev ? h : prev))
@@ -284,6 +325,10 @@ const Textarea = React.forwardRef<
    * 原生上报的 `detail.height` 就是**当前内容高度**，正好是 autoHeight 框的真实高度，
    * 不需要额外查询就能拿到（查询原生 textarea 在部分环境拿不到，不能只靠它）。
    * 未聚焦时只记录不锁：那时高度本来就该跟着内容走（切题、回填、清空）。
+   *
+   * 地板压在没有 padding 的包裹层上 ⇒ 内容高度可以直接当地板用，**不需要任何偏移量**。
+   * （试过「内容高度 + padding」和「只累加增量」两种近似，前者少 20px、后者实测被撑到
+   *   635px —— 都比不上让坐标系一致。）
    */
   const handleLineChange = React.useCallback(
     (e: { detail?: { height?: number } } & Record<string, unknown>) => {
@@ -346,28 +391,43 @@ const Textarea = React.forwardRef<
 
   const autoHeight = !!(rest as { autoHeight?: boolean }).autoHeight
   /**
-   * 内层原生 textarea 的尺寸：**跟外层同一份 height / minHeight**。
+   * 内层原生 textarea 的尺寸。
    * 只把 style 给外层还不够 —— 微信 textarea 是原生组件，
    * 它自己不留高度就会用默认值（约 150px）把外层撑开；给了 height 又容易和外层不一致。
    * 所以按同一份数值写两遍（外层决定占位、内层决定绘制区），永远不会「里面比外面大」。
    * 例外：`autoHeight` 时 height 由内容决定，只保底 minHeight（否则框会永远短一行）。
+   *
+   * 🔴 这里**只依赖调用方的 style**，不掺 `lockMin`（D-210）：编辑期高度地板改由**包裹层**
+   *    承担（见下面 `boxStyle`），否则每次聚焦都会 setData 一次原生节点，iOS 上把光标重置。
+   *    依赖数组刻意不含 `lockMin` —— 少了它，聚焦/删行都不会让内层重新出属性。
    */
   const innerStyle = React.useMemo<React.CSSProperties>(() => {
     const css = (style || {}) as React.CSSProperties
-    /**
-     * 编辑期高度地板（`lockMin`）：只在聚焦且 `autoHeight` 时高于调用方给的 minHeight。
-     * 它让「删掉几行」不会把框连同下面整片内容一起往上拽。
-     */
     const baseMin = typeof css.minHeight === "number" ? css.minHeight : undefined
-    const minH = lockMin != null ? Math.max(lockMin, baseMin ?? 0) : baseMin
-    if (autoHeight) return { width: "100%", alignSelf: "stretch", ...(minH ? { minHeight: minH } : null) }
+    if (autoHeight) return { width: "100%", alignSelf: "stretch", ...(baseMin ? { minHeight: baseMin } : null) }
     return {
       width: "100%",
       alignSelf: "stretch",
       ...(css.height ? { height: css.height } : null),
       ...(baseMin ? { minHeight: baseMin } : null),
     }
-  }, [style, autoHeight, lockMin])
+  }, [style, autoHeight])
+
+  /**
+   * 包裹层的样式：**只有编辑期高度地板**（D-207 的目的：删行时页面不跳）。
+   *
+   * 为什么地板要压在这一层，而不是外壳、更不是原生 textarea（D-210）：
+   * - 压原生 textarea ⇒ 每次聚焦都 setData 一次原生节点，iOS 重新布局时重置选区
+   *   （光标跑到开头 / 偶尔到结尾）——思傅 2026-12-03 报的那两个 BUG；
+   * - 压外壳 ⇒ 外壳带 `padding` + `border`，`onLineChange` 给的内容高度会比它矮 20px，
+   *   删一行仍然缩 20px；换算偏移量又会因为量的时候内容在变而算错；
+   * - 压**这层没有 padding 的包裹层** ⇒ 高度坐标与 `onLineChange` 完全一致，
+   *   一个偏移量都不用算，也不用碰原生节点。
+   */
+  const boxStyle = React.useMemo<React.CSSProperties>(
+    () => applyHeightFloor({ width: "100%" }, lockMin),
+    [lockMin],
+  )
 
 
   return (
@@ -387,14 +447,17 @@ const Textarea = React.forwardRef<
       style={style}
       className={cn(SHELL_CLASS, className)}
     >
+      {/**
+       * 包裹层：没有任何 padding/border，高度＝原生内容高度 ⇒ 可以直接当地板的坐标系。
+       * 用普通 block 布局（不加 flex），原生 textarea 就不会被拉伸到地板高度。
+       */}
+      <View id={boxIdRef.current} style={boxStyle}>
       <TaroTextarea
         ref={ref}
         // ⚠️ 默认不限长（思傅 2026-10-26）：微信 textarea 的 maxlength 默认值是 **140**，
         //    不显式给 -1 就会静默截断——答案/解析/题干这类长文本全被砍在第 140 字。
         //    放在 {...rest} 之前：调用方显式传 maxlength 时仍以调用方为准。
         maxlength={-1}
-        // 量「编辑期高度地板」的选择器锚点；调用方传 id 会覆盖它（覆盖后不锁，同修改前）
-        id={innerIdRef.current}
         cursorSpacing={cursorSpacing}
         showConfirmBar={showConfirmBar}
         adjustPosition={adjustPosition}
@@ -416,6 +479,7 @@ const Textarea = React.forwardRef<
         style={innerStyle}
         {...rest}
       />
+      </View>
     </View>
   )
 })
