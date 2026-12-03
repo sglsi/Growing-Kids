@@ -55,8 +55,12 @@ interface Props {
   /**
    * 聚焦时通知页面（2026-11-02）：这个框在页面最下端，手机键盘一弹就把它盖住。
    * 页面接 `useKeyboardAvoid().reveal('#answer-box')` 把它滚到键盘上方。
+   *
+   * ⚠️ 必须把光标位置一起传出去（2026-12-03）：这个框也是 `autoHeight` 长文本，
+   * 页面只有拿到 `cursor` 才能算出「光标在第几行」，否则 `reveal` 会按框底边算位移，
+   * 一次聚焦把页面滚掉一大截（同题干框那个 bug）。
    */
-  onBoxFocus?: () => void
+  onBoxFocus?: (cursor?: number) => void
   /**
    * P-040/D-124：给「收起」入口（可选）。详情页文字答案默认收起——
    * 本题已有解答图时，一个空的大框会让人以为要再手写一遍答案。
@@ -106,8 +110,9 @@ export default function AnswerSolutionEditor({ value, cursor, focus, onInput, on
             onBlurCaret?.((e.detail as { cursor?: number } | undefined)?.cursor)
           }}
           onFocus={(e) => {
-            onCaret?.((e.detail as { cursor?: number } | undefined)?.cursor)
-            onBoxFocus?.()
+            const c = (e.detail as { cursor?: number } | undefined)?.cursor
+            onCaret?.(c)
+            onBoxFocus?.(c)
           }}
         />
         <Text className="block text-xs text-muted-foreground mt-2">

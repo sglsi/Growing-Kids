@@ -1,4 +1,5 @@
 import * as React from "react"
+import Taro from "@tarojs/taro"
 import { Textarea as TaroTextarea, View } from "@tarojs/components"
 import { flushSync } from "@tarojs/react"
 
@@ -135,6 +136,7 @@ const Textarea = React.forwardRef<
     onInput,
     onFocus,
     onBlur,
+    onLineChange,
     // 微信输入习惯的三件套：给默认值，调用方显式传则覆盖
     cursorSpacing = 24,
     showConfirmBar = true,
@@ -155,6 +157,39 @@ const Textarea = React.forwardRef<
   /** 最新的 onInput：同步渲染里要用"这一次 render 的那一个"，不能闭包住旧的 */
   const onInputRef = React.useRef<typeof onInput>(onInput)
   onInputRef.current = onInput
+
+  /**
+   * `autoHeight` 的「编辑期高度地板」（思傅 2026-12-03 报：插入/删除时界面上下跳，
+   * 删换行符时最频繁）。
+   *
+   * ## 病根
+   * `autoHeight` 让框高**完全由内容决定**：删掉一个换行，框立刻矮一行，下面整片内容
+   * 跟着上移；插入一行又整片下移。删换行正好是「一行高度」的突变，所以它最容易被看见。
+   * 而页面别的部分（题目原图、配图、学科、解答区）都在这个框下面，
+   * 于是每删一个换行都像有人把页面往上拽了一下。
+   *
+   * ## 治法（只调「地板」，不动 autoHeight 的语义）
+   * 聚焦那一刻量下真实内容高度，把它锁成 `min-height`：
+   * - 内容变少（删字、删换行）⇒ 高度**不再缩**，只多出一点留白 ⇒ 页面不动；
+   * - 内容变多（插入）⇒ 照常长高（否则新写的行看不见，这个不能省）；
+   * - 失焦 ⇒ 立刻解除地板，框收拢回真实内容高度（此时用户已停止编辑，收拢不会碍事）。
+   *
+   * 为什么不做「固定高度 + 内部滚动」：那会让长按选字时手柄和文字对不上
+   * （2026-10-31 已实测过的老问题），而本方案完全不改滚动归属，长按/选字手感不变。
+   */
+  const autoHeightRef = React.useRef(false)
+  autoHeightRef.current = !!(rest as { autoHeight?: boolean }).autoHeight
+  /** 量高度用的选择器锚点（调用方传 id 时 rest 会覆盖它，量不到就不锁，行为等同修改前） */
+  const innerIdRef = React.useRef(`gk-ta-${Math.random().toString(36).slice(2, 8)}`)
+  const [lockMin, setLockMin] = React.useState<number | null>(null)
+  /**
+   * 最近一次由原生上报的内容高度（`onLineChange` 的 `detail.height`）。
+   *
+   * 它和 `lockMin` 的分工：这个是「进这个框之前的高度记录」——聚焦那一刻直接拿它当
+   * 地板，不依赖任何异步查询；`lockMin` 是聚焦后的实时地板（只增不减）。
+   * 失焦时两者一起清零，这样下次聚焦重新按当时的内容高度算，不会把历史高度背到别的题上。
+   */
+  const seenHRef = React.useRef(0)
 
   const handleInput = React.useCallback(
     (e: { detail?: { value?: string; cursor?: number } } & Record<string, unknown>) => {
@@ -208,13 +243,54 @@ const Textarea = React.forwardRef<
     (e: unknown) => {
       focusRef.current = true
       onFocus?.(e as never)
+      if (!autoHeightRef.current) return
+      /**
+       * 地板初值：优先用 `onLineChange` 已经上报过的内容高度 —— 同步、零查询、必然可用。
+       * 之后再叠一次查询兜底（有些页面首次渲染时 lineChange 还没来过）。
+       */
+      if (seenHRef.current > 0) setLockMin(seenHRef.current)
+      setTimeout(() => {
+        try {
+          Taro.createSelectorQuery()
+            .select(`#${innerIdRef.current}`)
+            .boundingClientRect((r) => {
+              const h = Math.round((r as { height?: number } | null)?.height || 0)
+              if (h > 0) setLockMin((prev) => (prev == null || h > prev ? h : prev))
+            })
+            .exec()
+        } catch {
+          /* 量高度失败：靠 lineChange 那条路，仍未拿到就等同修改前 */
+        }
+      }, 0)
     },
     [onFocus],
+  )
+
+  /**
+   * `autoHeight` 的行数变化回调 —— 「编辑期高度地板」的主来源。
+   *
+   * 原生上报的 `detail.height` 就是**当前内容高度**，正好是 autoHeight 框的真实高度，
+   * 不需要额外查询就能拿到（查询原生 textarea 在部分环境拿不到，不能只靠它）。
+   * 未聚焦时只记录不锁：那时高度本来就该跟着内容走（切题、回填、清空）。
+   */
+  const handleLineChange = React.useCallback(
+    (e: { detail?: { height?: number } } & Record<string, unknown>) => {
+      const h = Math.round(Number(e?.detail?.height) || 0)
+      if (h > 0) {
+        if (focusRef.current) setLockMin((prev) => (prev == null || h > prev ? h : prev))
+        else seenHRef.current = h
+      }
+      onLineChange?.(e as never)
+    },
+    [onLineChange],
   )
 
   const handleBlur = React.useCallback(
     (e: unknown) => {
       focusRef.current = false
+      // 失焦解除高度地板：框收拢回真实内容高度（编辑已结束，收拢不影响手感）
+      setLockMin(null)
+      seenHRef.current = 0
       onBlur?.(e as never)
     },
     [onBlur],
@@ -266,14 +342,21 @@ const Textarea = React.forwardRef<
    */
   const innerStyle = React.useMemo<React.CSSProperties>(() => {
     const css = (style || {}) as React.CSSProperties
-    if (autoHeight) return { width: "100%", alignSelf: "stretch", ...(css.minHeight ? { minHeight: css.minHeight } : null) }
+    /**
+     * 编辑期高度地板（`lockMin`）：只在聚焦且 `autoHeight` 时高于调用方给的 minHeight。
+     * 它让「删掉几行」不会把框连同下面整片内容一起往上拽。
+     */
+    const baseMin = typeof css.minHeight === "number" ? css.minHeight : undefined
+    const minH = lockMin != null ? Math.max(lockMin, baseMin ?? 0) : baseMin
+    if (autoHeight) return { width: "100%", alignSelf: "stretch", ...(minH ? { minHeight: minH } : null) }
     return {
       width: "100%",
       alignSelf: "stretch",
       ...(css.height ? { height: css.height } : null),
-      ...(css.minHeight ? { minHeight: css.minHeight } : null),
+      ...(baseMin ? { minHeight: baseMin } : null),
     }
-  }, [style, autoHeight])
+  }, [style, autoHeight, lockMin])
+
 
   return (
     <View
@@ -298,6 +381,8 @@ const Textarea = React.forwardRef<
         //    不显式给 -1 就会静默截断——答案/解析/题干这类长文本全被砍在第 140 字。
         //    放在 {...rest} 之前：调用方显式传 maxlength 时仍以调用方为准。
         maxlength={-1}
+        // 量「编辑期高度地板」的选择器锚点；调用方传 id 会覆盖它（覆盖后不锁，同修改前）
+        id={innerIdRef.current}
         cursorSpacing={cursorSpacing}
         showConfirmBar={showConfirmBar}
         adjustPosition={adjustPosition}
@@ -313,6 +398,7 @@ const Textarea = React.forwardRef<
         onInput={handleInput as never}
         onFocus={handleFocus as never}
         onBlur={handleBlur as never}
+        onLineChange={handleLineChange as never}
         className={INNER_CLASS}
         placeholderClass="text-muted-foreground"
         style={innerStyle}

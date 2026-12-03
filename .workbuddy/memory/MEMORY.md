@@ -31,7 +31,7 @@
 - **源保真（D-201）**：打开编辑器必 `upgradeThumbUrl`；几何动作不吃 1280 预压；关闭编辑器即 `aiSeqRef++`（防幽灵轮询回填）。
 - **入口归一（D-202）**：`chooseMedia` 带 `sizeType:['original']` → `normalizeEntryImage()` 压 1600 **单一副本**（＝服务端 `displayMaxEdge`）。
 - **不主动放大（D-204）**：`sr_scale` 缺省 **1**；`conformSize` **只缩不放**；仅高清扩展（`scale===2 && !ocrFallback`）才 `displayMaxEdge=HD_DISPLAY_MAX_EDGE`（2400，夹 [1600,4800]）。⛔ 让 `key` 指 `original`。✅ 已发：dist 5 文件 22:48＋开发版 `2026.12.2.4`。
-- **OCR 顶行丢失（D-205）**：贴图边整行被文本检测漏框（快速/精准同病）；⛔ 加白边不可靠（pad 16/32/40/48 命中、24/64 漏）⇒ 顶部缺口补检 `ocr-top-gap.ts`＋`rescueTopGap`（三入口；精准须同时补 `blocks`）；改结果必 bump 缓存键 `fig-v2-topgap`。明细 `rules/04`。
+- **贴边丢行（D-205/206）**：贴图边整行/半截行被漏框（快准同病）；⛔ 加白边不可靠 ⇒ 墨迹投影补检 `ocr-edge-gap.ts`＋`ocr-edge-rescue.ts`（`rescueEdgeGaps` 三入口，精准须同补 `blocks`；补检框须收回核心区）；🔴 左右默认关（实测误拼相邻选项）；窗口定长 3 行高⛔ 截断；改结果 bump `fig-v2-topgap`。明细 `rules/04`。
 - **自动调正（D-203）**：UVDoc 成功后 ⛔ 再跑文本行射影；护栏 `image-perspective-guard.ts`（覆盖 ≥78%、宽高比 ±10%、长边 ≤1.25×）；白边 1.0~1.1× 保留。
 - **微信 60s 硬顶（D-198/199）**：`Network.request` 必显式 timeout、封顶 **55s**；`auto` 与 `enhance+x2` 走 `POST /api/jobs`（`shouldUseImageJob()` 单一判据）；⛔ 全局关 OCR、⛔ 拆 x2 守门；**发货必后端先前端后**。⛔ 未真机 ⇒ 不得宣称「60s 已解决」。
 - **令牌（D-135/145/146）**：未登录可用≠无鉴权；401 一律无条件清牌＋`ensureAuthToken(true)`；正式号 401/过期一律 `silentRelogin()`（回同账号），⛔ 换匿名牌；首发前必 `tokenForRequest()` 带牌（旧靠 401 重放被早退掐断⇒页面全空）；失败落 `gk_auth_last_fail`。

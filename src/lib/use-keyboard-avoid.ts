@@ -1,5 +1,9 @@
 import Taro from '@tarojs/taro'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { computeRevealScroll } from './scroll-reveal'
+
+/** 等键盘弹出的时间：微信键盘动画约 250~300ms，太早量到的是「没有键盘」的位置 */
+const WAIT_KEYBOARD_MS = 320
 
 /**
  * 键盘避让（2026-11-02 思傅反馈：题目详情页「答案与解题过程」在最下端，
@@ -41,15 +45,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  *   只给**装着输入框的那个**接。
  */
 
-/** 键盘上沿与输入框底边之间留的空隙（px）——不留就会被键盘顶边压住一行 */
-const GAP = 16
-/** 等键盘弹出的时间：微信键盘动画约 250~300ms，太早量到的是「没有键盘」的位置 */
-const WAIT_KEYBOARD_MS = 320
-
-interface KeyboardChange {
-  height: number
-}
-
 export interface KeyboardAvoid {
   /** 交给 ScrollView 的受控滚动位置 */
   scrollTop: number
@@ -59,10 +54,31 @@ export interface KeyboardAvoid {
   bottomPadding: number
   /** 当前键盘高度（0 = 收起） */
   keyboardHeight: number
-  /** 输入框聚焦时调用：参数是包裹输入框的容器选择器，如 `#answer-box` */
-  reveal: (selector: string) => void
+  /**
+   * 输入框聚焦时调用：参数是包裹输入框的容器选择器，如 `#answer-box`。
+   *
+   * 🔴 长文本框**必须**传 `caretRatio`（光标在文本中的位置 / 文本长度），否则会重演
+   *    「点一下文字，页面猛滚一屏」的老 bug：默认按容器底边算，容器比可见区高时
+   *    溢出量 = 容器底边 − 键盘上沿，长题干能算出几百甚至几千 px，把用户点的那一行
+   *    直接滚出屏幕（2026-12-03 思傅报「光标定位后显示位置跳到别处，得上下找光标」）。
+   */
+  reveal: (selector: string, opts?: RevealOptions) => void
   /** 主动把 ScrollView 滚到指定位置（删除列表项后原位补偿用） */
   scrollTo: (top: number) => void
+}
+
+export interface RevealOptions {
+  /**
+   * 光标在**容器内文本**中的相对位置（0~1）＝ `cursor / 文本长度`。
+   *
+   * 给了它，滚动目标就是「光标所在那一行」；不给则退化成「把容器底边顶到键盘上沿上方」。
+   * 后者只对「容器整个塞得进可见区」的短输入框成立，长文本框必须给这个参数。
+   */
+  caretRatio?: number
+}
+
+interface KeyboardChange {
+  height: number
 }
 
 export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
@@ -89,23 +105,27 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     scrollTopRef.current = e?.detail?.scrollTop || 0
   }, [])
 
-  const reveal = useCallback((selector: string) => {
+  const reveal = useCallback((selector: string, opts?: RevealOptions) => {
     // 键盘动画结束后再量：太早量到的是「键盘还没起来」的位置，算出来的位移是 0
     setTimeout(() => {
       const query = Taro.createSelectorQuery()
       query.select(selector).boundingClientRect()
       query.exec((res: unknown[]) => {
         const rect = res?.[0] as { top?: number; bottom?: number; height?: number } | null
-        if (!rect || typeof rect.bottom !== 'number') return
+        if (!rect || typeof rect.bottom !== 'number' || typeof rect.top !== 'number') return
         const info = Taro.getWindowInfo?.() || Taro.getSystemInfoSync()
         const windowHeight = info?.windowHeight || 0
         if (!windowHeight) return
-        // 键盘收起时（高度 0）不做任何事：用户可能只是点了下框又收起来
-        const kb = kbRef.current
-        const visibleBottom = windowHeight - kb
-        const overflow = rect.bottom - visibleBottom + GAP
-        if (overflow <= 0) return
-        const next = scrollTopRef.current + overflow
+        const dy = computeRevealScroll({
+          top: rect.top,
+          bottom: rect.bottom,
+          height: typeof rect.height === 'number' ? rect.height : 0,
+          windowHeight,
+          keyboardHeight: kbRef.current,
+          caretRatio: opts?.caretRatio,
+        })
+        if (dy <= 0) return
+        const next = scrollTopRef.current + dy
         scrollTopRef.current = next
         setScrollTop(next)
       })

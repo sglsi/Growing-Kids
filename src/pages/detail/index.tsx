@@ -179,6 +179,45 @@ export default function DetailPage() {
   /** 用户是否已经动过输入框：SWR 的网络回包不得覆盖正在编辑的内容 */
   const dirtyRef = useRef(false)
 
+  /**
+   * 聚焦时把**光标所在那一行**顶进可见区（2026-12-03 思傅报的 BUG）。
+   *
+   * ## 病症
+   * 把光标点到题干中间某处，屏幕却跳到别的位置，还得自己上下滑回来找光标。
+   *
+   * ## 病根在 `reveal` 的滚动量口径，不在光标
+   * 旧实现按「让容器**底边**浮到键盘上沿之上」算位移（`rect.bottom − 可见区底 + 16`）。
+   * 这对短输入框成立，但题干框是 `autoHeight`：内容一多就有几百上千 px，
+   * 于是 `溢出量 = 框底 − 可见区底` 也是个天文数字 —— 一次聚焦能把页面滚掉一屏，
+   * 用户点的那一行早被推出屏幕（长题干尤其明显）。
+   *
+   * ## 治法
+   * 传 `caretRatio = 光标位置 / 文本长度`，让 `useKeyboardAvoid` 改成「只保证光标那一行露出」：
+   * 光标本来就在可见区时位移为 0（点了就停在那儿），被键盘盖住时才滚**刚好**一段。
+   * 比例法对等宽折行的整段文字足够准；混排的误差由 `CARET_GAP`（两行余量）吸收。
+   */
+  const revealQuestionBox = (cursor?: number) => {
+    /**
+     * 🔴 聚焦即钉住「展开」：题干框的可见性由 `qTextOpen === null ? 有字 : qTextOpen` 决定，
+     * 用户把内容**删空**时 `trim()` 变 0 ⇒ 整个 Textarea 被换成占位卡 ⇒ 输入框消失、键盘收起、
+     * 下面内容整片上移（同属「编辑时界面跳」）。既然人已经在里面打字，就不许再自动收起。
+     */
+    setQTextOpen(true)
+    const len = qDraftRef.current.length
+    kb.reveal('#question-box', {
+      caretRatio: typeof cursor === 'number' && cursor >= 0 && len > 0 ? cursor / len : undefined,
+    })
+  }
+  /** 答案与解题过程同一个口径（那里也是 autoHeight 长文本） */
+  const revealAnswerBox = (cursor?: number) => {
+    // 同上：删空答案时不许把框换成「＋ 补充答案」占位
+    setATextOpen(true)
+    const len = aDraftRef.current.length
+    kb.reveal('#answer-box', {
+      caretRatio: typeof cursor === 'number' && cursor >= 0 && len > 0 ? cursor / len : undefined,
+    })
+  }
+
   /** 把一条题目数据铺进页面 state（缓存首帧与网络刷新共用） */
   const applyItem = (it: TimelineItem) => {
     setItem(it)
@@ -1064,7 +1103,7 @@ export default function DetailPage() {
                   // detail 带 cursor（否则符号会插到上一次打字的位置，思傅 2026-10-29）
                   // 失焦还要把受控 focus 一起落下，否则状态与原生不一致，用户会收不起键盘
                   onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
-                  onFocus={(e) => { qCaret.track((e.detail as { cursor?: number } | undefined)?.cursor); kb.reveal('#question-box') }}
+                  onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
                 />
               </Card>
             </>
@@ -1374,7 +1413,7 @@ export default function DetailPage() {
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
                 onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
                 onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
-                onFocus={(e) => { qCaret.track((e.detail as { cursor?: number } | undefined)?.cursor); kb.reveal('#question-box') }}
+                onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
               />
             </Card>
           </>
@@ -1548,7 +1587,7 @@ export default function DetailPage() {
         {aTextVisible ? (
           <AnswerSolutionEditor
             value={answerDraft}
-            onBoxFocus={() => kb.reveal('#answer-box')}
+            onBoxFocus={(c) => revealAnswerBox(c)}
             cursor={aCaret.cursor}
             // ⚠️ 同上：实时同步 state，别藏 ref
             onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
