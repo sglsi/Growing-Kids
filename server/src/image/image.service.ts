@@ -1352,7 +1352,8 @@ export class ImageService {
     const cropUrl = await this.storageService.getPublicUrl(cropKey)
 
     // 一次本地 OCR 同时取回「整块文本 + 带坐标区域」：文本作 full text，区域用于 P1-9 语义分离。
-    const local = await this.ocrService.recognizeBlockFull(cropUrl)
+    // D-206：把裁图 buffer 一起传下去做贴边补检（块顶那行常是题号行，漏了题号定界会错位）
+    const local = await this.ocrService.recognizeBlockFull(cropUrl, cropBuf)
     let regionText = local?.raw_text?.trim() ?? ''
 
     // D-155 / P3：纯公式题块（例：一整块只有 "x²+1=0"）在 PP-OCRv5 下 raw_text

@@ -160,8 +160,11 @@ m.test('D 源码契约：三条入口都接补检，精准通道必须补进 blo
   const svc = stripComments(read(OCR_SVC))
 
   // D1 三条 OCR 入口（快速面板 / 精准面板 / 错题提取）都必须调用
-  const calls = (svc.match(/rescueTopGap\(/g) || []).length
-  c.ok(calls >= 3, `rescueTopGap 至少被调用 3 处（快速/精准/错题），实际 ${calls}`)
+  //    D-206 起入口方法名改为 rescueEdgeGaps（内部分派四边），仍必须是三处
+  const calls = (svc.match(/rescueEdgeGaps\(/g) || []).length
+  c.ok(calls >= 3, `rescueEdgeGaps 至少被调用 3 处（快速/精准/错题），实际 ${calls}`)
+  c.ok(!/rescueTopGap\(/.test(svc), '不得残留旧的单边入口 rescueTopGap（四边已统一）')
+  c.ok(/OCR_EDGE_GAP_SIDES/.test(svc), '四边补检须有开关（OCR_EDGE_GAP_SIDES，填 top 可退回 D-205 行为）')
 
   // D2 精准通道：补回的行必须同时进 blocks —— buildSegments 优先 blocks，
   //    只补 regions 等于白补（这是最容易漏的一步）
@@ -182,12 +185,23 @@ m.test('D 源码契约：三条入口都接补检，精准通道必须补进 blo
   c.ok(/fit: 'inside'/.test(svc), '应存在 fit:\'inside\' 的显式声明')
 
   // D5 补检失败不得影响主链路：必须有 catch 且返回原结果
-  c.ok(/\[ocr-top-gap\] 补检失败，保留原结果/.test(svc), '补检必须有 catch 兜底，不得抛到主链路')
+  c.ok(/\[ocr-edge-gap\] 补检失败，保留原结果/.test(svc), '补检必须有 catch 兜底，不得抛到主链路')
 
   // D6 缓存键必须 bump，否则用户重试同一张图仍拿旧结果（缺首行）
   const img = stripComments(read(IMG_SVC))
   c.ok(/fig-v2-topgap/.test(img), 'ocrPage 缓存键必须含 fig-v2-topgap（旧缓存缺首行，必须失效）')
   c.ok(!/\|fig-v1`/.test(img), '不得残留 fig-v1 旧键')
+
+  // D7 题块通道必须把裁图 buffer 传下去（块顶那行常是题号行）
+  c.ok(/recognizeBlockFull\(cropUrl, cropBuf\)/.test(img), '块识别必须传 cropBuf 做补检')
+  c.ok(/recognizeBlockFull\(url: string, buf\?: Buffer\)/.test(svc), 'recognizeBlockFull 必须支持可选 buffer')
+
+  // D8 坐标系：补检必须在**缩图**坐标系里做，不得把 scaleRegions 之后的 box 喂给补检
+  //    （D-205 旧实现在 recognizePageForPanel 里就是错的，长边 >2000 的图会错配）
+  c.ok(
+    /const fixed = await this\.rescueEdgeGaps\(ocrBuf, localRaw\.text_regions/.test(svc),
+    'panel 通道必须用缩图坐标（localRaw）做补检，补完再 scaleRegions',
+  )
 })
 
 /* ==================== E 组：文档在场 ==================== */

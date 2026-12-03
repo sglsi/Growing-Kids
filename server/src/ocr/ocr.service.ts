@@ -29,7 +29,8 @@ import {
   type Ppsv3TextRegion,
 } from './ppsv3.client'
 import { toolOcr, resolvePython, warmupFastOcr, shutdownFastOcr, restartFastOcr } from './ocr-tool'
-import { decideTopGap, mergeRescuedTopLines } from './ocr-top-gap'
+import { rescueEdgeGapsCore } from './ocr-edge-rescue'
+import { type EdgeSide } from './ocr-edge-gap'
 import { extractDocContent } from './pdf-tool'
 import { EnvRecoveryService } from './env-recovery.service'
 import { getDiagnoseProbeBuffer } from './diagnose-probe'
@@ -1163,10 +1164,14 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
    * 坐标语义：**相对于传入图片的左上角**（[x0,y0,x1,y1]，轴对齐包围盒）。
    * 侧车不可用时返回空数组（不抛），由调用方退化处理。
    */
-  async recognizeBlockRegions(url: string): Promise<LocalOcrTextRegion[]> {
+  async recognizeBlockRegions(url: string, buf?: Buffer): Promise<LocalOcrTextRegion[]> {
     const local = await this.recognizeLocalByUrls([url])
     if (!local || !Array.isArray(local.text_regions)) return []
-    return local.text_regions.filter((r) => (r.text || '').trim().length > 0)
+    const regions = local.text_regions.filter((r) => (r.text || '').trim().length > 0)
+    // D-206：给了原图 buffer 就做贴边补检（题块裁图常把题号行贴在块顶，正是丢题号的形态）
+    if (!buf) return regions
+    const fixed = await this.rescueEdgeGaps(buf, regions)
+    return fixed.regions.filter((r) => (r.text || '').trim().length > 0)
   }
 
   /**
@@ -1177,10 +1182,21 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
    * 对应）。若分两次调用会让同一切块被 OCR 两遍。本方法一次调用 `recognizeLocalByUrls`
    * 同时取回 `raw_text` 与 `text_regions`，侧车不可用时返回 null（不抛）。
    */
-  async recognizeBlockFull(url: string): Promise<LocalOcrResult | null> {
+  async recognizeBlockFull(url: string, buf?: Buffer): Promise<LocalOcrResult | null> {
     const local = await this.recognizeLocalByUrls([url])
     if (!local) return null
-    return local
+    if (!buf) return local
+    // D-206：题块裁图同样会「贴块边那行整行丢失」——错题块最上面一行往往是题号行，
+    // 丢了它题号定界就会错位。裁图一般 <2000 长边，补检成本近零（无缺口时几何预判直接返回）。
+    const fixed = await this.rescueEdgeGaps(buf, local.text_regions ?? [])
+    if (!fixed.added.length && !fixed.patches.length) return local
+    const firstY = Math.min(...(local.text_regions ?? []).map((r) => r.box?.[1] ?? 0))
+    const head = fixed.added.filter((a) => (a.box?.[1] ?? 0) < firstY).map((a) => a.text.trim())
+    const tail = fixed.added.filter((a) => !((a.box?.[1] ?? 0) < firstY)).map((a) => a.text.trim())
+    let raw = (local.raw_text ?? '').trim()
+    for (const p of fixed.patches) raw = raw.replace(p.before, p.after)
+    raw = [head.filter(Boolean).join('\n'), raw, tail.filter(Boolean).join('\n')].filter(Boolean).join('\n')
+    return { ...local, raw_text: raw, text_regions: fixed.regions }
   }
 
   /**
@@ -1259,7 +1275,7 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
       if (!r) return { regions: [], layout: [] }
       const local = ppsv3ToLocal(r)
       // D-205：贴边首行补检（错题提取的题号定界同样依赖首行，漏了会把整题框错位）
-      const fixed = await this.rescueTopGap(ocrBuf, local.text_regions ?? [])
+      const fixed = await this.rescueEdgeGaps(ocrBuf, local.text_regions ?? [])
       const regions = (Array.isArray(fixed.regions) ? fixed.regions : [])
         .filter((t) => (t.text || '').trim().length > 0)
         .map((t) => ({
@@ -1369,82 +1385,56 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
   }
 
   /**
-   * 顶部漏检兜底（D-205）：首行框之上若仍有墨迹，裁出该条带单独再识别一次。
+   * 贴边缺口补检（D-206，泛化 D-205 的「只补顶部」）。
    *
-   * 生产实证（2026-12-02，用户「最上面一行丢失」）：整页试卷第一行 y≈13~55 完整存在，
-   * 但快速通道（RapidOCR）只给到 y0=63 起的行、精准通道（PP-StructureV3）的版面块
-   * `bbox=[65,18,1088,94]` 跨两行却只出第二行内容 —— 两条通道都会漏掉**贴边那行**。
-   * 补检：把 `[0, topY)` 条带裁出 + 16px 白边再跑轻量 rapid，实测立刻补回（坐标回算正确）。
+   * 实现在 `ocr-edge-rescue.ts#rescueEdgeGapsCore`，判定在 `ocr-edge-gap.ts`（纯函数）。
+   * 之所以抽成独立模块：生产实测脚本必须跑**线上同一份**判定/裁剪/合并代码；
+   * 逻辑若留在这个私有方法里，验证脚本只能复制一遍，验的就不是线上行为。
    *
-   * 为什么不改用「先加白边」：实测同图 pad 16/32/40/48 能命中，但 24/64 又漏 ——
-   * DB 检测对「离边界距离 + 输入尺度对齐」高度敏感，调 pad 值等于撞运气；
-   * 补检只依赖「上方有墨迹」这一事实，与尺度无关。
-   *
-   * 代价：仅当判定成立时才多一次推理（rapid 常驻进程，约 0.5~2s），留白页零开销。
+   * 本方法只做三件事：读四边开关与超时、把「跑 rapid」注进去、失败兜底。
    * 失败一律静默保留原结果（OCR 主链路绝不因兜底而失败）。
+   * 四边开关：`OCR_EDGE_GAP_SIDES`（默认 `top,bottom`；填 `top` 退回 D-205 行为）。
+   * ⚠️ 左右两侧默认关闭：生产实测（30 张题库图）右侧补检 3 例全部把同一行的相邻选项
+   * 误当「行尾被切」拼回去（`C.-3` → `D.3`）。详见 `ocr-edge-rescue.ts#DEFAULT_EDGE_SIDES`。
    */
-  private async rescueTopGap(
+  private async rescueEdgeGaps(
     ocrBuf: Buffer,
     regions: LocalOcrTextRegion[],
-  ): Promise<{ regions: LocalOcrTextRegion[]; added: LocalOcrTextRegion[] }> {
+  ): Promise<{
+    regions: LocalOcrTextRegion[]
+    added: LocalOcrTextRegion[]
+    patches: Array<{ before: string; after: string }>
+  }> {
+    const empty = { regions, added: [] as LocalOcrTextRegion[], patches: [] as Array<{ before: string; after: string }> }
     try {
-      if (!regions.length) return { regions, added: [] }
-      const meta = await sharp(ocrBuf).metadata()
-      const w = meta.width ?? 0
-      const h = meta.height ?? 0
-      if (!w || !h) return { regions, added: [] }
-
-      const boxes = regions.map((r) => (Array.isArray(r.box) ? (r.box as number[]) : [0, 0, 0, 0]))
-      // 先用「墨迹必然达标」预判，几何不成立就不去解码像素（省掉每页一次 raw 解码）
-      if (!decideTopGap({ boxes, width: w, height: h, stripInkRatio: 1 }).stripH) {
-        return { regions, added: [] }
-      }
-      const { data } = await sharp(ocrBuf)
-        .extract({ left: 0, top: 0, width: w, height: Math.floor(Math.min(...boxes.map((b) => b[1]))) })
-        .greyscale()
-        .raw()
-        .toBuffer({ resolveWithObject: true })
-      let dark = 0
-      for (let i = 0; i < data.length; i++) if (data[i] < 128) dark += 1
-      const ink = data.length ? dark / data.length : 0
-
-      const d = decideTopGap({ boxes, width: w, height: h, stripInkRatio: ink })
-      if (!d.stripH) return { regions, added: [] }
-
-      const PAD = 16
-      const strip = await sharp(ocrBuf)
-        .extract({ left: 0, top: 0, width: w, height: d.stripH })
-        .png()
-        .toBuffer()
-      const padded = await sharp(strip)
-        .extend({ top: PAD, bottom: PAD, left: PAD, right: PAD, background: { r: 255, g: 255, b: 255 } })
-        .png()
-        .toBuffer()
-      const r = await toolOcr(padded, {
-        op: 'recognize',
-        engine: 'legacy',
-        mode: 'rapid',
-        timeoutMs: Number(process.env.OCR_TOP_GAP_TIMEOUT_MS ?? 60_000),
-      })
-      if (!r.ok || !r.data) return { regions, added: [] }
-
-      const raw = ((r.data as unknown as LocalOcrResult).text_regions ?? []).map((t) => ({
-        ...t,
-        box: [t.box[0] - PAD, t.box[1] - PAD, t.box[2] - PAD, t.box[3] - PAD] as OcrBox,
-      }))
-      const merged = mergeRescuedTopLines(regions, raw, d.stripH) as LocalOcrTextRegion[]
-      const before = new Set(regions.map((x) => `${x.text}|${Math.round(x.box[1])}`))
-      const added = merged.filter((x) => !before.has(`${x.text}|${Math.round(x.box[1])}`))
-      if (added.length) {
-        console.log(
-          `[ocr-top-gap] 顶部补检补回 ${added.length} 行（${d.reason}）：` +
-            added.map((a) => `y0=${Math.round(a.box[1])} ${a.text.slice(0, 20)}`).join(' ｜ '),
-        )
-      }
-      return { regions: merged, added }
+      if (!regions.length) return empty
+      const sides = (process.env.OCR_EDGE_GAP_SIDES ?? 'top,bottom')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s): s is EdgeSide => s === 'top' || s === 'bottom' || s === 'left' || s === 'right')
+      if (!sides.length) return empty
+      const timeoutMs = Number(process.env.OCR_EDGE_GAP_TIMEOUT_MS ?? process.env.OCR_TOP_GAP_TIMEOUT_MS ?? 60_000)
+      const out = await rescueEdgeGapsCore(
+        ocrBuf,
+        regions,
+        async (png) => {
+          const r = await toolOcr(png, { op: 'recognize', engine: 'legacy', mode: 'rapid', timeoutMs })
+          if (!r.ok || !r.data) {
+            console.warn(`[ocr-edge-gap] 条带识别失败（${r.reason ?? 'unknown'}），跳过该边`)
+            return null
+          }
+          return ((r.data as unknown as LocalOcrResult).text_regions ?? []).map((t) => ({
+            text: t.text,
+            box: t.box,
+            score: t.score,
+          }))
+        },
+        { sides, log: (msg) => console.log(msg) },
+      )
+      return { regions: out.regions, added: out.added, patches: out.patches }
     } catch (e) {
-      console.warn('[ocr-top-gap] 补检失败，保留原结果：', (e as Error)?.message ?? e)
-      return { regions, added: [] }
+      console.warn('[ocr-edge-gap] 补检失败，保留原结果：', (e as Error)?.message ?? e)
+      return empty
     }
   }
 
@@ -1510,7 +1500,7 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     //    （见 ocr-segment.ts segmentsFromTextRegions）。
     const local = r.data as unknown as LocalOcrResult
     // D-205：贴边首行会被行级检测漏掉，这里补检一次（无缺口时零开销）
-    const fixed = await this.rescueTopGap(ocrBuf, local.text_regions ?? [])
+    const fixed = await this.rescueEdgeGaps(ocrBuf, local.text_regions ?? [])
     return { ...this.scaleRegions({ ...local, text_regions: fixed.regions }, sx, sy), blocks: [] }
   }
 
@@ -1560,22 +1550,33 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     // ⭐ 版面块一路带到分段层：PP-StructureV3 的 parsing_res_list 已完成
     //   「版面区域 + 区内行合并成段 + 阅读序排序」，直接用它即是最成熟的分段
     //   （此前只把它塞进 layout、再用行级 regions 出文本栏，故一行一段）。
-    const { regions, layout } = this.scaleRegions(ppsv3ToLocal(r), sx, sy)
-    const fixed = await this.rescueTopGap(ocrBuf, regions)
+    // ⚠️ 补检必须在**缩图坐标系**里做：`ocrBuf` 是缩到长边 2000 的图，
+    //    而 `scaleRegions` 出来的 box 已乘回原图尺度。D-205 旧实现直接喂缩放后的
+    //    `regions` 给补检，长边 >2000 的图会坐标错配（生产样本 1164×1270 未缩，故未暴露）。
+    const localRaw = ppsv3ToLocal(r)
+    const fixed = await this.rescueEdgeGaps(ocrBuf, localRaw.text_regions ?? [])
+    const { regions, layout } = this.scaleRegions({ ...localRaw, text_regions: fixed.regions }, sx, sy)
     const blocks = this.scaleBlocks(r.blocks ?? [], sx, sy)
     if (fixed.added.length) {
       // ⚠️ 必须同时补进 blocks：buildSegments 优先用版面块，只补 regions 等于白补
       //    （精准通道的块 bbox 跨了两行、content 却只有第二行，正是本次丢行的形态）。
+      //    added 的 box 是缩图坐标，blocks 是原图坐标 ⇒ 这里按 sx/sy 换算后再插。
       const extra = fixed.added.map((a, i) => ({
         label: 'text',
-        bbox: [a.box[0], a.box[1], a.box[2], a.box[3]] as [number, number, number, number],
+        bbox: [a.box[0] * sx, a.box[1] * sy, a.box[2] * sx, a.box[3] * sy] as [number, number, number, number],
         order: String(-1 - (fixed.added.length - 1 - i)), // 负序 → 排在引擎块之前
         num_lines: 1,
         content: a.text,
       }))
       blocks.unshift(...extra)
     }
-    return { regions: fixed.regions, layout, blocks }
+    // D-206：左右边的补检只改行文本（不新增行），版面块的 content 里同样缺那几个行首字，
+    // 这里按文本匹配替换一次（块把多行合并成一段时也能命中，因为用的是 includes）
+    for (const p of fixed.patches) {
+      const hit = blocks.find((b) => typeof b.content === 'string' && b.content.includes(p.before))
+      if (hit && typeof hit.content === 'string') hit.content = hit.content.replace(p.before, p.after)
+    }
+    return { regions, layout, blocks }
   }
 
   /**
