@@ -43,8 +43,8 @@ import { getSafeAreaInsets } from "@/lib/safe-area"
  *  - iOS 的 textarea 是原生 UITextView，重新布局时选区会被平台重置（开头 / 末尾），
  *    **用户点的那一行随之丢失**；安卓侧被 Taro 的补丁与时序盖住，所以只在 iOS 稳定复现。
  *
- * ⇒ 高度地板**只压外壳**（`View`，WebView 层，见 `@/lib/textarea-floor`），
- *   原生节点的 `value` / `style` / `cursor` 在聚焦期间一律不动。
+ * ⇒ 高度地板**只压包裹层**（包住原生 textarea 的那层无 padding/border 的 `View`，
+ *   见 `@/lib/textarea-floor`），原生节点的 `value` / `style` / `cursor` 在聚焦期间一律不动。
  *   ⛔ 别再把 `lockMin` 塞回 `innerStyle` —— 页面确实不跳了，但 iOS 的光标就没了。
  *
  * 顺带：`cursorSpacing` 默认值里加了**底部安全区**。iOS 的 home indicator 区会把
@@ -170,7 +170,7 @@ const Textarea = React.forwardRef<
     onLineChange,
     // 微信输入习惯的三件套：给默认值，调用方显式传则覆盖
     /**
-     * 光标与键盘的距离。26 = 24（观感留白）+ iOS 底部安全区（home indicator 约 34px）。
+     * 光标与键盘的距离 = 24（观感留白）+ iOS 底部安全区（home indicator 约 34px）。
      * 微信的文档口径是「取 Textarea 距底距离与 cursorSpacing 的较小值」，iOS 上不算安全区
      * 就会少留那一截，表现为键盘压住输入框最下面一两行（思傅 2026-12-03 报）。
      * 安卓/无安全区信息时 inset = 0 ⇒ 仍然是 24，与改动前逐像素一致。
@@ -214,11 +214,13 @@ const Textarea = React.forwardRef<
    * 为什么不做「固定高度 + 内部滚动」：那会让长按选字时手柄和文字对不上
    * （2026-10-31 已实测过的老问题），而本方案完全不改滚动归属，长按/选字手感不变。
    *
-   * ## 🔴 地板只压**外壳**，绝不写内层原生 textarea（D-210）
+   * ## 🔴 地板只压**包裹层**，绝不写内层原生 textarea（D-210）
    * 老实现把 `minHeight` 也写进 `innerStyle` ⇒ 每次聚焦都会 setData 到原生节点
    * ⇒ iOS 重新布局时把选区重置（光标跑到开头 / 偶尔到结尾，见文件顶部）。
-   * 现在地板由 `applyHeightFloor()` 并进外壳（`View`）的 `style`：外壳高度不变 ⇒
+   * 现在地板由 `applyHeightFloor()` 并进**包裹层**（`boxStyle`）的 `style`：外壳高度不变 ⇒
    * 页面照样不跳，而原生节点的属性一个都不动 ⇒ 光标留在用户点的地方。
+   * 为什么不压外壳：外壳带 `padding` + `border`，`onLineChange` 报的是内容高度，差 20px
+   * ⇒ 删一行仍会缩 20px（实测）。包裹层没有 padding，坐标系天然一致。
    */
   const autoHeightRef = React.useRef(false)
   autoHeightRef.current = !!(rest as { autoHeight?: boolean }).autoHeight

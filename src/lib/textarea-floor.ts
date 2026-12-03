@@ -58,7 +58,7 @@ export function pxOf(v: unknown): number {
 export function applyHeightFloor<T extends object>(style: T | undefined, lockMin: number | null): T {
   const hasFloor = lockMin != null && Number.isFinite(lockMin) && Math.round(lockMin) > 0
   // 没有基础样式：没有地板就原样返回 undefined（不无中生有一个空对象）
-  if (!style) return (hasFloor ? ({ minHeight: Math.round(lockMin as number) } as T) : (style as T))
+  if (!style) return hasFloor ? ({ minHeight: Math.round(lockMin as number) } as T) : (undefined as unknown as T)
   if (!hasFloor) return style
   const floor = Math.max(minHeightOf(style), Math.round(lockMin as number))
   if (floor <= 0) return style
