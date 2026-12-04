@@ -434,20 +434,32 @@ const Textarea = React.forwardRef<
     paddingTop: number
   } | null>(null)
   /**
-   * 原生在 `bindlinechange` 里报的**行高**。
+   * 原生**真实行高**（px）—— 由 `linechange` 的 `height / lineCount` 反算（D-216）。
    *
-   * ⛔ 不要只信 `computedStyle` 的 `lineHeight`：在 `View` 上它经常是 `normal`
-   *   （解析成 `NaN`），退化成 `1.5 × 字号` 就会把「第几行」整体偏一位 ——
-   *   那正是 D-213 真机上「串行」的一部分来源。
+   * 🔴 **为什么必须自己算：D-215 写的那条是错的。**
+   * 官方文档与 `@tarojs/components` 的类型定义都写明 `bindlinechange` 的 `detail` 只有
+   * `{ height, heightRpx, lineCount }` —— **根本没有 `lineHeight` 字段**。
+   * 所以 D-215 里「行高优先用原生上报的 `lineHeight`」这条**从未生效**（恒为 0），
+   * 行高一直退回 `computedStyle` 的 24px。
+   *
+   * 而 iOS 原生层按 CoreText 排版，**不按 CSS `line-height` 算**（PingFang SC 16px 的自然行高
+   * 约 22.4px）。行高偏大 ⇒ `floor(y / lh)` 偏小 ⇒ **点第 N 行、光标落到第 N-1 行**，
+   * 而且越往下偏得越多 —— 思傅 2026-12-04 19:48 报的正是这个。
+   *
+   * `height / lineCount` 是唯一能拿到「原生真实行高」的口径（两者同一次事件上报，天然同源）。
+   * 带合理性护栏：算出来的值必须落在 `[1.0 × 字号, 2.4 × 字号]` 内才采用 ——
+   * `autoHeight` + `minHeight` 时，内容不足 `minHeight` 会让 `height` 偏大、行数偏少，
+   * 那个比值不可信，宁可退回 CSS 也不要一个错的行高（错行高会把**每一行**都算偏）。
    */
   const nativeLineHeightRef = React.useRef(0)
   /**
-   * 原生报的**真实视觉行数** + 当时的文本快照（D-215 用它校准折行）。
+   * 原生报的**真实视觉行数** + 内容高度 + 当时的文本快照（D-215 用行数校准折行，
+   * D-216 用高度反算真实行高）。
    *
-   * 带文本快照是为了防止拿过期行数去校准：文本一改，上一份 `lineCount` 立刻不成立，
+   * 带文本快照是为了防止拿过期数据去校准：文本一改，上一份 `lineCount` 立刻不成立，
    * 用它解出来的宽度系数会把整片位置都算歪 —— 比不校准更糟。
    */
-  const lineMetricsRef = React.useRef<{ rows: number; text: string } | null>(null)
+  const lineMetricsRef = React.useRef<{ rows: number; height: number; text: string } | null>(null)
 
   const clearPlaceTimers = React.useCallback(() => {
     placeTimersRef.current.forEach((t) => clearTimeout(t))
@@ -502,10 +514,18 @@ const Textarea = React.forwardRef<
     const lm = lineMetricsRef.current
     // 校准只在「行数报告与当前文本是同一份」时启用（过期行数会把整片算歪）
     const targetRows = lm && lm.text === text ? lm.rows : 0
+    /**
+     * 🔴 D-216：**行高优先用原生真实值**（`height / lineCount`），不是 CSS 的 `line-height`。
+     *
+     * iOS 原生层按 CoreText 排版，CSS `line-height`（24px）与它的真实行高（PingFang 16px ≈ 22.4px）
+     * 不一致 ⇒ `floor(y / lh)` 偏小 ⇒ **点第 N 行、光标落到第 N-1 行**，且越往下偏得越多。
+     * 这正是思傅 2026-12-04 19:48 报的现象。`css.lineHeight` 只在拿不到原生值时兜底。
+     */
+    const lineHeight = nativeLineHeightRef.current > 0 ? nativeLineHeightRef.current : css.lineHeight
     const hit = caretHitFromPoint({
       text,
       width,
-      lineHeight: css.lineHeight,
+      lineHeight,
       x,
       y,
       fontSize: css.fontSize,
@@ -847,17 +867,29 @@ const Textarea = React.forwardRef<
    *    后者比 `computedStyle` 可靠（`View` 上常给 `normal`）。两者都只是记进 ref，不渲染。
    */
   const handleLineChange = React.useCallback(
-    (e: { detail?: { height?: number; lineCount?: number; lineHeight?: number } } & Record<string, unknown>) => {
+    (e: { detail?: { height?: number; lineCount?: number } } & Record<string, unknown>) => {
       const h = Math.round(Number(e?.detail?.height) || 0)
       const rows = Math.round(Number(e?.detail?.lineCount) || 0)
-      const lh = Number(e?.detail?.lineHeight) || 0
-      if (lh > 0) nativeLineHeightRef.current = lh
+      /**
+       * 🔴 D-216：**真实行高 = `height / lineCount`**（`detail` 里没有 `lineHeight` 字段，
+       * 官方文档与 Taro 类型定义都只有 `height` / `heightRpx` / `lineCount`）。
+       *
+       * ⚠️ 必须带合理性护栏：`autoHeight` + `minHeight` 的框在内容不足 `minHeight` 时，
+       * `height` 会被 `minHeight` 撑住而 `lineCount` 仍是真实行数 ⇒ 比值偏大。
+       * 落在 `[1.0 × 字号, 2.4 × 字号]` 之外就**不采用**（宁可退回 CSS 值，
+       * 也不要用一个错的行高 —— 错行高会把每一行都算偏，比不校准更糟）。
+       */
+      if (h > 0 && rows > 0) {
+        const lh = h / rows
+        const fs = cssRef.current?.fontSize || 16
+        if (lh >= fs * 1.0 && lh <= fs * 2.4) nativeLineHeightRef.current = lh
+      }
       if (rows > 0) {
         /**
          * ⚠️ 必须连**当时的文本**一起存：`lineCount` 描述的是那一份文本的行数。
          * 文本一改它就过期，拿过期行数去校准会把整片位置算歪（比不校准更糟）。
          */
-        lineMetricsRef.current = { rows, text: latestRef.current ?? "" }
+        lineMetricsRef.current = { rows, height: h, text: latestRef.current ?? "" }
       }
       if (h > 0) {
         if (focusRef.current) setLockMin((prev) => (prev == null || h > prev ? h : prev))

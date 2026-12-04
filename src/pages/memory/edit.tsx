@@ -6,8 +6,6 @@ import {
 } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-// 仅开发版/体验版渲染的 iOS 光标对照实验（正式版不出现，见组件头注释）
-import { PlainTextareaProbe } from '@/components/dev/plain-textarea-probe'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
@@ -898,9 +896,6 @@ export default function MemoryEditPage() {
           )}
         </View>
       </View>
-
-      {/* iOS 光标对照实验（仅开发版/体验版渲染；判读规则见组件头注释） */}
-      <PlainTextareaProbe />
 
       {/* 标签 */}
       <View className="px-4 pt-4 pb-8">

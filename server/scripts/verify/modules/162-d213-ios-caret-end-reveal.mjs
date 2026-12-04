@@ -50,6 +50,7 @@ const DECISION = 'docs/design/method/decision-log.md'
 const P088 = 'docs/design/method/proposals/P-088-iOS光标摆位与可见区.md'
 const P089 = 'docs/design/method/proposals/P-089-iOS点击即置末尾.md'
 const P090 = 'docs/design/method/proposals/P-090-iOS点哪光标去哪.md'
+const P091 = 'docs/design/method/proposals/P-091-iOS真实行高.md'
 
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 
@@ -329,11 +330,19 @@ m.test('C 点哪光标去哪：索引与比例同源、每次点击都重新摆�
   c.ok(/pendingPlaceRef\.current && Date\.now\(\) - tapAtRef\.current < TAP_WINDOW_MS/.test(src),
     '必须区分「点出来的聚焦」与「程序化聚焦」：后者只滚可见区，⛔ 不许动光标')
 
-  /* 原生行数/行高的采集 */
+  /* 原生行数 / 真实行高的采集（D-216 修正） */
   const lineChange = src.slice(src.indexOf('const handleLineChange'), src.indexOf('const handleBlur'))
   c.ok(/lineCount/.test(lineChange), '🔴 必须从 linechange 取 lineCount（校准折行的唯一可信来源）')
-  c.ok(/lineHeight/.test(lineChange), '必须从 linechange 取 lineHeight（computedStyle 常给 normal）')
-  c.ok(/nativeLineHeightRef/.test(lineChange), '原生行高必须优先于 computedStyle')
+  c.ok(/nativeLineHeightRef/.test(lineChange), '原生真实行高必须在这里算出来')
+  c.ok(/h \/ rows/.test(lineChange),
+    '🔴 真实行高必须是 `height / lineCount` —— detail 里没有 lineHeight 字段（官方文档 + Taro 类型都只有 height/heightRpx/lineCount）')
+  c.ok(/lh >= fs \* 1\.0 && lh <= fs \* 2\.4/.test(lineChange),
+    '⚠️ 反算出的行高必须带合理性护栏：autoHeight+minHeight 时 height 会被撑住，比值不可信，⛔ 不许无脑采用')
+  c.ok(!/detail\?\.lineHeight|detail\.lineHeight/.test(src),
+    '⛔ 不许再读 `detail.lineHeight` —— 那个字段不存在，D-215 写的那条从未生效（恒为 0）')
+  c.ok(/nativeLineHeightRef\.current > 0 \? nativeLineHeightRef\.current : css\.lineHeight/.test(src),
+    '🔴 换算时必须优先用原生真实行高 —— CSS line-height（24px）比 iOS CoreText 的真实行高（≈22.4px）大，' +
+    '用它算 `floor(y/lh)` 会偏小 ⇒ 点第 N 行落到第 N-1 行（思傅 2026-12-04 19:48 报的现象）')
 
   /* 安卓逐字节不变 */
   c.ok(/if \(!placeEnabled\) \{[\s\S]{0,240}?rb\.reveal\(rb\.selector\)/.test(src),
@@ -360,16 +369,20 @@ m.test('C2 页面不得再自己调一次 kb.reveal（会滚两下）', (c) => {
 
 /* ==================== D 组：文档 ==================== */
 
-m.test('D 文档：决策日志 D-213/D-214/D-215 与提案 P-088/P-089/P-090', (c) => {
+m.test('D 文档：决策日志 D-213/D-214/D-215/D-216 与提案 P-088/P-089/P-090/P-091', (c) => {
   const log = read(DECISION)
   c.ok(/## D-213/.test(log), '决策日志必须有 D-213（点哪去哪第一版，已被真机部分否掉）')
   c.ok(/## D-214/.test(log), '决策日志必须有 D-214（点框即置末尾：能打字但不能编辑）')
-  c.ok(/## D-215/.test(log), '🔴 决策日志必须有 D-215（回到点哪去哪 + 行数校准）')
+  c.ok(/## D-215/.test(log), '决策日志必须有 D-215（回到点哪去哪 + 行数校准）')
+  c.ok(/## D-216/.test(log), '🔴 决策日志必须有 D-216（真实行高用 height/lineCount，修正 D-215 的失效字段）')
   c.ok(/placedRef/.test(log), '必须写清「placedRef 只在 blur 复位」这个根因')
   c.ok(/lineCount/.test(log), 'D-215 必须写清用 `lineCount` 校准折行')
+  c.ok(/detail.*没有.*lineHeight|没有 `lineHeight` 字段/.test(log),
+    '🔴 D-216 必须写清「linechange 的 detail 里没有 lineHeight 字段」这个事实（否则下一个人会再踩一次）')
   c.ok(fs.existsSync(path.join(ROOT, P088)), '必须留下提案 P-088')
   c.ok(fs.existsSync(path.join(ROOT, P089)), '必须留下提案 P-089')
-  c.ok(fs.existsSync(path.join(ROOT, P090)), '🔴 必须留下提案 P-090')
+  c.ok(fs.existsSync(path.join(ROOT, P090)), '必须留下提案 P-090')
+  c.ok(fs.existsSync(path.join(ROOT, P091)), '🔴 必须留下提案 P-091')
 })
 
 export default m

@@ -35,7 +35,8 @@ const m = new Module('M161', 'D-212 iOS 点哪光标去哪：坐标 → 字符�
 const ROOT = path.resolve(process.cwd(), '..')
 const TMP = path.join(process.cwd(), '.tmp', 'verify-161')
 const HIT = 'src/lib/textarea-hit-point.ts'
-const PROBE = 'src/components/dev/plain-textarea-probe.tsx'
+const TA = 'src/components/ui/textarea.tsx'
+const MEMORY = 'src/pages/memory/edit.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
 const PROPOSAL = 'docs/design/method/proposals/P-087-iOS点哪光标去哪.md'
 
@@ -145,16 +146,22 @@ m.test('B2 layoutRows：折行只在行内已有内容时发生（不会死循�
 
 /* ==================== C 组：接线契约 ==================== */
 
-m.test('C 接线：对照页记录触摸坐标、按 computedStyle 量、下发 selection', (c) => {
-  const src = read(PROBE)
-  c.ok(/onTouchStart=/.test(src), '必须在外层 View 上监听 onTouchStart（坐标来源）')
+m.test('C 接线：坐标来源 / computedStyle 度量 / selection 下发（对照页已退役，契约改锁在 ui/textarea）', (c) => {
+  const src = read(TA)
+
+  // 🔴 对照实验已完成历史使命（思傅 2026-12-04 19:48 要求清掉），⛔ 不许再回到页面里
+  c.ok(
+    !fs.existsSync(path.join(ROOT, 'src/components/dev/plain-textarea-probe.tsx')),
+    '⛔ 对照实验组件必须已删除（它会出现在记忆页，用户看到的是测试内容）',
+  )
+  c.ok(!/PlainTextareaProbe/.test(read(MEMORY)), '⛔ 记忆页不许再挂任何对照实验组件')
+
+  c.ok(/onTouchStart: handleTouchStart/.test(src), '必须在外层 View 上监听 onTouchStart（坐标来源）')
   c.ok(/computedStyle:\s*\[[^\]]*fontSize[^\]]*lineHeight/.test(src),
     '必须用 computedStyle 取 fontSize / lineHeight（页面有字体缩放，不能写死）')
-  c.ok(/caretIndexFromPoint\(/.test(src), '必须调用 caretIndexFromPoint（门禁跑的是同一份算法）')
-  c.ok(/selectionStart:\s*p5Sel/.test(src) && /selectionEnd:\s*p5Sel/.test(src),
+  c.ok(/caretHitFromPoint\(\{/.test(src), '必须调用 caretHitFromPoint（门禁跑的是同一份算法）')
+  c.ok(/selectionStart: iosSel, selectionEnd: iosSel/.test(src),
     '必须把换算结果写进 selection-start / selection-end')
-  c.ok(/IS_PROBE_ENV/.test(src), '对照页必须按 envVersion 判断，正式版不渲染')
-  c.ok(/envVersion/.test(src), '必须显式判断 envVersion（不是 NODE_ENV：开发版与正式版同一份构建）')
 })
 
 /* ==================== D 组：文档 ==================== */
