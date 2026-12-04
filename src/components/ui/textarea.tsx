@@ -339,6 +339,21 @@ const Textarea = React.forwardRef<
   const autoHeightRef = React.useRef(false)
   autoHeightRef.current = !!(rest as { autoHeight?: boolean }).autoHeight
   /**
+   * 调用方给的 `minHeight`（px）—— 用来**确定性地**识别「`detail.height` 被 minHeight 撑住」（D-217）。
+   *
+   * `autoHeight` 下内容不足 `minHeight` 时，原生上报的 `height` 就是 `minHeight`，
+   * 而 `lineCount` 仍是真实行数 ⇒ `height / lineCount` 被放大。这不是启发式猜测：
+   * **`h` 恰好等于调用方写的 `minHeight`，就是被撑住的充要条件**。
+   *
+   * 真实数值：题干框 128、答案框 128、记忆页 160。
+   * 4 行内容 ⇒ `128/4 = 32px`（CoreText 真实 22.4px），行高放大 43%。
+   */
+  const minHeightRef = React.useRef(0)
+  {
+    const mh = (style as React.CSSProperties | undefined)?.minHeight
+    minHeightRef.current = typeof mh === "number" && mh > 0 ? mh : 0
+  }
+  /**
    * 量高度用的选择器锚点：量的是**包裹层**（`boxStyle` 那层，没有 padding，高度＝内容高度）。
    * 原生 textarea 的 `boundingClientRect` 在部分机型上是「原生层坐标」，不能用来定地板。
    */
@@ -434,7 +449,7 @@ const Textarea = React.forwardRef<
     paddingTop: number
   } | null>(null)
   /**
-   * 原生**真实行高**（px）—— 由 `linechange` 的 `height / lineCount` 反算（D-216）。
+   * 原生**真实行高**（px）—— 由 `linechange` 的 `height / lineCount` 反算（D-216/D-217）。
    *
    * 🔴 **为什么必须自己算：D-215 写的那条是错的。**
    * 官方文档与 `@tarojs/components` 的类型定义都写明 `bindlinechange` 的 `detail` 只有
@@ -443,13 +458,17 @@ const Textarea = React.forwardRef<
    * 行高一直退回 `computedStyle` 的 24px。
    *
    * 而 iOS 原生层按 CoreText 排版，**不按 CSS `line-height` 算**（PingFang SC 16px 的自然行高
-   * 约 22.4px）。行高偏大 ⇒ `floor(y / lh)` 偏小 ⇒ **点第 N 行、光标落到第 N-1 行**，
-   * 而且越往下偏得越多 —— 思傅 2026-12-04 19:48 报的正是这个。
+   * 约 22.4px）。行高偏大 ⇒ `floor(y / lh)` 偏小 ⇒ **点第 N 行、光标落到第 N-1 行**。
    *
-   * `height / lineCount` 是唯一能拿到「原生真实行高」的口径（两者同一次事件上报，天然同源）。
-   * 带合理性护栏：算出来的值必须落在 `[1.0 × 字号, 2.4 × 字号]` 内才采用 ——
-   * `autoHeight` + `minHeight` 时，内容不足 `minHeight` 会让 `height` 偏大、行数偏少，
-   * 那个比值不可信，宁可退回 CSS 也不要一个错的行高（错行高会把**每一行**都算偏）。
+   * 🔴 **D-217 的教训：这个反算值必须做「是否被 minHeight 撑高」的甄别后才能用。**
+   * D-216 只加了 `[1.0×字号, 2.4×字号]` 的宽松护栏，结果 `minHeight:128 ÷ 4 行 = 32px`
+   * 轻松通过（32 < 38.4），行高被放大 43% ⇒ 16 行文本点第 16 行偏上 5 行，
+   * 比 D-216 之前的 CSS 24px（最多偏 1 行）**更差**。思傅 2026-12-04 20:27
+   * 「越往下差别越大」「还不如不修复」说的就是它。
+   * 现在的甄别口径见 `handleLineChange`：与 CSS 行高交叉验证，落不进交集就**归零**。
+   *
+   * ⚠️ **0 有明确语义**：0 = 没有可信的原生行高 ⇒ `resolveTarget` 回退 `css.lineHeight`。
+   *    归零是**特权**，⛔ 不许「保留上一次的值」—— 上一次可能正是被污染的那一个。
    */
   const nativeLineHeightRef = React.useRef(0)
   /**
@@ -648,13 +667,19 @@ const Textarea = React.forwardRef<
             const lhRaw = parseFloat(String(o.lineHeight ?? ""))
             const pl = parseFloat(String(o.paddingLeft ?? ""))
             const pt = parseFloat(String(o.paddingTop ?? ""))
-            // 行高优先级：原生 linechange 报的 > computedStyle > 1.5 倍字号
-            const lh =
-              nativeLineHeightRef.current > 0
-                ? nativeLineHeightRef.current
-                : Number.isFinite(lhRaw) && lhRaw > 0
-                  ? lhRaw
-                  : fs * 1.5
+            /**
+             * 🔴 D-217：这里**只存 CSS 口径**的行高，⛔ 绝不能再把 `nativeLineHeightRef` 混进来。
+             *
+             * 老实现让原生值优先，于是形成**污染回路**：
+             * `linechange` 把被 minHeight 撑高的 32px 写进 `nativeLineHeightRef`
+             * → `measureBox` 把它抄进 `css.lineHeight=32`
+             * → 下次 `linechange` 拿 `css.lineHeight` 当锚点做交叉验证 ⇒ 32 与 32 自洽 ⇒ 永远通过。
+             * 行高一旦被污染就再也回不来，且每次点击的偏差随行号累积（实测 16 行文本最多偏 5 行）。
+             *
+             * 现在 `css.lineHeight` 是**独立基准**（CSS 的 24px 左右），原生值只在
+             * `resolveTarget` 里做优先级选择，两者互不写入。
+             */
+            const lh = Number.isFinite(lhRaw) && lhRaw > 0 ? lhRaw : fs * 1.5
             cssRef.current = {
               fontSize: fs,
               lineHeight: lh,
@@ -874,22 +899,54 @@ const Textarea = React.forwardRef<
        * 🔴 D-216：**真实行高 = `height / lineCount`**（`detail` 里没有 `lineHeight` 字段，
        * 官方文档与 Taro 类型定义都只有 `height` / `heightRpx` / `lineCount`）。
        *
-       * ⚠️ 必须带合理性护栏：`autoHeight` + `minHeight` 的框在内容不足 `minHeight` 时，
-       * `height` 会被 `minHeight` 撑住而 `lineCount` 仍是真实行数 ⇒ 比值偏大。
-       * 落在 `[1.0 × 字号, 2.4 × 字号]` 之外就**不采用**（宁可退回 CSS 值，
-       * 也不要用一个错的行高 —— 错行高会把每一行都算偏，比不校准更糟）。
+       * 🔴 D-217：但这个比值**必须先排除「height 被 minHeight 撑住」才能用**。
+       *
+       * `autoHeight` + `minHeight` 的框，内容不足 `minHeight` 时 `detail.height` 报的是
+       * **minHeight**（不是内容高度），而 `lineCount` 仍是真实行数 ⇒ 比值被放大。
+       * 本项目的真实数值：题干框 `minHeight:128`、答案框 128、记忆页 160
+       * ⇒ 4 行内容反算成 `128/4 = 32px`，而 iOS CoreText 的真实行高只有 **22.4px**。
+       *
+       * 行高偏大 ⇒ `floor(y / lh)` 偏小 ⇒ **点第 N 行落到更靠上的行，且越往下偏得越多**：
+       * 实测 16 行文本按 32px 算，第 16 行会偏上 5 行（第 3 行起就开始偏）。
+       * 思傅 2026-12-04 20:27 报的「越往下差别越大」正是它，而且比 D-216 之前的
+       * CSS 24px（最多偏 1 行）**更差** —— 「不如不修复」的评价是准确的。
+       *
+       * ## 判据（不猜数，与 CSS 口径交叉验证）
+       * iOS 用字体自然行高排版，**只会比 CSS `line-height` 更紧凑**（PingFang SC 16px
+       * 约 22.4px < 24px）。所以反算值只要明显**大于** CSS 行高，就一定是被撑出来的。
+       * 取值域同时取两条约束的交集：
+       *   · `≥ max(1.0×字号, 0.8×CSS 行高)` —— 允许比 CSS 更紧凑（22.4 通过）
+       *   · `≤ min(2.4×字号, 1.15×CSS 行高)` —— 挡住被 minHeight 撑高的值（32 拒绝）
+       * 落不进去就**归零**（回退 CSS 行高），⛔ 不许保留上一次的旧值 ——
+       * 旧值可能正是被污染的那一个。
        */
       if (h > 0 && rows > 0) {
         const lh = h / rows
         const fs = cssRef.current?.fontSize || 16
-        if (lh >= fs * 1.0 && lh <= fs * 2.4) nativeLineHeightRef.current = lh
+        const cssLh = cssRef.current?.lineHeight || fs * 1.5
+        const lo = Math.max(fs * 1.0, cssLh * 0.8)
+        const hi = Math.min(fs * 2.4, cssLh * 1.15)
+        /**
+         * 两道判据，任一条说「不可信」就归零：
+         * ① **确定性**：`h` 恰好等于调用方的 `minHeight` ⇒ `autoHeight` 下这就是被地板撑住的
+         *    标志，内容高度根本没被上报。此时比值只在「撑得不够明显」时才会侥幸通过
+         *    交叉验证（例如 5 行 + 128 ⇒ 25.6，只比 CSS 24 大 6.7%），必须单独挡住；
+         * ② **交叉验证**：落不进 `[0.8×cssLh, 1.15×cssLh] ∩ [1.0fs, 2.4fs]` 就归零。
+         */
+        const floored = minHeightRef.current > 0 && h <= minHeightRef.current + 1
+        nativeLineHeightRef.current = !floored && lh >= lo && lh <= hi ? lh : 0
       }
       if (rows > 0) {
         /**
          * ⚠️ 必须连**当时的文本**一起存：`lineCount` 描述的是那一份文本的行数。
          * 文本一改它就过期，拿过期行数去校准会把整片位置算歪（比不校准更糟）。
+         *
+         * ⚠️ 文本来源要兜底到受控 `value`：首屏 `linechange` 往往早于任何输入事件，
+         * 那时 `latestRef` 还是 `null`，老实现存成 `""` ⇒ `lm.text === text` 永不成立
+         * ⇒ 校准整个失效（折行误差重新累积）。这是 D-217 一并修掉的一条。
          */
-        lineMetricsRef.current = { rows, height: h, text: latestRef.current ?? "" }
+        const snap = latestRef.current ?? (typeof valueRef.current === "string" ? valueRef.current : "")
+        lineMetricsRef.current = { rows, height: h, text: snap }
       }
       if (h > 0) {
         if (focusRef.current) setLockMin((prev) => (prev == null || h > prev ? h : prev))

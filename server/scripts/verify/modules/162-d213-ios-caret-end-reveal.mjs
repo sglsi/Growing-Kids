@@ -51,6 +51,7 @@ const P088 = 'docs/design/method/proposals/P-088-iOS光标摆位与可见区.md'
 const P089 = 'docs/design/method/proposals/P-089-iOS点击即置末尾.md'
 const P090 = 'docs/design/method/proposals/P-090-iOS点哪光标去哪.md'
 const P091 = 'docs/design/method/proposals/P-091-iOS真实行高.md'
+const P092 = 'docs/design/method/proposals/P-092-行高反算的甄别.md'
 
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 
@@ -330,19 +331,44 @@ m.test('C 点哪光标去哪：索引与比例同源、每次点击都重新摆�
   c.ok(/pendingPlaceRef\.current && Date\.now\(\) - tapAtRef\.current < TAP_WINDOW_MS/.test(src),
     '必须区分「点出来的聚焦」与「程序化聚焦」：后者只滚可见区，⛔ 不许动光标')
 
-  /* 原生行数 / 真实行高的采集（D-216 修正） */
+  /* 原生行数 / 真实行高的采集（D-216 修正、D-217 收紧） */
   const lineChange = src.slice(src.indexOf('const handleLineChange'), src.indexOf('const handleBlur'))
   c.ok(/lineCount/.test(lineChange), '🔴 必须从 linechange 取 lineCount（校准折行的唯一可信来源）')
   c.ok(/nativeLineHeightRef/.test(lineChange), '原生真实行高必须在这里算出来')
   c.ok(/h \/ rows/.test(lineChange),
     '🔴 真实行高必须是 `height / lineCount` —— detail 里没有 lineHeight 字段（官方文档 + Taro 类型都只有 height/heightRpx/lineCount）')
-  c.ok(/lh >= fs \* 1\.0 && lh <= fs \* 2\.4/.test(lineChange),
-    '⚠️ 反算出的行高必须带合理性护栏：autoHeight+minHeight 时 height 会被撑住，比值不可信，⛔ 不许无脑采用')
   c.ok(!/detail\?\.lineHeight|detail\.lineHeight/.test(src),
     '⛔ 不许再读 `detail.lineHeight` —— 那个字段不存在，D-215 写的那条从未生效（恒为 0）')
   c.ok(/nativeLineHeightRef\.current > 0 \? nativeLineHeightRef\.current : css\.lineHeight/.test(src),
-    '🔴 换算时必须优先用原生真实行高 —— CSS line-height（24px）比 iOS CoreText 的真实行高（≈22.4px）大，' +
-    '用它算 `floor(y/lh)` 会偏小 ⇒ 点第 N 行落到第 N-1 行（思傅 2026-12-04 19:48 报的现象）')
+    '🔴 换算时必须优先用原生真实行高 —— CSS line-height（24px）比 iOS CoreText 的真实行高（≈22.4px）大')
+
+  /**
+   * 🔴 D-217：`height / lineCount` 必须排除「被 minHeight 撑住」才能用。
+   *
+   * 事故链（思傅 2026-12-04 20:27「越往下差别越大，还不如不修复」）：
+   * 题干框 `minHeight:128` + 4 行内容 ⇒ `detail.height` 报 128（不是内容高度）
+   * ⇒ 反算 32px（CoreText 真实 22.4px）⇒ 只被 D-216 那条 `[1.0fs, 2.4fs]`
+   * 的宽松护栏放行（32 < 38.4）⇒ 16 行文本点第 16 行偏上 5 行，
+   * **比修之前的 CSS 24px（最多偏 1 行）更差 5 倍**。
+   */
+  c.ok(/const floored = minHeightRef\.current > 0 && h <= minHeightRef\.current \+ 1/.test(lineChange),
+    '🔴 必须有「h 恰好等于调用方 minHeight ⇒ 被地板撑住」的确定性判据（autoHeight 下 detail.height 报的就是 minHeight）')
+  c.ok(/const lo = Math\.max\(fs \* 1\.0, cssLh \* 0\.8\)/.test(lineChange),
+    '🔴 反算行高下界必须同时受 CSS 行高约束（允许 CoreText 更紧凑：22.4 < 24）')
+  c.ok(/const hi = Math\.min\(fs \* 2\.4, cssLh \* 1\.15\)/.test(lineChange),
+    '🔴 反算行高上界必须同时受 CSS 行高约束（挡住被 minHeight 撑高的 32px）')
+  c.ok(/nativeLineHeightRef\.current = !floored && lh >= lo && lh <= hi \? lh : 0/.test(lineChange),
+    '🔴 判据不通过必须**归零**（⛔ 不许保留上一次的值 —— 上一次可能正是被污染的那一个）')
+  c.ok(/snap = latestRef\.current \?\? \(typeof valueRef\.current === "string"/.test(lineChange),
+    '🔴 行数快照的文本要兜底到受控 value：首屏 linechange 早于任何 input，存成 "" 会让校准永久失效')
+
+  /* 🔴 D-217：⛔ 不许再把原生行高写回 css.lineHeight —— 那会形成污染回路，交叉验证永远通过 */
+  const measure = src.slice(src.indexOf('const measureBox'), src.indexOf('const handleTouchStart'))
+  c.ok(/const lh = Number\.isFinite\(lhRaw\) && lhRaw > 0 \? lhRaw : fs \* 1\.5/.test(measure),
+    '🔴 css.lineHeight 必须只存 CSS 口径（computedStyle / 1.5 倍字号）')
+  c.ok(!/lineHeight:\s*nativeLineHeightRef/.test(src) && !/nativeLineHeightRef[\s\S]{0,40}lineHeight:/.test(measure),
+    '⛔ measureBox 不许把 nativeLineHeightRef 写进 css.lineHeight：行高被污染成 32 后，' +
+    '交叉验证拿 32 当锚点会与自身自洽 ⇒ 永远通过、再也修不回来')
 
   /* 安卓逐字节不变 */
   c.ok(/if \(!placeEnabled\) \{[\s\S]{0,240}?rb\.reveal\(rb\.selector\)/.test(src),
@@ -369,20 +395,26 @@ m.test('C2 页面不得再自己调一次 kb.reveal（会滚两下）', (c) => {
 
 /* ==================== D 组：文档 ==================== */
 
-m.test('D 文档：决策日志 D-213/D-214/D-215/D-216 与提案 P-088/P-089/P-090/P-091', (c) => {
+m.test('D 文档：决策日志 D-213~D-217 与提案 P-088~P-092', (c) => {
   const log = read(DECISION)
   c.ok(/## D-213/.test(log), '决策日志必须有 D-213（点哪去哪第一版，已被真机部分否掉）')
   c.ok(/## D-214/.test(log), '决策日志必须有 D-214（点框即置末尾：能打字但不能编辑）')
   c.ok(/## D-215/.test(log), '决策日志必须有 D-215（回到点哪去哪 + 行数校准）')
   c.ok(/## D-216/.test(log), '🔴 决策日志必须有 D-216（真实行高用 height/lineCount，修正 D-215 的失效字段）')
+  c.ok(/## D-217/.test(log), '🔴 决策日志必须有 D-217（height/lineCount 被 minHeight 撑高时必须拒绝）')
   c.ok(/placedRef/.test(log), '必须写清「placedRef 只在 blur 复位」这个根因')
   c.ok(/lineCount/.test(log), 'D-215 必须写清用 `lineCount` 校准折行')
   c.ok(/detail.*没有.*lineHeight|没有 `lineHeight` 字段/.test(log),
     '🔴 D-216 必须写清「linechange 的 detail 里没有 lineHeight 字段」这个事实（否则下一个人会再踩一次）')
+  c.ok(/minHeight/.test(log) && /32/.test(log),
+    '🔴 D-217 必须写清「minHeight ÷ 行数 = 32px」这个数值证据（否则下一个人会再次相信这个比值）')
+  c.ok(/还不如不修复/.test(log),
+    '🔴 D-217 必须保留用户的原话：那次修复确实比修之前更差（这是行为改变的依据，⛔ 不许洗掉）')
   c.ok(fs.existsSync(path.join(ROOT, P088)), '必须留下提案 P-088')
   c.ok(fs.existsSync(path.join(ROOT, P089)), '必须留下提案 P-089')
   c.ok(fs.existsSync(path.join(ROOT, P090)), '必须留下提案 P-090')
   c.ok(fs.existsSync(path.join(ROOT, P091)), '🔴 必须留下提案 P-091')
+  c.ok(fs.existsSync(path.join(ROOT, P092)), '🔴 必须留下提案 P-092')
 })
 
 export default m
