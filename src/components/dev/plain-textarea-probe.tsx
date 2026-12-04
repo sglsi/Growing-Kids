@@ -23,8 +23,22 @@ import { BRAND_TEXT } from '@/lib/theme'
  * | P1 | 裸 `textarea`，固定高（原生默认 ~150px），只有 `value`/`onInput` | 微信原生 bug，与我方代码无关 |
  * | P2 | 裸 `textarea` + `autoHeight` | `autoHeight` 触发，**有解** |
  * | P3 | 项目封装 `ui/Textarea`（`autoHeight` + `minHeight`，与记忆页同款） | 我方封装仍有残留写入 |
+ * | P4 | 触摸捕获 + 受控聚焦 + `selection-start/end` | 见下（决定还能救到什么程度） |
  *
- * 判读规则：
+ * ### 2026-12-04 实测结果（iPhone 12 / iOS 18.1.1 / 微信 8.0.56）
+ * **P1 / P2 / P3 三组光标都落在开头第一个标点「【」的后面**（不是「【」前面）⇒
+ * 与封装、`autoHeight`、页面容器**全都无关**，是微信原生 `textarea` 的选区行为
+ * （官方社区置顶帖已确认；这里补上了「裸组件同样中招」的直接实证）。
+ *
+ * 于是 P4 用来回答最后两个问题：
+ * 1. 点原生 textarea 时，外层 `View` 的 `onTouchStart` 能不能收到触摸坐标？
+ *    - 能 ⇒ 「按点击坐标估算文本位置再硬写选区」理论上可行（仍需按行高估算，误差 1~2 字）；
+ *    - 不能 ⇒ 「光标落在点击处」彻底没有实现路径，只剩等微信修复。
+ * 2. `selection-start/end` 配受控 `focus` 能不能把光标钉到指定位置？
+ *    - 能 ⇒ 插入数学符号后的「光标跑到结尾」有救；
+ *    - 不能 ⇒ 连这一条也只能等。
+ *
+ * ### 判读规则（前三个框）
  * - P1 异常 ⇒ 停手，等微信修复或换组件（`cursor`/`selection-*` 都救不了）；
  * - P1 正常、P2 异常 ⇒ 把「点哪去哪」的补救做在 `autoHeight` 上；
  * - P1/P2 正常、P3 异常 ⇒ 还剩我方封装里的某个属性（下一轮就二分它）；
@@ -86,7 +100,31 @@ export function PlainTextareaProbe() {
   const [p1, setP1] = React.useState(PROBE_TEXT)
   const [p2, setP2] = React.useState(PROBE_TEXT)
   const [p3, setP3] = React.useState(PROBE_TEXT)
+  const [p4, setP4] = React.useState(PROBE_TEXT)
+  /** P4-b：程序化聚焦时请求的选区（`null` = 不下发该属性） */
+  const [p4Sel, setP4Sel] = React.useState<number | null>(null)
+  const [p4Focus, setP4Focus] = React.useState(false)
+  /** P4-a：包裹层在点原生 textarea 时能不能收到触摸（决定「按坐标估算光标」是否可行） */
+  const [touchInfo, setTouchInfo] = React.useState('（还没点过 P4）')
   if (!IS_PROBE_ENV) return null
+
+  /**
+   * 程序化聚焦到「三、」那一行的行首。
+   *
+   * 这一步回答的是**另一个问题**：iOS 上选区能不能被程序化改写。
+   * - 能 ⇒ 插入数学符号后的「光标跑到结尾」有救（value 更新后把 selection 钉回插入点）；
+   * - 不能 ⇒ 连插符号这条也只剩等微信修。
+   *
+   * ⚠️ 官方文档写的是「`selection-start` / `selection-end`：**自动聚集时有效**」，
+   * 手动点击那条路不一定认。所以这里用受控 `focus` 走「自动聚焦」，与插符号后的
+   * `refocus()` 完全同一条路径。
+   */
+  const focusAtThirdParagraph = () => {
+    const idx = PROBE_TEXT.indexOf('三、')
+    setP4Focus(false)
+    setP4Sel(idx >= 0 ? idx : 0)
+    setTimeout(() => setP4Focus(true), 60)
+  }
 
   return (
     <View className="px-4 pt-4" style={{ borderTop: '1px dashed #D9D2C8', marginTop: 16 }}>
@@ -124,6 +162,42 @@ export function PlainTextareaProbe() {
         onInput={(e) => setP3(e.detail.value)}
         style={{ minHeight: 160 }}
       />
+
+      <Text style={LABEL}>P4 选区能否被程序化改写 + 触摸能否穿透到 WebView</Text>
+      <Text style={HINT}>
+        a) 先随便点一下 P4 的文本框，看下面「最近触摸」有没有出现坐标；
+        b) 再点按钮「聚焦到第三段行首」，看光标是落在「三、」那一行，还是又跑到开头。
+      </Text>
+      <Text style={{ display: 'block', fontSize: 11, color: touchInfo.startsWith('（') ? '#8A8178' : BRAND_TEXT, marginBottom: 4 }}>
+        最近触摸：{touchInfo}
+      </Text>
+      <View
+        onTouchStart={(e) => {
+          const t = (e as unknown as { touches?: Array<{ clientX?: number; clientY?: number }> }).touches?.[0]
+          setTouchInfo(
+            t
+              ? `x=${Math.round(t.clientX || 0)} y=${Math.round(t.clientY || 0)}`
+              : '事件到了但没有 touches',
+          )
+        }}
+      >
+        {/* eslint-disable-next-line react/forbid-elements */}
+        <TaroTextarea
+          autoHeight
+          value={p4}
+          maxlength={-1}
+          focus={p4Focus}
+          {...(p4Sel != null ? { selectionStart: p4Sel, selectionEnd: p4Sel } : undefined)}
+          onInput={(e) => setP4(e.detail.value)}
+          onBlur={() => setP4Focus(false)}
+          style={{ width: '100%', background: '#F3EFE9' }}
+        />
+      </View>
+      <View className="rounded-lg" style={{ background: '#0B7A55', padding: 8, marginTop: 6 }} onClick={focusAtThirdParagraph}>
+        <Text style={{ display: 'block', fontSize: 13, color: '#FFFFFF', textAlign: 'center' }}>
+          聚焦到第三段行首
+        </Text>
+      </View>
     </View>
   )
 }
