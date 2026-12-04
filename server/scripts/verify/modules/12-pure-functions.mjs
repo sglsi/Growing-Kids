@@ -221,7 +221,7 @@ m.test('单编：src/utils/caret-decision.ts（零 import 契约）', async (c) 
 //      · patches/@tarojs__runtime@4.1.9.patch：INPUT 分支只同步 this.props.value，不再 setAttribute。
 //      · 组件：丢掉 `detail.value` 不是字符串的 input 事件（视图层应用 value 后的回声），
 //        否则会上抛空串 ⇒ 页面 setContent('') ⇒ 下一次提交把文本清空。
-m.test('🔴 ui/textarea 必须原样下发 value，focus/cursor 必须条件展开', async (c) => {
+m.test('🔴 ui/textarea 必须原样下发 value，focus/cursor 必须条件展开（内部 state 只许 D-213 摆位那两个）', async (c) => {
   const src = fs.readFileSync(path.join(ROOT, 'src/components/ui/textarea.tsx'), 'utf8')
 
   c.ok(
@@ -236,10 +236,30 @@ m.test('🔴 ui/textarea 必须原样下发 value，focus/cursor 必须条件展
     src.includes("if (typeof next !== 'string') return"),
     '没有 detail.value 的 input 事件必须丢弃：视图层应用 value 后会回抛一次空 detail 的 input，照常上抛就是 setContent(\'\') ⇒ 清空用户刚打的字'
   )
-  c.ok(
-    !src.includes('useState'),
-    '组件里出现了 useState —— 任何内部 state 变化都是一次 commit，都会把光标甩走'
-  )
+  /**
+   * 内部 state 的**白名单**（不是"一律不许有"）。
+   *
+   * 原断言是 `!src.includes('useState')`，但 D-207 给编辑期高度地板加了 `lockMin` 之后
+   * 这条就一直是**红的**（只跑 M158+ 子集时看不出来）。一刀切挡不住真实需求，
+   * 于是改成点名白名单 —— 新加一个 state 就必须在这里显式登记并说明理由。
+   */
+  {
+    const names = [...src.matchAll(/const \[(\w+), set\w+\] = React\.useState/g)].map((x) => x[1])
+    const ALLOWED = ['lockMin', 'iosSel', 'iosFocus']
+    c.ok(
+      names.every((n) => ALLOWED.includes(n)),
+      `组件内部 state 只允许这几个：${ALLOWED.join(' / ')}（实际：${names.join(' / ') || '无'}）`,
+    )
+    c.ok(names.includes('iosSel') && names.includes('iosFocus'), 'D-213 摆位必须靠 iosSel / iosFocus（不是隐式全局）')
+    /**
+     * 更硬的一条：**打字链路里一次 setState 都不许有**（D-213 的 state 只服务于「点一下」那一拍）。
+     */
+    const inputSeg = src.slice(src.indexOf('const handleInput'), src.indexOf('const handleFocus'))
+    c.ok(
+      !/setIos/.test(inputSeg),
+      '打字（handleInput）里一次都不许改摆位 state —— 那一拍 commit 必把光标甩走',
+    )
+  }
   // 2026-11-02 第十三轮：病根是「Taro 在事件末尾 flushSync 后用 props.value 恢复受控值」，
   // 而 React 18 的批处理让 props.value 停在上一拍。所以断言必须钉住「同步刷新」这一步。
   c.ok(
@@ -267,12 +287,12 @@ m.test('🔴 ui/textarea 必须原样下发 value，focus/cursor 必须条件展
     '又引入了"文本改写层"（第 10 版的失败方案），下发的值必须等于用户眼前的文本'
   )
   c.ok(
-    src.includes('focusProp ? { focus: true } : undefined'),
-    'focus 必须条件展开：微信里 focus={false} 是"强制失焦"（会收键盘），不是"不指定"'
+    src.includes('focusProp || iosFocus === true ? { focus: true } : undefined'),
+    'focus 必须条件展开：微信里 focus={false} 是"强制失焦"（会收键盘），不是"不指定"',
   )
   c.ok(
-    src.includes('cursorProp !== null ? { cursor: cursorProp } : undefined'),
-    'cursor 必须条件展开：-1 在微信里是"置于末尾"，等于主动甩光标'
+    src.includes('iosSel == null && cursorProp !== null ? { cursor: cursorProp } : undefined'),
+    'cursor 必须条件展开：-1 在微信里是"置于末尾"，等于主动甩光标',
   )
 
   // —— 依赖补丁（第十四轮）：没有它们，视图层仍会收到过时的 value，打字就被冲掉 ——

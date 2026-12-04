@@ -230,8 +230,16 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
   c.ok(!/rect\.bottom\s*-\s*visibleBottom/.test(kb), '⛔ 不得残留「底边 − 可见底」旧公式')
   c.ok(/caretRatio:\s*opts\?\.caretRatio/.test(kb), 'reveal 必须把 caretRatio 透传进纯函数')
 
-  // C2 题干：两个分支都要走 revealQuestionBox；且只有**真拿到数字光标**才给比例
-  c.ok(/caretRatio:\s*typeof cursor === 'number'[^\n]*cursor \/ len/.test(detail), '题干滚动只在拿到数字光标时才给 caretRatio')
+  // C2 题干：两个分支都要走 revealQuestionBox；比例口径必须来自**真实光标/索引**
+  //
+  // D-213 起，比例不再由页面拼（页面拿不到光标），而是页面把 `revealBox` 交给
+  // `ui/Textarea`，由组件按「点击坐标 → 字符索引 → 行底比例」算完再调 `kb.reveal`。
+  // 两条路径都认，但**都必须是真的数字**，不许写死也不许猜。
+  c.ok(
+    /caretRatio:\s*typeof cursor === 'number'[^\n]*cursor \/ len/.test(detail) ||
+      (/caretRowRatio\(\{/.test(ta) && /caretRatio:\s*ratio/.test(ta)),
+    '题干滚动必须按「真实光标 / 索引」给 caretRatio（D-213 起由 ui/Textarea 统一算）',
+  )
   c.ok((detail.match(/revealQuestionBox\(c\)/g) || []).length >= 2, '题干两个分支（question / image）都必须调 revealQuestionBox')
   c.ok(!/kb\.reveal\('#question-box'\)/.test(detail), '⛔ 不得再出现无 ratio 的 kb.reveal(\'#question-box\')')
 

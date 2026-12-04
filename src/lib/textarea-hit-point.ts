@@ -124,6 +124,65 @@ export function layoutRows(
 }
 
 /**
+ * 光标索引落在**第几行**（0 基），以及总行数。
+ *
+ * 取「`start <= index` 的最后一行」——即光标真正的所在行。
+ * 不用 `index <= end` 找：行尾那个位置同时是下一行的行首（`index === end === next.start`），
+ * 按 `end` 判断会落到**上一行**，滚出来差一行。
+ */
+export function rowOfIndex(
+  rows: Row[],
+  index: number,
+  textLength: number,
+): { row: number; total: number } {
+  const total = rows.length
+  if (total === 0) return { row: 0, total: 0 }
+  const idx = Math.min(Math.max(0, Math.round(index)), Math.max(0, textLength))
+  let row = 0
+  for (let i = 0; i < total; i += 1) {
+    if (rows[i].start <= idx) row = i
+  }
+  return { row, total }
+}
+
+export interface CaretRatioInput {
+  text: string
+  /** 内容区宽度（px，已扣掉 padding/border） */
+  width: number
+  /** 行高（px） */
+  lineHeight: number
+  /** 光标索引（0..text.length） */
+  index: number
+  measure?: (ch: string, fontSize: number) => number
+  fontSize?: number
+}
+
+/**
+ * 光标索引对应的「行底」在整块文本里的相对位置（0~1）。
+ *
+ * 直接喂给 `computeRevealScroll({ caretRatio })`：它算的是 `top + ratio * height`，
+ * 所以这里要给**行底**比例（`(row + 1) / total`），滚完这一行整行都在键盘上方。
+ *
+ * 与「按字数比例估算」的区别：那条老路（`cursor / 文本长度`）在有空行、短行、
+ * 折行混排时会差好几行；这里走的是 `layoutRows` 的真实折行结果，**行号是准的**。
+ *
+ * 精度边界与 `caretIndexFromPoint` 相同：宽度估算是近似的 ⇒ 折行位置可能差一行。
+ * 调用方留一点余量（`REVEAL_CARET_GAP`）就能盖住。
+ */
+export function caretRowRatio(input: CaretRatioInput): number {
+  const { text, width, index, measure, fontSize } = input
+  const len = text.length
+  if (len === 0) return 1
+  const fs = Number.isFinite(fontSize) && (fontSize as number) > 0 ? (fontSize as number) : 16
+  const w = Number.isFinite(width) && width > 0 ? width : 1
+  const rows = layoutRows(text, w, fs, measure)
+  if (rows.length === 0) return 1
+  const { row, total } = rowOfIndex(rows, index, len)
+  const ratio = (row + 1) / total
+  return Math.min(1, Math.max(0, ratio))
+}
+
+/**
  * 把点击点换算成**光标索引**（插到这个索引之前）。
  *
  * @returns 0..text.length 的整数

@@ -822,14 +822,12 @@ export default function MemoryEditPage() {
           placeholder="写下今天的小发现 / 心得 / 感悟"
           maxlength={2000}
           /**
-           * 聚焦时把框顶进可见区。
-           *
-           * ⚠️ 不传 `caretRatio`：微信 `bindfocus` 的 detail 没有 cursor（D-208 实测），
-           * 页面这边也没有别的事件能拿到光标。按 D-208 的兜底口径：
-           * 框短（整块塞得进可见区）⇒ 顶到键盘上方；框长（内容多）⇒ 一 px 不滚
-           * —— 用户点的行本来就在眼前，盲滚只会把它推走。⛔ 别用「框底边」硬算。
+           * 键盘避让 + iOS 光标摆位（D-213）：交给 `ui/Textarea` 统一调。
+           * 组件那边能拿到「点击坐标 → 字符索引 → 行底比例」，页面这边拿不到
+           *（微信 `bindfocus` 的 detail 没有 cursor，D-208 实测）。
+           * ⛔ 页面不要再自己调 `kb.reveal` —— 会滚两下。
            */
-          onFocus={() => kb.reveal('#memory-content-box')}
+          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => { setContent(e.detail.value); contentRef.current = e.detail.value }}
           className="bg-muted rounded-xl p-3 text-sm"

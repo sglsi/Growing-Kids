@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { View, Text } from '@tarojs/components'
 import { Card } from '@/components/ui/card'
-import { Textarea } from '@/components/ui/textarea'
+import { Textarea, type TextareaRevealBox } from '@/components/ui/textarea'
 import MathSymbolBar from '@/components/math-symbol-bar'
 import MathText from '@/components/math-text'
 import { readableToLatex } from '@/utils/latex'
@@ -64,6 +64,12 @@ interface Props {
    */
   onBoxFocus?: (cursor?: number) => void
   /**
+   * 键盘避让 + iOS 光标摆位（D-213）：页面把 `{ selector: '#answer-box', reveal: kb.reveal }`
+   * 传进来即可。传了之后由 `ui/Textarea` 统一调 `reveal`（带「光标行」比例），
+   * ⛔ 页面就不要再在 `onBoxFocus` 里自己调一次，否则会滚两下。
+   */
+  revealBox?: TextareaRevealBox
+  /**
    * P-040/D-124：给「收起」入口（可选）。详情页文字答案默认收起——
    * 本题已有解答图时，一个空的大框会让人以为要再手写一遍答案。
    * 收起逻辑由页面持有（`aTextOpen`），这里只负责把入口画出来。
@@ -71,7 +77,7 @@ interface Props {
   onCollapse?: () => void
 }
 
-export default function AnswerSolutionEditor({ value, cursor, focus, onInput, onCaret, onBlurCaret, onInsert, onBoxFocus, onCollapse }: Props) {
+export default function AnswerSolutionEditor({ value, cursor, focus, onInput, onCaret, onBlurCaret, onInsert, onBoxFocus, onCollapse, revealBox }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
 
@@ -105,6 +111,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, onInput, on
           maxlength={-1}
           cursor={cursor}
           focus={focus}
+          revealBox={revealBox}
           onInput={(e) => onInput(e.detail.value, e.detail.cursor)}
           // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，
           // 重新聚焦才落在用户离开处）；聚焦只补记位置（手指点选换位没有输入事件）

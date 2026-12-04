@@ -210,19 +210,18 @@ export default function DetailPage() {
      * 下面内容整片上移（同属「编辑时界面跳」）。既然人已经在里面打字，就不许再自动收起。
      */
     setQTextOpen(true)
-    const len = qDraftRef.current.length
-    kb.reveal('#question-box', {
-      caretRatio: typeof cursor === 'number' && cursor >= 0 && len > 0 ? cursor / len : undefined,
-    })
+    /**
+     * 键盘避让 + iOS 光标摆位已交给 `ui/Textarea` 的 `revealBox`（D-213）：
+     * 组件那边拿得到「点击坐标 → 字符索引 → 行底比例」，这里拿不到（真机 focus 事件
+     * 连 cursor 都没有）。⛔ 这里再调一次 `kb.reveal` 会滚两下。
+     */
+    void cursor
   }
   /** 答案与解题过程同一个口径（那里也是 autoHeight 长文本） */
   const revealAnswerBox = (cursor?: number) => {
     // 同上：删空答案时不许把框换成「＋ 补充答案」占位
     setATextOpen(true)
-    const len = aDraftRef.current.length
-    kb.reveal('#answer-box', {
-      caretRatio: typeof cursor === 'number' && cursor >= 0 && len > 0 ? cursor / len : undefined,
-    })
+    void cursor
   }
 
   /** 把一条题目数据铺进页面 state（缓存首帧与网络刷新共用） */
@@ -1102,6 +1101,8 @@ export default function DetailPage() {
                   maxlength={-1}
                   cursor={qCaret.cursor}
                   focus={qCaret.focus}
+                  // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
+                  revealBox={{ selector: '#question-box', reveal: kb.reveal }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1185,6 +1186,7 @@ export default function DetailPage() {
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal }}
           />
 
           <AnswerEditor
@@ -1420,6 +1422,8 @@ export default function DetailPage() {
                 maxlength={-1}
                 cursor={qCaret.cursor}
                 focus={qCaret.focus}
+                // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
+                revealBox={{ selector: '#question-box', reveal: kb.reveal }}
                 // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                 //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1607,6 +1611,7 @@ export default function DetailPage() {
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
             onCollapse={() => setATextOpen(false)}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal }}
           />
         ) : (
           <View
