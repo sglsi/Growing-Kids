@@ -6,7 +6,6 @@ import { flushSync } from "@tarojs/react"
 import { cn } from "@/lib/utils"
 import { applyHeightFloor } from "@/lib/textarea-floor"
 import { getSafeAreaInsets } from "@/lib/safe-area"
-import { caretIndexFromPoint, caretRowRatio } from "@/lib/textarea-hit-point"
 
 /**
  * 多行输入框（Taro 版 shadcn Textarea）
@@ -52,11 +51,12 @@ import { caretIndexFromPoint, caretRowRatio } from "@/lib/textarea-hit-point"
  * 原生「光标与键盘的距离」算少 34px，表现为键盘压住输入框下半截；安卓安全区为 0，
  * 取值与改动前**逐像素一致**（`getSafeAreaInsets()` 的行为见 `@/lib/safe-area`）。
  *
- * ⚠️ 不要给外壳加 `onTouchStart` 之类的触摸处理：
+ * ⚠️ 不要随便给外壳加触摸处理：
  *    每次触摸都触发一次渲染会让小程序 setData，长按选择文字时正好打断系统选区菜单，
  *    表现就是"选不中/一选就没了"。聚焦态一律用 CSS 的 `focus-within` 维护。
- *    🔴 唯一的例外是 D-213 的坐标采集：那个 handler **只写 ref、不 setState**（见下），
- *    不制造任何 commit；除它之外**本组件内部只有摆位用的两个 state**
+ *    🔴 唯一的例外是 D-214 的「点一下 ⇒ 光标放末尾」：`onTouchStart` 那个 handler
+ *    **只写 ref、不 setState**（见下），不制造任何 commit；真正的 setState 在 `touchend`
+ *    之后的一次性摆位里（`doPlaceAtEnd`）。除它之外**本组件内部只有摆位用的两个 state**
  *    （`iosSel` / `iosFocus`），且只在「点一下」那一拍改，打字链路里一次 setState 都没有。
  */
 
@@ -145,35 +145,46 @@ import { caretIndexFromPoint, caretRowRatio } from "@/lib/textarea-hit-point"
  *    所以一律用**条件展开**。
  */
 /**
- * 🔴 **iOS：聚焦时「光标钉到指定位置 + 那一行必须露在键盘上方」（D-213，思傅 2026-12-04）**
+ * 🔴 **iOS：点这个框 ⇒ 光标**直接放末尾**，并把末尾那几行露到键盘上方（D-214，思傅 2026-12-04）**
  *
- * ## 走到这一步的经过（别重走）
- * 1. **D-211 定性**：iOS 18 + 微信原生 `textarea` 轻点聚焦时光标一律回到文本开头
- *    （官方社区置顶帖；本项目裸组件实测同样中招，微信 8.0.56 仍未修），`cursor` 属性无效。
- * 2. **D-212 实测**发现微信只弄坏了「聚焦时光标**初始**放哪」，没堵死「聚焦后**改**选区」：
- *    - 点原生 textarea 时外层 `View` 的 `onTouchStart` **能拿到坐标**；
- *    - 受控 `focus` + `selection-start/end` **能把光标钉到指定位置**。
- * 3. 但「已聚焦时直接写 `selection-*`」被忽略（P5 实测：点中间光标仍回开头）；
- *    只有走一次**真实的 `focus` false→true 边沿**才会生效（P4 按钮 / P5 灰按钮都验证过）。
- * 4. 思傅复测给的验收线：**光标落在结尾也可以，但结尾那几行必须露在软键盘上方**，
- *    不能被键盘盖住。⇒ 光标位置由我们钉死，滚动就必须按**同一个索引**算，
- *    两者才对得上（盲滚是最坏的选择，见 `lib/scroll-reveal.ts`）。
+ * ## 为什么放弃「点哪去哪」（D-213 被真机否掉，别再走回去）
+ * D-213 的做法是「点坐标 → 算字符索引 → 写 selection + 造 focus 边沿」。
+ * 思傅在 iPhone 12 / iOS 18.1.1 / 微信 8.0.56 上复测，三条结论：
+ * 1. **刚进框**点后面两行以上的位置，光标**大致**落在点击处（还会串行）——换算本身是近似的；
+ * 2. **多次点击之后功能失效**，光标回到开头；
+ * 3. **点最后两行**时光标直接回开头，且框下半截仍被键盘压住。
  *
- * ## 这一版怎么做（只在 iOS 生效，安卓逐像素不变）
- * 1. 外壳 `onTouchStart` 记下点击的**盒内坐标**（点的时候键盘还没起，量到的位置是对的）；
- * 2. 聚焦时把坐标换算成字符索引（`caretIndexFromPoint`）：**换算不出就取文本末尾**；
- * 3. 把索引同时写进 `cursor` 与 `selection-start/end`（两条通道同值，谁生效都一样），
- *    再制造一次 `focus` false → 90ms → true 的边沿让它落地；
- * 4. 用同一个索引算「行底比例」（`caretRowRatio`），交给页面的
- *    `useKeyboardAvoid().reveal(selector, { caretRatio })` —— 那一行会被滚到键盘上方。
+ * 第 2 条的真因在我们这边（不是微信）：`placedRef` 只在 **blur** 时复位，
+ * 而「已经聚焦时再点一次」**不会产生 focus 事件** ⇒ 既没有复位点、也没有触发点，
+ * 于是第一次之后再也不摆位，光标被 iOS 自己甩回开头。**这是本次真正修掉的 BUG。**
  *
- * ⇒ 三个症状一起收口：光标落在你点的那一行（或结尾）、不再被甩到开头、可见区跟着光标走。
+ * 第 1、3 条是 iOS 的排版与微信的选区一起造成的：我们逐字累加算出的行/列与 CoreText
+ * 的真实折行必然有偏差，越靠下、混排行越多，偏得越远。
  *
- * ## 已知代价（诚实）
- * - 边沿会让键盘**闪一次**（收起再弹出，约 90ms 内完成）；
- * - `autoHeight` 是这套换算的前提（内容整块展开、内部不滚动），
- *   ⛔ 若哪个框改回固定高度 + 内部滚动，坐标与排版坐标立刻对不上；
- * - ⛔ 别把这个逻辑放到安卓：安卓原生光标本来就落在点击处，多一次 setData 只会引入风险。
+ * ## 现在怎么做（思傅 2026-12-04 11:57 明确指定）
+ * > 「点击文本框时将光标直接放结尾，下面几行可见，不再被键盘压住」
+ *
+ * 1. **点这个框**（`onTouchStart`）⇒ 复位 `placedRef`：**每一次点击都允许重新摆位**；
+ * 2. **抬手**（`onTouchEnd`，且不是长按）⇒ 当场摆位，**不看有没有 focus 事件**
+ *    —— 已聚焦时点击也能修，这正是第 2 条症状的解法；
+ * 3. 摆位 = 把文本长度写进 `cursor` 与 `selection-start/end`（同值，两条通道都留）
+ *    + 一次 `focus` false → 90ms → true 的边沿（iOS 只认边沿，D-212）；
+ * 4. 滚动比例**恒为 1**（末尾那一行），交给 `reveal(selector, { caretRatio: 1 })`
+ *    ⇒ 光标所在行被顶到键盘上方 44px，上方几行跟着可见。
+ *
+ * 为什么比例恒 1 也要单独传：`scroll-reveal.ts` 的兜底口径是「拿不到光标就不许盲滚」
+ * （长文本框一 px 不滚）。这里我们**知道**光标在哪（就是末尾），所以必须显式声明，
+ * 否则长框会一分不滚 —— 那就是「下半截被键盘压住」。
+ *
+ * ## 长按不插手
+ * 长按走系统选词/放大镜，`onLongPress` 一到就取消本次摆位（⛔ 别在长按路径上强制失焦，
+ * 那会把系统选区菜单关掉）。
+ *
+ * ## 已知代价（诚实，别当 BUG 查）
+ * - **点框中间也会跳到末尾**：这是思傅选定的取舍（他明确说「结尾也可以」），
+ *   ⛔ 别再自作聪明改回「点哪去哪」——那条路已被真机证伪三次（D-210 / D-211 / D-213）；
+ * - 每次点框键盘会**闪一次**（收起再弹出，90ms 内完成）：拿到 `focus` 边沿的必然成本；
+ * - ⛔ 别把这套逻辑放到安卓：安卓原生光标本来就落在点击处，多一次 setData 只会引入风险。
  */
 export interface TextareaRevealBox {
   /**
@@ -201,16 +212,29 @@ const IS_IOS = PLATFORM === "ios"
 const PLACE_BLUR_MS = 90
 /** 边沿期间对外「我在摆位」的时长：这段时间里收到的 focus 事件一律不再摆位（防回环） */
 const PLACE_GUARD_MS = 500
+/**
+ * 「这次聚焦是不是用户点出来的」的判定窗口（ms）。
+ *
+ * 触摸与聚焦之间只隔几十毫秒；窗口给足 1.5s 是为了容忍低端机 / 键盘刚起来时的抖动，
+ * 同时又能把「隔了一会儿页面自己聚焦」的情况排除掉 —— 那种不许改光标（见 `handleFocus`）。
+ */
+const TAP_WINDOW_MS = 1500
+/**
+ * 「抬手指的位置与按下位置差多少还算点击」（px）。
+ *
+ * 手指压在框上滑着看内容时不该摆位 —— 那会把光标甩到末尾，用户正在看的地方丢了。
+ */
+const TAP_MOVE_TOLERANCE = 10
 
 export interface TextareaProps
   extends React.ComponentPropsWithoutRef<typeof TaroTextarea> {
   className?: string
   autoFocus?: boolean
   /**
-   * 聚焦时把「光标那一行」滚进键盘上方（D-213）。
+   * 点这个框时把光标**放末尾**，并把末尾那几行滚进键盘上方（D-214）。
    *
    * 不传 ⇒ 行为与改动前**完全一致**（页面自己在 `onFocus` 里调 `kb.reveal`）。
-   * 传了 ⇒ 由本组件统一调（安卓不带比例，iOS 带「光标行」比例），
+   * 传了 ⇒ 由本组件统一调（安卓不带比例；iOS 恒带比例 1，因为光标就在末尾），
    * ⛔ 页面就不要再自己调一次了，否则会滚两下。
    */
   revealBox?: TextareaRevealBox
@@ -316,7 +340,7 @@ const Textarea = React.forwardRef<
   const seenHRef = React.useRef(0)
 
   /* ------------------------------------------------------------------ */
-  /* iOS 光标摆位 + 让光标行露在键盘上方（D-213，见文件里那段说明）        */
+  /* iOS：点框 ⇒ 光标放末尾 + 末尾那几行露在键盘上方（D-214，见文件顶部说明） */
   /* ------------------------------------------------------------------ */
 
   /**
@@ -343,18 +367,29 @@ const Textarea = React.forwardRef<
    *    focus 边沿」，不制造失焦，`cursor` / `selection-*` 一律被忽略（D-212 实测）。
    */
   const [iosFocus, setIosFocus] = React.useState<boolean | null>(null)
-  /** 本次点击在**内容盒内**的坐标（键盘还没起来时量的，之后页面滚动也不影响它） */
-  const touchRef = React.useRef<{ x: number; y: number } | null>(null)
-  /** 刚点的**视口**坐标：等矩形回来才换算成盒内坐标，没换算成功就不当坐标用 */
-  const rawTouchRef = React.useRef<{ x: number; y: number } | null>(null)
-  /** 内容盒的视口矩形 + 关键字体度量（`caretIndexFromPoint` 的输入） */
-  const rectRef = React.useRef<{ top: number; left: number; width: number } | null>(null)
-  const cssRef = React.useRef<{ fontSize: number; lineHeight: number; paddingLeft: number; paddingTop: number } | null>(null)
-  /** 本次聚焦是否已经摆过位（防「摆位 → 回焦 → 又摆位」的回环） */
+  /**
+   * 本次聚焦是否**已经摆过位**。
+   *
+   * 🔴 D-214 修的就是它：老实现只在 `blur` 里复位，而「已聚焦时再点一次」没有 focus 事件，
+   * 于是第一次摆位之后**永远不再复位**，后面的点击全部失效、光标被 iOS 甩回开头。
+   * 现在 `onTouchStart` 每次都复位 —— 每一次点击都是一次新的摆位请求。
+   */
   const placedRef = React.useRef(false)
   /** 正在做「失焦 → 回焦」的边沿：这段时间里的 blur / focus 事件不算用户操作 */
   const placingRef = React.useRef(false)
   const placeTimersRef = React.useRef<ReturnType<typeof setTimeout>[]>([])
+  /** 上一次摆位用的「行底比例」：D-214 起恒为 1（末尾），留着给「已摆过再聚焦」复用 */
+  const ratioRef = React.useRef<number | null>(null)
+  /** 我们自己制造的那一次失焦：见到它就消费掉，不当作「用户离开」 */
+  const expectBlurRef = React.useRef(false)
+  /** 最近一次「抬手」等着的摆位：focus 先到还是 touchend 先到都能接上 */
+  const pendingPlaceRef = React.useRef(false)
+  /** 最近一次轻点的时间戳：`focus` 据此区分「点出来的聚焦」与「程序化聚焦」 */
+  const tapAtRef = React.useRef(0)
+  /** 本次手势是否已被判为长按（长按走系统选词，⛔ 不插手） */
+  const longPressRef = React.useRef(false)
+  /** 按下时的视口坐标：抬手指时比位移，超过 `TAP_MOVE_TOLERANCE` 就是滑动，不算点击 */
+  const touchStartPtRef = React.useRef<{ x: number; y: number } | null>(null)
 
   const clearPlaceTimers = React.useCallback(() => {
     placeTimersRef.current.forEach((t) => clearTimeout(t))
@@ -363,63 +398,113 @@ const Textarea = React.forwardRef<
   React.useEffect(() => clearPlaceTimers, [clearPlaceTimers])
 
   /**
-   * 点击时记下**盒内坐标**与当前度量。
+   * 摆到位：**光标放末尾 + 末尾那几行露在键盘上方**（D-214）。
    *
-   * 为什么记「盒内」而不是视口坐标：键盘弹起时页面会滚（我们自己的 reveal 也会滚），
-   * 视口坐标立刻作废；而 `autoHeight` 框内部不滚动 ⇒「点相对内容盒左上角的偏移」
-   * 与排版坐标是同一个坐标系，过多久都还能用。
+   * 三步顺序不能换：
+   * 1. `setIosSel(len)`：把「末尾」写进受控选区（`cursor` 与 `selection-*` 同值）；
+   * 2. `setIosFocus(false)` → 90ms → `true`：iOS 只认**真实的 focus 边沿**，
+   *    已聚焦时直接写选区会被忽略（D-212 实测）；
+   * 3. 回焦那一刻才发 `reveal(selector, { caretRatio: 1 })`：`kb.reveal` 内部要等 320ms
+   *    量框，这里再等 90ms ⇒ 量的时候键盘已完整弹起（先发就会量到「没键盘」而算成 0 位移）。
+   *
+   * 比例传的是**常量 1**，不是算出来的：光标就在末尾，末尾就是 1。
+   * 而且必须显式传 —— 不传就走 `scroll-reveal.ts` 的「长框一 px 不滚」，
+   * 那正是「下半截被键盘压住」。
+   */
+  const doPlaceAtEnd = React.useCallback(() => {
+    const rb = revealBoxRef.current
+    if (!rb) return
+    const len = (latestRef.current ?? value ?? "").length
+    placedRef.current = true
+    pendingPlaceRef.current = false
+    placingRef.current = true
+    expectBlurRef.current = true
+    ratioRef.current = 1
+    /**
+     * ⚠️ 先**撤销**选区再失焦，回焦那一刻才把 `selection-*` 与 `focus` **同一次**下发。
+     *
+     * 为什么不能省这一步：Taro 的属性 diff 只下发**变化**的属性。若失焦时就把
+     * `selection-start/end` 摆好，回焦那次它们没有变化 ⇒ 不下发 ⇒ 原生聚焦时读不到选区
+     * ⇒ 光标又回开头。P4 验证成功的形态正是「受控 `focus` 与 `selection-*` 同一次到达」。
+     */
+    setIosSel(null)
+    setIosFocus(false)
+    clearPlaceTimers()
+    placeTimersRef.current.push(
+      setTimeout(() => {
+        // 同一次渲染里带上「末尾选区 + 聚焦」——这才是 P4 验过的形态
+        setIosSel(len)
+        setIosFocus(true)
+        rb.reveal(rb.selector, { caretRatio: 1 })
+      }, PLACE_BLUR_MS),
+      setTimeout(() => {
+        placingRef.current = false
+        expectBlurRef.current = false
+      }, PLACE_GUARD_MS),
+    )
+  }, [clearPlaceTimers, value])
+
+  /**
+   * 点这个框 ⇒ 复位「本次已摆位」，这一次点击就重新算一次摆位请求。
+   *
+   * ⚠️ 只写 ref，不 setState —— 组件顶部那条纪律：触摸里制造渲染会打断长按选词。
    */
   const handleTouchStart = React.useCallback(
     (e: { touches?: Array<{ clientX?: number; clientY?: number }> } & Record<string, unknown>) => {
       if (!placeEnabled) return
       const t = e?.touches?.[0]
-      if (!t) return
-      const cx = Number(t.clientX) || 0
-      const cy = Number(t.clientY) || 0
-      // ⚠️ 只写 ref，不 setState —— 组件顶部那条纪律：触摸里制造渲染会打断长按选词
-      rawTouchRef.current = { x: cx, y: cy }
-      touchRef.current = null
-      rectRef.current = null
-      try {
-        Taro.createSelectorQuery()
-          .select(`#${boxIdRef.current}`)
-          .fields(
-            {
-              rect: true,
-              size: true,
-              computedStyle: ["fontSize", "lineHeight", "paddingLeft", "paddingTop"],
-            } as never,
-            (r) => {
-              const o = r as Record<string, unknown> | null
-              if (!o) return
-              const top = parseFloat(String(o.top ?? ""))
-              const left = parseFloat(String(o.left ?? ""))
-              const width = parseFloat(String(o.width ?? ""))
-              if (!Number.isFinite(top) || !Number.isFinite(left) || !Number.isFinite(width)) return
-              rectRef.current = { top, left, width }
-              const fs = parseFloat(String(o.fontSize ?? "")) || 16
-              const lh = parseFloat(String(o.lineHeight ?? ""))
-              const pl = parseFloat(String(o.paddingLeft ?? ""))
-              const pt = parseFloat(String(o.paddingTop ?? ""))
-              cssRef.current = {
-                fontSize: fs,
-                lineHeight: Number.isFinite(lh) && lh > 0 ? lh : fs * 1.5,
-                paddingLeft: Number.isFinite(pl) ? pl : 0,
-                paddingTop: Number.isFinite(pt) ? pt : 0,
-              }
-              // 期间又点了一次 ⇒ 这次的结果已经过期，丢掉
-              const raw = rawTouchRef.current
-              if (!raw || raw.x !== cx || raw.y !== cy) return
-              touchRef.current = { x: cx - left, y: cy - top }
-            },
-          )
-          .exec()
-      } catch {
-        /* 量不到就走「钉到末尾」的兜底，不阻塞聚焦 */
-      }
+      touchStartPtRef.current = t
+        ? { x: Number(t.clientX) || 0, y: Number(t.clientY) || 0 }
+        : null
+      tapAtRef.current = Date.now()
+      longPressRef.current = false
+      placedRef.current = false
+      pendingPlaceRef.current = true
     },
     [placeEnabled],
   )
+
+  /**
+   * 抬手 ⇒ 摆位。
+   *
+   * 三个判断缺一不可：
+   * 1. **长按不插手**：系统选词/放大镜正在进行，强制失焦会把选区菜单关掉；
+   * 2. **划动不算点击**：手指在框上滑着看内容（超过 10px）时摆位会把光标甩走；
+   * 3. **还没聚焦就等 `focus` 事件**：未聚焦时先发 `focus:false` 可能把即将到来的原生聚焦
+   *    一起吞掉，之后就没有可用的边沿了。聚焦事件随后就到，由 `handleFocus` 的「点击分支」接手。
+   */
+  const handleTouchEnd = React.useCallback(
+    (e: { changedTouches?: Array<{ clientX?: number; clientY?: number }> } & Record<string, unknown>) => {
+      if (!placeEnabled) return
+      if (longPressRef.current) {
+        pendingPlaceRef.current = false
+        return
+      }
+      const t = e?.changedTouches?.[0]
+      const s = touchStartPtRef.current
+      touchStartPtRef.current = null
+      if (t && s) {
+        const dx = Math.abs((Number(t.clientX) || 0) - s.x)
+        const dy = Math.abs((Number(t.clientY) || 0) - s.y)
+        if (dx > TAP_MOVE_TOLERANCE || dy > TAP_MOVE_TOLERANCE) {
+          pendingPlaceRef.current = false
+          return
+        }
+      }
+      if (placedRef.current) return
+      // 还没聚焦：交给随后的 focus 事件（那时才有真实的边沿可用）
+      if (!focusRef.current) return
+      doPlaceAtEnd()
+    },
+    [placeEnabled, doPlaceAtEnd],
+  )
+
+  /** 长按：交给系统选词/放大镜，⛔ 不许强制失焦（那会把选区菜单关掉） */
+  const handleLongPress = React.useCallback(() => {
+    if (!placeEnabled) return
+    longPressRef.current = true
+    pendingPlaceRef.current = false
+  }, [placeEnabled])
 
   const handleInput = React.useCallback(
     (e: { detail?: { value?: string; cursor?: number } } & Record<string, unknown>) => {
@@ -469,80 +554,34 @@ const Textarea = React.forwardRef<
     [],
   )
 
-  /** 上一次摆位用的「行底比例」：光标会停在那儿，之后再聚焦就按同一个比例露出来 */
-  const ratioRef = React.useRef<number | null>(null)
-  /** 我们自己制造的那一次失焦：见到它就消费掉，不当作「用户离开」 */
-  const expectBlurRef = React.useRef(false)
-
   const handleFocus = React.useCallback(
     (e: unknown) => {
       focusRef.current = true
       onFocus?.(e as never)
 
-      /* ---------- 聚焦时把「光标那一行」露到键盘上方（D-213） ---------- */
+      /* ---------- 聚焦后的键盘避让（D-214：不再算坐标，光标一律放末尾） ---------- */
       const rb = revealBoxRef.current
       if (rb) {
         if (!placeEnabled) {
           // 安卓 / 没开摆位：与改动前**逐字节一致**，页面原来怎么调就怎么调
           rb.reveal(rb.selector)
         } else if (placingRef.current) {
-          // 我们自己造的「回焦」，滚动在上一次已经发过了，⛔ 不要滚第二下
-        } else if (!placedRef.current) {
-          const text = latestRef.current || ''
-          const len = text.length
-          if (len > 0) {
-            placedRef.current = true
-            const rect = rectRef.current
-            const css = cssRef.current
-            const touch = touchRef.current
-            // 坐标用过就作废：之后的聚焦（比如插符号后的回焦）不该再吃旧点击，
-            // 那会算出上一次的位置（比不摆更糟）。
-            touchRef.current = null
-            let idx = len
-            let ratio = 1
-            if (rect && css && touch) {
-              const width = Math.max(1, rect.width - css.paddingLeft)
-              const x = Math.max(0, touch.x - css.paddingLeft)
-              const y = Math.max(0, touch.y - css.paddingTop)
-              idx = caretIndexFromPoint({
-                text,
-                width,
-                lineHeight: css.lineHeight,
-                x,
-                y,
-                fontSize: css.fontSize,
-              })
-              ratio = caretRowRatio({ text, width, lineHeight: css.lineHeight, index: idx, fontSize: css.fontSize })
-            }
-            ratioRef.current = ratio
-            // ① 写光标（两条通道同值：谁生效结果都一样）
-            setIosSel(idx)
-            // ② 制造一次真实的 focus 边沿：iOS 只认边沿，直接写选区会被忽略（D-212）
-            placingRef.current = true
-            expectBlurRef.current = true
-            setIosFocus(false)
-            clearPlaceTimers()
-            placeTimersRef.current.push(
-              /**
-               * 回焦的同时**才**发 reveal：`kb.reveal` 内部要等 320ms 再量框，
-               * 这里再等 90ms ⇒ 量的时候键盘已经完整弹起（先发的话量到的是「键盘还没起来」，
-               * 算出的位移是 0 —— 那正是用户看到的「还是被盖住」）。
-               */
-              setTimeout(() => {
-                setIosFocus(true)
-                rb.reveal(rb.selector, { caretRatio: ratio })
-              }, PLACE_BLUR_MS),
-              setTimeout(() => {
-                placingRef.current = false
-                expectBlurRef.current = false
-              }, PLACE_GUARD_MS),
-            )
-          } else {
-            rb.reveal(rb.selector)
-          }
-        } else {
-          // 已经摆过位：光标还停在上次的位置，按同一个比例露出来即可
+          // 我们自己造的「回焦」，滚动在回焦那一刻已经发过，⛔ 不要滚第二下
+        } else if (placedRef.current) {
+          // 本次点击已经摆过位（touchend 先到）：按同一个位置（末尾）露出来即可
           rb.reveal(rb.selector, ratioRef.current != null ? { caretRatio: ratioRef.current } : undefined)
+        } else if (pendingPlaceRef.current && Date.now() - tapAtRef.current < TAP_WINDOW_MS) {
+          /**
+           * 用户「点」出来的聚焦：focus 事件可能比 touchend 先到（iOS 上两种顺序都见过），
+           * 这里就直接摆位；touchend 到达时会看到 `placedRef` 已 true 而不再重复。
+           */
+          doPlaceAtEnd()
+        } else {
+          /**
+           * 程序化聚焦（页面 `focus` 属性 / `useCaret` 回焦）：**不许**改光标，
+           * 只按老口径把框顶进可见区 —— 否则「插符号后回焦」会把光标甩到末尾。
+           */
+          rb.reveal(rb.selector)
         }
       }
 
@@ -567,7 +606,7 @@ const Textarea = React.forwardRef<
         }
       }, 0)
     },
-    [onFocus, placeEnabled, clearPlaceTimers],
+    [onFocus, placeEnabled, clearPlaceTimers, doPlaceAtEnd],
   )
 
   /**
@@ -613,6 +652,9 @@ const Textarea = React.forwardRef<
       placingRef.current = false
       placedRef.current = false
       ratioRef.current = null
+      pendingPlaceRef.current = false
+      longPressRef.current = false
+      tapAtRef.current = 0
       setIosSel(null)
       setIosFocus(null)
       // 失焦解除高度地板：框收拢回真实内容高度（编辑已结束，收拢不影响手感）
@@ -729,7 +771,14 @@ const Textarea = React.forwardRef<
        */
       style={style}
       className={cn(SHELL_CLASS, className)}
-      {...(revealBox ? { onTouchStart: handleTouchStart as never } : undefined)}
+      {...(placeEnabled
+        ? {
+            /* 触摸三件套只在「iOS + 传了 revealBox」时挂上：安卓一个监听器都不加（D-214） */
+            onTouchStart: handleTouchStart as never,
+            onTouchEnd: handleTouchEnd as never,
+            onLongPress: handleLongPress as never,
+          }
+        : undefined)}
     >
       {/**
        * 包裹层：没有任何 padding/border，高度＝原生内容高度 ⇒ 可以直接当地板的坐标系。
@@ -757,7 +806,7 @@ const Textarea = React.forwardRef<
         {...(iosSel != null ? { cursor: iosSel, selectionStart: iosSel, selectionEnd: iosSel } : undefined)}
         {...(iosSel == null && cursorProp !== null ? { cursor: cursorProp } : undefined)}
         // ⚠️ 全组件**唯一**会出现 `focus:false` 的地方：那一次强制失焦是故意的
-        //（iOS 不制造边沿就不认 cursor / selection，见 D-213）。平时一律只发 true。
+        //（iOS 不制造边沿就不认 cursor / selection，见 D-212 / D-214）。平时一律只发 true。
         {...(iosFocus === false ? { focus: false } : focusProp || iosFocus === true ? { focus: true } : undefined)}
         onInput={handleInput as never}
         onFocus={handleFocus as never}

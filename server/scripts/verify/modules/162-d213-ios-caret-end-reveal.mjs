@@ -1,26 +1,30 @@
-// 模块 162：D-213「iOS 光标摆位 + 光标行必须露在键盘上方」（2026-12-04）
+// 模块 162：D-213 / D-214「iOS 光标放末尾 + 光标行必须露在键盘上方」（2026-12-04）
 //
 // ── 为什么有这个模块 ──────────────────────────────────────────────────────
-// 思傅真机复测（iPhone 12 / iOS 18.1.1 / 微信 8.0.56）给出两条结论：
-//   ① 直接点 P5 → 光标仍在开头第 1 个标点之后（**已聚焦时写 selection 被忽略**）；
-//   ② 先点灰按钮（走 focus false→true 边沿）再点 → 光标停在**结尾**，
-//      思傅的验收线随之落定：**光标在结尾也可以，但结尾的文字必须露在软键盘上方**，
-//      不能被键盘盖住 —— 否则用户在看不见的地方打字。
-//
-// ⇒ 光标位置由我们钉死（点哪去哪；换算不出就取末尾），滚动量必须按**同一个索引**算。
-//    两者分开算就是 D-207 那类「滚到框尾、光标还在开头」的老 BUG。
+// 思傅真机（iPhone 12 / iOS 18.1.1 / 微信 8.0.56）连测三轮：
+//   ① D-213 第一版（点坐标 → 算索引 → 写 selection + focus 边沿）：
+//      「刚进框点后面两行以上，光标大致落在点击处（会串行）；多次点击后失效、光标回开头；
+//       点最后两行直接回开头，下半截仍被键盘压住」。
+//   ② 根因在**我们这边**：`placedRef` 只在 blur 复位，而已聚焦时再点**没有 focus 事件**
+//      ⇒ 第一次之后再也不摆位。这条必须由门禁钉死，别再退回去。
+//   ③ 思傅拍板的验收口径：「点击文本框时将光标直接放结尾，下面几行可见，不再被键盘压住」。
 //
 // ── 锁的是什么 ────────────────────────────────────────────────────────────
-//   A 现场编译 `src/lib/textarea-hit-point.ts`（门禁跑的是线上同一份）
-//   B `caretRowRatio` / `rowOfIndex` 真值表：空文本 / 单行 / 多行 / 行边界 / 单调 /
-//     夹取 / 永不越界
-//   C 接线契约：`ui/Textarea` 只读坐标不 setState、iOS 才摆位、`focus:false` 只出现一次、
-//     `cursor` 与 `selection-*` 同值、边沿期间不回环、比例必须真传给 reveal
+//   A 现场编译 `src/lib/textarea-hit-point.ts`（换算库保留，B 组继续跑真值表）
+//   B `caretRowRatio` / `rowOfIndex` 真值表：空文本 / 单行 / 多行 / 行边界 / 单调 / 夹取
+//   C 接线契约（D-214）：
+//     · **每一次触摸都复位 `placedRef`**（本次真正修掉的 BUG）
+//     · `touchend` 当场摆位（已聚焦时没有 focus 事件可用）
+//     · 长按 / 滑动 / 未聚焦 三种情况分别跳过
+//     · 光标位置只取文本长度，滚动比例恒为 1 且必须显式传
+//     · 组件里**不许**再按点击坐标换算（D-213 已被真机否掉）
+//     · 回焦那一拍必须与 `selection-*` 同一次下发（Taro 只下发变化的属性）
 //   C2 页面不得再自己调一次 `kb.reveal`（会滚两下）
-//   D 文档：D-213 与提案 P-088 在场
+//   D 文档：D-213 / D-214 与提案 P-088 / P-089 在场
 //
 // ── 诚实边界 ──────────────────────────────────────────────────────────────
-// ⛔ 本模块**不验证真机效果**。iOS 上「边沿之后光标是否真落在索引处」只有真机验收。
+// ⛔ 本模块**不验证真机效果**：「边沿之后光标是否真落在末尾」「末尾那几行是否真的露出来」
+//    只有真机验收。
 // ⛔ 不得据本模块宣称「iOS 光标问题已解决」。
 
 import fs from 'fs'
@@ -28,7 +32,7 @@ import path from 'path'
 import { execFileSync } from 'child_process'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M162', 'D-213 iOS 光标摆位 + 光标行露在键盘上方')
+const m = new Module('M162', 'D-213/D-214 iOS 光标放末尾 + 末尾几行露在键盘上方')
 
 const ROOT = path.resolve(process.cwd(), '..')
 const TMP = path.join(process.cwd(), '.tmp', 'verify-162')
@@ -37,7 +41,8 @@ const TA = 'src/components/ui/textarea.tsx'
 const DETAIL = 'src/pages/detail/index.tsx'
 const MEMORY = 'src/pages/memory/edit.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
-const PROPOSAL = 'docs/design/method/proposals/P-088-iOS光标摆位与可见区.md'
+const P088 = 'docs/design/method/proposals/P-088-iOS光标摆位与可见区.md'
+const P089 = 'docs/design/method/proposals/P-089-iOS点击即置末尾.md'
 
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 
@@ -134,9 +139,9 @@ m.test('B2 rowOfIndex：行边界归下一行（差一行就是「光标被盖�
   c.eq(H.rowOfIndex(rows, -5, 15).row, 0, '负数 ⇒ 第 1 行')
 })
 
-/* ==================== C 组：接线契约 ==================== */
+/* ==================== C 组：接线契约（D-214） ==================== */
 
-m.test('C ui/Textarea：只在 iOS 摆位，坐标只进 ref，比例必须真传', (c) => {
+m.test('C 每次点击都重新摆位，光标恒放末尾，比例恒为 1（D-214）', (c) => {
   const src = read(TA)
 
   c.ok(/export interface TextareaRevealBox/.test(src), '必须导出 TextareaRevealBox（页面要传的类型）')
@@ -144,33 +149,58 @@ m.test('C ui/Textarea：只在 iOS 摆位，坐标只进 ref，比例必须真�
   c.ok(/const IS_IOS = PLATFORM === "ios"/.test(src), '必须按 getSystemInfoSync().platform 判定 iOS')
   c.ok(/const placeEnabled = IS_IOS && !!revealBox/.test(src), '摆位必须同时满足「iOS」与「调用方传了 revealBox」')
 
-  // 触摸里只写 ref，不许 setState —— 组件顶部那条纪律：触摸制造渲染会打断长按选词
-  const touch = src.slice(src.indexOf('const handleTouchStart'), src.indexOf('const handleFocus'))
-  c.ok(/rawTouchRef\.current = \{ x: cx, y: cy \}/.test(touch), '必须先把视口坐标记进 ref')
-  c.ok(/touchRef\.current = \{ x: cx - left, y: cy - top \}/.test(touch), '必须换算成**盒内**坐标（键盘弹起后视口坐标作废）')
-  c.ok(!/setState\(|setIos|setLockMin|setShot/.test(touch), '⚠️ onTouchStart 里不许出现任何 setState（会打断长按选词）')
+  /* 🔴 本次真正修掉的 BUG：`placedRef` 只在 blur 复位 ⇒ 第二次点击再也不摆位 */
+  const touch = src.slice(src.indexOf('const handleTouchStart'), src.indexOf('const handleTouchEnd'))
+  c.ok(/placedRef\.current = false/.test(touch),
+    '🔴 onTouchStart 必须复位 placedRef —— 已聚焦时再点没有 focus 事件，不复位就「多次点击后失效」')
+  c.ok(!/setIos|setLockMin|setState\(/.test(touch), '⚠️ onTouchStart 里不许 setState（会打断长按选词）')
+  c.ok(/tapAtRef\.current = Date\.now\(\)/.test(touch), '必须记下点击时刻（区分点出来的聚焦与程序化聚焦）')
 
-  c.ok(/caretIndexFromPoint\(\{/.test(src), '必须用 D-212 的换算把坐标变成索引')
-  c.ok(/caretRowRatio\(\{/.test(src), '必须用同一个索引算「行底比例」')
-  c.ok(/setIosSel\(idx\)/.test(src), '必须把索引写进受控选区')
-  c.ok(/cursor: iosSel, selectionStart: iosSel, selectionEnd: iosSel/.test(src),
-    '`cursor` 与 `selection-*` 必须**同值**下发（iOS 只认其中一条，谁生效结果都要一样）')
-  c.ok(/rb\.reveal\(rb\.selector, \{ caretRatio: ratio \}\)/.test(src), '比例必须真的传给 reveal')
-  c.ok(/let idx = len/.test(src) && /let ratio = 1/.test(src), '换算不出时必须兜底「末尾 + 比例 1」')
+  /* touchend 才是「轻点」的判据：长按要留给系统选词 */
+  const end = src.slice(src.indexOf('const handleTouchEnd'), src.indexOf('const handleLongPress'))
+  c.ok(/doPlaceAtEnd\(\)/.test(end), '抬手必须摆位（已聚焦时没有 focus 事件，只能靠这里修第二次点击）')
+  c.ok(/longPressRef\.current/.test(end), '长按必须跳过（否则强制失焦会关掉系统选区菜单）')
+  c.ok(/TAP_MOVE_TOLERANCE/.test(end), '滑动超过阈值不算点击（正在看内容时别把光标甩走）')
+  c.ok(/if \(!focusRef\.current\) return/.test(end),
+    '未聚焦时必须等 focus 事件：先发 `focus:false` 可能吞掉即将到来的原生聚焦')
+  c.ok(/const handleLongPress = React\.useCallback/.test(src), '必须有长按处理（只有它才能取消本次摆位）')
 
-  // `focus: false` 全程只允许出现在摆位这一处（注释里提到不算，认的是真正的属性下发）
+  /* 光标位置：只取末尾，不再换算坐标 */
+  c.ok(/const len = \(latestRef\.current \?\? value \?\? ""\)\.length/.test(src),
+    '光标位置必须取「文本长度」（思傅 2026-12-04 拍的验收口径：点哪都放末尾）')
+  c.ok(/rb\.reveal\(rb\.selector, \{ caretRatio: 1 \}\)/.test(src),
+    '滚动比例必须恒为 1 且**显式**传（不传就走「长框一 px 不滚」＝下半截被键盘压住）')
+  c.ok(!/caretIndexFromPoint\(/.test(src) && !/caretRowRatio\(/.test(src),
+    '⛔ 组件里不许再按点击坐标换算（D-213 已被真机否掉：串行、多次点击失效、末两行回开头）')
+
+  /* 回焦那一拍必须带上选区：Taro 只下发「变化了」的属性 */
+  const place = src.slice(src.indexOf('const doPlaceAtEnd'), src.indexOf('const handleTouchStart'))
+  c.ok(/setIosSel\(null\)/.test(place),
+    '失焦时必须先撤销选区 —— 否则回焦那次 `selection-*` 没有变化 ⇒ Taro 不下发 ⇒ 光标又回开头')
+  c.ok(/setIosSel\(len\)[\s\S]{0,80}setIosFocus\(true\)/.test(place),
+    '回焦必须与 `selection-*` **同一次**下发（P4 验过的形态：受控 focus + selection 一起到）')
+
+  /* `focus:false` 全程只允许出现在摆位这一处（注释里提到不算，认的是真正的属性下发） */
   const falseHits = src.match(/\{\s*focus:\s*false\s*\}/g) || []
   c.eq(falseHits.length, 1, '`{ focus: false }` 只允许出现一次（摆位的强制失焦），多了就是一打字就收键盘')
   c.ok(/iosFocus === false \? \{ focus: false \}/.test(src), '必须由 iosFocus 三态控制（null / true / false）')
+  c.ok(/cursor: iosSel, selectionStart: iosSel, selectionEnd: iosSel/.test(src),
+    '`cursor` 与 `selection-*` 必须**同值**下发（iOS 只认其中一条，谁生效结果都要一样）')
 
-  // 边沿回环护栏
+  /* 边沿回环护栏 */
   c.ok(/expectBlurRef/.test(src), '必须消费自己制造的那次失焦（否则回焦→摆位→失焦死循环）')
   c.ok(/placingRef/.test(src), '边沿期间必须挡住重复摆位')
   c.ok(/PLACE_GUARD_MS/.test(src), '必须有护栏时长（边沿期间不认 focus 事件）')
 
-  // 安卓逐字节不变
+  /* 程序化聚焦（页面 focus 属性 / useCaret 回焦）不许改光标，否则插符号后光标被甩到末尾 */
+  c.ok(/pendingPlaceRef\.current && Date\.now\(\) - tapAtRef\.current < TAP_WINDOW_MS/.test(src),
+    '必须区分「点出来的聚焦」与「程序化聚焦」：后者只滚可见区，⛔ 不许动光标')
+
+  /* 安卓逐字节不变 */
   c.ok(/if \(!placeEnabled\) \{[\s\S]{0,240}?rb\.reveal\(rb\.selector\)/.test(src),
     '非 iOS 必须原样调 reveal（不带比例），安卓行为不许变')
+  c.ok(/\.\.\.\(placeEnabled[\s\S]{0,220}?onTouchStart/.test(src),
+    '触摸三件套只许在 placeEnabled 时挂载（安卓一个监听器都不加）')
 })
 
 m.test('C2 页面不得再自己调一次 kb.reveal（会滚两下）', (c) => {
@@ -182,7 +212,7 @@ m.test('C2 页面不得再自己调一次 kb.reveal（会滚两下）', (c) => {
   c.ok(!/kb\.reveal\('#question-box'/.test(detail), '题干框页面侧不许再调 kb.reveal')
   c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal \}\}/.test(detail),
     '答案框（AnswerSolutionEditor）必须把 revealBox 透传下去')
-  c.ok(!/kb\.reveal\('#answer-box'/.test(detail), '答案框页面侧不许再调 kb.reveal')
+  c.ok(!/kb\.reveal\('#answer-box'/.test(detail), '答案框页面侧不许调 kb.reveal')
 
   c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal \}\}/.test(memory),
     '记忆页内容框必须把 revealBox 交给 Textarea')
@@ -191,12 +221,14 @@ m.test('C2 页面不得再自己调一次 kb.reveal（会滚两下）', (c) => {
 
 /* ==================== D 组：文档 ==================== */
 
-m.test('D 文档：决策日志 D-213 与提案 P-088', (c) => {
+m.test('D 文档：决策日志 D-213/D-214 与提案 P-088/P-089', (c) => {
   const log = read(DECISION)
-  c.ok(/## D-213/.test(log), '决策日志必须有 D-213')
-  c.ok(/caretRowRatio/.test(log), 'D-213 必须写清「滚动量按同一个索引算」')
-  c.ok(/focus/.test(log), 'D-213 必须写清「靠 focus 边沿才生效」')
-  c.ok(fs.existsSync(path.join(ROOT, PROPOSAL)), '必须留下提案 P-088')
+  c.ok(/## D-213/.test(log), '决策日志必须有 D-213（点哪去哪 + 光标行可见，已被真机部分否掉）')
+  c.ok(/## D-214/.test(log), '决策日志必须有 D-214（点框即置末尾）')
+  c.ok(/caretRatio: 1|比例恒为 1|恒为 1/.test(log), 'D-214 必须写清「滚动比例恒为 1」')
+  c.ok(/placedRef/.test(log), 'D-214 必须写清「placedRef 只在 blur 复位」这个根因')
+  c.ok(fs.existsSync(path.join(ROOT, P088)), '必须留下提案 P-088')
+  c.ok(fs.existsSync(path.join(ROOT, P089)), '必须留下提案 P-089')
 })
 
 export default m
