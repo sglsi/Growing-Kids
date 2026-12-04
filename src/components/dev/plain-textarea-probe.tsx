@@ -4,6 +4,7 @@ import { Textarea as TaroTextarea, View, Text } from '@tarojs/components'
 
 import { Textarea } from '@/components/ui/textarea'
 import { BRAND_TEXT } from '@/lib/theme'
+import { caretIndexFromPoint } from '@/lib/textarea-hit-point'
 
 /**
  * 「iOS 点文本框任意位置、光标都跑到顶部」的**对照实验**（2026-12-04）。
@@ -106,6 +107,51 @@ export function PlainTextareaProbe() {
   const [p4Focus, setP4Focus] = React.useState(false)
   /** P4-a：包裹层在点原生 textarea 时能不能收到触摸（决定「按坐标估算光标」是否可行） */
   const [touchInfo, setTouchInfo] = React.useState('（还没点过 P4）')
+
+  /* ---------------- P5：点哪光标去哪（坐标 → 字符索引 → 选区） ---------------- */
+  const [p5, setP5] = React.useState(PROBE_TEXT)
+  const [p5Sel, setP5Sel] = React.useState<number | null>(null)
+  const [p5Focus, setP5Focus] = React.useState(false)
+  const [p5Info, setP5Info] = React.useState('（还没点过 P5）')
+  const p5TextRef = React.useRef(PROBE_TEXT)
+  const p5TouchRef = React.useRef<{ x: number; y: number } | null>(null)
+  const p5BoxRef = React.useRef<{ top: number; left: number; width: number; height: number } | null>(null)
+  const p5CssRef = React.useRef<{
+    fontSize: number
+    lineHeight: number
+    paddingLeft: number
+    paddingRight: number
+    paddingTop: number
+  } | null>(null)
+  const p5FocusedRef = React.useRef(false)
+  /** canvas `measureText` 测量器（拿不到就退化成内置估算，不阻塞） */
+  const p5MeasureRef = React.useRef<((ch: string, fs: number) => number) | null>(null)
+  if (p5MeasureRef.current === null) {
+    try {
+      const canvas = (Taro as unknown as { createOffscreenCanvas?: (o: { type: string; width: number; height: number }) => unknown })
+        .createOffscreenCanvas?.({ type: '2d', width: 8, height: 8 })
+      const ctx = (canvas as { getContext?: (t: string) => CanvasRenderingContext2D } | undefined)?.getContext?.('2d')
+      if (ctx) {
+        const cache = new Map<string, number>()
+        p5MeasureRef.current = (ch: string, fs: number) => {
+          const key = `${fs}|${ch}`
+          const hit = cache.get(key)
+          if (hit != null) return hit
+          let v = 0
+          try {
+            ctx.font = `${fs}px sans-serif`
+            v = ctx.measureText(ch).width || 0
+          } catch {
+            v = 0
+          }
+          cache.set(key, v)
+          return v
+        }
+      }
+    } catch {
+      p5MeasureRef.current = null
+    }
+  }
   if (!IS_PROBE_ENV) return null
 
   /**
@@ -124,6 +170,81 @@ export function PlainTextareaProbe() {
     setP4Focus(false)
     setP4Sel(idx >= 0 ? idx : 0)
     setTimeout(() => setP4Focus(true), 60)
+  }
+
+  /** `'16px'` / `16` → 16；`'normal'` 之类 → 0（由调用方兜底） */
+  const pxOf = (v: unknown): number => {
+    const n = parseFloat(String(v ?? ''))
+    return Number.isFinite(n) ? n : 0
+  }
+
+  /**
+   * 量 P5 的框：视口坐标 + 字体的关键度量。
+   *
+   * 必须用 `computedStyle` 而不是自己按 className 推字号 —— 页面有字体缩放
+   * （`useFontScaleClass`），字号不是常量。
+   */
+  const queryP5Box = (): Promise<void> =>
+    new Promise<void>((resolve) => {
+      try {
+        Taro.createSelectorQuery()
+          .select('#gk-p5-box')
+          .fields(
+            {
+              rect: true,
+              size: true,
+              computedStyle: ['fontSize', 'lineHeight', 'paddingLeft', 'paddingRight', 'paddingTop'],
+            } as never,
+            (r) => {
+              const o = r as Record<string, unknown> | null
+              if (o) {
+                p5BoxRef.current = {
+                  top: pxOf(o.top),
+                  left: pxOf(o.left),
+                  width: pxOf(o.width),
+                  height: pxOf(o.height),
+                }
+                const fs = pxOf(o.fontSize) || 16
+                const lh = pxOf(o.lineHeight) || fs * 1.5
+                p5CssRef.current = {
+                  fontSize: fs,
+                  lineHeight: lh,
+                  paddingLeft: pxOf(o.paddingLeft),
+                  paddingRight: pxOf(o.paddingRight),
+                  paddingTop: pxOf(o.paddingTop),
+                }
+              }
+              resolve()
+            },
+          )
+          .exec()
+      } catch {
+        resolve()
+      }
+    })
+
+  /** 把「这次点击的坐标」换算成字符索引并写进选区 */
+  const applyP5Hit = () => {
+    const t = p5TouchRef.current
+    const r = p5BoxRef.current
+    const s = p5CssRef.current
+    if (!t || !r || !s) {
+      setP5Info('坐标 / 尺寸没拿到，没敢动光标')
+      return
+    }
+    const idx = caretIndexFromPoint({
+      text: p5TextRef.current,
+      width: Math.max(1, r.width - s.paddingLeft - s.paddingRight),
+      lineHeight: s.lineHeight,
+      x: t.x - r.left - s.paddingLeft,
+      y: t.y - r.top - s.paddingTop,
+      fontSize: s.fontSize,
+      measure: p5MeasureRef.current || undefined,
+    })
+    setP5Sel(idx)
+    setP5Info(
+      `算出第 ${idx} 字（点击 x=${Math.round(t.x)} y=${Math.round(t.y)}，框 top=${Math.round(r.top)}）`,
+    )
   }
 
   return (
@@ -196,6 +317,66 @@ export function PlainTextareaProbe() {
       <View className="rounded-lg" style={{ background: '#0B7A55', padding: 8, marginTop: 6 }} onClick={focusAtThirdParagraph}>
         <Text style={{ display: 'block', fontSize: 13, color: '#FFFFFF', textAlign: 'center' }}>
           聚焦到第三段行首
+        </Text>
+      </View>
+
+      <Text style={LABEL}>P5 点哪光标去哪（坐标 → 字符索引 → 选区）</Text>
+      <Text style={HINT}>
+        直接点 P5 框里任意一行文字 —— 看光标是不是落在你点的那一行、那个位置。
+        若还在开头，点下面的按钮「用重新聚焦方式再试」。两行字号/行高固定为 16 / 22px，便于核对。
+      </Text>
+      <Text style={{ display: 'block', fontSize: 11, color: p5Info.startsWith('（') ? '#8A8178' : BRAND_TEXT, marginBottom: 4 }}>
+        最近一次：{p5Info}
+      </Text>
+      <View
+        id="gk-p5-box"
+        style={{ background: '#F3EFE9', fontSize: 16, lineHeight: 22 }}
+        onTouchStart={(e) => {
+          const t = (e as unknown as { touches?: Array<{ clientX?: number; clientY?: number }> }).touches?.[0]
+          if (!t) return
+          p5TouchRef.current = { x: t.clientX || 0, y: t.clientY || 0 }
+          // 原生聚焦可能已经发生（touch 先于 focus 也可能反过来），两条路都兜住
+          void queryP5Box().then(() => {
+            if (p5FocusedRef.current) applyP5Hit()
+          })
+        }}
+      >
+        {/* eslint-disable-next-line react/forbid-elements */}
+        <TaroTextarea
+          autoHeight
+          disableDefaultPadding
+          value={p5}
+          maxlength={-1}
+          focus={p5Focus}
+          {...(p5Sel != null ? { selectionStart: p5Sel, selectionEnd: p5Sel } : undefined)}
+          onInput={(e) => {
+            setP5(e.detail.value)
+            p5TextRef.current = e.detail.value
+          }}
+          onFocus={() => {
+            p5FocusedRef.current = true
+            // 等一拍：让原生先把光标放到（错误的）开头，再覆盖成点击处
+            setTimeout(() => {
+              void queryP5Box().then(applyP5Hit)
+            }, 30)
+          }}
+          onBlur={() => {
+            p5FocusedRef.current = false
+          }}
+          style={{ width: '100%', background: 'transparent', fontSize: 16, lineHeight: 22 }}
+        />
+      </View>
+      <View
+        className="rounded-lg"
+        style={{ background: '#8A8178', padding: 8, marginTop: 6 }}
+        onClick={() => {
+          applyP5Hit()
+          setP5Focus(false)
+          setTimeout(() => setP5Focus(true), 60)
+        }}
+      >
+        <Text style={{ display: 'block', fontSize: 13, color: '#FFFFFF', textAlign: 'center' }}>
+          用重新聚焦方式再试
         </Text>
       </View>
     </View>

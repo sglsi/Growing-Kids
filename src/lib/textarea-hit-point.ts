@@ -1,0 +1,176 @@
+/**
+ * 「点击坐标 → 文本第几个字」的纯排版计算（零依赖，不碰任何小程序 API）。
+ *
+ * ## 它解决的是什么
+ * iOS 18 + 微信原生 `textarea` 有个绕不过去的缺陷：**轻点聚焦时光标一律回到文本开头**
+ * （微信开放社区置顶帖；本项目 2026-12-04 用裸 textarea 实测同样中招，见 D-211）。
+ * 官方明确 `cursor` 属性无效，也拿不到 `bind:focus` 的 cursor。
+ *
+ * 2026-12-04 的两条实测把路重新打开了：
+ * 1. 点原生 textarea 时，**外层 `View` 的 `onTouchStart` 能收到坐标**
+ *    （实测 x=202 y=260）—— 也就是「用户点在哪」这件事我们其实是知道的；
+ * 2. 受控 `focus` + `selection-start`/`selection-end` **能把光标钉到指定位置**
+ *    （实测「聚焦到第三段行首」成功）。
+ *
+ * 剩下的唯一缺口就是：**把 (x, y) 换算成文本索引**。这个文件干这件事。
+ *
+ * ## 为什么能算准
+ * 文本框是 `autoHeight`（D-209 起全项目如此），内容整块展开、内部不滚动 ——
+ * 于是「点击点相对内容区左上角的偏移」与「排版坐标」是同一个坐标系，不用补偿 scrollTop。
+ *
+ * ## 精度与已知误差（诚实）
+ * - 中文按整字宽、英文/数字按半宽估算或由调用方注入的 `measure` 精确测量；
+ * - 微信内部走的是 iOS CoreText，与我们的排版会有**亚像素级**差异，连续点击同一处
+ *   可能落在相邻字符上；但只要「行」对得上，用户就能在正确的一段里编辑，
+ *   这与现在「永远回到开头」是本质差别；
+ * - ⛔ 本函数**不做**「猜不准就不动」以外的花活：算出的索引一律夹在 `[0, len]`。
+ */
+
+export interface CaretHitInput {
+  text: string
+  /** 内容区宽度（px，已扣掉 padding/border） */
+  width: number
+  /** 行高（px） */
+  lineHeight: number
+  /** 点击点相对内容区左上角的 x（px，已扣掉 padding-left） */
+  x: number
+  /** 点击点相对内容区左上角的 y（px，已扣掉 padding-top） */
+  y: number
+  /**
+   * 单字符宽度测量。调用方用 canvas `measureText` 时最准；
+   * 不给则用中文＝整字宽、其余＝半宽的估算。
+   */
+  measure?: (ch: string, fontSize: number) => number
+  /** 估算用的字号（`measure` 缺省时必给） */
+  fontSize?: number
+}
+
+/** 一个字符在排版中的位置：所在行 + 行内左边界 */
+interface Row {
+  /** 本行第一个字符的全局索引 */
+  start: number
+  /** 本行结束（不含）的全局索引 */
+  end: number
+  /** 本行每个字符的左边界（相对内容区左边），长度 = end - start */
+  xs: number[]
+  /** 本行每个字符的宽度，长度 = end - start */
+  ws: number[]
+}
+
+/**
+ * 默认宽度估算：CJK（含全角标点）按整字宽，其余按 0.52 字宽。
+ *
+ * 0.52 是对 Latin 平均值的经验数（`i`/`l` 远窄、`W`/`m` 远宽）；
+ * 只在调用方拿不到 canvas 测量时兜底，真实项目应尽量走 `measure`。
+ */
+export function estimateCharWidth(ch: string, fontSize: number): number {
+  if (ch === '\t') return fontSize * 2
+  const code = ch.codePointAt(0) || 0
+  // CJK 统一表意文字 / 中文标点 / 全角字符
+  if (
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe4f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6)
+  ) {
+    return fontSize
+  }
+  return fontSize * 0.52
+}
+
+/** 按容器宽度折行，产出每一行的字符范围与逐字边界（内部用，导出仅为门禁可测） */
+export function layoutRows(
+  text: string,
+  width: number,
+  fontSize: number,
+  measure?: (ch: string, fontSize: number) => number,
+): Row[] {
+  const w = (ch: string) => {
+    const raw = measure ? measure(ch, fontSize) : estimateCharWidth(ch, fontSize)
+    return Number.isFinite(raw) && raw > 0 ? raw : estimateCharWidth(ch, fontSize)
+  }
+  const rows: Row[] = []
+  let start = 0
+  let xs: number[] = []
+  let ws: number[] = []
+  let acc = 0
+  const flush = (end: number) => {
+    rows.push({ start, end, xs, ws })
+    start = end
+    xs = []
+    ws = []
+    acc = 0
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    // 硬换行：换行符本身不占位（textarea 的 `\n` 只断行）
+    if (ch === '\n') {
+      flush(i)
+      start = i + 1
+      continue
+    }
+    const cw = w(ch)
+    // 只有本行已经有内容时才可能折行，避免 width 极小时死循环
+    if (acc + cw > width && xs.length > 0) {
+      flush(i)
+    }
+    xs.push(acc)
+    ws.push(cw)
+    acc += cw
+  }
+  rows.push({ start, end: text.length, xs, ws })
+  return rows
+}
+
+/**
+ * 把点击点换算成**光标索引**（插到这个索引之前）。
+ *
+ * @returns 0..text.length 的整数
+ */
+export function caretIndexFromPoint(input: CaretHitInput): number {
+  const { text, width, lineHeight, x, y, measure, fontSize } = input
+  const len = text.length
+  if (len === 0) return 0
+  const fs = Number.isFinite(fontSize) && (fontSize as number) > 0 ? (fontSize as number) : 16
+  const w = Number.isFinite(width) && width > 0 ? width : 1
+  const lh = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : fs * 1.5
+  const rows = layoutRows(text, w, fs, measure)
+  if (rows.length === 0) return 0
+
+  // ① 纵向定行：点击点落在哪一行（夹在有效范围）
+  const rawRow = Math.floor(Math.max(0, y) / lh)
+  const rowIdx = Math.min(rows.length - 1, Math.max(0, rawRow))
+  const row = rows[rowIdx]
+
+  // ② 空行（含 `\n` 之前的空段）：光标就落在这一行的行首
+  if (row.xs.length === 0) return Math.min(len, Math.max(0, row.start))
+
+  // ③ 横向定字：找「点击点离哪个字符边界最近」
+  //
+  // 平局规则：**取右**（`<=`）。点在字符正中时，光标放到该字符**之后** ——
+  // 与 iOS 原生的手感一致（用户点一个字通常是想在它后面接着写），也让「点行尾右侧」
+  // 与「点最后一个字中间」得到同一个结果。
+  const px = Math.max(0, x)
+  let best = 0
+  let bestDist = Infinity
+  for (let i = 0; i < row.xs.length; i += 1) {
+    const left = row.xs[i]
+    const right = left + row.ws[i]
+    // 光标边界只有 left / right 两种落点
+    const dLeft = Math.abs(px - left)
+    if (dLeft < bestDist) {
+      bestDist = dLeft
+      best = i
+    }
+    const dRight = Math.abs(px - right)
+    if (dRight <= bestDist) {
+      bestDist = dRight
+      best = i + 1
+    }
+  }
+  // 点在该行最右侧之外：光标落到行尾
+  const lastRight = row.xs[row.xs.length - 1] + row.ws[row.ws.length - 1]
+  if (px >= lastRight) best = row.xs.length
+  return Math.min(len, Math.max(row.start, row.start + best))
+}
