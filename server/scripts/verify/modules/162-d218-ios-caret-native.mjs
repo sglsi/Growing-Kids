@@ -1,0 +1,200 @@
+// 模块 162：D-218「iOS 光标归原生，Textarea 只负责滚动避让」（2026-12-04）
+//
+// ── 为什么这个模块长这样（一轮一轮的真机结论，全都留着）────────────────────
+//   ① D-211：iOS 18 + 微信原生 textarea 轻点聚焦光标一律回开头（社区置顶帖 + 裸组件复现）。
+//   ② D-212/D-213：拿触摸坐标算字符索引 + `selection-*` + `focus` 边沿去钉光标，
+//      真机上「大致对（会串行）」，且多次点击后失效（`placedRef` 只在 blur 复位）。
+//   ③ D-214：为绕开串行把光标一律放末尾 ⇒ 思傅立刻指出「用户不能修改别处的内容」。
+//   ④ D-215/D-216/D-217：回到「点哪去哪」，用 `lineCount` 反算真实行高去校准。
+//      D-217 已证明这条反算会被 `minHeight` 撑高（32px vs 真实 22.4px）⇒ 越往下偏越多。
+//   ⑤ **D-218（本模块）—— 决定性证据，来自思傅 2026-12-04 22:50 的原话：**
+//      「光标第一次点击的时候落在正确的位置，**然后程序将光标又重新计算了一个位置**，
+//        光标又从正确位置跳到不正确的位置上。」
+//      ⇒ **原生点击定位本来就是准的**；那个「正确位置」只停留了几十毫秒（`PLACE_BLUR_MS=90`
+//        的回焦边沿），随后被我们自己算出来的索引覆盖 ⇒ 越往下错得越多。
+//      ⇒ **不是算得不够准，是不该算。** 整套「接管光标」连同算法库一并删除。
+//
+// ── 锁的是什么 ────────────────────────────────────────────────────────────
+//   A 证伪的资产必须真的消失（`src/lib/textarea-hit-point.ts` ⛔ 不许请回来）
+//   B 组件源码契约：
+//     · ⛔ 不许下发 `selection-start/end`、⛔ 不许造 `focus: false` 边沿
+//     · ⛔ 不许再持有 `iosSel` / `iosFocus` 这类选区状态，也没有第二套行高反算
+//     · ✅ `cursor` 仍只走**页面**那条通道（插数学符号 / OCR 回填 / 清空定位）
+//     · 触摸三件套仍只在 iOS + revealBox 时挂；handler 里一次 setState 都没有
+//     · 滚动比例 = 点击点在框内的**相对高度**（`(y − top) / height`），夹在 [0,1]
+//     · 长按 / 划动 / 度量未到 三种情况分别让步；`handleFocus` 与 touchend 只滚一次
+//   C 页面接线：三处长文本框仍把 `revealBox` 交给 Textarea，自己⛔ 不许再调 `kb.reveal`
+//   D 文档：D-218 在场并保留用户原话；D-211~D-217 与 P-087~P-093 的历史⛔ 不许删
+//
+// ── 诚实边界 ──────────────────────────────────────────────────────────────
+// ⛔ 本模块**不验证真机效果**：光标到底落在哪、那一行是否真的露出键盘上方，只有真机验收。
+// ⛔ 不得据本模块宣称「iOS 光标问题已解决」。
+
+import fs from 'fs'
+import path from 'path'
+import { Module } from '../lib/harness.mjs'
+
+const m = new Module('M162', 'D-218 iOS 光标归原生：Textarea 只负责滚动避让')
+
+const ROOT = path.resolve(process.cwd(), '..')
+const HIT = 'src/lib/textarea-hit-point.ts'
+const TA = 'src/components/ui/textarea.tsx'
+const DETAIL = 'src/pages/detail/index.tsx'
+const MEMORY = 'src/pages/memory/edit.tsx'
+const DECISION = 'docs/design/method/decision-log.md'
+const P093 = 'docs/design/method/proposals/P-093-光标归原生.md'
+
+const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
+/**
+ * 去掉整行注释后再做「⛔ 不许出现 xxx」的断言。
+ *
+ * 必须去注释：本组件顶部留着 D-211~D-217 的历史说明（那是证据，⛔ 不许删），
+ * 里面天然会出现 `caretHitFromPoint` / `placedRef` 这些词。拿原文去断言「不许出现」
+ * 只会逼下一个人去删历史。
+ */
+const stripComments = (src) =>
+  src
+    .split('\n')
+    .filter((l) => {
+      const t = l.trim()
+      return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*') || t.startsWith('*/'))
+    })
+    .join('\n')
+
+/* ==================== A 组：证伪的资产必须消失 ==================== */
+
+m.test('A 接管光标的算法库必须真的删掉（⛔ 不许请回来）', (c) => {
+  c.ok(!fs.existsSync(path.join(ROOT, HIT)),
+    '🔴 `src/lib/textarea-hit-point.ts`（坐标 → 字符索引）必须删除：D-218 已证伪这条路，' +
+    '留着它会诱使下一个人再算一次光标位置')
+  c.ok(!/textarea-hit-point/.test(stripComments(read(TA))), '⛔ textarea.tsx 不许再 import 那个算法库')
+})
+
+/* ==================== B 组：组件源码契约 ==================== */
+
+m.test('B1 ⛔ 不许再接管光标：没有 selection、没有 focus 边沿、没有第二套行高', (c) => {
+  const code = stripComments(read(TA))
+
+  c.ok(!/selectionStart|selectionEnd/.test(code),
+    '🔴 ⛔ 不许下发 `selection-start/end` —— 那就是「程序又把光标重新算了一遍」的那只手')
+  c.ok(!/setIosSel|setIosFocus|iosFocus|iosSel/.test(code),
+    '🔴 ⛔ 不许再持有选区 / 聚焦三态（D-218 整段删除；iOS 的选区归原生）')
+  c.eq((code.match(/\{\s*focus:\s*false\s*\}/g) || []).length, 0,
+    '🔴 全组件⛔ 一处 `{ focus: false }` 都不许有：那是强制失焦造边沿，`false` 在微信里还会直接收键盘')
+  c.ok(!/caretHitFromPoint|caretIndexFromPoint|solveWidthScale|caretRowRatio/.test(code),
+    '⛔ 换算函数不许回到组件里（D-218：不该算，而不是算得更准）')
+  c.ok(!/nativeLineHeightRef|lineMetricsRef|minHeightRef/.test(code),
+    '⛔ 不许再反算原生行高：`height / lineCount` 在 autoHeight+minHeight 下必被撑高（D-217 实测 32px vs 22.4px）')
+  c.ok(!/PLACE_BLUR_MS|PLACE_GUARD_MS|PLACE_METRICS_MS/.test(code),
+    '⛔ 摆位那三个常量必须一起走（只剩滚动的两个：TAP_REVEAL_DELAY_MS / REVEAL_METRICS_MS）')
+
+  // 页面通过 cursor 发起的定位必须保留（插数学符号 / OCR 回填 / 清空）
+  c.ok(/cursorProp !== null \? \{ cursor: cursorProp \}/.test(code),
+    '🔴 `cursor` 必须仍然只走页面这一条通道（不许因为撤销接管而把页面的定位能力一起废掉）')
+  c.ok(/const cursorProp = typeof cursor === "number" && cursor >= 0 \? cursor : null/.test(code),
+    '`-1` 在微信里是「置于末尾」，⛔ 不许当成定位请求')
+})
+
+m.test('B2 触摸只做滚动：handler 里一次 setState 都没有，比例来自框内相对高度', (c) => {
+  const code = stripComments(read(TA))
+
+  c.ok(/const placeEnabled = IS_IOS && \.\.\.?/.test(code) || /const placeEnabled = IS_IOS && !!revealBox/.test(code),
+    '必须同时满足「iOS」与「调用方传了 revealBox」才挂触摸')
+  c.ok(/\.\.\.\(placeEnabled[\s\S]{0,220}?onTouchStart/.test(code),
+    '触摸三件套只许在 placeEnabled 时挂载（安卓一个监听器都不加）')
+
+  const touch = code.slice(code.indexOf('const handleTouchStart'), code.indexOf('const handleTouchEnd'))
+  c.ok(/tapPointRef\.current = pt/.test(touch), '按下必须记下点击坐标（滚动比例要用它）')
+  c.ok(/rectRef\.current = null/.test(touch),
+    '🔴 按下必须作废旧矩形再量：上一次点击滚过一段，旧 `top` 会让比例整体偏掉')
+  c.ok(/measureBox\(\)/.test(touch), '按下必须当场量一次包裹层（top + height）')
+  c.ok(/tapScrollRef\.current = "pending"/.test(touch), '按下必须把这次点击标成 pending')
+  c.ok(!/set[A-Z][A-Za-z]*\(/.test(touch),
+    '⚠️ onTouchStart 里⛔ 不许 setState（会打断长按选词，也把触摸链路拖进 commit）')
+
+  const end = code.slice(code.indexOf('const handleTouchEnd'), code.indexOf('const handleLongPress'))
+  c.ok(/settleReveal\(\)/.test(end), '抬手必须结算滚动')
+  c.ok(/longPressRef\.current/.test(end), '长按必须跳过（系统选词/放大镜正在进行，滚一下就把选区推走了）')
+  c.ok(/TAP_MOVE_TOLERANCE/.test(end), '滑动超过阈值不算点击（正在看内容时别把页面推走）')
+
+  const settle = code.slice(code.indexOf('const settleReveal'), code.indexOf('const measureBox'))
+  c.ok(/\(pt\.y - rect\.top\) \/ rect\.height/.test(settle),
+    '🔴 滚动比例必须是「点击点在框内的相对高度」 —— 与排版无关，一行都不用猜（D-218）')
+  c.ok(/Math\.min\(1, Math\.max\(0, /.test(settle), '比例必须夹在 [0,1]（点在外壳 padding 上也不能越界）')
+  c.ok(!/caretRatio:\s*1\b/.test(code),
+    '⛔ 不许把比例写死成 1（＝点哪都到末尾，D-214 已被思傅否掉：那样改不了别处的内容）')
+  c.ok(/REVEAL_METRICS_MS/.test(settle),
+    '度量迟迟不回来必须有兜底（按 D-208 的「不许盲滚」口径，⛔ 不许拿旧矩形硬算）')
+  c.ok(!/cursor:|selection|focus:/.test(settle),
+    '🔴 settleReveal 里⛔ 不许出现任何 cursor / selection / focus 下发 —— 它只许调 reveal')
+})
+
+m.test('B3 聚焦只滚一次：点击路径与程序化聚焦分开（iOS 上两种事件顺序都见过）', (c) => {
+  const code = stripComments(read(TA))
+  const focus = code.slice(code.indexOf('const handleFocus'), code.indexOf('const handleLineChange'))
+
+  c.ok(/if \(!placeEnabled\) \{[\s\S]{0,240}?rb\.reveal\(rb\.selector\)/.test(focus),
+    '非 iOS（或没传 revealBox）必须原样调 reveal（不带比例），安卓行为⛔ 不许变')
+  c.ok(/tapScrollRef\.current === "pending"/.test(focus),
+    '点击引起的聚焦：滚动交给 settleReveal，这里⛔ 不许自己再滚一次')
+  c.ok(/tapScrollRef\.current === "done" && Date\.now\(\) - tapAtRef\.current < TAP_WINDOW_MS/.test(focus),
+    '本次点击的 reveal 已排上时⛔ 不许滚第二下（否则页面连滚两次，第二下通常还带错误假设）')
+  c.ok(/rb\.reveal\(rb\.selector\)\s*$|rb\.reveal\(rb\.selector\)\n/.test(focus),
+    '程序化聚焦（页面 focus 属性 / useCaret 回焦）只按 D-208 安全口径滚，不掺点击位置')
+})
+
+m.test('B4 lineChange 只管高度地板：行数/行高不再参与任何判断', (c) => {
+  const code = stripComments(read(TA))
+  const lineChange = code.slice(code.indexOf('const handleLineChange'), code.indexOf('const handleBlur'))
+
+  c.ok(/if \(h > 0\) \{/.test(lineChange), '高度仍然要写给地板（D-207：删行时页面不许跳）')
+  c.ok(!/const rows = /.test(lineChange), '⛔ 不许再把 lineCount 取出来用（那条换算已整段删除）')
+  c.ok(!/h \/ rows/.test(lineChange), '⛔ 不许再反算行高（autoHeight+minHeight 下必被撑高）')
+  c.ok(/if \(focusRef\.current\) setLockMin/.test(lineChange),
+    '只有聚焦期间才允许锁地板（未聚焦时高度该跟着内容走）')
+  c.ok(/prev == null \|\| h > prev \? h : prev/.test(lineChange), '地板只能升不能降')
+})
+
+/* ==================== C 组：页面接线 ==================== */
+
+m.test('C 三处长文本框仍把 revealBox 交给 Textarea，页面⛔ 不许自己再调 kb.reveal', (c) => {
+  const detail = read(DETAIL)
+  const memory = read(MEMORY)
+
+  c.ok(/export interface TextareaRevealBox/.test(read(TA)), '必须导出 TextareaRevealBox（页面要传的类型）')
+  c.ok(/revealBox=\{\{ selector: '#question-box', reveal: kb\.reveal \}\}/.test(detail),
+    '题干框必须把 revealBox 交给 Textarea')
+  c.ok(!/kb\.reveal\('#question-box'/.test(detail), '题干框页面侧⛔ 不许再调 kb.reveal（会滚两下）')
+  c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal \}\}/.test(detail),
+    '答案框（AnswerSolutionEditor）必须把 revealBox 透传下去')
+  c.ok(!/kb\.reveal\('#answer-box'/.test(detail), '答案框页面侧⛔ 不许调 kb.reveal')
+
+  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal \}\}/.test(memory),
+    '记忆页内容框必须把 revealBox 交给 Textarea')
+  c.ok(!/kb\.reveal\('#memory-content-box'/.test(memory), '记忆页内容框⛔ 不许再自己调 kb.reveal')
+})
+
+/* ==================== D 组：文档 ==================== */
+
+m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历史⛔ 不许删', (c) => {
+  const log = read(DECISION)
+
+  c.ok(/## D-218/.test(log), '🔴 决策日志必须有 D-218（光标归原生，撤销接管）')
+  c.ok(/又重新计算了一个位置/.test(log),
+    '🔴 必须保留思傅 2026-12-04 22:50 的原话「然后程序将光标又重新计算了一个位置」—— ' +
+    '这是「原生本来就准」的直接证据，也是这次回退的唯一依据')
+  c.ok(/越往后，差别越大|越往下/.test(log), '必须写清「越往下差别越大」这个现象及其归因')
+
+  // 历史⛔ 不许洗掉：每一步都是真机走过来的，删了就会有人重走一遍
+  for (const d of ['D-211', 'D-212', 'D-213', 'D-214', 'D-215', 'D-216', 'D-217']) {
+    c.ok(new RegExp(`## ${d}`).test(log), `历史决策 ${d} 必须留着（⛔ 不许因为是「错的版本」就删掉）`)
+  }
+  for (const p of ['P-088', 'P-089', 'P-090', 'P-091', 'P-092']) {
+    c.ok(fs.existsSync(path.join(ROOT, `docs/design/method/proposals/${p}`)) ||
+      fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith(p)),
+      `历史提案 ${p} 必须留着`)
+  }
+  c.ok(fs.existsSync(path.join(ROOT, P093)), '🔴 必须留下提案 P-093（光标归原生）')
+})
+
+export default m
