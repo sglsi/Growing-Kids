@@ -367,6 +367,20 @@ m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历�
     '必须写清「键盘高度还有 bindfocus 的 detail.height 这个同步来源」，否则下一个人还会只靠 onKeyboardHeightChange')
   c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-095-锁高与键盘高度.md')),
     '🔴 必须留下提案 P-095（锁高与键盘高度：业界对照 + 四级备选 + 验收清单）')
+
+  /* 🔴 D-221：把「推不上去」的四个环节写清楚，防止下一轮又在同一个位置打补丁 */
+  c.ok(/## D-221/.test(log), '🔴 决策日志必须有 D-221（键盘高度回写状态）')
+  c.ok(/从未写回|只用于局部|只进了这一次调用/.test(log),
+    '🔴 必须写清 D-220 的真正断裂：取到了键盘高度却只放进局部变量、没回写状态 —— ' +
+    '这是本轮所有现象的共同根因，不写下来就会有人再踩一次')
+  c.ok(/bottomPadding/.test(log), '必须写清「留白用的是状态」，所以局部变量再对也没用')
+  c.ok(/double-subtract|两次相减|双重相减/.test(log),
+    '必须写清 windowHeight 语义歧义：已含键盘时再减一次会把可见区算成极小值')
+  c.ok(/maxScroll|滚得动|内容高.*容器高/.test(log),
+    '必须写清「scroll-view 只有内容高 > 容器高才滚」这一环 —— 它是「算出 dy 也滚不动」的机制')
+  c.ok(/42%|KB_FALLBACK_RATIO/.test(log), '必须写清兜底估值的口径与「只 iOS」的理由')
+  c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-096-键盘遮挡的完整排查.md')),
+    '🔴 必须留下提案 P-096（把「推上去」拆成四个可验证环节 + 业界对照 + 验收清单）')
 })
 
 export default m
