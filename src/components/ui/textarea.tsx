@@ -336,6 +336,7 @@ const Textarea = React.forwardRef<
     cursorSpacing = 24 + getSafeAreaInsets().bottom,
     showConfirmBar = true,
     adjustPosition = true,
+    holdKeyboard,
     // 去掉 iOS 原生内边距：壳已经给了 px-3 py-2，再叠一层原生 padding 会让
     // 文字起点与选区手柄位置对不上（"选字时手柄偏一截"的成因之一）
     disableDefaultPadding = true,
@@ -413,6 +414,38 @@ const Textarea = React.forwardRef<
    * 安卓原生光标与键盘避让本来就正常，⛔ 一个监听器都不要挂。
    */
   const placeEnabled = IS_IOS && !!revealBox
+
+  /**
+   * 🔴 **D-219：iOS 下这个框必须「点页面不收起键盘」（`holdKeyboard`）。**
+   *
+   * ## 它治的是什么（思傅 2026-12-05 真机描述的死循环）
+   * ```
+   * 点框 → 键盘弹出，光标在开头
+   *   ↓ 手指在框上滑动，想找要改的那一句
+   *   iOS 把这次滑动当成「点击页面」⇒ 键盘收起、textarea 失焦
+   *   ↓ 找到位置后点一下
+   *   重新聚焦 ⇒ 光标又回到开头
+   * ```
+   * ⇒ 用户永远走不到想编辑的位置。安卓没有这个问题（安卓滑动不失焦）。
+   *
+   * ## 为什么是这个属性，而不是又去算光标
+   * 微信 `textarea` 的 `hold-keyboard` 官方语义就是「**focus 时，点击页面的时候不收起键盘**」
+   * （Taro 侧为 `holdKeyboard`，`@tarojs/components/types/Textarea.d.ts` 有声明，仅 weapp）。
+   * 它是**客户端行为开关**，不是我们猜的位置补偿 —— 键盘不收 ⇒ textarea 不失焦 ⇒
+   * 光标一直在原地 ⇒ 点哪儿就是哪儿（D-218 已确证「原生点击定位本来就准」）。
+   *
+   * ## 为什么只给「iOS + 传了 revealBox」的框开
+   * - 安卓本来正常：⛔ 不出现这个键，逐字节不变；
+   * - `revealBox` 是本项目「长文本编辑框」的标志（题干 / 答案 / 记忆内容）；
+   *   搜索框、短输入这类**不该**常驻键盘 —— 用户点结果列表时键盘不收会挡住列表。
+   * - 调用方仍可用 `holdKeyboard` 显式覆盖（想要/不想要都以调用方为准）。
+   *
+   * ## 收键盘怎么办（不会被这个属性锁死）
+   * 键盘上方那条 `showConfirmBar` 有「完成」，点它照常收起；页面跳转 / 保存也会收。
+   * ⛔ 不要为此再写 `focus: false` 去「强制失焦」—— 那正是 D-218 删掉的东西。
+   */
+  const holdKeyboardProp =
+    typeof holdKeyboard === "boolean" ? holdKeyboard : IS_IOS && !!revealBox
   /** 页面把 `kb.reveal` 原样传进来；用 ref 存一份，免得给 handleFocus 加依赖 */
   const revealBoxRef = React.useRef<TextareaRevealBox | undefined>(revealBox)
   revealBoxRef.current = revealBox
@@ -891,6 +924,11 @@ const Textarea = React.forwardRef<
         cursorSpacing={cursorSpacing}
         showConfirmBar={showConfirmBar}
         adjustPosition={adjustPosition}
+        /**
+         * 🔴 D-219：`holdKeyboard` 只在需要时常驻键盘（iOS + `revealBox`）。
+         * ⛔ 安卓不许出现这个键（原生本来就不失焦，加了只是多一处差异）。
+         */
+        {...(holdKeyboardProp ? { holdKeyboard: true } : undefined)}
         disableDefaultPadding={disableDefaultPadding}
         /**
          * ⚠️ `value` 必须**一直出现**（非受控调用方则整键不出现）。

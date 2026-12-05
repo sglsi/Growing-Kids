@@ -155,6 +155,36 @@ m.test('B4 lineChange 只管高度地板：行数/行高不再参与任何判断
   c.ok(/prev == null \|\| h > prev \? h : prev/.test(lineChange), '地板只能升不能降')
 })
 
+/* ==================== B5：D-219 键盘常驻 ==================== */
+
+m.test('B5 iOS 编辑框必须「点页面不收起键盘」：修掉滑动查找位置的死循环', (c) => {
+  const code = stripComments(read(TA))
+
+  /**
+   * 思傅 2026-12-05 真机描述（死循环）：
+   *   点框 → 键盘弹出、光标在开头 → 手指滑动想找要改的那句 → **iOS 把滑动当点击页面，
+   *   键盘收起 / 失焦** → 找到位置点一下 → 重新聚焦，光标又回开头 ⇒ 永远改不到别处。
+   * 安卓没有这个问题（滑动不失焦）。
+   *
+   * 官方解药就是 `hold-keyboard`（Taro：`holdKeyboard`）——「focus 时，点击页面的时候
+   * 不收起键盘」。它是客户端行为开关，不是我们猜的位置补偿。
+   */
+  c.ok(/holdKeyboard/.test(code), '🔴 必须使用 `holdKeyboard`（微信 hold-keyboard）：滑动时键盘不许收')
+  c.ok(
+    /typeof holdKeyboard === "boolean" \? holdKeyboard : IS_IOS && !!revealBox/.test(code),
+    '默认值必须是「iOS + 传了 revealBox 才开」：搜索框等短输入不该常驻键盘，安卓一个属性都不加',
+  )
+  c.ok(
+    /\{\.\.\.\(holdKeyboardProp \? \{ holdKeyboard: true \} : undefined\)\}/.test(code),
+    '⛔ 必须条件展开：安卓不许出现这个键（逐字节不变），也⛔ 不许写死 false（微信里 false 就是默认值，但会多一处差异）',
+  )
+  c.ok(!/\{ holdKeyboard: false \}/.test(code), '⛔ 不许下发 holdKeyboard: false')
+  c.ok(
+    !/holdKeyboard[\s\S]{0,120}focus: false/.test(code),
+    '⛔ 不许用 `focus: false` 实现收键盘 —— D-218 已删掉的那套「强制失焦」会重置选区',
+  )
+})
+
 /* ==================== C 组：页面接线 ==================== */
 
 m.test('C 三处长文本框仍把 revealBox 交给 Textarea，页面⛔ 不许自己再调 kb.reveal', (c) => {
@@ -195,6 +225,17 @@ m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历�
       `历史提案 ${p} 必须留着`)
   }
   c.ok(fs.existsSync(path.join(ROOT, P093)), '🔴 必须留下提案 P-093（光标归原生）')
+
+  c.ok(/## D-219/.test(log), '🔴 决策日志必须有 D-219（holdKeyboard 破死循环 + 短框整块置顶）')
+  c.ok(/死循环/.test(log),
+    '🔴 必须写清「滑动 → 收键盘 → 再点 → 光标回开头」这个死循环（思傅 2026-12-05 的原话场景）')
+  c.ok(/hold-keyboard/.test(log),
+    '必须写明用的是官方 `hold-keyboard`（2.8.2）而不是又去算光标 —— 这是「先参考业界、不埋头死磕」的落点')
+  c.ok(/点击页面的时候不收起键盘/.test(log), '必须照录官方属性说明原文，防止下一个人靠猜理解它')
+  c.ok(/没有明说是否覆盖「滚动手势」|没有明说/.test(log),
+    '⚠️ 必须写明诚实边界：官方原文只说「点击页面」，滚动手势是否覆盖未确证，⛔ 不许当成已解决')
+  c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-094-键盘常驻.md')),
+    '必须留下提案 P-094（键盘常驻 + 业界做法对照）')
 })
 
 export default m

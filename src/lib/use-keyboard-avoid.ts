@@ -122,13 +122,29 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
         const info = Taro.getWindowInfo?.() || Taro.getSystemInfoSync()
         const windowHeight = info?.windowHeight || 0
         if (!windowHeight) return
+        const h = typeof rect.height === 'number' ? rect.height : 0
+        /**
+         * 🔴 **D-219：整块塞得进可见区时，忽略点击比例，把**整块**顶到键盘上方。**
+         *
+         * 思傅 2026-12-05：「iOS 下软键盘弹出后会覆盖住文本框的一部分内容，
+         * 最好是能够将文本框置于软键盘的上方，以方便用户查阅文本框中的内容」。
+         *
+         * 这条对**短框**（答案框、只有几行的题干）是能做到的，而且比「只露光标那一行」更符合
+         * 他实际要的东西 —— 他要的是「看见整块内容」，不只是看见光标。安卓 `adjustPosition`
+         * 本来就是这个效果，这里是在 iOS 的 `ScrollView` 内部滚动里手工补上。
+         *
+         * ⚠️ **长框（比可见区还高）物理上做不到整块置顶**，仍按 `caretRatio` 只露出点到的那一段；
+         * ⛔ 不许因此把整框顶上去 —— 那会把用户正在看的上面几行全推出屏幕（D-208 踩过）。
+         */
+        const visibleBottom = windowHeight - Math.max(0, kbRef.current)
+        const wholeBoxFits = h > 0 && h <= visibleBottom
         const dy = computeRevealScroll({
           top: rect.top,
           bottom: rect.bottom,
-          height: typeof rect.height === 'number' ? rect.height : 0,
+          height: h,
           windowHeight,
           keyboardHeight: kbRef.current,
-          caretRatio: opts?.caretRatio,
+          caretRatio: wholeBoxFits ? undefined : opts?.caretRatio,
         })
         if (dy <= 0) return
         const next = scrollTopRef.current + dy

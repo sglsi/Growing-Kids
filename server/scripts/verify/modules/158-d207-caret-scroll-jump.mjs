@@ -228,7 +228,15 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
   // C1 reveal 必须走纯函数，且不得残留「只按底边算」的旧公式
   c.ok(/computeRevealScroll\(\{/.test(kb), 'reveal 必须调用 computeRevealScroll')
   c.ok(!/rect\.bottom\s*-\s*visibleBottom/.test(kb), '⛔ 不得残留「底边 − 可见底」旧公式')
-  c.ok(/caretRatio:\s*opts\?\.caretRatio/.test(kb), 'reveal 必须把 caretRatio 透传进纯函数')
+  c.ok(
+    /caretRatio:\s*(?:wholeBoxFits\s*\?\s*undefined\s*:\s*)?opts\?\.caretRatio/.test(kb),
+    'reveal 必须把 caretRatio 透传进纯函数（短框整块置顶时例外，见下一条）',
+  )
+  c.ok(
+    /const wholeBoxFits = h > 0 && h <= visibleBottom/.test(kb),
+    '🔴 D-219：整块塞得进可见区时必须改走「整块顶到键盘上方」—— 思傅 2026-12-05 要的是' +
+      '「看见整块内容」而不只是看见光标那一行；长框仍按比例（物理上放不下整块）',
+  )
 
   // C2 题干：两个分支都要走 revealQuestionBox；比例口径必须**真的是个位置**
   //
@@ -287,7 +295,7 @@ m.test('C2 D-208：兜底口径必须自己安全，且事实必须写进源码'
   c.ok(/bindfocus/.test(src) && /没有\s*`?cursor`?/.test(src), 'scroll-reveal.ts 顶部必须写明「bindfocus 没有 cursor」的实测事实')
   c.ok(/bindfocus|focus 事件里没有光标/.test(kbRaw), 'use-keyboard-avoid.ts 必须写明同一事实（否则又会把它当光标来源）')
   // C2-5 兜底口径必须在纯函数里（hook 只负责量位置、传参数，不自己算位移）
-  c.ok(/caretRatio:\s*opts\?\.caretRatio/.test(kb), 'reveal 必须把 caretRatio 交给纯函数')
+  c.ok(/caretRatio:\s*(?:wholeBoxFits\s*\?\s*undefined\s*:\s*)?opts\?\.caretRatio/.test(kb), 'reveal 必须把 caretRatio 交给纯函数')
   c.ok(!/rect\.bottom\s*-\s*visibleBottom/.test(kb), '⛔ 不得在 hook 里再写一套「底边 − 可见底」')
 })
 
