@@ -106,6 +106,17 @@ export interface KeyboardAvoid {
    * 前者是 `reveal` 算出 0（kb 当 0 用），后者是滚到内容末尾再也滚不动。
    */
   reportKeyboardHeight: (height: number) => void
+  /**
+   * 🔴 **键盘弹起后的「可见编辑区」高度**（`windowHeight − 键盘高`），键盘收起时为 **0**。
+   *
+   * 交给 `ui/Textarea` 的 `revealBox.visibleHeight`，用来把「限高」的框压到可见区以内：
+   * 框高 ≤ 可见区 ⇒ `useKeyboardAvoid` 走「整块顶到键盘上方」，用户能看见整块内容，
+   * 而不是「上半截在屏幕外、下半截在键盘下」。
+   *
+   * ⚠️ 它守恒于 `baseWin`（键盘弹起前的窗口高）而不是当前 `windowHeight`：
+   *    当前值可能已经被键盘压缩，再减一次就是双重相减。
+   */
+  visibleHeight: number
   /** 主动把 ScrollView 滚到指定位置（删除列表项后原位补偿用） */
   scrollTo: (top: number) => void
 }
@@ -161,6 +172,13 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    * 「窗口是不是已经被键盘吃了」——比猜平台行为可靠。
    */
   const baseWinRef = useRef(0)
+  /**
+   * `baseWinRef` 的**可渲染副本**（D-222）。
+   *
+   * `baseWinRef` 只在副作用里读，不进渲染；但「可见编辑区高度」要交给 `Textarea` 决定框高，
+   * 必须触发渲染 ⇒ 同一个值多存一份 state。只在首次挂载写一次，之后不变。
+   */
+  const [baseWinH, setBaseWinH] = useState(0)
 
   useEffect(() => {
     const onChange = (res: KeyboardChange) => {
@@ -177,7 +195,10 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
      */
     try {
       const wh = Number((Taro.getWindowInfo?.() || Taro.getSystemInfoSync())?.windowHeight) || 0
-      if (wh > 0) baseWinRef.current = wh
+      if (wh > 0) {
+        baseWinRef.current = wh
+        setBaseWinH(wh)
+      }
     } catch {
       /* 取不到就退化为「拿当前 windowHeight 当基准」（见 reveal 里的兜底） */
     }
@@ -312,10 +333,29 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     return winH > 0 ? Math.max(basePadding + keyboardHeight, winH) : basePadding + keyboardHeight
   })()
 
+  /**
+   * 🔴 **D-222：键盘弹起后的可见编辑区高度。**
+   *
+   * 思傅 2026-12-05 第三个问题：「文本框会有一个高度，但进入编辑时这个高度的框不会全部显示在
+   * 屏幕中（下部有半个界面的软键盘）……程序需要适配不同机型」。
+   *
+   * 框高原来是**写死的 280**（`ui/Textarea` 的 `maxHeight` 默认值），而可见区随机型/键盘高度变化：
+   * iPhone 12 约 460、iPhone SE 约 340、横屏更小。框高超过可见区时，
+   * `computeRevealScroll` 会判成「长框」⇒ **一像素都不滚** ⇒ 框下半截永远埋在键盘下。
+   *
+   * 把可见区高度暴露出去、由 `Textarea` 用它给框高设上限，是**唯一与机型无关**的解法：
+   * 无论屏多大、键盘多高，编辑态下框永远整块放得进可见区。
+   *
+   * 键盘收起（`keyboardHeight = 0`）时返回 0 ⇒ 调用方不设上限 ⇒ 保持原样（不编辑时不需要）。
+   */
+  const visibleHeight =
+    keyboardHeight > 0 && baseWinH > 0 ? Math.max(0, baseWinH - keyboardHeight) : 0
+
   return {
     scrollTop,
     onScroll,
     keyboardHeight,
+    visibleHeight,
     bottomPadding,
     reveal,
     reportKeyboardHeight,

@@ -238,10 +238,13 @@ import { getSafeAreaInsets } from "@/lib/safe-area"
  */
 export interface TextareaRevealBox {
   /**
-   * 包裹容器选择器（`useKeyboardAvoid().reveal` 的量点）。
+   * 包裹容器选择器 —— ⚠️ **D-222 起只作语义标识，组件内部不再用它测量**。
    *
-   * ⚠️ 量的是**容器**不是 textarea：原生组件在部分机型上给的是「原生层坐标」，
-   * 而容器是 WebView 层坐标（`use-keyboard-avoid.ts` 里写死了这条）。
+   * 历史：以前 `reveal(selector)` 量的是这个区块。但区块里还有标题、符号栏、提示语、
+   * 卡片 padding（实测多出 130~180px），导致「框高 ≤ 可见区」被误判成「长框」
+   * ⇒ 一像素不滚 ⇒ 框被键盘盖住。现在量的是 `Textarea` 自己的包裹层（见 `measureSelector`）。
+   *
+   * 保留这个字段是为了调用方可读（一眼看出这块属于哪个区域），⛔ 不要指望改它能改变滚动。
    */
   selector: string
   /** 页面把 `useKeyboardAvoid().reveal` 原样传进来即可 */
@@ -256,6 +259,13 @@ export interface TextareaRevealBox {
    * 不传也不崩（老调用方兼容），只是回到 D-220 的行为。
    */
   reportKeyboardHeight?: (height: number) => void
+  /**
+   * 🔴 **D-222：键盘弹起后的可见编辑区高度**（`useKeyboardAvoid().visibleHeight`，直接透传）。
+   *
+   * 用来把「限高」压到可见区以内 —— 见 `maxHeight` 的说明与组件内 `capH` 的实现。
+   * 不传（或为 0）⇒ 退回写死的 `maxHeight`，行为与 D-220 一致。
+   */
+  visibleHeight?: number
 }
 
 /** 平台只取一次：`getSystemInfoSync` 每次调用都有开销，而这个值在运行期不会变 */
@@ -304,6 +314,14 @@ const TAP_MOVE_TOLERANCE = 10
  * 每次都向原生 textarea `setData` 一次高度 ⇒ 光标被打断（D-210 的同一类伤害）。
  */
 const LOCK_RELEASE_SLACK = 24
+
+/**
+ * 🔴 **D-222：框高比「键盘弹起后的可见区」再预留多少 px。**
+ *
+ * 上下各 12px 的观感留白。**不是**为了补偿容器 padding —— `reveal` 量的是框自身
+ * （`measureSelector`），外面的卡片/标题/符号栏都不参与，见 `capH` 里的说明。
+ */
+const CAP_VISIBLE_RESERVE = 24
 
 export interface TextareaProps
   extends React.ComponentPropsWithoutRef<typeof TaroTextarea> {
@@ -451,6 +469,27 @@ const Textarea = React.forwardRef<
    * 原生 textarea 的 `boundingClientRect` 在部分机型上是「原生层坐标」，不能用来定地板。
    */
   const boxIdRef = React.useRef(`gk-ta-box-${Math.random().toString(36).slice(2, 8)}`)
+
+  /**
+   * 🔴 **D-222：`reveal` 的量点 —— 量「框自己」，不再量页面给的区块。**
+   *
+   * 思傅 2026-12-05：「文本框会有一个高度，但进入编辑时这个高度的框不会全部显示在屏幕中」。
+   *
+   * 病因不在框高，在**测量对象**：调用方传的是 `#answer-box` / `#question-box` 这种
+   * **整块区域**，里面还有「答案与解题过程」标题、`MathSymbolBar` 符号栏、卡片 padding、
+   * 底部那行提示语。实测这一圈加起 130~180px，于是 `rect.height` 比框高大一截：
+   * - 内容一长（限高 280）⇒ 整块 460+ ⇒ 超过可见区 ⇒ `computeRevealScroll` 判成「长框」
+   *   ⇒ 按「不许盲滚」的铁律 **返回 0** ⇒ 框一像素都不滚 ⇒ 下半截埋在键盘下；
+   * - 反过来，判断「整块塞得下就顶到键盘上方」时，被顶上去的也是**整块区域**，
+   *   标题和符号栏先占掉可见区，真正要编辑的框只剩一小条。
+   *
+   * 量框自身就全对了：`h` 就是用户看得见、要编辑的那一块（限高时等于 `cappedH`），
+   * `wholeBoxFits` 与 `capH ≤ 可见区` 天然一致 ⇒ 一定走「整块顶到键盘上方」。
+   *
+   * 用包裹层（`boxIdRef`，`boxStyle` 那层）而不是原生 textarea：原生组件在部分机型上报
+   * 「原生层坐标」，而包裹层是普通 View，WebView 层坐标，与 `scroll-view` 的 `scrollTop` 同坐标系。
+   */
+  const measureSelector = React.useMemo(() => `#${boxIdRef.current}`, [])
   /**
    * 地板高度（px）：取「内容高度」的原点，所以必须压在一层**没有 padding/border** 的
    * 包裹层上（见下 `boxStyle`）。老实现压在内层原生 textarea 上，是 iOS 光标乱跑的根源（D-210）。
@@ -483,8 +522,36 @@ const Textarea = React.forwardRef<
      * 没有任何收益。⛔ 安卓一律 0，逐像素与改动前一模一样。
      */
     if (!IS_IOS) return 0
-    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
-  }, [maxHeight])
+    if (!(Number.isFinite(n) && n > 0)) return 0
+    const raw = Math.round(n)
+
+    /**
+     * 🔴 **D-222：上限还要受「键盘弹起后的可见区」约束 —— 这是机型适配的那一刀。**
+     *
+     * 思傅 2026-12-05：「文本框会有一个高度，但点击进入编辑时，这个高度的框**不会全部显示在
+     * 屏幕中**（下部有半个界面的软键盘）……程序需要适配不同机型」。
+     *
+     * 写死的 280 在 iPhone 12（可见区约 460）放得下，但可见区随机型/键盘高度变化：
+     * 小屏机、横屏、系统大字体、第三方输入法都会让它变小。**一旦框高 > 可见区**，
+     * `computeRevealScroll` 就判成「长框」⇒ 按「不许盲滚」的铁律**一像素都不滚**
+     * ⇒ 框下半截永远埋在键盘底下，用户只能「上面看不见 / 下面看不见」二选一。
+     *
+     * 所以框高必须**跟着可见区走**：`min(调用方上限, 可见区 − 余量)`。
+     * 这样「框整块放得进可见区」恒成立 ⇒ `wholeBoxFits` 恒为真 ⇒ 聚焦时整块顶到键盘上方
+     * ⇒ 整块可见（框内滚动看剩下的行）。任何机型都是同一个结论，不需要按机型调常量。
+     *
+     * 余量 24px：上下各留 12px，纯观感，不是补偿 —— 因为 `reveal` 现在量的是**框自己**
+     * （`boxIdRef`，见 `measureSelector`），不含外面卡片的 padding，不需要再为它让位。
+     *
+     * ⚠️ 键盘收起时 `visibleHeight = 0` ⇒ 不设限，回到调用方给的 `maxHeight`（不编辑不需要压）。
+     */
+    const vh = Number(revealBox?.visibleHeight)
+    if (Number.isFinite(vh) && vh > 0) {
+      const avail = Math.round(vh - CAP_VISIBLE_RESERVE)
+      if (avail > 0) return Math.min(raw, avail)
+    }
+    return raw
+  }, [maxHeight, revealBox?.visibleHeight])
 
   /**
    * 内容是否已经越过上限。
@@ -635,7 +702,7 @@ const Textarea = React.forwardRef<
           tapPointRef.current = null
           // 兜底：不知道点在哪 ⇒ 交回 D-208 的「不许盲滚」口径（长框一 px 不滚）
           revealBoxRef.current?.reveal(
-            revealBoxRef.current.selector,
+            measureSelector,
             // D-220：键盘高度也带上，否则「整块塞得下就整块顶上去」会因为 kb=0 而失效
             focusKbRef.current > 0 ? { keyboardHeight: focusKbRef.current } : undefined,
           )
@@ -840,7 +907,7 @@ const Textarea = React.forwardRef<
       if (rb) {
         if (!placeEnabled) {
           // 安卓 / 没带 revealBox：与改动前**逐字节一致**，页面原来怎么调就怎么调
-          rb.reveal(rb.selector)
+          rb.reveal(measureSelector)
         } else if (tapScrollRef.current === "pending") {
           /**
            * 用户「点」出来的聚焦，且度量还没到：focus 可能比 touchend 先到（iOS 上两种顺序
@@ -853,7 +920,7 @@ const Textarea = React.forwardRef<
            * 程序化聚焦（页面 `focus` 属性 / `useCaret` 回焦）或手势不是点击：
            * 只按 D-208 的安全口径把框顶进可见区 —— 长框一 px 不滚，短框顶到键盘上方。
            */
-          rb.reveal(rb.selector, revealOpts)
+          rb.reveal(measureSelector, revealOpts)
         }
       }
 

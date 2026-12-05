@@ -8282,3 +8282,130 @@ iPhone 12：窗口 797 / 键盘 340 / 框高 314 / 框顶 281：
 - 真机（⛔ 待思傅验收）：① 框顶在屏幕中部时点它，**整块**落到键盘上方（不再是 1/6）；
   ② 长内容**能滑到末尾那十几行**；③ 短内容不需要「一行行点光标」；
   ④ 键盘「完成」能收起，收起后底部不留大片空白；⑤ 安卓逐像素不变。
+
+## D-222 记忆页「故障依旧」不是两套模板，是留白接在 `ScrollView` 自身；框整块显示不了是量错了对象（2026-12-05）
+
+### 一、思傅的原话（两个新问题）
+
+> 「在 iOS 系统中，记忆页面中的文本框和题目详情页面中的文本框是不是用的两个模板，当前在题目详情页面中的文本框功能能够好一些，记忆页面中的文本框故障依旧，题目详情页面中的文本框应该只比记忆页面中的文本框多了一个数学符号输入的功能……最好是相同功能的模块能够使用同一个模块，这样符合模块化设计要求」
+
+> 「现在题目详情页面中的文本框有一个问题：文本框中文字内容较多时，文本框会有一个高度，但当点击进入该文本框进行编辑时，这个高度的文本框不会全部显示在屏幕中（下部有半个界面的软键盘），这样在进行文字上下滑动中，要么上面的文本框中的文字内容显示不全，要么下面文本框中的文字内容显示不全……我们的程序是需要适配不同机型的」
+
+### 二、问题一：**不是两套模板**，两页用的是同一份组件
+
+先说结论，免得后面又有人去「统一组件」：
+
+```
+src/components/ui/textarea.tsx       ← 唯一实现（1151 行，题干 / 答案 / 记忆内容 / 识别 / 文档编辑全用它）
+```
+
+两页都 `import { Textarea } from '@/components/ui/textarea'`，都传了
+`revealBox={{ selector, reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}`。
+**一个字节的组件差异都没有。**
+
+真正的差异在**滚动容器的接线**：
+
+| 页面 | 写法 | 结果 |
+|---|---|---|
+| 题目详情页 | `<ScrollView scrollTop onScroll><View style={{paddingBottom: kb.bottomPadding}}>` | ✅ 留白在**内层内容容器**上 |
+| 记忆页 | `<ScrollView scrollTop onScroll style={{paddingBottom: kb.bottomPadding}}>` | ❌ 留白在 **`ScrollView` 自身** |
+
+机制（这是本轮最关键的一条，必须记住）：
+
+> **`scroll-view` 的 `padding` 属于容器盒模型 —— 它压缩的是「可视内容盒」，
+> 不会变成「可滚动的尾部空白」。`maxScroll = 内容高 − 容器高` 一像素都不增加。**
+
+于是 `scrollTop` 被钳制在旧值 ⇒ `reveal` 算出该滚 154px，实际滚 0px ⇒
+表现就是「记忆页故障依旧」。同一份组件、同一份 hook、同一个公式，只因为留白摆错了一层。
+
+### 三、问题二：`reveal` 量的**不是框**，是「整个区块」
+
+`reveal(selector)` 原来量的是调用方给的 `#question-box` / `#answer-box` / `#memory-content-box`。
+但 `#answer-box` 里装的是：
+
+```
+标题「答案与解题过程」   ~28px
+MathSymbolBar 符号栏     ~44px
+Card padding             ~32px
+底部那行「解析：之后的内容会单独存为解题过程…」 ~40px
+mt-4                     ~16px
+```
+
+**合计 130~180px 不是框。** 后果是双向的：
+
+- 内容一长（限高 280）⇒ 整块 `rect.height` 460+ ⇒ 超过可见区 ⇒
+  `computeRevealScroll` 判成「长框」⇒ 按「拿不到光标就不许盲滚」的铁律 **返回 0**
+  ⇒ 框一像素都不滚 ⇒ 下半截埋在键盘下；
+- 即使判定「整块塞得下」，被顶到键盘上方的也是**整块区域** ——
+  标题和符号栏先占掉可见区，真正要编辑的框只剩一小条。
+
+**修法：量点改成框自己的包裹层**（`boxIdRef`，`boxStyle` 那层，无 padding、高度＝内容高/限高值）：
+
+```ts
+const measureSelector = React.useMemo(() => `#${boxIdRef.current}`, [])
+```
+
+用普通 View 而不是原生 `textarea`：原生组件在部分机型上报「原生层坐标」，
+包裹层是 WebView 层坐标，与 `scroll-view` 的 `scrollTop` 同坐标系。
+
+### 四、问题二的后半句「适配不同机型」：框高必须随可见区走
+
+框高原来是**写死的 280**（`maxHeight` 默认值）。而「键盘弹起后的可见区」随机型/键盘/字体变化：
+
+| 机型 | 窗口高 | 中文键盘 | 可见区 |
+|---|---|---|---|
+| iPhone 12 | ~797 | ~340 | ~457 |
+| iPhone SE | ~603 | ~260 | ~343 |
+| 横屏 / 大字体 / 第三方输入法 | 更小 | 更高 | 可能 < 280 |
+
+只要 `框高 > 可见区` 就必然被判成长框 ⇒ **不滚** ⇒ 「上面看不见 / 下面看不见」二选一。
+
+所以框高不能再是常量：
+
+```
+capH = min(调用方 maxHeight, visibleHeight − 24)     // 只在 iOS；安卓仍然 0
+visibleHeight = baseWinH − keyboardHeight            // 键盘弹起后才 > 0
+```
+
+`visibleHeight` 由 `useKeyboardAvoid` 暴露、经 `revealBox.visibleHeight` 传给 `Textarea`。
+因 `capH ≤ 可见区` 恒成立 ⇒ `wholeBoxFits` 恒为真 ⇒ 聚焦时**整块**顶到键盘上方 ⇒ 整块可见。
+
+⚠️ 用 `baseWinH`（键盘弹起**前**的窗口高）算，不用当前 `windowHeight`：
+后者可能已被键盘压缩，再减一次就是 D-221 记过的 double-subtract。
+
+### 五、模块化：接线固化进 `KeyboardScrollView`
+
+既然「留白摆错一层」就会让整套键盘避让失效，这件事就不该留给调用方：
+
+```tsx
+<KeyboardScrollView kb={kb} className="h-full bg-background" contentClassName="px-4 pt-4 pb-32">
+```
+
+组件内部固定三件事：`scrollY`、`scrollTop/onScroll` 接 `kb`、
+**`paddingBottom` 写在内层 `<View>`**。`scrollY` 甚至不开放给调用方 ——
+允许关掉滚动只会造出「算好了却滚不动」的第二种成因。
+
+记忆页与详情页（两个分支）已全部改用。
+
+### 六、⛔ 诚实边界
+
+- **真机未验收。** 本轮改的是「量什么」和「框多高」，不是又调常量；
+  但「框是否真的整块落在键盘上方」只有真机能验。
+- `capH` 现在会随键盘弹起而**变小**（若可见区比 280 小）⇒ 框会「缩一下」。
+  这是有意的取舍：缩一下 vs 下半截永远看不见。
+- **滑动是否仍收键盘（D-219/D-220 的死循环）本轮没有新证据。**
+  但框整块可见会削弱它：不需要「滑动查找位置再重新点」⇒ 少一个触发条件。
+- 记忆页原本没有内层内容 `<View>`，现在 `KeyboardScrollView` 会加一层无样式包裹。
+  对布局无影响（block 默认满宽），但这是**结构性改动**，仍需真机确认列表页没有意外位移。
+
+### 七、验证
+
+- **M162 B8**（新增 10 条）：量点必须是 `boxIdRef`、⛔ 不许再拿区块 selector 当量点、
+  必须有 `CAP_VISIBLE_RESERVE`、必须读 `revealBox.visibleHeight`、
+  上限必须是 `min(raw, avail)`、`visibleHeight` 必须用 `baseWinH` 算并 return 出去、
+  `KeyboardScrollView` 的留白必须在内层 `<View>`、两页必须用它、⛔ 页面不许自己摆留白；
+- M162 B3/C 正则随新形态同步（`rb.reveal(measureSelector)`、`visibleHeight` 透传）；
+- M158/M159/M160/M162/M12/M18 = **48/48**；
+- 真机（⛔ 待思傅验收）：① 记忆页长内容编辑时整块可见、能滑到最后一行；
+  ② 详情页答案框编辑时整块可见（不再只剩一条）；③ 小屏/横屏下框自动变矮而不是被盖住；
+  ④ 键盘收起后底部不留大片空白；⑤ 安卓逐像素不变。

@@ -42,6 +42,7 @@ const TA = 'src/components/ui/textarea.tsx'
 const KB = 'src/lib/use-keyboard-avoid.ts'
 const DETAIL = 'src/pages/detail/index.tsx'
 const MEMORY = 'src/pages/memory/edit.tsx'
+const KSV = 'src/components/ui/keyboard-scroll-view.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
 const P093 = 'docs/design/method/proposals/P-093-光标归原生.md'
 
@@ -134,13 +135,13 @@ m.test('B3 聚焦只滚一次：点击路径与程序化聚焦分开（iOS 上�
   const code = stripComments(read(TA))
   const focus = code.slice(code.indexOf('const handleFocus'), code.indexOf('const handleLineChange'))
 
-  c.ok(/if \(!placeEnabled\) \{[\s\S]{0,240}?rb\.reveal\(rb\.selector\)/.test(focus),
+  c.ok(/if \(!placeEnabled\) \{[\s\S]{0,260}?rb\.reveal\(measureSelector\)/.test(focus),
     '非 iOS（或没传 revealBox）必须原样调 reveal（不带比例），安卓行为⛔ 不许变')
   c.ok(/tapScrollRef\.current === "pending"/.test(focus),
     '点击引起的聚焦：滚动交给 settleReveal，这里⛔ 不许自己再滚一次')
   c.ok(/tapScrollRef\.current === "done" && Date\.now\(\) - tapAtRef\.current < TAP_WINDOW_MS/.test(focus),
     '本次点击的 reveal 已排上时⛔ 不许滚第二下（否则页面连滚两次，第二下通常还带错误假设）')
-  c.ok(/rb\.reveal\(rb\.selector\)\s*$|rb\.reveal\(rb\.selector\)\n/.test(focus),
+  c.ok(/rb\.reveal\(measureSelector\)\s*$|rb\.reveal\(measureSelector\)\n/.test(focus),
     '程序化聚焦（页面 focus 属性 / useCaret 回焦）只按 D-208 安全口径滚，不掺点击位置')
 })
 
@@ -302,21 +303,76 @@ m.test('B7 D-221：键盘高度必须回写状态 + 窗口语义甄别 + 拿不�
   )
 })
 
+/* ==================== B8：D-222 量点 / 框高 / 留白位置 ==================== */
+
+m.test('B8 D-222：量点必须是框自己 + 框高受可见区约束 + 留白只许写在内层', (c) => {
+  const ta = stripComments(read(TA))
+  const kb = stripComments(read(KB))
+  const ksv = stripComments(read(KSV))
+  const detail = stripComments(read(DETAIL))
+  const memory = stripComments(read(MEMORY))
+
+  /**
+   * 🔴 思傅 2026-12-05 的两个新问题：
+   *   ①「记忆页的文本框故障依旧，题目详情页好一些」——两个页面用的是**同一份** `ui/Textarea`，
+   *     差别只在 `ScrollView` 的留白摆放位置；
+   *   ②「框有高度，但编辑时不会全部显示在屏幕中……程序需要适配不同机型」。
+   *
+   * ①的真因：`paddingBottom` 写在 `ScrollView` **自身**的 style 上。`scroll-view` 的 padding
+   *   只压可视内容盒，**不增加可滚内容高度** ⇒ `maxScroll` 不变 ⇒ `scrollTop` 被钳制 ⇒
+   *   框永远推不上去。②的真因：`reveal` 量的是 `#answer-box` 这种**整个区块**
+   *   （含标题/符号栏/提示语/卡片 padding，实测多 130~180px）⇒ 判成「长框」⇒ 一 px 不滚。
+   */
+
+  /* ① 量点必须是框自身的包裹层，⛔ 不许再量区块 */
+  c.ok(/const measureSelector = React\.useMemo\(\(\) => `#\$\{boxIdRef\.current\}`/.test(ta),
+    '🔴 D-222：`reveal` 的量点必须是 `boxIdRef`（框自己的包裹层，无 padding，高度＝内容/限高）')
+  c.ok(!/rb\.reveal\(rb\.selector|revealBoxRef\.current\?\.reveal\(\s*revealBoxRef\.current\.selector/.test(ta),
+    '🔴 ⛔ 不许再把页面给的区块 selector 当量点：它含标题/符号栏/提示语，会把「框放得下」误判成「长框」⇒ 不滚')
+
+  /* ② 框高必须受可见区约束（机型适配的那一刀） */
+  c.ok(/CAP_VISIBLE_RESERVE/.test(ta),
+    '🔴 必须有「框高比可见区再留多少」的常量，且写明它不是补偿容器 padding')
+  c.ok(/const vh = Number\(revealBox\?\.visibleHeight\)/.test(ta),
+    '🔴 框高上限必须读 `revealBox.visibleHeight`（键盘弹起后的可见区高）')
+  c.ok(/Math\.min\(raw, avail\)/.test(ta),
+    '🔴 上限 = min(调用方 maxHeight, 可见区 − 余量)：写死 280 在小屏/横屏/大字体下会超可见区 ⇒ 判成长框 ⇒ 不滚')
+  c.ok(/if \(!IS_IOS\) return 0/.test(ta),
+    '⛔ 安卓仍然一律 0：安卓滑动本来就不收键盘，限高对它只有代价')
+
+  /* ③ hook 必须把可见区高暴露出去 */
+  c.ok(/keyboardHeight > 0 && baseWinH > 0 \? Math\.max\(0, baseWinH - keyboardHeight\) : 0/.test(kb),
+    '🔴 `visibleHeight` 必须用 `baseWinH`（键盘弹起前窗口高）算，⛔ 不许用可能已被压缩的当前值')
+  c.ok(/^\s*visibleHeight,$/m.test(kb), '🔴 `visibleHeight` 必须出现在 hook 的返回值里')
+
+  /* ④ 留白只许写在内层内容容器上 */
+  c.ok(/<View className=\{contentClassName\} style=\{\{ paddingBottom: kb\.bottomPadding \}\}>/.test(ksv),
+    '🔴 `KeyboardScrollView` 必须把 `paddingBottom` 写在内层 `<View>` 上，⛔ 不许挂在 ScrollView 自身')
+  c.ok(/<KeyboardScrollView kb=\{kb\}/.test(detail),
+    '🔴 详情页必须改用 `KeyboardScrollView`（接线固化，页面没有机会再摆错留白）')
+  c.ok(/<KeyboardScrollView kb=\{kb\}/.test(memory),
+    '🔴 记忆页必须改用 `KeyboardScrollView` —— 它就是本轮「故障依旧」的病灶所在')
+  c.ok(!/style=\{\{ paddingBottom: kb\.bottomPadding \}\}>/.test(memory),
+    '🔴 ⛔ 记忆页不许再写 `ScrollView style={{paddingBottom}}`：scroll-view 的 padding 不产生可滚内容高度')
+  c.ok(!/paddingBottom: kb\.bottomPadding/.test(detail),
+    '⛔ 详情页也不许自己摆留白：位置只许由 `KeyboardScrollView` 决定')
+})
+
 /* ==================== C 组：页面接线 ==================== */
 m.test('C 三处长文本框仍把 revealBox 交给 Textarea，页面⛔ 不许自己再调 kb.reveal', (c) => {
   const detail = read(DETAIL)
   const memory = read(MEMORY)
 
   c.ok(/export interface TextareaRevealBox/.test(read(TA)), '必须导出 TextareaRevealBox（页面要传的类型）')
-  c.ok(/revealBox=\{\{ selector: '#question-box', reveal: kb\.reveal[\s\S]{0,90}?reportKeyboardHeight: kb\.reportKeyboardHeight \}\}/.test(detail),
-    '题干框必须把 revealBox 交给 Textarea')
+  c.ok(/revealBox=\{\{ selector: '#question-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: kb\.visibleHeight \}\}/.test(detail),
+    '题干框必须把 revealBox（含 D-222 的 visibleHeight）交给 Textarea')
   c.ok(!/kb\.reveal\('#question-box'/.test(detail), '题干框页面侧⛔ 不许再调 kb.reveal（会滚两下）')
-  c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal[\s\S]{0,90}?reportKeyboardHeight: kb\.reportKeyboardHeight \}\}/.test(detail),
-    '答案框（AnswerSolutionEditor）必须把 revealBox 透传下去')
+  c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: kb\.visibleHeight \}\}/.test(detail),
+    '答案框（AnswerSolutionEditor）必须把 revealBox（含 visibleHeight）透传下去')
   c.ok(!/kb\.reveal\('#answer-box'/.test(detail), '答案框页面侧⛔ 不许调 kb.reveal')
 
-  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,90}?reportKeyboardHeight: kb\.reportKeyboardHeight \}\}/.test(memory),
-    '记忆页内容框必须把 revealBox 交给 Textarea')
+  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: kb\.visibleHeight \}\}/.test(memory),
+    '记忆页内容框必须把 revealBox（含 visibleHeight）交给 Textarea')
   c.ok(!/kb\.reveal\('#memory-content-box'/.test(memory), '记忆页内容框⛔ 不许再自己调 kb.reveal')
 })
 
@@ -381,6 +437,20 @@ m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历�
   c.ok(/42%|KB_FALLBACK_RATIO/.test(log), '必须写清兜底估值的口径与「只 iOS」的理由')
   c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-096-键盘遮挡的完整排查.md')),
     '🔴 必须留下提案 P-096（把「推上去」拆成四个可验证环节 + 业界对照 + 验收清单）')
+
+  /* 🔴 D-222：两个页面的文本框其实是同一份组件，坏的是接线 —— 这一条最容易被误诊 */
+  c.ok(/## D-222/.test(log), '🔴 决策日志必须有 D-222（量点归框 / 框高随可见区 / 留白归组件）')
+  c.ok(/同一份|同一个.*组件|不是两套模板/.test(log),
+    '🔴 必须写清「记忆页与详情页用的是同一份 `ui/Textarea`，不是两套模板」—— ' +
+    '否则下一轮还会有人去「统一组件」，而真正坏的是 ScrollView 的留白位置')
+  c.ok(/可滚动的尾部空白|不产生可滚|不增加可滚/.test(log),
+    '🔴 必须写清机制：`scroll-view` 的 padding 只压可视内容盒，**不增加可滚内容高度** ⇒ scrollTop 被钳制')
+  c.ok(/130~180|整块区域|量的是整个区块|把标题.*算进/.test(log),
+    '🔴 必须写清第二处真因：`reveal` 原来量的是整块区域（含标题/符号栏/提示语），框放得下也会被误判成长框')
+  c.ok(/visibleHeight/.test(log), '必须写清框高由 `visibleHeight` 钳制（机型自适应的落点）')
+  c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-097-文本框统一与机型适配.md')) ||
+    fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith('P-097')),
+    '🔴 必须留下提案 P-097（文本框统一与机型适配）')
 })
 
 export default m

@@ -1,4 +1,5 @@
-import { View, Text, ScrollView, Picker, Image, RichText } from '@tarojs/components'
+import { View, Text, Picker, Image, RichText } from '@tarojs/components'
+import { KeyboardScrollView } from '@/components/ui/keyboard-scroll-view'
 import Taro, { useRouter } from '@tarojs/taro'
 import { useState, useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
@@ -1018,8 +1019,7 @@ export default function DetailPage() {
   // 图片资料（kind=image）：只展示图片 + 归属学科，不做题目编辑
   if (item && item.kind === 'image') {
     return (
-      <ScrollView scrollY className="h-full bg-background" scrollTop={kb.scrollTop} onScroll={kb.onScroll}>
-        <View className="px-4 pt-4 pb-32" style={{ paddingBottom: kb.bottomPadding }}>
+      <KeyboardScrollView kb={kb} className="h-full bg-background" contentClassName="px-4 pt-4 pb-32">
           {/* P-063 P1：页内问号直达「编辑与校对」帮助（题干/答案/图在同一页） */}
           <View className="flex flex-row justify-end mb-2"><HelpEntry topic="edit" compact /></View>
           <View className="flex flex-row items-center gap-2 mb-4">
@@ -1102,7 +1102,7 @@ export default function DetailPage() {
                   cursor={qCaret.cursor}
                   focus={qCaret.focus}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1186,7 +1186,7 @@ export default function DetailPage() {
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
           />
 
           <AnswerEditor
@@ -1201,7 +1201,6 @@ export default function DetailPage() {
               dirtyRef.current = true
             }}
           />
-        </View>
 
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,
@@ -1253,14 +1252,13 @@ export default function DetailPage() {
         {editorBusy ? (
           <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 300 }} />
         ) : null}
-      </ScrollView>
+      </KeyboardScrollView>
     )
   }
 
   return (
     <>
-    <ScrollView scrollY className={`h-full bg-background ${fontClass}`} scrollTop={kb.scrollTop} onScroll={kb.onScroll}>
-      <View className="px-4 pt-4 pb-32" style={{ paddingBottom: kb.bottomPadding }}>
+    <KeyboardScrollView kb={kb} className={`h-full bg-background ${fontClass}`} contentClassName="px-4 pt-4 pb-32">
         {item && (
           <View className="flex flex-row items-center justify-between mb-4">
             <View className="flex flex-row items-center gap-2">
@@ -1423,7 +1421,7 @@ export default function DetailPage() {
                 cursor={qCaret.cursor}
                 focus={qCaret.focus}
                 // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
                 // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                 //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1611,7 +1609,7 @@ export default function DetailPage() {
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
             onCollapse={() => setATextOpen(false)}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
           />
         ) : (
           <View
@@ -1682,7 +1680,6 @@ export default function DetailPage() {
           <View className="block text-xs text-muted-foreground" onClick={handleDelete} style={{ color: BRAND_TEXT }}>
             删除这条记录
           </View>
-        </View>
       </View>
 
       <View style={{
@@ -1701,7 +1698,7 @@ export default function DetailPage() {
           <Text className="block text-sm">{saving ? '保存中…' : '保存修改'}</Text>
         </Button>
       </View>
-    </ScrollView>
+    </KeyboardScrollView>
 
       {/* 识别结果面板（D4：与识别页共用同一个 OCR 面板，勾选段落 → 追加/替换题干） */}
       {renderOcrSheet()}

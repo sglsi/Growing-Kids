@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
-import { View, Text, Image, ScrollView, Picker } from '@tarojs/components'
+import { View, Text, Image, Picker } from '@tarojs/components'
+import { KeyboardScrollView } from '@/components/ui/keyboard-scroll-view'
 import Taro from '@tarojs/taro'
 import {
   Camera, Music, Film, X as XIcon, Check, Loader,
@@ -713,7 +714,14 @@ export default function MemoryEditPage() {
   const canPickVideo = videoMedia.length < 3
 
   return (
-    <ScrollView scrollY className={`flex-1 bg-background ${fontClass}`} enhanced scrollTop={kb.scrollTop} onScroll={kb.onScroll} style={{ paddingBottom: kb.bottomPadding }}>
+    /**
+     * 🔴 思傅 2026-12-05：原来这里把 `paddingBottom: kb.bottomPadding` 写在 **ScrollView 自己**的
+     * style 上 —— `scroll-view` 的 padding 只压可视内容盒，不会变成可滚动的尾部空白，
+     * 于是 `maxScroll` 不增、`scrollTop` 被钳制，**框永远推不到键盘上方**。
+     * 同一份 `ui/Textarea`，详情页把留白加在内层 `<View>` 上，所以那边「好一些」。
+     * 现在统一交给 `KeyboardScrollView`（留白写死在内层，页面摆错的机会从设计上消失）。
+     */
+    <KeyboardScrollView kb={kb} className={`flex-1 bg-background ${fontClass}`} enhanced>
       {/* 时间 + 分类 + 心情 */}
       <View className="px-4 pt-4">
         <Text className="block text-xs text-muted-foreground mb-1">发生时间</Text>
@@ -825,7 +833,7 @@ export default function MemoryEditPage() {
            *（微信 `bindfocus` 的 detail 没有 cursor，D-208 实测）。
            * ⛔ 页面不要再自己调 `kb.reveal` —— 会滚两下。
            */
-          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => { setContent(e.detail.value); contentRef.current = e.detail.value }}
           className="bg-muted rounded-xl p-3 text-sm"
@@ -936,7 +944,7 @@ export default function MemoryEditPage() {
           </Text>
         </Button>
       </View>
-    </ScrollView>
+    </KeyboardScrollView>
   )
 }
 
