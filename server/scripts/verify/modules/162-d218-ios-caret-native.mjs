@@ -39,6 +39,7 @@ const m = new Module('M162', 'D-218 iOS 光标归原生：Textarea 只负责滚�
 const ROOT = path.resolve(process.cwd(), '..')
 const HIT = 'src/lib/textarea-hit-point.ts'
 const TA = 'src/components/ui/textarea.tsx'
+const KB = 'src/lib/use-keyboard-avoid.ts'
 const DETAIL = 'src/pages/detail/index.tsx'
 const MEMORY = 'src/pages/memory/edit.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
@@ -150,15 +151,21 @@ m.test('B4 lineChange 只管高度地板：行数/行高不再参与任何判断
   c.ok(/if \(h > 0\) \{/.test(lineChange), '高度仍然要写给地板（D-207：删行时页面不许跳）')
   c.ok(!/const rows = /.test(lineChange), '⛔ 不许再把 lineCount 取出来用（那条换算已整段删除）')
   c.ok(!/h \/ rows/.test(lineChange), '⛔ 不许再反算行高（autoHeight+minHeight 下必被撑高）')
-  c.ok(/if \(focusRef\.current\) setLockMin/.test(lineChange),
-    '只有聚焦期间才允许锁地板（未聚焦时高度该跟着内容走）')
+  c.ok(/if \(focusRef\.current && !overCap\) setLockMin/.test(lineChange),
+    '只有聚焦期间、且没被限高时才能锁地板（未聚焦时高度该跟着内容走；限高时 min-height 会压过 height）')
+  /* 🔴 D-220：lineChange 现在多了「内容越过上限 ⇒ 锁高」这一职责（不再是只管地板） */
+  c.ok(/h > capH\) setCapped\(true\)/.test(lineChange),
+    '🔴 D-220：越过上限必须锁高 —— 框高＝内容高时滑动一定会滚到页面上，iOS 随即收键盘并让框失焦')
+  c.ok(/h < capH - LOCK_RELEASE_SLACK\) setCapped\(false\)/.test(lineChange),
+    '🔴 解除锁高必须带滞回，卡在边界上反复切换会把光标打断')
   c.ok(/prev == null \|\| h > prev \? h : prev/.test(lineChange), '地板只能升不能降')
 })
 
 /* ==================== B5：D-219 键盘常驻 ==================== */
 
-m.test('B5 iOS 编辑框必须「点页面不收起键盘」：修掉滑动查找位置的死循环', (c) => {
-  const code = stripComments(read(TA))
+m.test('B5 iOS 编辑框开 holdKeyboard，但⛔ 别指望它管滑动（真机已证伪）', (c) => {
+  const raw = read(TA)
+  const code = stripComments(raw)
 
   /**
    * 思傅 2026-12-05 真机描述（死循环）：
@@ -169,7 +176,17 @@ m.test('B5 iOS 编辑框必须「点页面不收起键盘」：修掉滑动查�
    * 官方解药就是 `hold-keyboard`（Taro：`holdKeyboard`）——「focus 时，点击页面的时候
    * 不收起键盘」。它是客户端行为开关，不是我们猜的位置补偿。
    */
-  c.ok(/holdKeyboard/.test(code), '🔴 必须使用 `holdKeyboard`（微信 hold-keyboard）：滑动时键盘不许收')
+  c.ok(/holdKeyboard/.test(code), '保留 holdKeyboard（微信 hold-keyboard：官方只管「点击页面不收起键盘」）')
+  /**
+   * 🔴 D-220：`hold-keyboard` **从设计上就不管滑动** —— 字节版官方文档原文
+   * 「hold-keyboard 时点击页面不会收起键盘，但**滑动页面仍会收起键盘**」。
+   * 思傅 2026-12-05 真机也证伪了它（加上之后滑动、点别处都照收）。
+   * 这条知识必须留在源码里，否则下一个人会以为「已经解决了」。
+   */
+  c.ok(
+    /滑动页面仍会收起键盘|滑动.*不影响|不管滑动/.test(raw),
+    '🔴 源码必须写明「hold-keyboard 不管滑动」这一官方事实，⛔ 不许再把它当解法',
+  )
   c.ok(
     /typeof holdKeyboard === "boolean" \? holdKeyboard : IS_IOS && !!revealBox/.test(code),
     '默认值必须是「iOS + 传了 revealBox 才开」：搜索框等短输入不该常驻键盘，安卓一个属性都不加',
@@ -185,8 +202,46 @@ m.test('B5 iOS 编辑框必须「点页面不收起键盘」：修掉滑动查�
   )
 })
 
-/* ==================== C 组：页面接线 ==================== */
+m.test('B6 键盘高度必须两个来源：bindfocus 的 detail.height 才是同步可用的那个', (c) => {
+  const ta = stripComments(read(TA))
+  const kb = stripComments(read(KB))
 
+  /**
+   * 思傅 2026-12-05 报的第二个问题：「iOS 下软键盘弹出后，会覆盖住文本框的一部分内容」。
+   *
+   * 根因不是公式，是**输入缺失**：`reveal` 在 320ms 后用 `kbRef.current` 算「可见区底」，
+   * 而那个值只由 `onKeyboardHeightChange` 填 —— 它在 iOS 上常常晚于聚焦、甚至不来 ⇒
+   * `keyboardHeight = 0` ⇒ `visibleBottom = 屏幕高` ⇒ 框在屏幕内 ⇒ 公式返回 0 ⇒ 一 px 不滚。
+   *
+   * 微信 `textarea` 的 `bindfocus` 事件 `detail.height` **就是键盘高度**，聚焦那一刻同步就有。
+   */
+  c.ok(
+    /detail\?\.height/.test(ta),
+    '🔴 `handleFocus` 必须从 `detail.height` 取键盘高度（同步可得，不能只靠 onKeyboardHeightChange）',
+  )
+  c.ok(
+    /keyboardHeight: kbFromFocus/.test(ta),
+    '🔴 取到的键盘高度必须放进 reveal 的 opts（否则整块置顶那条会因 kb=0 而失效）',
+  )
+  c.ok(
+    /focusKbRef\.current = kbFromFocus/.test(ta),
+    '🔴 还要存进 ref：`focus` 与 `touchend` 两种到达顺序都见过，settleReveal 那条路也要能用',
+  )
+  c.ok(
+    /Math\.max\(Math\.max\(0, kbRef\.current\), Math\.max\(0, Number\(opts\?\.keyboardHeight\) \|\| 0\)\)/.test(kb),
+    '🔴 两个来源取 `max`：键盘只会在弹起过程中变高，取大的那个对「别被盖住」永远更安全',
+  )
+  c.ok(
+    /keyboardHeight: kb,/.test(kb),
+    '🔴 传给纯函数的必须是合并后的 kb，⛔ 不许还是 `kbRef.current`（那等于白拿了一次高度）',
+  )
+  c.ok(
+    !/keyboardHeight: kbRef\.current/.test(kb),
+    '⛔ 负向断言：不许再把「只有 hook 实时值」的旧口径写回去',
+  )
+})
+
+/* ==================== C 组：页面接线 ==================== */
 m.test('C 三处长文本框仍把 revealBox 交给 Textarea，页面⛔ 不许自己再调 kb.reveal', (c) => {
   const detail = read(DETAIL)
   const memory = read(MEMORY)
@@ -236,6 +291,21 @@ m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历�
     '⚠️ 必须写明诚实边界：官方原文只说「点击页面」，滚动手势是否覆盖未确证，⛔ 不许当成已解决')
   c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-094-键盘常驻.md')),
     '必须留下提案 P-094（键盘常驻 + 业界做法对照）')
+
+  /* 🔴 D-220：D-219 被真机证伪后的一轮，必须留下「为什么 hold-keyboard 不管用」的官方依据 */
+  c.ok(/## D-220/.test(log), '🔴 决策日志必须有 D-220（锁高 + 框内滚动 / 键盘高度双来源）')
+  c.ok(/滑动页面仍会收起键盘/.test(log),
+    '🔴 必须照录字节版官方 Tip「hold-keyboard 时点击页面不会收起键盘，但滑动页面仍会收起键盘」—— ' +
+    '这是「属性层面无解」的唯一依据，删了就会有人再试一次 hold-keyboard')
+  c.ok(/scrollView 滑动会导致键盘收起/.test(log),
+    '必须写清社区实测结论（收键盘的是「滚动」这个动作本身，安卓无此问题）')
+  c.ok(/只要获得光标焦点，就无法滑动它|无法滑动它/.test(log),
+    '必须写清「textarea 聚焦时自身不可滑动」这条，它是「锁高后滑动由原生消化」的推论前提')
+  c.ok(/锁高|框内滚动/.test(log), '必须写清本轮的机制性做法：限高让内容在框内滚动')
+  c.ok(/detail\.?height|`detail\.height`/.test(log),
+    '必须写清「键盘高度还有 bindfocus 的 detail.height 这个同步来源」，否则下一个人还会只靠 onKeyboardHeightChange')
+  c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-095-锁高与键盘高度.md')),
+    '🔴 必须留下提案 P-095（锁高与键盘高度：业界对照 + 四级备选 + 验收清单）')
 })
 
 export default m

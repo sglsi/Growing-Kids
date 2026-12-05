@@ -245,7 +245,14 @@ m.test('🔴 ui/textarea 必须原样下发 value，focus/cursor 必须条件展
    */
   {
     const names = [...src.matchAll(/const \[(\w+), set\w+\] = React\.useState/g)].map((x) => x[1])
-    const ALLOWED = ['lockMin']
+    /**
+     * 白名单（每个都要说明「为什么必须有」）：
+     * - `lockMin`（D-207）：编辑期高度地板 —— 删一个换行不许让下面整片内容往上跳；
+     * - `capped`（D-220）：内容越过 `maxHeight` 就锁高 + 框内滚动 —— 滑动由原生消化，
+     *   页面不滚，iOS 才不会收键盘失焦（这是「死循环」唯一的机制性出口）。
+     *   ⚠️ 它只在**跨过内容上限**那一刻变一次，`handleInput` 里一次都不碰（见下一条）。
+     */
+    const ALLOWED = ['lockMin', 'capped']
     c.ok(
       names.every((n) => ALLOWED.includes(n)),
       `组件内部 state 只允许这几个：${ALLOWED.join(' / ')}（实际：${names.join(' / ') || '无'}）`,

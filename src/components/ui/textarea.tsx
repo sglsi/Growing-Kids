@@ -245,7 +245,7 @@ export interface TextareaRevealBox {
    */
   selector: string
   /** 页面把 `useKeyboardAvoid().reveal` 原样传进来即可 */
-  reveal: (selector: string, opts?: { caretRatio?: number }) => void
+  reveal: (selector: string, opts?: { caretRatio?: number; keyboardHeight?: number }) => void
 }
 
 /** 平台只取一次：`getSystemInfoSync` 每次调用都有开销，而这个值在运行期不会变 */
@@ -287,6 +287,13 @@ const TAP_WINDOW_MS = 1500
  * 手指压在框上滑着看内容时不该滚 —— 用户正在看的地方会被推走。
  */
 const TAP_MOVE_TOLERANCE = 10
+/**
+ * 解除「锁高」时要求内容比上限**矮多少**（px，约一行）。
+ *
+ * 没有这个死区，内容恰好卡在 `maxHeight` 附近时每按一次键都会 true/false 切一次，
+ * 每次都向原生 textarea `setData` 一次高度 ⇒ 光标被打断（D-210 的同一类伤害）。
+ */
+const LOCK_RELEASE_SLACK = 24
 
 export interface TextareaProps
   extends React.ComponentPropsWithoutRef<typeof TaroTextarea> {
@@ -302,6 +309,50 @@ export interface TextareaProps
    * ⛔ 页面就不要再自己调一次了，否则会滚两下。
    */
   revealBox?: TextareaRevealBox
+
+  /**
+   * 🔴 **D-220：内容高度超过它（px）以后「锁高 + 框内滚动」，默认 280。**
+   *
+   * ## 为什么需要这个（思傅 2026-12-05 的真机诉求）
+   *
+   * 「点击文本框后……当用户**滑动文本框**查找其需要编辑/输入的位置时，iOS 下软键盘会隐藏，
+   * 找到位置后点击时软键盘再次出现，**光标又被置于文本框开头**，这是一个死循环。」
+   *
+   * 根因不在我们代码里，是客户端层行为：
+   * - 微信官方文档明确：`hold-keyboard`「focus 时，**点击页面**的时候不收起键盘」，
+   *   字节版文档更直接写出「**hold-keyboard 时点击页面不会收起键盘，但滑动页面仍会收起键盘**」
+   *   ⇒ 这个属性**从设计上就不管滑动**；
+   * - 社区的实测结论一致：「**scrollView 滑动会导致键盘收起**」，安卓无此问题。
+   *
+   * 也就是说：只要「滑动」传导到页面/`ScrollView`，iOS 就会收键盘、让 textarea 失焦，
+   * 而失焦后再点必然重新聚焦 —— 于是光标回到开头。**任何属性都挡不住这一环。**
+   *
+   * ⇒ 唯一的破法是**让滑动根本不发生在页面上**：框限高后内容在原生 textarea **内部**滚动，
+   *   手指划动由原生消化，页面不滚 ⇒ 不失焦 ⇒ 不收键盘 ⇒ 光标不回开头。
+   *
+   * ## 顺带解决第二个问题（被键盘盖住）
+   *
+   * 框高 ≤ 280 时它必然塞得进「屏幕高 − 键盘高」⇒ `useKeyboardAvoid` 会走
+   * 「整块顶到键盘上方」那条口子（`wholeBoxFits`），于是**整块可见**，
+   * 不只是光标那一行。长题干因此也获得了和短答案框一样的待遇。
+   *
+   * ## ⚠️ 与 D-209「⛔ 别传 height」的关系（不冲突，但必须写清）
+   *
+   * D-209 出问题的是「`height` **只给了内层**原生 textarea」：壳是 `border-box` 且带
+   * `px-3 py-2` + 1px 边框，内容盒比 `height` 小 26px ⇒ 内层画到包裹层下方 ⇒
+   * 「最后一行半行浮在框外」。
+   *
+   * 这里**包裹层与内层给同一个数值**（见 `boxStyle` / `innerStyle` 的 `cappedH` 分支），
+   * 两者高度恒等 ⇒ 不可能溢出。另外 `capped` 时**不给 `minHeight`**
+   * （CSS 里 `min-height` 会压过 `height`，同时给出等于没锁）。
+   *
+   * ## 什么时候锁、什么时候放开
+   *
+   * 由 `onLineChange` 的**内容高度**决定，与聚焦状态无关（跟着聚焦变会让页面上下跳）：
+   * 越过 `maxHeight` 就锁；回落到 `maxHeight − 24` 才放开（滞回，防止在边界反复切换 ——
+   * 每次切换都要给原生 setData 一次，那是 D-210 说的「聚焦后别动原生节点」的边界情况）。
+   */
+  maxHeight?: number
 }
 
 const INNER_CLASS =
@@ -340,6 +391,8 @@ const Textarea = React.forwardRef<
     // 去掉 iOS 原生内边距：壳已经给了 px-3 py-2，再叠一层原生 padding 会让
     // 文字起点与选区手柄位置对不上（"选字时手柄偏一截"的成因之一）
     disableDefaultPadding = true,
+    /** 内容超过它就锁高 + 框内滚动（D-220，详见类型定义处的长注释） */
+    maxHeight = 280,
     ...rest
   } = props
 
@@ -405,6 +458,35 @@ const Textarea = React.forwardRef<
   const seenHRef = React.useRef(0)
 
   /* ------------------------------------------------------------------ */
+  /* 锁高 + 框内滚动（D-220）：让滑动由原生消化，页面不滚 ⇒ 键盘不收      */
+  /* ------------------------------------------------------------------ */
+
+  /** 上限（px）。非数字 / 非正数 ⇒ 0（＝不限高，与改动前逐像素一致） */
+  const capH = React.useMemo(() => {
+    const n = typeof maxHeight === "number" ? maxHeight : parseFloat(String(maxHeight))
+    /**
+     * 🔴 **只在 iOS 生效。**
+     *
+     * 思傅 2026-12-05 原话：「在安卓系统下，没有这些问题，用户点击时能够正确将光标定位其点击的
+     * 位置，手机弹出软键盘的过程中，用户滑动文本框的时候，**软键盘保持其常驻状态**」——
+     * 安卓的滑动**本来就**不会收键盘，所以「限高 + 框内滚动」对它只有代价（框变短、要内部滚）
+     * 没有任何收益。⛔ 安卓一律 0，逐像素与改动前一模一样。
+     */
+    if (!IS_IOS) return 0
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
+  }, [maxHeight])
+
+  /**
+   * 内容是否已经越过上限。
+   *
+   * ⚠️ 只由**内容高度**决定，**不看是否聚焦**：跟着聚焦来回切会让页面上下跳，
+   * 而且每次切换都要给原生 textarea setData 一次（D-210 的边界情况）。
+   */
+  const [capped, setCapped] = React.useState(false)
+  /** 当前锁高值：`capped` 才是唯一开关，这里只是把「0 表示不限」翻译成可用值 */
+  const cappedH = capped && capH > 0 ? capH : 0
+
+  /* ------------------------------------------------------------------ */
   /* iOS：点一下 ⇒ 只把点的那一段滚进键盘上方（D-218；⛔ 不碰光标）        */
   /* ------------------------------------------------------------------ */
 
@@ -414,6 +496,14 @@ const Textarea = React.forwardRef<
    * 安卓原生光标与键盘避让本来就正常，⛔ 一个监听器都不要挂。
    */
   const placeEnabled = IS_IOS && !!revealBox
+
+  /**
+   * 本次聚焦时 `bindfocus` 报上来的键盘高度（`0` = 没报）。
+   *
+   * 存下来的唯一用途是给 `settleReveal` 复用：`focus` 与 `touchend` 两种到达顺序都见过，
+   * 无论谁先，只要 focus 来过一次，后面那次 `reveal` 就能拿到真实键盘高度（D-220）。
+   */
+  const focusKbRef = React.useRef(0)
 
   /**
    * 🔴 **D-219：iOS 下这个框必须「点页面不收起键盘」（`holdKeyboard`）。**
@@ -534,7 +624,11 @@ const Textarea = React.forwardRef<
           tapScrollRef.current = "idle"
           tapPointRef.current = null
           // 兜底：不知道点在哪 ⇒ 交回 D-208 的「不许盲滚」口径（长框一 px 不滚）
-          revealBoxRef.current?.reveal(revealBoxRef.current.selector)
+          revealBoxRef.current?.reveal(
+            revealBoxRef.current.selector,
+            // D-220：键盘高度也带上，否则「整块塞得下就整块顶上去」会因为 kb=0 而失效
+            focusKbRef.current > 0 ? { keyboardHeight: focusKbRef.current } : undefined,
+          )
         }, REVEAL_METRICS_MS)
       }
       return
@@ -551,7 +645,13 @@ const Textarea = React.forwardRef<
     revealTimersRef.current.push(
       setTimeout(() => {
         const b = revealBoxRef.current
-        if (b) b.reveal(b.selector, { caretRatio: ratio })
+        // D-220：带上 focus 报回来的键盘高度 —— 没有它，「整块顶到键盘上方」这条不成立
+        if (b) {
+          b.reveal(b.selector, {
+            caretRatio: ratio,
+            ...(focusKbRef.current > 0 ? { keyboardHeight: focusKbRef.current } : null),
+          })
+        }
       }, TAP_REVEAL_DELAY_MS),
     )
   }, [placeEnabled, clearMetricsTimer, clearRevealTimers])
@@ -703,6 +803,21 @@ const Textarea = React.forwardRef<
       focusRef.current = true
       onFocus?.(e as never)
 
+      /**
+       * 🔴 **D-220：`bindfocus` 的 `detail.height` 就是键盘高度**（微信官方文档口径）。
+       *
+       * 这是唯一**同步**可用的键盘高度：`onKeyboardHeightChange` 在 iOS 上常常晚于聚焦、
+       * 甚至整页都不触发。拿不到它的时候 `keyboardHeight = 0` ⇒ `visibleBottom = 屏幕高`
+       * ⇒ 公式认定「框在屏幕内、不用滚」⇒ **一动不动**，表现就是思傅 2026-12-05 报的
+       * 「iOS 下软键盘弹出后会覆盖住文本框的一部分内容」。
+       *
+       * ⚠️ 取返回值里可能是 `0`（安卓不报 / 键盘未弹），那就回到 hook 自己的实时值，
+       *    所以这里只在 `> 0` 时才放进 opts（传 0 会盖掉 hook 后来拿到的真值）。
+       */
+      const kbFromFocus = Math.round(Number((e as { detail?: { height?: number } })?.detail?.height) || 0)
+      if (kbFromFocus > 0) focusKbRef.current = kbFromFocus
+      const revealOpts = kbFromFocus > 0 ? { keyboardHeight: kbFromFocus } : undefined
+
       /* ---------- 聚焦后的键盘避让（D-218：只滚动，⛔ 一个字节都不写给光标） ---------- */
       const rb = revealBoxRef.current
       if (rb) {
@@ -721,7 +836,7 @@ const Textarea = React.forwardRef<
            * 程序化聚焦（页面 `focus` 属性 / `useCaret` 回焦）或手势不是点击：
            * 只按 D-208 的安全口径把框顶进可见区 —— 长框一 px 不滚，短框顶到键盘上方。
            */
-          rb.reveal(rb.selector)
+          rb.reveal(rb.selector, revealOpts)
         }
       }
 
@@ -773,12 +888,31 @@ const Textarea = React.forwardRef<
     (e: { detail?: { height?: number; lineCount?: number } } & Record<string, unknown>) => {
       const h = Math.round(Number(e?.detail?.height) || 0)
       if (h > 0) {
-        if (focusRef.current) setLockMin((prev) => (prev == null || h > prev ? h : prev))
+        /**
+         * 🔴 **D-220：越过上限就锁高（框内滚动），回落到「上限 − 24」才放开。**
+         *
+         * 滞回是必须的：内容刚好卡在 `maxHeight` 附近时，每多一个字都切换一次状态 ⇒
+         * 每次都给原生 textarea 一次 `setData` ⇒ 光标被打断。给 24px（约一行）的死区，
+         * 让它在边界上不会来回抖。
+         *
+         * ⚠️ 这里只做「内容 → 高度」的判断，**不看是否聚焦**：跟着聚焦切换会让页面上下跳，
+         *    并且聚焦那一刻动原生节点正是 D-210 明令禁止的（iOS 会把光标重置）。
+         */
+        if (capH > 0) {
+          if (h > capH) setCapped(true)
+          else if (h < capH - LOCK_RELEASE_SLACK) setCapped(false)
+        }
+        /**
+         * 地板只在「没被限高」时才有意义：限高时包裹层写的是 `height`，
+         * CSS 里 `min-height` 会压过 `height`（同时给出等于没锁），所以两条互斥。
+         */
+        const overCap = capH > 0 && h > capH
+        if (focusRef.current && !overCap) setLockMin((prev) => (prev == null || h > prev ? h : prev))
         else seenHRef.current = h
       }
       onLineChange?.(e as never)
     },
-    [onLineChange],
+    [onLineChange, capH],
   )
 
   const handleBlur = React.useCallback(
@@ -788,6 +922,8 @@ const Textarea = React.forwardRef<
       clearRevealTimers()
       clearMetricsTimer()
       tapScrollRef.current = "idle"
+      // 上次聚焦的键盘高度不许带到下一次（中间可能换过页面/旋转过屏幕）
+      focusKbRef.current = 0
       // 上一次点击的坐标不要留到下一次聚焦（那时页面可能已经滚过）
       tapPointRef.current = null
       touchStartPtRef.current = null
@@ -858,6 +994,22 @@ const Textarea = React.forwardRef<
    */
   const innerStyle = React.useMemo<React.CSSProperties>(() => {
     const css = (style || {}) as React.CSSProperties
+    /**
+     * 🔴 **D-220：锁高时，内层与包裹层必须写同一个数值。**
+     *
+     * D-209「最后一行半行浮在框外」的成因是 `height` **只给了内层**：壳是 `border-box`
+     * 且带 `px-3 py-2` + 1px 边框，内容盒比 `height` 矮 26px，内层于是画到包裹层下方。
+     * 这里 `cappedH` 同时给两层（见 `boxStyle`），高度恒等 ⇒ 不可能溢出。
+     *
+     * ⛔ 这一支**不许再有 `minHeight`**：CSS 里 `min-height` 优先级高于 `height`，
+     * 同时给出等于没锁住（框还是会被内容撑开）。
+     *
+     * ⚠️ 与之配套，渲染处必须把原生的 `auto-height` 也关掉
+     * （`{...(cappedH > 0 ? { autoHeight: false } : undefined)}`，且必须写在 `{...rest}`
+     * **之后**，否则会被调用方的 `autoHeight: true` 盖回来）：微信里 `auto-height`
+     * 开着时写 `height` **不生效**，框会被内容继续撑开 ⇒ 锁不住 ⇒ 滑动又回到页面上。
+     */
+    if (cappedH > 0) return { width: "100%", alignSelf: "stretch", height: cappedH }
     const baseMin = typeof css.minHeight === "number" ? css.minHeight : undefined
     if (autoHeight) return { width: "100%", alignSelf: "stretch", ...(baseMin ? { minHeight: baseMin } : null) }
     return {
@@ -866,7 +1018,7 @@ const Textarea = React.forwardRef<
       ...(css.height ? { height: css.height } : null),
       ...(baseMin ? { minHeight: baseMin } : null),
     }
-  }, [style, autoHeight])
+  }, [style, autoHeight, cappedH])
 
   /**
    * 包裹层的样式：**只有编辑期高度地板**（D-207 的目的：删行时页面不跳）。
@@ -879,10 +1031,17 @@ const Textarea = React.forwardRef<
    * - 压**这层没有 padding 的包裹层** ⇒ 高度坐标与 `onLineChange` 完全一致，
    *   一个偏移量都不用算，也不用碰原生节点。
    */
-  const boxStyle = React.useMemo<React.CSSProperties>(
-    () => applyHeightFloor({ width: "100%" }, lockMin),
-    [lockMin],
-  )
+  const boxStyle = React.useMemo<React.CSSProperties>(() => {
+    /**
+     * 🔴 **D-220：锁高时这一层写 `height`，与内层同值。**
+     *
+     * 这一支是 D-209「⛔ 别传 height」的**显式例外**，理由写在类型定义里：
+     * 那次的问题是两层数值不一致（只给内层），这里是两层恒等，不会溢出。
+     * 而且锁高时**不能**再叠 `lockMin`（`min-height` 会压过 `height`）。
+     */
+    if (cappedH > 0) return { width: "100%", height: cappedH }
+    return applyHeightFloor({ width: "100%" }, lockMin)
+  }, [lockMin, cappedH])
 
 
   return (
@@ -957,6 +1116,7 @@ const Textarea = React.forwardRef<
         placeholderClass="text-muted-foreground"
         style={innerStyle}
         {...rest}
+        {...(cappedH > 0 ? { autoHeight: false } : undefined)}
       />
       </View>
     </View>

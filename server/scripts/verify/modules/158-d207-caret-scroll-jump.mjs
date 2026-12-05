@@ -265,7 +265,16 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
 
   // C4 高度地板：lineChange 取值 + 聚焦门控 + 失焦清空
   c.ok(/onLineChange=\{handleLineChange/.test(ta), 'autoHeight 的高度地板必须来自 onLineChange')
-  c.ok(/if \(focusRef\.current\) setLockMin/.test(ta), '只有聚焦期间才允许锁地板（未聚焦时高度该跟着内容走）')
+  c.ok(/if \(focusRef\.current && !overCap\) setLockMin/.test(ta),
+    '只有聚焦期间、且没被限高时才能锁地板（未聚焦时高度该跟着内容走；限高时写的是 height，min-height 会压过它）')
+  /* 🔴 D-220：限高 + 框内滚动 —— 让滑动由原生 textarea 消化，页面不滚 ⇒ iOS 不收起键盘 */
+  c.ok(/h > capH\) setCapped\(true\)/.test(ta),
+    '🔴 D-220：内容越过 maxHeight 必须锁高。不锁 ⇒ 框高＝内容高 ⇒ 滑动必然传导到 ScrollView ' +
+    '⇒ iOS 收键盘、失焦、光标回开头（思傅 2026-12-05 报的死循环）')
+  c.ok(/h < capH - LOCK_RELEASE_SLACK\) setCapped\(false\)/.test(ta),
+    '🔴 解除锁高必须带滞回（LOCK_RELEASE_SLACK）：卡在边界上每按一键就切一次状态，光标必被打断')
+  c.ok(/if \(!IS_IOS\) return 0/.test(ta),
+    '🔴 限高只许在 iOS 生效 —— 安卓的滑动本来就不收键盘（思傅原话），限高对它只有代价没有收益')
   c.ok(/prev == null \|\| h > prev \? h : prev/.test(ta), '地板只能升不能降（降了就回到「删一行缩一行」）')
   c.ok(/setLockMin\(null\)/.test(ta), '失焦必须解除地板，让框收拢回真实内容高度')
   c.ok(/seenHRef\.current = 0/.test(ta), '失焦必须清零历史高度，否则会把上一题的高度背到下一题')

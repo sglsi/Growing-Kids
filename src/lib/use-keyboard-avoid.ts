@@ -81,6 +81,22 @@ export interface RevealOptions {
    *    它会把页面滚到上一次编辑的那一行。
    */
   caretRatio?: number
+
+  /**
+   * 🔴 **D-220：`bindfocus` 事件带回来的键盘高度**（微信 `textarea` 的 `focus`
+   * `detail.height` 就是「键盘高度」）。
+   *
+   * 为什么必须从这里再拿一次，而不是只信 `onKeyboardHeightChange`：
+   * - 那个事件**经常晚于聚焦**（键盘动画 250~300ms），而 `reveal` 在 320ms 后就要用它算
+   *   「可见区底」；两个时间点几乎重叠，谁先到不确定；
+   * - 更糟的是它在 iOS 某些页面**根本不触发** ⇒ `kbRef.current = 0` ⇒
+   *   `visibleBottom = windowHeight` ⇒ 公式认为「框在屏幕里、不需要滚」⇒ **一动不动**，
+   *   表现就是「键盘整片盖住答案框」（思傅 2026-12-05 报的第二个问题）。
+   *
+   * 取值用 `max(hook 里的实时值, 这里带回来的值)`：键盘只会在弹起过程中变高，
+   * 取大的那个就是「完全弹起后」的高度，对「别被盖住」这个目的永远更安全。
+   */
+  keyboardHeight?: number
 }
 
 interface KeyboardChange {
@@ -136,14 +152,25 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
          * ⚠️ **长框（比可见区还高）物理上做不到整块置顶**，仍按 `caretRatio` 只露出点到的那一段；
          * ⛔ 不许因此把整框顶上去 —— 那会把用户正在看的上面几行全推出屏幕（D-208 踩过）。
          */
-        const visibleBottom = windowHeight - Math.max(0, kbRef.current)
+        /**
+         * 🔴 **D-220：键盘高度要有两个来源，取大的那个。**
+         *
+         * `kbRef.current` 来自 `onKeyboardHeightChange`，它在 iOS 上可能晚到甚至不来；
+         * `opts.keyboardHeight` 是 `bindfocus` 事件同步带回来的（微信文档：`focus` 的
+         * `detail.height` = 键盘高度），**一定在聚焦那一刻就有**。
+         *
+         * 只用前者时实测表现就是「答案框被键盘整片盖住」：`kb = 0` ⇒ `visibleBottom = 屏幕高`
+         * ⇒ 框在屏幕内 ⇒ `computeRevealScroll` 返回 0 ⇒ 一个像素都不滚。
+         */
+        const kb = Math.max(Math.max(0, kbRef.current), Math.max(0, Number(opts?.keyboardHeight) || 0))
+        const visibleBottom = windowHeight - kb
         const wholeBoxFits = h > 0 && h <= visibleBottom
         const dy = computeRevealScroll({
           top: rect.top,
           bottom: rect.bottom,
           height: h,
           windowHeight,
-          keyboardHeight: kbRef.current,
+          keyboardHeight: kb,
           caretRatio: wholeBoxFits ? undefined : opts?.caretRatio,
         })
         if (dy <= 0) return
