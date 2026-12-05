@@ -246,6 +246,16 @@ export interface TextareaRevealBox {
   selector: string
   /** 页面把 `useKeyboardAvoid().reveal` 原样传进来即可 */
   reveal: (selector: string, opts?: { caretRatio?: number; keyboardHeight?: number }) => void
+  /**
+   * 🔴 **D-221：把 `bindfocus` 带回来的键盘高度写回 hook 的状态**
+   * （`useKeyboardAvoid().reportKeyboardHeight`，页面原样透传即可）。
+   *
+   * 为什么必须回写：hook 的 `bottomPadding = basePadding + keyboardHeight` 用的是**状态**。
+   * 只把键盘高度塞进 `reveal` 的局部参数，`scroll-view` 的内容高度就永远不够，
+   * `scrollTop` 会被钳制 ⇒ 算出该滚多少也滚不动 ⇒ 键盘照样盖住输入框。
+   * 不传也不崩（老调用方兼容），只是回到 D-220 的行为。
+   */
+  reportKeyboardHeight?: (height: number) => void
 }
 
 /** 平台只取一次：`getSystemInfoSync` 每次调用都有开销，而这个值在运行期不会变 */
@@ -815,7 +825,14 @@ const Textarea = React.forwardRef<
        *    所以这里只在 `> 0` 时才放进 opts（传 0 会盖掉 hook 后来拿到的真值）。
        */
       const kbFromFocus = Math.round(Number((e as { detail?: { height?: number } })?.detail?.height) || 0)
-      if (kbFromFocus > 0) focusKbRef.current = kbFromFocus
+      if (kbFromFocus > 0) {
+        focusKbRef.current = kbFromFocus
+        /**
+         * 🔴 **D-221：写回 hook 的状态**（页面透传的 `reportKeyboardHeight`）。
+         * 不回写 = `bottomPadding` 永远缺键盘高度 = `scrollTop` 被钳制 = 滚不动。
+         */
+        revealBoxRef.current?.reportKeyboardHeight?.(kbFromFocus)
+      }
       const revealOpts = kbFromFocus > 0 ? { keyboardHeight: kbFromFocus } : undefined
 
       /* ---------- 聚焦后的键盘避让（D-218：只滚动，⛔ 一个字节都不写给光标） ---------- */
@@ -924,6 +941,12 @@ const Textarea = React.forwardRef<
       tapScrollRef.current = "idle"
       // 上次聚焦的键盘高度不许带到下一次（中间可能换过页面/旋转过屏幕）
       focusKbRef.current = 0
+      /**
+       * 🔴 **D-221：键盘收起，hook 里的键盘高度也要跟着归零。**
+       * 不归零的话 `bottomPadding` 会永远多出「一个键盘高」的空白，
+       * 页面能一直滚到那片空白里；而且下次算可见区时会把已经收起的键盘又减一遍。
+       */
+      revealBoxRef.current?.reportKeyboardHeight?.(0)
       // 上一次点击的坐标不要留到下一次聚焦（那时页面可能已经滚过）
       tapPointRef.current = null
       touchStartPtRef.current = null

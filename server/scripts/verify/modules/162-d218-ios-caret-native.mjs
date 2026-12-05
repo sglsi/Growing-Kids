@@ -228,7 +228,7 @@ m.test('B6 键盘高度必须两个来源：bindfocus 的 detail.height 才是�
     '🔴 还要存进 ref：`focus` 与 `touchend` 两种到达顺序都见过，settleReveal 那条路也要能用',
   )
   c.ok(
-    /Math\.max\(Math\.max\(0, kbRef\.current\), Math\.max\(0, Number\(opts\?\.keyboardHeight\) \|\| 0\)\)/.test(kb),
+    /Math\.max\([\s\S]{0,120}?kbRef\.current[\s\S]{0,140}?opts\?\.keyboardHeight/.test(kb),
     '🔴 两个来源取 `max`：键盘只会在弹起过程中变高，取大的那个对「别被盖住」永远更安全',
   )
   c.ok(
@@ -241,20 +241,81 @@ m.test('B6 键盘高度必须两个来源：bindfocus 的 detail.height 才是�
   )
 })
 
+m.test('B7 D-221：键盘高度必须回写状态 + 窗口语义甄别 + 拿不到时的兜底', (c) => {
+  const ta = stripComments(read(TA))
+  const kb = stripComments(read(KB))
+
+  /**
+   * 🔴 这是 D-221 修的**真实断裂**，不是又调一个常量。
+   *
+   * D-220 把 `bindfocus` 的 `detail.height` 拿到了，但只塞进 `reveal` 的局部参数，
+   * **从未写回 hook 的 `keyboardHeight` 状态**。而 `bottomPadding = basePadding + keyboardHeight`
+   * 用的是状态 ⇒ 底部没有键盘那么高的留白 ⇒ `scroll-view` 的内容高度不够
+   * ⇒ `scrollTop` 被钳制（社区定论：内容高必须 > 容器高才滚）⇒ **框永远推不到键盘上方**。
+   */
+  c.ok(
+    /reportKeyboardHeight/.test(kb),
+    '🔴 hook 必须暴露 `reportKeyboardHeight`（组件把 bindfocus 的高度写回来的唯一入口）',
+  )
+  c.ok(
+    /revealBoxRef\.current\?\.reportKeyboardHeight\?\.\(kbFromFocus\)/.test(ta),
+    '🔴 `handleFocus` 必须把 detail.height 回写到 hook —— 只放进 opts 的话 bottomPadding 永远缺这段',
+  )
+  c.ok(
+    /reportKeyboardHeight\?\.\(0\)/.test(ta),
+    '🔴 失焦必须归零：否则页面底部永久多出一块「键盘高」的空白，还能一直滚进那片空白',
+  )
+  c.ok(
+    /setKeyboardHeight\(\(prev\) => \(prev === kb \? prev : kb\)\)/.test(kb),
+    '🔴 `reveal` 里必须把合并后的 kb 写回 state，并与 setScrollTop 同一批 —— ' +
+      '状态不涨，内容高度就不够，scrollTop 会被钳制，「算出该滚多少却滚不动」',
+  )
+
+  /**
+   * `visibleBottom = windowHeight − 键盘高` 的前提是「windowHeight 不含键盘」。
+   * 若键盘弹起时 windowHeight 已经变小，就会双重相减 ⇒ 可见区被算成极小值 ⇒ 误判长框 ⇒ 不滚。
+   */
+  c.ok(
+    /baseWinRef/.test(kb) && /winShrunk/.test(kb),
+    '🔴 必须用「键盘弹起前的窗口高」作基准判断 windowHeight 是否已被键盘压缩，⛔ 不许无条件 double-subtract',
+  )
+  c.ok(
+    /const visibleBottom = windowHeight - kb/.test(kb),
+    '可见区底必须是 `windowHeight − kb`（kb 已按窗口语义甄别过）',
+  )
+  /** 拿不到任何键盘高度时的最后一道保险：否则 kb=0 ⇒ visibleBottom=整屏 ⇒ 一 px 不滚 */
+  c.ok(
+    /KB_FALLBACK_RATIO/.test(kb),
+    '🔴 必须有兜底：两个来源都为 0 时按屏高比例估一个（只 iOS），⛔ 不许让 kb=0 直接决定「不用滚」',
+  )
+  c.ok(
+    /PLATFORM === 'ios'/.test(kb),
+    '🔴 兜底只给 iOS：安卓的键盘事件一直可靠，给它加兜底只会在「程序化聚焦但键盘没弹」时多滚',
+  )
+  /**
+   * `scroll-view` 只有「内容高 > 容器高」才滚。内容本身很短时，`basePadding + 键盘高`
+   * 仍凑不满一屏 ⇒ `scrollTop` 被钳制成 0 ⇒ 框再怎么算都推不上去。
+   */
+  c.ok(
+    /Math\.max\(basePadding \+ keyboardHeight, winH\)/.test(kb),
+    '🔴 键盘弹起时留白下限必须是「一屏」：否则内容极短的页面（新建记忆）滚不动，框永远推不上去',
+  )
+})
+
 /* ==================== C 组：页面接线 ==================== */
 m.test('C 三处长文本框仍把 revealBox 交给 Textarea，页面⛔ 不许自己再调 kb.reveal', (c) => {
   const detail = read(DETAIL)
   const memory = read(MEMORY)
 
   c.ok(/export interface TextareaRevealBox/.test(read(TA)), '必须导出 TextareaRevealBox（页面要传的类型）')
-  c.ok(/revealBox=\{\{ selector: '#question-box', reveal: kb\.reveal \}\}/.test(detail),
+  c.ok(/revealBox=\{\{ selector: '#question-box', reveal: kb\.reveal[\s\S]{0,90}?reportKeyboardHeight: kb\.reportKeyboardHeight \}\}/.test(detail),
     '题干框必须把 revealBox 交给 Textarea')
   c.ok(!/kb\.reveal\('#question-box'/.test(detail), '题干框页面侧⛔ 不许再调 kb.reveal（会滚两下）')
-  c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal \}\}/.test(detail),
+  c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal[\s\S]{0,90}?reportKeyboardHeight: kb\.reportKeyboardHeight \}\}/.test(detail),
     '答案框（AnswerSolutionEditor）必须把 revealBox 透传下去')
   c.ok(!/kb\.reveal\('#answer-box'/.test(detail), '答案框页面侧⛔ 不许调 kb.reveal')
 
-  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal \}\}/.test(memory),
+  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,90}?reportKeyboardHeight: kb\.reportKeyboardHeight \}\}/.test(memory),
     '记忆页内容框必须把 revealBox 交给 Textarea')
   c.ok(!/kb\.reveal\('#memory-content-box'/.test(memory), '记忆页内容框⛔ 不许再自己调 kb.reveal')
 })

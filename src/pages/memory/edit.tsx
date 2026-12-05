@@ -825,7 +825,7 @@ export default function MemoryEditPage() {
            *（微信 `bindfocus` 的 detail 没有 cursor，D-208 实测）。
            * ⛔ 页面不要再自己调 `kb.reveal` —— 会滚两下。
            */
-          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal }}
+          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => { setContent(e.detail.value); contentRef.current = e.detail.value }}
           className="bg-muted rounded-xl p-3 text-sm"

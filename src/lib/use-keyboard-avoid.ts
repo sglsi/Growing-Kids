@@ -6,6 +6,32 @@ import { computeRevealScroll } from './scroll-reveal'
 const WAIT_KEYBOARD_MS = 320
 
 /**
+ * iOS 键盘高度占「可使用窗口高」的**经验上限**，只在「一条键盘高度都拿不到」时兜底。
+ *
+ * 实测口径：iPhone 12（844pt）中文键盘约 336pt ≈ 40%，iPhone SE（667pt）约 260pt ≈ 39%。
+ * 取 42% 是为了「宁可多滚一点，也不让框被盖住」—— 多滚的代价只是框更靠上，
+ * 被盖住的代价是用户根本看不到自己在打什么。
+ *
+ * ⚠️ 只是**兜底**，不是主路径：正常路径仍然是 `bindfocus` 的 `detail.height`
+ * 与 `onKeyboardHeightChange` 两个真实来源（见 `reportKeyboardHeight`）。
+ */
+const KB_FALLBACK_RATIO = 0.42
+
+/**
+ * 当前平台。只在模块加载时取一次（`reveal` 里每 320ms 都会跑，别反复调同步 API）。
+ *
+ * 兜底估值**只给 iOS**用：安卓的 `onKeyboardHeightChange` 一直可靠（思傅原话
+ * 「安卓系统下没有这些问题」），给它加兜底只会让「程序化聚焦但键盘没弹」多滚一截。
+ */
+const PLATFORM = (() => {
+  try {
+    return Taro.getSystemInfoSync?.()?.platform || ''
+  } catch {
+    return ''
+  }
+})()
+
+/**
  * 键盘避让（2026-11-02 思傅反馈：题目详情页「答案与解题过程」在最下端，
  * 手机弹出输入法后文本框被盖住，看不清也改不了）。
  *
@@ -66,6 +92,20 @@ export interface KeyboardAvoid {
    *    见 `scroll-reveal.ts` 顶部「拿不到光标就不许盲滚」。
    */
   reveal: (selector: string, opts?: RevealOptions) => void
+  /**
+   * 🔴 **把「刚测到的键盘高度」写回来**（`bindfocus` 的 `detail.height` 就是键盘高度）。
+   *
+   * 为什么必须有这个入口 —— 这是 D-221 修的那个**真实断裂**：
+   * `Textarea` 的 `handleFocus` 确实拿到了 `detail.height`，但它只被塞进
+   * `reveal(selector, { keyboardHeight })` 的局部计算里，**从未写回这里的 `keyboardHeight` 状态**。
+   * 而 `bottomPadding = basePadding + keyboardHeight` 依赖的正是那个状态 ⇒ 底部没留白 ⇒
+   * `scroll-view` 的可滚范围不够 ⇒ `scrollTop` 设了也**被钳制、一像素不动**
+   * （社区定论：`scroll-view` 只有内容高度 > 容器高度时才滚）。
+   *
+   * 症状就是思傅 2026-12-05 报的「键盘盖住十几行」「滑到下面还有十几行就滑不动了」：
+   * 前者是 `reveal` 算出 0（kb 当 0 用），后者是滚到内容末尾再也滚不动。
+   */
+  reportKeyboardHeight: (height: number) => void
   /** 主动把 ScrollView 滚到指定位置（删除列表项后原位补偿用） */
   scrollTo: (top: number) => void
 }
@@ -109,6 +149,18 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   /** 用户/我们最后一次已知的滚动位置（受控值不一定等于真实值，以事件为准） */
   const scrollTopRef = useRef(0)
   const kbRef = useRef(0)
+  /**
+   * 🔴 **键盘弹起前的 `windowHeight`**（D-221）。
+   *
+   * `visibleBottom = windowHeight − 键盘高` 成立的前提是「`windowHeight` 不包含键盘」。
+   * 但这条前提**不是在所有机型/版本上都成立**：若键盘弹起时 `windowHeight` 已经变小
+   * （窗口被挤压），再减一次键盘高度就是**双重相减** ⇒ 可见区被算成极小值
+   * ⇒ 公式误判「框比可见区还高」⇒ 走长框分支 ⇒ 只滚一点点甚至不滚。
+   *
+   * 所以记下「键盘还没弹起时」的窗口高作基准，用当前值比它小多少来判断
+   * 「窗口是不是已经被键盘吃了」——比猜平台行为可靠。
+   */
+  const baseWinRef = useRef(0)
 
   useEffect(() => {
     const onChange = (res: KeyboardChange) => {
@@ -118,9 +170,34 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     }
     // `onKeyboardHeightChange` 在 H5 端不存在，可选调用避免直接崩
     Taro.onKeyboardHeightChange?.(onChange)
+    /**
+     * 记下「键盘未弹起时」的窗口高（D-221）。
+     * 这个值在页面整个生命周期里只作基准用，键盘弹起后**不更新** ——
+     * 否则 `windowHeight` 一旦被键盘压缩，基准跟着缩，就永远判不出「被压缩过」。
+     */
+    try {
+      const wh = Number((Taro.getWindowInfo?.() || Taro.getSystemInfoSync())?.windowHeight) || 0
+      if (wh > 0) baseWinRef.current = wh
+    } catch {
+      /* 取不到就退化为「拿当前 windowHeight 当基准」（见 reveal 里的兜底） */
+    }
     return () => {
       Taro.offKeyboardHeightChange?.(onChange)
     }
+  }, [])
+
+  /**
+   * 🔴 **D-221：把组件从 `bindfocus` 拿到的键盘高度写回状态。**
+   *
+   * 这是本轮修的**真实断裂**（不是又调一个常量）：原来的实现只在
+   * `reveal(selector, { keyboardHeight })` 的局部变量里用它，`keyboardHeight` 状态一直是 0
+   * ⇒ `bottomPadding` 没有键盘那么高 ⇒ `scroll-view` 的内容高度不够
+   * ⇒ `scrollTop` 被钳制 ⇒ **框永远推不到键盘上方**。
+   */
+  const reportKeyboardHeight = useCallback((height: number) => {
+    const v = Math.max(0, Math.round(Number(height) || 0))
+    kbRef.current = v
+    setKeyboardHeight((prev) => (prev === v ? prev : v))
   }, [])
 
   const onScroll = useCallback((e: { detail?: { scrollTop?: number } }) => {
@@ -153,16 +230,45 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
          * ⛔ 不许因此把整框顶上去 —— 那会把用户正在看的上面几行全推出屏幕（D-208 踩过）。
          */
         /**
-         * 🔴 **D-220：键盘高度要有两个来源，取大的那个。**
+         * 🔴 **D-221：键盘高度三个来源 + 「windowHeight 是否含键盘」的甄别。**
          *
-         * `kbRef.current` 来自 `onKeyboardHeightChange`，它在 iOS 上可能晚到甚至不来；
-         * `opts.keyboardHeight` 是 `bindfocus` 事件同步带回来的（微信文档：`focus` 的
-         * `detail.height` = 键盘高度），**一定在聚焦那一刻就有**。
+         * ① `opts.keyboardHeight`：`bindfocus` 同步带回来的（官方文档原文：
+         *    `event.detail = { value, height }`，**height 为键盘高度**）—— 最快；
+         * ② `kbRef.current`：`onKeyboardHeightChange`（iOS 上可能晚到甚至不来）；
+         * ③ 兜底估值：前两个都是 0 时按屏高比例估（只 iOS）。**没有③就会出现
+         *    「kb=0 ⇒ visibleBottom=整屏 ⇒ 公式认为不用滚 ⇒ 一像素不动」**，
+         *    这正是思傅看到的「键盘盖住十几行」。
          *
-         * 只用前者时实测表现就是「答案框被键盘整片盖住」：`kb = 0` ⇒ `visibleBottom = 屏幕高`
-         * ⇒ 框在屏幕内 ⇒ `computeRevealScroll` 返回 0 ⇒ 一个像素都不滚。
+         * 并且必须先判断 `windowHeight` 是否**已经被键盘吃掉**：如果它已经变小，
+         * 再减一次键盘高度就是双重相减，可见区会被算成极小值（比框还小）⇒ 走长框分支
+         * ⇒ 只滚一点点。用「键盘弹起前的窗口高」作基准比它，就能确定到底该不该减。
          */
-        const kb = Math.max(Math.max(0, kbRef.current), Math.max(0, Number(opts?.keyboardHeight) || 0))
+        const kbEvent = Math.max(
+          Math.max(0, kbRef.current),
+          Math.max(0, Number(opts?.keyboardHeight) || 0),
+        )
+        const baseWin = baseWinRef.current > 0 ? baseWinRef.current : windowHeight
+        /** 当前窗口比基准矮了 40px 以上 ⇒ 键盘已经把窗口挤小了，`windowHeight` 里没有键盘 */
+        const winShrunk = windowHeight < baseWin - 40
+        const kb = winShrunk
+          ? 0
+          : kbEvent > 0
+            ? kbEvent
+            : PLATFORM === 'ios'
+              ? Math.round(windowHeight * KB_FALLBACK_RATIO)
+              : 0
+        /**
+         * 🔴 **D-221：必须把 kb 写回状态，且与 `setScrollTop` 同一批。**
+         *
+         * 只算进局部变量是不够的：`bottomPadding = basePadding + keyboardHeight` 用的
+         * 是**状态**。状态不涨，`scroll-view` 的内容高度就不够，`scrollTop` 会被钳制 ——
+         * 「算出了该滚多少，却滚不动」。两个 setState 在同一批里落地，
+         * 内容高度与滚动位置同时生效，才滚得动。
+         */
+        if (kb > 0 && kb !== kbRef.current) {
+          kbRef.current = kb
+          setKeyboardHeight((prev) => (prev === kb ? prev : kb))
+        }
         const visibleBottom = windowHeight - kb
         const wholeBoxFits = h > 0 && h <= visibleBottom
         const dy = computeRevealScroll({
@@ -187,13 +293,32 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     setScrollTop(next)
   }, [])
 
+  /**
+   * 内容区底部留白。
+   *
+   * 🔴 **D-221：键盘弹起时，下限取「一屏」。**
+   *
+   * `scroll-view` 只有「内容高 > 容器高」才滚（社区定论，也是本轮「滑到下面还有十几行
+   * 就滑不动」的机制）。而 `maxScroll = 内容高 − 容器高`，内容本身很短时
+   * （新建记忆、只有一两行的题干），`basePadding + 键盘高` 仍可能凑不满一屏 ⇒
+   * `scrollTop` 被钳制成 0 ⇒ **框再怎么算都推不上去**。
+   *
+   * 取一屏作下限，等于保证「无论内容多短，都能把框滚到可见区顶部」。
+   * 代价只是滚到底时多出一片空白（只在键盘弹起期间），比「框被键盘盖住」可接受得多。
+   */
+  const bottomPadding = (() => {
+    if (keyboardHeight <= 0) return basePadding
+    const winH = baseWinRef.current
+    return winH > 0 ? Math.max(basePadding + keyboardHeight, winH) : basePadding + keyboardHeight
+  })()
+
   return {
     scrollTop,
     onScroll,
     keyboardHeight,
-    // 键盘高度已经够让内容滚到输入框露出来；再加 basePadding（页面原本的 pb）
-    bottomPadding: basePadding + keyboardHeight,
+    bottomPadding,
     reveal,
+    reportKeyboardHeight,
     scrollTo,
   }
 }

@@ -97,7 +97,7 @@ m.test('B 记忆页「内容」框：autoHeight + minHeight，不再固定 160px
   c.ok(/minHeight\s*:\s*160/.test(block), '内容框保底高度必须是 minHeight:160（初始观感不变）')
   c.eq(/\bheight\s*:/.test(block), false, '⛔ 内容框不得再写固定 height（那正是半行露在框外的成因）')
   c.ok(
-    /revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal \}\}/.test(block) ||
+    /revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,90}?\}\}/.test(block) ||
       /kb\.reveal\('#memory-content-box'\)/.test(block),
     '聚焦仍要把框顶进可见区（键盘避让不能丢；D-213 起改由 ui/Textarea 调一次）',
   )
