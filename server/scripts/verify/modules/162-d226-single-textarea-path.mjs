@@ -12,7 +12,8 @@
 //   判断成立：安卓侧这套代码**从来不需要补丁**（用户反复确认「安卓都没问题」），
 //   而 iOS 侧的每一层都是为了让 iOS 看起来像安卓 —— 层与层互相打架。
 //   ⇒ D-226 把「平台分支」本身当病根删掉：`ui/Textarea` 里不再出现 `platform` 判断，
-//     限高、触摸摆位、`adjust-position` 开关全部删除，两端走同一份字节。
+//     限高与触摸摆位全部删除，两端走同一份字节。D-227 进一步统一滚动所有权：
+//     接 `revealBox` 时只由项目滚 ScrollView，不再让微信同时推页面。
 //
 // ── 锁的是什么（以**反向断言**为主：删除类决策只有反向断言防得住复发）──
 //   A 证伪资产仍在墓地（`textarea-hit-point.ts` ⛔ 不许请回来）
@@ -162,6 +163,11 @@ m.test('D2 hook：⛔ 不许再有「可见区反推框高」的出口', (c) => 
   c.ok(/opts\?\.keyboardHeight/.test(kb), '仍要用 `bindfocus` 带回来的键盘高（D-220 的唯一同步来源）')
   c.ok(/const wholeBoxFits = h > 0 && h <= visibleBottom/.test(kb),
     '短框「整块顶到键盘上方」的判据仍在（D-219）')
+  c.ok(!/KB_FALLBACK_RATIO|PLATFORM|platform\s*===/.test(kb),
+    '🔴 D-227：⛔ 键盘高只认 bindfocus / onKeyboardHeightChange 两个真实来源，' +
+    '不许再按 iOS 屏高比例估值（真值到达后二次改留白会让滚动跳一下）')
+  c.ok(/const kb = winShrunk \? 0 : kbEvent/.test(kb),
+    '窗口已被键盘压缩时不得重复减键盘高；否则只使用真实事件高度')
 })
 
 m.test('D3 滚动容器：留白必须写在内容容器，⛔ 不许写到 ScrollView 上', (c) => {
@@ -170,6 +176,9 @@ m.test('D3 滚动容器：留白必须写在内容容器，⛔ 不许写到 Scro
   const beforeContent = ksv.slice(0, ksv.indexOf('<View className={contentClassName}'))
   c.ok(!/<ScrollView[\s\S]{0,600}paddingBottom/.test(beforeContent),
     '🔴 `scroll-view` 的 padding 不产生可滚内容高 ⇒ 留白写在它上面等于键盘避让整体失效')
+  c.ok(/<ScrollView[\s\S]*?\senhanced[\s\S]*?\sscrollAnchoring/.test(ksv),
+    '🔴 D-227：共用滚动容器必须开启增强滚动与官方 scroll-anchoring，' +
+    '内容高度变化时不得抢走用户当前滚动位置')
 })
 
 m.test('D4 符号输入：仍是共用模块，插入后必须把光标显示出来', (c) => {
@@ -179,6 +188,16 @@ m.test('D4 符号输入：仍是共用模块，插入后必须把光标显示出
   c.ok(/caret\.focusAt\(/.test(insert), '插入后必须 `focusAt` 把光标显示出来（思傅 2026-12-06：不聚焦等于看不见插到哪）')
   c.ok(fs.existsSync(path.join(ROOT, DOCK)) === false, '⛔ 「与键盘切换」的面板文件必须保持删除（等于白设计）')
   c.ok(/CARET_RELEASE_MS/.test(read(CARET)), '`cursor` 必须「用过即撤」（否则下一次点击被旧值顶掉）')
+})
+
+m.test('D5 滚动只能有一个所有者：revealBox 与微信原生推页互斥', (c) => {
+  const ta = stripComments(read(TA))
+  c.ok(/const adjustPositionProp =\s*typeof adjustPosition === "boolean" \? adjustPosition : revealBox \? false : undefined/.test(ta),
+    '🔴 D-227：接 revealBox 时必须默认 adjustPosition=false；未接时保持微信默认；显式传参优先')
+  c.ok(/\{\.\.\.\(typeof adjustPositionProp === "boolean" \? \{ adjustPosition: adjustPositionProp \} : undefined\)\}/.test(ta),
+    '原生 textarea 必须实际收到这个统一计算出的 adjustPosition，⛔ 不许只算不下发')
+  c.ok(!/IS_IOS|PLATFORM|platform\s*===/.test(ta),
+    '单推手按「是否有 revealBox」判定，⛔ 不许按平台判定')
 })
 
 /* ==================== E 组：文档 ==================== */

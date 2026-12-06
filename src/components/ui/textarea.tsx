@@ -26,7 +26,7 @@ import { getSafeAreaInsets } from "@/lib/safe-area"
  * | 事项 | 归谁 |
  * |---|---|
  * | 点哪里 ⇒ 光标在哪 | **微信原生**（本组件不下发 `cursor` 做定位，也不写 `selection-*`） |
- * | 键盘弹起后页面怎么让位 | **页面**：`revealBox.reveal()` 改 `scrollTop`；`adjust-position` 保持官方默认 |
+ * | 键盘弹起后页面怎么让位 | **页面**：只由 `revealBox.reveal()` 改 `scrollTop`；此时关闭原生页面推送 |
  * | 文本框多高 | **内容**（`autoHeight`）+ 编辑期高度地板，⛔ 不设上限 |
  * | 插入数学符号后的落点 | `useCaret().focusAt()`（`value + cursor + focus` 同批一次） |
  *
@@ -145,10 +145,11 @@ const Textarea = React.forwardRef<
     cursorSpacing = 24 + getSafeAreaInsets().bottom,
     showConfirmBar = true,
     /**
-     * ⚠️ 不传就不出现，让微信用**官方默认**（`true` = 键盘弹起时把页面往上推）。
+     * 没显式传时：接了 `revealBox` 就关闭微信原生推页，否则保持微信默认。
      *
-     * D-224 曾为了「只留一个推手」在长文框上强制 `false`，那是 iOS 专属分支；
-     * D-226 起两端同路径 —— 安卓一直靠这个默认值，正是用户说「安卓没问题」的那一条。
+     * 🔴 D-227：这不是平台分支，而是「滚动只能有一个所有者」。原生 `adjust-position`
+     * 会推页面，`reveal` 又会滚 `ScrollView`；两者时序不同，真机上表现为跳动。
+     * 调用方显式传值时仍尊重调用方。
      */
     adjustPosition,
     holdKeyboard,
@@ -336,6 +337,13 @@ const Textarea = React.forwardRef<
   const focusProp = !!(autoFocus || focus)
 
   /**
+   * 🔴 D-227：接了项目自己的 reveal，就不能再让微信推页面。
+   * 条件只取决于「谁负责滚动」，⛔ 不读平台、不恢复 iOS 特判。
+   */
+  const adjustPositionProp =
+    typeof adjustPosition === "boolean" ? adjustPosition : revealBox ? false : undefined
+
+  /**
    * 内层原生 textarea 的尺寸。
    * 只把 style 给外层还不够 —— 微信 textarea 是原生组件，自己不留高度就会用默认值
    * （约 150px）把外层撑开。所以按同一份数值写两遍（外层决定占位、内层决定绘制区）。
@@ -386,7 +394,7 @@ const Textarea = React.forwardRef<
           maxlength={-1}
           cursorSpacing={cursorSpacing}
           showConfirmBar={showConfirmBar}
-          {...(typeof adjustPosition === "boolean" ? { adjustPosition } : undefined)}
+          {...(typeof adjustPositionProp === "boolean" ? { adjustPosition: adjustPositionProp } : undefined)}
           {...(typeof holdKeyboard === "boolean" ? { holdKeyboard } : undefined)}
           disableDefaultPadding={disableDefaultPadding}
           /**

@@ -8766,3 +8766,46 @@ if (next !== null) applyShot(next)      // ⇒ 组件下发 cursor={next}，并�
   受控值三条纪律仍在 / 页面只传三件套 / hook 无 `visibleHeight` / 符号模块仍共用；
 - M158 / M160 里锁死旧形态的断言同步改成反向断言（⛔ `capH` / `cappedH` / `IS_IOS` 不许回来）；
 - D-211~D-225 的历史条目**全部保留**（那是每一轮真机结论的证据）。
+
+---
+
+## D-227 键盘弹起后的滚动只留一个所有者，并用官方锚定消除布局跳动（2026-12-07）
+
+### 一、思傅的真机反馈
+
+> 「光标的问题先放一边……iOS 点击进入文本框弹出软键盘后，再滑动文本框的过程中，界面会发生
+> 类似『跳跃』的现象；向上滑动到一定位置（如数学符号按钮位置）就再滑动不了，只能退出软键盘
+> 才能继续，这样又退出了编辑，不便于文本框、软键盘、数学符号三者协调编辑；安卓没有这种现象。」
+
+本轮**不碰光标**，也不恢复限高、触摸摆位或任何 iOS 平台分支。
+
+### 二、共同根因：滚动与布局有多个异步所有者
+
+1. `textarea` 的 `adjust-position` 默认 `true`，微信会推页面；项目又在聚焦 320ms 后由
+   `reveal` 改 `ScrollView.scrollTop`。两个推送不同时发生，符合「先正常、随后跳一下」。
+2. hook 还残留 D-226 没删干净的 iOS 42% 键盘高估值；真实高度随后从 `bindfocus` 或
+   `onKeyboardHeightChange` 到达，底部留白会再次变化，滚动位置随之改变。
+3. 编辑期文本框高度、符号面板与底部留白都会变；官方 `scroll-anchoring` 的定义正是
+   「控制滚动位置不随内容变化而抖动」，当前共用容器没有开启。
+4. 可滚范围仍由 D-221/D-222 的真实键盘高与**内层内容容器**底部留白提供；⛔ 不把留白写回
+   `scroll-view` 自身，也⛔ 不靠退出键盘来恢复滚动。
+
+### 三、修改（共用层，详情页与记忆页同时生效）
+
+- `ui/textarea.tsx`：有 `revealBox` 且调用方未显式传值时，统一 `adjustPosition=false`；
+  没有 `revealBox` 时仍保持微信默认。判定依据是「谁负责滚动」，不是平台。
+- `lib/use-keyboard-avoid.ts`：删除 `PLATFORM` 与 `KB_FALLBACK_RATIO=0.42`；键盘高只认
+  `bindfocus.detail.height` 与 `onKeyboardHeightChange` 两个真实来源。窗口已被键盘压缩时
+  仍避免重复减高，`computeRevealScroll` 一行未改。
+- `ui/keyboard-scroll-view.tsx`：开启 `enhanced` 与 `scrollAnchoring`；后者在 WebView 下
+  仅 iOS 生效，是官方能力而非项目平台分支。底部留白仍写内层 `View`。
+
+### 四、验证与诚实边界
+
+- M162 新增 D5「revealBox 与微信原生推页互斥」，D2/D3 增加反向断言：⛔ 平台估值、
+  ⛔ 失去滚动锚定；M12/M158/M159/M160/M162/M18 = **52/52**。
+- `tsc --noEmit --skipLibCheck`、`eslint --max-warnings=0` 均通过；小程序构建结果见提交时的记录。
+- **真机未验收，⛔ 不说「已解决」**。验收：键盘保持弹出时连续上下滑不跳；能继续滚过数学
+  符号按钮位置；不需收键盘即可回到文本与符号之间编辑；详情页与记忆页一致；安卓不回归。
+- 若仍复现，先记录「跳动时是否发生 blur / keyboardHeight=0 / scrollTop 被钳制」三项事实，
+  ⛔ 不恢复 42% 估值、⛔ 不用固定框高或内部滚动顶替。

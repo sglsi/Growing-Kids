@@ -62,6 +62,14 @@ export function KeyboardScrollView({
        * 允许关掉滚动只会制造出「算好了却滚不动」的第二种成因。
        */
       scrollY
+      /**
+       * 🔴 D-227：统一使用微信增强滚动容器，并开启官方滚动锚定。
+       * `scroll-anchoring` 的官方语义就是「控制滚动位置不随内容变化而抖动」；
+       * 编辑时框高、符号面板与底部留白都会变，不能让这些布局变化抢走用户当前的滚动位置。
+       * WebView 下该锚定能力仅 iOS 生效，安卓保持原有滚动行为；这里没有任何平台分支。
+       */
+      enhanced
+      scrollAnchoring
       {...rest}
       className={className}
       /* 受控滚动放在 `{...rest}` 之后：这两个值只归 kb，调用方传什么都覆盖不掉 */

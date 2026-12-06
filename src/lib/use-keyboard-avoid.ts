@@ -6,32 +6,6 @@ import { computeRevealScroll } from './scroll-reveal'
 const WAIT_KEYBOARD_MS = 320
 
 /**
- * iOS 键盘高度占「可使用窗口高」的**经验上限**，只在「一条键盘高度都拿不到」时兜底。
- *
- * 实测口径：iPhone 12（844pt）中文键盘约 336pt ≈ 40%，iPhone SE（667pt）约 260pt ≈ 39%。
- * 取 42% 是为了「宁可多滚一点，也不让框被盖住」—— 多滚的代价只是框更靠上，
- * 被盖住的代价是用户根本看不到自己在打什么。
- *
- * ⚠️ 只是**兜底**，不是主路径：正常路径仍然是 `bindfocus` 的 `detail.height`
- * 与 `onKeyboardHeightChange` 两个真实来源（见 `reportKeyboardHeight`）。
- */
-const KB_FALLBACK_RATIO = 0.42
-
-/**
- * 当前平台。只在模块加载时取一次（`reveal` 里每 320ms 都会跑，别反复调同步 API）。
- *
- * 兜底估值**只给 iOS**用：安卓的 `onKeyboardHeightChange` 一直可靠（思傅原话
- * 「安卓系统下没有这些问题」），给它加兜底只会让「程序化聚焦但键盘没弹」多滚一截。
- */
-const PLATFORM = (() => {
-  try {
-    return Taro.getSystemInfoSync?.()?.platform || ''
-  } catch {
-    return ''
-  }
-})()
-
-/**
  * 键盘避让（2026-11-02 思傅反馈：题目详情页「答案与解题过程」在最下端，
  * 手机弹出输入法后文本框被盖住，看不清也改不了）。
  *
@@ -235,14 +209,15 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
          * ⛔ 不许因此把整框顶上去 —— 那会把用户正在看的上面几行全推出屏幕（D-208 踩过）。
          */
         /**
-         * 🔴 **D-221：键盘高度三个来源 + 「windowHeight 是否含键盘」的甄别。**
+         * 🔴 **D-227：键盘高度只认两个真实来源 + 「windowHeight 是否含键盘」的甄别。**
          *
          * ① `opts.keyboardHeight`：`bindfocus` 同步带回来的（官方文档原文：
          *    `event.detail = { value, height }`，**height 为键盘高度**）—— 最快；
-         * ② `kbRef.current`：`onKeyboardHeightChange`（iOS 上可能晚到甚至不来）；
-         * ③ 兜底估值：前两个都是 0 时按屏高比例估（只 iOS）。**没有③就会出现
-         *    「kb=0 ⇒ visibleBottom=整屏 ⇒ 公式认为不用滚 ⇒ 一像素不动」**，
-         *    这正是思傅看到的「键盘盖住十几行」。
+         * ② `kbRef.current`：`onKeyboardHeightChange`（可能晚于聚焦）。
+         *
+         * ⛔ 原来的第三个来源是 iOS 专用的 42% 估值。真实高度随后到达时会再次改底部留白，
+         * 让内容高度与滚动位置再变一次，表现为滑动中的「跳跃」；它同时违反 D-226 的单路径原则。
+         * 两个真实来源都没有时宁可不盲滚，⛔ 不许再猜一个键盘高度。
          *
          * 并且必须先判断 `windowHeight` 是否**已经被键盘吃掉**：如果它已经变小，
          * 再减一次键盘高度就是双重相减，可见区会被算成极小值（比框还小）⇒ 走长框分支
@@ -255,13 +230,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
         const baseWin = baseWinRef.current > 0 ? baseWinRef.current : windowHeight
         /** 当前窗口比基准矮了 40px 以上 ⇒ 键盘已经把窗口挤小了，`windowHeight` 里没有键盘 */
         const winShrunk = windowHeight < baseWin - 40
-        const kb = winShrunk
-          ? 0
-          : kbEvent > 0
-            ? kbEvent
-            : PLATFORM === 'ios'
-              ? Math.round(windowHeight * KB_FALLBACK_RATIO)
-              : 0
+        const kb = winShrunk ? 0 : kbEvent
         /**
          * 🔴 **D-221：必须把 kb 写回状态，且与 `setScrollTop` 同一批。**
          *
