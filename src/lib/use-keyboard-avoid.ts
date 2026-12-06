@@ -148,6 +148,23 @@ export interface RevealOptions {
    * 取大的那个就是「完全弹起后」的高度，对「别被盖住」这个目的永远更安全。
    */
   keyboardHeight?: number
+
+  /**
+   * 🔴 **D-224：调用方给的「可用可见高」**（`revealBox.visibleHeight`）。
+   *
+   * 之前这个数只在 `Textarea` 里用来**压低框高**（`capH`），**从来没参与「把框推到哪」**——
+   * 于是「框高 ≤ 可见区」成立、框被顶到键盘上沿，而框**下面**那一行工具条
+   * （`MathSymbolDock` 收起态的「Σ 数学符号」，约 28px + `mt-2`）正好落在键盘下面，
+   * 用户点不到 ⇒ 思傅报的第②条「无法滑到数学符号选择区域」。
+   *
+   * 这里把它换算成「可见底边要再往上让出多少」：
+   * ```
+   * reserve = (windowHeight − kb) − visibleHeight     // 调用方已扣掉工具条
+   * ```
+   * `computeRevealScroll` 只认 `keyboardHeight`，所以传 `kb + reserve` 即可
+   * ——公式一行都不用改（M158 的真值表照旧锁死）。
+   */
+  visibleHeight?: number
 }
 
 interface KeyboardChange {
@@ -290,14 +307,28 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
           kbRef.current = kb
           setKeyboardHeight((prev) => (prev === kb ? prev : kb))
         }
-        const visibleBottom = windowHeight - kb
+        /**
+         * 🔴 **D-224：可见底边必须把调用方扣掉的那一条让出来。**
+         *
+         * `visibleHeight` 是调用方算好的「框 + 工具条」之外还剩多少（详情页
+         * `textVisibleH = visibleHeight − 40`）。之前它只进 `capH` 压框高，
+         * 框照样被顶到键盘上沿 ⇒ 工具条落到键盘底下 ⇒ 点不到 Σ。
+         * 换算成 reserve 交给公式（`keyboardHeight: kb + reserve`），框就会多让出这一条。
+         */
+        const visibleBottomBase = windowHeight - kb
+        const callerVisible = Math.max(0, Number(opts?.visibleHeight) || 0)
+        const reserve =
+          callerVisible > 0 && visibleBottomBase > callerVisible
+            ? visibleBottomBase - callerVisible
+            : 0
+        const visibleBottom = visibleBottomBase - reserve
         const wholeBoxFits = h > 0 && h <= visibleBottom
         const dy = computeRevealScroll({
           top: rect.top,
           bottom: rect.bottom,
           height: h,
           windowHeight,
-          keyboardHeight: kb,
+          keyboardHeight: kb + reserve,
           caretRatio: wholeBoxFits ? undefined : opts?.caretRatio,
         })
         if (dy <= 0) return

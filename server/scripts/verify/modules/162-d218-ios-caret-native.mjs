@@ -176,8 +176,9 @@ m.test('B5 iOS 编辑框开 holdKeyboard，但⛔ 别指望它管滑动（真机
    *   键盘收起 / 失焦** → 找到位置点一下 → 重新聚焦，光标又回开头 ⇒ 永远改不到别处。
    * 安卓没有这个问题（滑动不失焦）。
    *
-   * 官方解药就是 `hold-keyboard`（Taro：`holdKeyboard`）——「focus 时，点击页面的时候
-   * 不收起键盘」。它是客户端行为开关，不是我们猜的位置补偿。
+   * 官方属性 `hold-keyboard`（Taro：`holdKeyboard`）语义是「focus 时，点击页面的时候
+   * 不收起键盘」。**D-219 曾拿它当解药，D-220 真机证伪，D-224 撤掉自动注入** ——
+   * 这里是历史留痕，⛔ 不要看到这段就以为它在生效。
    */
   c.ok(/holdKeyboard/.test(code), '保留 holdKeyboard（微信 hold-keyboard：官方只管「点击页面不收起键盘」）')
   /**
@@ -191,8 +192,9 @@ m.test('B5 iOS 编辑框开 holdKeyboard，但⛔ 别指望它管滑动（真机
     '🔴 源码必须写明「hold-keyboard 不管滑动」这一官方事实，⛔ 不许再把它当解法',
   )
   c.ok(
-    /typeof holdKeyboard === "boolean" \? holdKeyboard : IS_IOS && !!revealBox/.test(code),
-    '默认值必须是「iOS + 传了 revealBox 才开」：搜索框等短输入不该常驻键盘，安卓一个属性都不加',
+    /typeof holdKeyboard === "boolean" \? holdKeyboard : false/.test(code),
+    '🔴 D-224：`holdKeyboard` ⛔ **不许再自动注入**（D-219 已撤）。理由：官方语义够不着滑动，' +
+    '而它会把焦点留在原处 ⇒「先收键盘再插符号」就不再成立',
   )
   c.ok(
     /\{\.\.\.\(holdKeyboardProp \? \{ holdKeyboard: true \} : undefined\)\}/.test(code),
@@ -235,8 +237,8 @@ m.test('B6 键盘高度必须两个来源：bindfocus 的 detail.height 才是�
     '🔴 两个来源取 `max`：键盘只会在弹起过程中变高，取大的那个对「别被盖住」永远更安全',
   )
   c.ok(
-    /keyboardHeight: kb,/.test(kb),
-    '🔴 传给纯函数的必须是合并后的 kb，⛔ 不许还是 `kbRef.current`（那等于白拿了一次高度）',
+    /keyboardHeight: kb(?: \+ reserve)?,/.test(kb),
+    '🔴 传给纯函数的必须是合并后的 kb（D-224 起还要 `+ reserve` 让出工具条那一条），⛔ 不许还是 `kbRef.current`',
   )
   c.ok(
     !/keyboardHeight: kbRef\.current/.test(kb),
@@ -283,8 +285,9 @@ m.test('B7 D-221：键盘高度必须回写状态 + 窗口语义甄别 + 拿不�
     '🔴 必须用「键盘弹起前的窗口高」作基准判断 windowHeight 是否已被键盘压缩，⛔ 不许无条件 double-subtract',
   )
   c.ok(
-    /const visibleBottom = windowHeight - kb/.test(kb),
-    '可见区底必须是 `windowHeight − kb`（kb 已按窗口语义甄别过）',
+    /const visibleBottomBase = windowHeight - kb/.test(kb) &&
+      /const visibleBottom = visibleBottomBase - reserve/.test(kb),
+    '可见区底必须是 `windowHeight − kb`（kb 已按窗口语义甄别过），再减掉 D-224 的工具条让位 `reserve`',
   )
   /** 拿不到任何键盘高度时的最后一道保险：否则 kb=0 ⇒ visibleBottom=整屏 ⇒ 一 px 不滚 */
   c.ok(
@@ -385,12 +388,21 @@ m.test('B9 D-223：符号面板占键盘位置；面板提示期间⛔ 不许重
   c.ok(/height\s*[:=]\s*height/.test(dock.replace(/\s/g, '')) || /height,/.test(dock),
     '🔴 面板高度必须直接取 props（调用方传键盘高度），⛔ 不许自己另定一个高度')
 
-  /* 面板期间⛔ 不许重新聚焦 —— 这是「插符号光标乱跳」的唯一止血点 */
-  c.ok(/if \(!symPanelRef\.current\) (?:qCaret|aCaret)\.refocus\(\)/.test(detail),
-    '🔴 D-223：插入后⛔ 必须按「面板是否展开」决定要不要 refocus —— ' +
-    '面板期间聚焦就会触发 iOS 18「重聚焦光标回开头」')
+  /* 🔴 D-224 取代 D-223 的「按面板状态决定要不要 refocus」：两个入口一条路径，一律不聚焦 */
+  c.ok(!/symPanelRef\.current\)\s*(?:qCaret|aCaret|q|a)\.?refocus\(\)/.test(detail),
+    '🔴 D-224：插入后⛔ 一律不许 refocus（原 D-223 的 `if (!symPanelRef.current) …refocus()` 已删除）—— ' +
+    '重聚焦就是在赌 iOS「失焦后光标落点」这个不保证的行为，而它正是「插符号光标跑别处」的来源')
+  c.ok(/const runSymbolInsert = \(apply: \(\) => void\) => \{/.test(detail),
+    '🔴 必须只有一条插入执行器 `runSymbolInsert`：题干/答案两个入口都走它，⛔ 各写一套')
+  const insertRun = detail.slice(detail.indexOf('const runSymbolInsert'), detail.indexOf('const insertQuestionSymbol'))
+  c.ok(/hideKeyboard/.test(insertRun),
+    '🔴 D-224：页内符号栏那条路必须**先收键盘再插入** —— 插入必须发生在失焦之后，' +
+    '否则 `setState(value)` 落在仍聚焦的原生框上就是「光标跳末尾」')
+  c.ok(/setTimeout\(apply, 60\)/.test(insertRun),
+    '页内符号栏路径要等一拍（blur 事件常晚于 tap 回调），⛔ 抢在 blur 之前插入会用到上一次的光标位置')
+  c.ok(!/refocus/.test(insertRun), '🔴 执行器内部⛔ 不许出现 refocus')
   c.ok(/const symPanelRef = useRef<null \| 'question' \| 'answer'>\(null\)/.test(detail),
-    '必须有 `symPanelRef`：插入回调闭包要读**最新**的面板状态，⛔ 用 state 会读到旧值')
+    '必须有 `symPanelRef`：执行器要读**最新**的面板状态决定「立即插」还是「先收键盘再插」')
 
   /* 切换顺序：先上报面板高度（当键盘用），再收键盘，否则中间一帧 bottomPadding 归零 ⇒ 页面跳 */
   const open = detail.slice(detail.indexOf('const openSymbolPanel'), detail.indexOf('const backToKeyboard'))
@@ -408,6 +420,52 @@ m.test('B9 D-223：符号面板占键盘位置；面板提示期间⛔ 不许重
   /* 工具条必须从框高预算里扣掉，否则「框整块可见」会把符号入口挤出屏幕 */
   c.ok(/const textVisibleH = kb\.visibleHeight > 0 \? Math\.max\(120, kb\.visibleHeight - 40\) : kb\.visibleHeight/.test(detail),
     '🔴 框的可见高度必须扣掉工具条约 40px：否则工具条会被挤出可见区，用户又得滑一下才能找到符号入口')
+})
+
+/* ==================== B10：D-224 单一推手 ==================== */
+
+m.test('B10 D-224：`adjust-position` 必须显式关掉，页面只由 reveal 一处移动', (c) => {
+  const raw = read(TA)
+  const code = stripComments(raw)
+
+  /**
+   * 🔴 思傅 2026-12-06（iOS 已升级 26.7.3）：「系统程序有时会控制文本框或光标的位置，
+   * 使其显示在其认为『更合理』的区域，但给用户造成的感觉就是用户在滑动页面时，页面有时会乱跳」。
+   *
+   * 官方文档：`adjust-position` **默认 `true`** —— 键盘弹起时微信**自己把页面往上推**。
+   * 本项目长文本编辑页的可见内容是一个固定高 `KeyboardScrollView`，被推的是整页容器；
+   * 我们同时用 `reveal` 改它的 `scrollTop` ⇒ **同一张页面两个推手**。
+   * ⇒ 「滑动时乱跳」「收起后底部留一截空白」的第二个成因（D-221 只记了留白那半个）。
+   */
+  c.ok(
+    /adjustPositionProp/.test(code) && /adjustPosition=\{adjustPositionProp\}/.test(code),
+    '🔴 必须走 `adjustPositionProp` 下发，⛔ 直接把 props 透给原生（那等于恢复双推）',
+  )
+  c.ok(
+    /typeof adjustPosition === "boolean" \? adjustPosition : !placeEnabled/.test(code),
+    '🔴 默认值必须是「没有 revealBox 才 `true`」：传了 revealBox 的框由 `reveal` 独占页面移动，' +
+    '安卓/搜索框这类没有 reveal 的仍交给原生上推',
+  )
+  c.ok(
+    /adjust-position[\s\S]{0,600}?两个推手|两个系统同时移动/.test(raw),
+    '🔴 源码必须写明「双推」这条机制，否则下一个人会把它改回默认 true',
+  )
+  c.ok(
+    /!placeEnabled/.test(code),
+    '⛔ 不许写成无条件 `false`：没有 revealBox 的输入框（搜索框等）要靠原生上推，否则一定被键盘盖住',
+  )
+
+  /* ---- 同一组：visibleHeight 必须真的影响「框推到哪」，不能只拿来压框高 ---- */
+  const kbHook = stripComments(read(KB)).replace(/\r/g, '')
+  c.ok(/reserve/.test(kbHook) && /visibleBottomBase/.test(kbHook),
+    '🔴 `reveal` 必须把调用方给的 `visibleHeight` 换算成让位量（reserve）：' +
+    '只拿来压框高的话，框会被顶到键盘上沿，框**下面**那行工具条落在键盘底下 ⇒ 点不到 Σ')
+  c.ok(/keyboardHeight: kb \+ reserve/.test(kbHook),
+    '🔴 让位必须通过 `keyboardHeight: kb + reserve` 交给 `computeRevealScroll`（公式一行不动）；' +
+    '⛔ 在公式里加参数、⛔ 改 `scroll-reveal.ts`（M158 真值表锁死）')
+  c.ok(/visibleHeight\?: number/.test(kbHook), '`RevealOptions` 必须声明 `visibleHeight`')
+  c.ok((code.match(/visibleHeight: (?:b|revealBoxRef\.current)\.visibleHeight/g) || []).length >= 2,
+    '🔴 Textarea 的 `reveal` 调用（点击路径 + 程序化聚焦路径）都必须带上 `visibleHeight`')
 })
 
 /* ==================== C 组：页面接线 ==================== */
@@ -520,6 +578,26 @@ m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历�
   c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-098-符号面板占键盘位.md')) ||
     fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith('P-098')),
     '🔴 必须留下提案 P-098（符号面板占键盘位）')
+
+  /* 🔴 D-224：iOS 26 上「故障依旧」的定性 —— 是我们自己的补丁在犯病 */
+  c.ok(/## D-224/.test(log), '🔴 决策日志必须有 D-224（清掉 iOS 18 时代的修复型操作）')
+  c.ok(/26\.7\.3/.test(log),
+    '🔴 必须记下触发版本（思傅 2026-12-06：iOS 已升到 26.7.3）—— 版本变了，补丁的假设也要重估')
+  c.ok(/遗留|修复型操作/.test(log),
+    '🔴 必须写清这一轮的判定方法：系统升级后「老问题还在」可能是**我们为老系统写的补丁在犯病**')
+  c.ok(/默认 `true`|默认 true/.test(log) && /自己把页面上?推|微信自己.*推/.test(log),
+    '🔴 必须写清 `adjust-position` 官方默认 `true`（微信自己推页面）—— 这是「两个推手」的事实前提')
+  c.ok(/两个推手|两个系统同时移动|同一张页面/.test(log),
+    '🔴 必须写清「同一张页面被两个系统同时移动」就是「滑动时页面乱跳」的成因')
+  c.ok(/always-embed/.test(log) && /input/.test(log),
+    '🔴 必须记下 `always-embed` 只属于 `input`、`textarea` 没有这个属性 —— 防止下一轮又拿它当解药')
+  c.ok(/iOS 26/.test(log) && /掉下去|失焦掉下去/.test(log),
+    '必须记下社区在 iOS 26 报的「auto-position=true 首焦后键盘掉下去」——关掉 adjust-position 顺带绕开')
+  c.ok(/谁移动页面/.test(log) && /只能是?有一个来源/.test(log),
+    '🔴 必须立下总原则：「谁移动页面 / 谁决定光标」各自只能有一个来源')
+  c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-099-iOS26清理遗留修复型操作.md')) ||
+    fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith('P-099')),
+    '🔴 必须留下提案 P-099（iOS 26 下清理遗留操作 + 「仍不对」的排查顺序）')
 })
 
 export default m

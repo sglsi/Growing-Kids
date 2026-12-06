@@ -16,6 +16,10 @@ import { getSafeAreaInsets } from "@/lib/safe-area"
  *  - `showConfirmBar`：键盘上方那条带「完成」的横栏。原生默认是 true，但被某些
  *    上层覆盖后容易丢，这里显式声明 —— 收键盘靠它，比点空白更符合手机习惯。
  *  - `adjustPosition`：键盘弹起时页面自动上推，保证输入框不被挡住。
+ *    🔴 **D-224：只在「没有 `revealBox`」时保留官方默认 `true`**。长文本编辑框（传了
+ *    `revealBox`）必须显式 `false` —— 本项目的键盘避让是自己算的（`reveal` 改
+ *    `scrollTop`），再让微信推一次整页就是两个推手抢同一张页面 ⇒ 页面乱跳。
+ *    见 `adjustPositionProp`。
  *  - `autoHeight`：随内容长高。**固定高度 + 内部滚动**是"选择文字很不方便"的主因：
  *    选区超出可视区时，拖动选择手柄会在原生组件内部滚，手柄和文字对不上。
  *    开启后整框随内容撑开，滚动交给外层页面，长按选择就和微信聊天框一致了。
@@ -414,7 +418,16 @@ const Textarea = React.forwardRef<
      */
     cursorSpacing = 24 + getSafeAreaInsets().bottom,
     showConfirmBar = true,
-    adjustPosition = true,
+    /**
+     * ⚠️ **不要给它 `true` 的默认值**（D-224）。
+     *
+     * 官方默认是 `true`：键盘弹起时**微信自己会把页面往上推**。而本项目长文本编辑框
+     * 的可见内容是一个固定高的 `KeyboardScrollView`，被推的是**整页容器** ——
+     * 滚动容器跟着上移，我们同时又在用 `reveal` 改 `scrollTop` ⇒ **两个系统同时
+     * 移动同一张页面**，这就是「滑动时页面乱跳」「键盘收起后底部留一截空白」。
+     * 真正的取值在下面 `adjustPositionProp`（默认按 `revealBox` 决定）。
+     */
+    adjustPosition,
     holdKeyboard,
     // 去掉 iOS 原生内边距：壳已经给了 px-3 py-2，再叠一层原生 padding 会让
     // 文字起点与选区手柄位置对不上（"选字时手柄偏一截"的成因之一）
@@ -583,36 +596,41 @@ const Textarea = React.forwardRef<
   const focusKbRef = React.useRef(0)
 
   /**
-   * 🔴 **D-219：iOS 下这个框必须「点页面不收起键盘」（`holdKeyboard`）。**
+   * 🔴 **D-224：`adjust-position` 在「iOS + 传了 revealBox」时必须显式关掉。**
    *
-   * ## 它治的是什么（思傅 2026-12-05 真机描述的死循环）
-   * ```
-   * 点框 → 键盘弹出，光标在开头
-   *   ↓ 手指在框上滑动，想找要改的那一句
-   *   iOS 把这次滑动当成「点击页面」⇒ 键盘收起、textarea 失焦
-   *   ↓ 找到位置后点一下
-   *   重新聚焦 ⇒ 光标又回到开头
-   * ```
-   * ⇒ 用户永远走不到想编辑的位置。安卓没有这个问题（安卓滑动不失焦）。
+   * 官方默认 `true` ⇒ 键盘弹起时**微信自己把页面往上推**。本项目长文本编辑页的可见
+   * 内容是一个固定高 `KeyboardScrollView`：被推的是整页容器 ⇒ 滚动容器整体上移，
+   * 而我们同时又用 `reveal` 去改它的 `scrollTop` —— **同一张页面被两个系统同时移动**。
+   * 对用户就是：滑动时页面偶尔乱跳、键盘收起后底部留一截莫名空白（D-221 记过这个现象，
+   * 当时归因到留白，这里补上真正的第二个推手）。
    *
-   * ## 为什么是这个属性，而不是又去算光标
-   * 微信 `textarea` 的 `hold-keyboard` 官方语义就是「**focus 时，点击页面的时候不收起键盘**」
-   * （Taro 侧为 `holdKeyboard`，`@tarojs/components/types/Textarea.d.ts` 有声明，仅 weapp）。
-   * 它是**客户端行为开关**，不是我们猜的位置补偿 —— 键盘不收 ⇒ textarea 不失焦 ⇒
-   * 光标一直在原地 ⇒ 点哪儿就是哪儿（D-218 已确证「原生点击定位本来就准」）。
+   * 关掉之后「谁动页面」只剩 `reveal` 一处，D-221/222 那套（量框本身 + 回写键盘高）才
+   * 真正说了算。顺带避开社区在 iOS 26 上反馈的「`auto-position=true` 的 textarea 首次
+   * 点击聚焦后键盘会掉下去」。
    *
-   * ## 为什么只给「iOS + 传了 revealBox」的框开
-   * - 安卓本来正常：⛔ 不出现这个键，逐字节不变；
-   * - `revealBox` 是本项目「长文本编辑框」的标志（题干 / 答案 / 记忆内容）；
-   *   搜索框、短输入这类**不该**常驻键盘 —— 用户点结果列表时键盘不收会挡住列表。
-   * - 调用方仍可用 `holdKeyboard` 显式覆盖（想要/不想要都以调用方为准）。
+   * - 安卓 / 没传 `revealBox` 的框（搜索框、短输入）：保持官方默认 `true` ——
+   *   它们没有 `reveal` 在抢，原生上推就是唯一的、也是最好的那个推手；逐像素不变。
+   * - 调用方显式传了 `adjustPosition` 就以调用方为准（识别页早就显式 `false`）。
+   */
+  const adjustPositionProp =
+    typeof adjustPosition === "boolean" ? adjustPosition : !placeEnabled
+
+  /**
+   * 🔴 **D-224：`hold-keyboard` 不再自动注入 —— D-219 的遗留，且现在会妨害插入。**
    *
-   * ## 收键盘怎么办（不会被这个属性锁死）
-   * 键盘上方那条 `showConfirmBar` 有「完成」，点它照常收起；页面跳转 / 保存也会收。
+   * 撤掉的第一层理由：它**没治好任何东西**。字节版官方 Tip 原文「`hold-keyboard` 时点击
+   * 页面不会收起键盘，**但滑动页面仍会收起键盘**」；D-219 上线后思傅真机确认「加上之后
+   * 滑动照收、点别处也照收」⇒ 官方语义本来就够不着「滑动」，属性白加。
+   *
+   * 撤掉的第二层理由（D-224 新增）：符号插入改成「**先收键盘 → 纯文本插入 → 不重聚焦**」。
+   * 若 `hold-keyboard` 真的把焦点留在原处，那次 `setState(value)` 就会落在一个**仍聚焦**
+   * 的原生框上 —— 这正是文件顶部记过的「下发的值与原生当前文本不一致 ⇒ 光标跳末尾」
+   * 的成立条件。⇒ 一律不注入，调用方显式传才生效。
+   *
+   * ⚠️ 收键盘的方式：`Taro.hideKeyboard()` / 页面跳转 / 保存，或键盘上方「完成」。
    * ⛔ 不要为此再写 `focus: false` 去「强制失焦」—— 那正是 D-218 删掉的东西。
    */
-  const holdKeyboardProp =
-    typeof holdKeyboard === "boolean" ? holdKeyboard : IS_IOS && !!revealBox
+  const holdKeyboardProp = typeof holdKeyboard === "boolean" ? holdKeyboard : false
   /** 页面把 `kb.reveal` 原样传进来；用 ref 存一份，免得给 handleFocus 加依赖 */
   const revealBoxRef = React.useRef<TextareaRevealBox | undefined>(revealBox)
   revealBoxRef.current = revealBox
@@ -701,11 +719,14 @@ const Textarea = React.forwardRef<
           tapScrollRef.current = "idle"
           tapPointRef.current = null
           // 兜底：不知道点在哪 ⇒ 交回 D-208 的「不许盲滚」口径（长框一 px 不滚）
-          revealBoxRef.current?.reveal(
-            measureSelector,
+          revealBoxRef.current?.reveal(measureSelector, {
             // D-220：键盘高度也带上，否则「整块塞得下就整块顶上去」会因为 kb=0 而失效
-            focusKbRef.current > 0 ? { keyboardHeight: focusKbRef.current } : undefined,
-          )
+            ...(focusKbRef.current > 0 ? { keyboardHeight: focusKbRef.current } : null),
+            // D-224：把「框下面还有一条工具条」这件事告诉 reveal，否则它会被顶到键盘底下
+            ...(typeof revealBoxRef.current?.visibleHeight === "number"
+              ? { visibleHeight: revealBoxRef.current.visibleHeight }
+              : null),
+          })
         }, REVEAL_METRICS_MS)
       }
       return
@@ -727,6 +748,12 @@ const Textarea = React.forwardRef<
           b.reveal(b.selector, {
             caretRatio: ratio,
             ...(focusKbRef.current > 0 ? { keyboardHeight: focusKbRef.current } : null),
+            /**
+             * 🔴 D-224：`visibleHeight` 是页面扣掉工具条后的可用高（详情页
+             * `textVisibleH = 可见高 − 40`）。`reveal` 用它对可见底边做让位，
+             * 否则「框 + 工具条」里只有框被顶上来，工具条留在键盘下面 ⇒ 点不到 Σ。
+             */
+            ...(typeof b.visibleHeight === "number" ? { visibleHeight: b.visibleHeight } : null),
           })
         }
       }, TAP_REVEAL_DELAY_MS),
@@ -900,7 +927,13 @@ const Textarea = React.forwardRef<
          */
         revealBoxRef.current?.reportKeyboardHeight?.(kbFromFocus)
       }
-      const revealOpts = kbFromFocus > 0 ? { keyboardHeight: kbFromFocus } : undefined
+      const revealOpts = {
+        ...(kbFromFocus > 0 ? { keyboardHeight: kbFromFocus } : null),
+        // D-224：带上页面扣掉工具条后的可用高，`reveal` 据此给可见底边让位
+        ...(typeof revealBoxRef.current?.visibleHeight === "number"
+          ? { visibleHeight: revealBoxRef.current.visibleHeight }
+          : null),
+      }
 
       /* ---------- 聚焦后的键盘避让（D-218：只滚动，⛔ 一个字节都不写给光标） ---------- */
       const rb = revealBoxRef.current
@@ -1172,10 +1205,11 @@ const Textarea = React.forwardRef<
         maxlength={-1}
         cursorSpacing={cursorSpacing}
         showConfirmBar={showConfirmBar}
-        adjustPosition={adjustPosition}
+        adjustPosition={adjustPositionProp}
         /**
-         * 🔴 D-219：`holdKeyboard` 只在需要时常驻键盘（iOS + `revealBox`）。
-         * ⛔ 安卓不许出现这个键（原生本来就不失焦，加了只是多一处差异）。
+         * 🔴 D-224：`holdKeyboard` **只在调用方显式传了布尔值**时才下发。
+         * D-219 那套「iOS + revealBox 自动开」已经撤掉（官方语义够不着滑动，且会把
+         * 焦点留在原处、妨害「先收键盘再插符号」），详见 `holdKeyboardProp`。
          */
         {...(holdKeyboardProp ? { holdKeyboard: true } : undefined)}
         disableDefaultPadding={disableDefaultPadding}

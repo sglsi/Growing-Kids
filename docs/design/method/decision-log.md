@@ -8508,3 +8508,78 @@ visibleHeight = baseWinH − keyboardHeight            // 键盘弹起后才 > 0
 - 真机验收（⛔ 待思傅）：① 点 Σ ⇒ 面板从键盘位置升起，页面**不跳**、框**不缩**；
   ② 连点多个符号，文字每次进到光标位置，**没有一次光标跳走**；③ 点 ⌨ ⇒ 键盘回来、
   光标落在最后一次插入处；④ 面板开着时框仍整块可见、能框内滑动。
+
+## D-224 iOS 升到 26.7.3 故障依旧：清掉 iOS 18 时代的「修复型操作」（2026-12-06）
+
+### 一、思傅的原话
+
+> 「我将手机的 iOS 系统进行了升级，当前版本为 26.7.3，试了一下，之前列出的问题还存在，
+> 也有可能**是修复版本 18 时遗留下来的修复型操作**，现在请解决」
+
+这句话把方向说对了：**不是新 bug，是我们为 iOS 18 写的补丁在新系统上变成了病灶。**
+
+### 二、先做检索，确认哪些「官方能力」我们一直没用
+
+| 属性 | 官方口径 | 我们的状态 |
+|---|---|---|
+| `adjust-position` | **默认 `true`**：键盘弹起时微信**自己把页面上推** | 一直没显式关 ⇒ 与我们的 `reveal` **同时推同一张页面** |
+| `always-embed` | 只存在于 **`input`**，`textarea` 文档里**没有**这个属性 | ⛔ 差点当解药去用，查文档才发现不适用 |
+| `cursor-spacing` | 光标与键盘的距离 = min(元素距底, 该值) | 我们已在用（`24 + 安全区`） |
+| `adjust-keyboard-to` | 2.16.1，`cursor` / `bottom` | 未用；只在 `adjust-position` 开着时才有意义 |
+| `hold-keyboard` | 「focus 时，点击页面的时候不收起键盘」；字节版 Tip 另写明**滑动页面仍会收起键盘** | D-219 引入、D-220 证伪 ⇒ 本轮撤掉自动注入 |
+
+顺带查到一条新事实：iOS 26 上社区在报「`auto-position=true` 的 textarea **首次点击聚焦后
+键盘掉下去**，后续才正常」（iPhone 13/14，微信 8.0.69）。关掉 `adjust-position` 正好绕开。
+
+### 三、三个遗留操作，各自引出新问题
+
+| 遗留操作 | 当年为什么加 | 现在为什么是病 |
+|---|---|---|
+| `adjustPosition` 保持默认 `true` | 没注意到它和 `reveal` 是两套避让 | 固定高 `KeyboardScrollView` 被整页上推 + 我们又改 `scrollTop` ⇒ **两个推手抢一张页面** ⇒ 「滑动时页面乱跳」「收起后底部留一截空白」 |
+| 插入后 `refocus()`（D-210/219/223 都在） | 「插一个符号就退出输入态」，要还回焦点 | 重聚焦必需一个**不保证**的行为：iOS 对「失焦后再聚焦」的光标落点不承诺 ⇒ ①「光标自己跑到结尾或别处」。且 60/90ms 正好撞在键盘收起动画中间 |
+| `hold-keyboard` 自动注入（D-219） | 想让「点页面别收键盘」 | 官方语义够不着滑动（真机也证伪）；更糟的是它会把焦点留在原处 ⇒ 我们新定的「先收键盘再插符号」不再成立 |
+
+### 四、定一条总原则
+
+> **「谁移动页面」和「谁决定光标」各自只能有一个来源。**
+
+- 页面移动：**只有 `reveal`**（D-221/222 那套，量的是框本身）⇒ `adjust-position` 必须显式 `false`
+  （只在 iOS + 传了 `revealBox` 的框；安卓 / 搜索框仍交给原生上推）。
+- 光标：**只有原生**。删掉所有「插入后重聚焦」，插入改在**失焦之后**做，纯文本改动。
+
+### 五、改动
+
+1. **`adjustPositionProp`**（`ui/textarea.tsx`）：`typeof adjustPosition === "boolean" ? adjustPosition : !placeEnabled`。
+2. **`holdKeyboardProp`**：`typeof holdKeyboard === "boolean" ? holdKeyboard : false` —— 不再自动注入。
+3. **`runSymbolInsert`**（`pages/detail/index.tsx`）：题干/答案两个入口合并成一条路径：
+   面板态 ⇒ 立即执行（本来就失焦）；页内符号栏 ⇒ `Taro.hideKeyboard()` 后等 60ms 再插。
+   执行器内**没有 `refocus()`**，两个入口都⛔ 不许再有。
+4. **`revealBox.visibleHeight` 真正参与「推到哪」**（`lib/use-keyboard-avoid.ts`）：
+   之前它只进 `capH` 压框高，框照样被顶到键盘上沿 ⇒ `MathSymbolDock` 收起态那行
+   「Σ 数学符号」（~28px + `mt-2`）落在**键盘下面** ⇒ 用户点不到 = 第②条
+   「无法滑到数学符号选择区域」。现在换算成让位量
+   `reserve = (windowHeight − kb) − visibleHeight`，以 `keyboardHeight: kb + reserve` 交给
+   `computeRevealScroll` —— **纯函数一行未改**（M158 真值表照旧）。
+   ⚠️ 这是 D-221「算出值 ≠ 让值影响布局」的同一条教训第二次出现。
+
+### 六、⛔ 诚实边界
+
+- **真机仍未验收**（本轮改的是「谁在动」，不是又调常量）。
+- 插入后**要再点一次框**才能接着打字：这是有意取舍 —— 与其赌一个不保证的落点，不如
+  让用户点一下（iOS 原生**点击**定位本来就是准的，D-218 的决定性证据）。
+- 「⌨ 返回键盘」那**一次**聚焦仍在，仍可能被 iOS 26 影响。若真机发现不落位，
+  下一步是**取消这个自动聚焦**，让用户自己点框（⛔ 不再加任何补偿）。
+- 键盘收起时底部留白会从「一屏」缩回基准值，长内容页可能有一次位置回落
+  （内容短时等价于回到顶部）。这是 `maxScroll` 收缩的必然结果，不是新加的抖动。
+- 安卓：`capH=0`、`placeEnabled=false` ⇒ `adjustPosition` 仍 `true`、零监听器，逐像素不变。
+
+### 七、验证
+
+- 新增 **M162 B10**（9 条）：`adjustPositionProp` 必须走、默认值必须是 `!placeEnabled`、
+  ⛔ 无条件 false、源码必须写明「两个推手」、`RevealOptions.visibleHeight` 必须存在、
+  `reserve` 必须换算并 `keyboardHeight: kb + reserve`、两处 `reveal` 必须带 `visibleHeight`；
+- B9 中原「按面板状态决定要不要 refocus」改为**反向断言**：⛔ 任何插入后 refocus、
+  必须有唯一执行器 `runSymbolInsert`、执行器内必须先 `hideKeyboard` 再 `setTimeout(apply, 60)`；
+- B5 的 `holdKeyboard` 默认值断言同步改为「⛔ 不许自动注入」；
+- B6/B7 正则随新形态同步（`keyboardHeight: kb + reserve`、`visibleBottomBase − reserve`）；
+- M162/M158/M159/M160/M12/M18 = **51/51**；`tsc --skipLibCheck` ✅、`eslint` ✅。

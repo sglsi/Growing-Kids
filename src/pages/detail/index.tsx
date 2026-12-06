@@ -411,10 +411,18 @@ export default function DetailPage() {
    * tap 回调落地。抢在 blur 之前插入，用的就是上一次打字的光标位置。
    * 等 60ms（手指无感）再读位置，插入点才等于用户当前光标。
    *
-   * ⚠️ 插入完还要 `refocus()`（思傅 2026-10-29「插一个符号就退出输入态」）：
-   * 点 chip 时 textarea 已经失焦、键盘收起，只给 `cursor` 不会把输入态还回来，
-   * 用户必须再点一次输入框才能接着打字。refocus 做一次 false→true 的边沿，
-   * 配合同一个 cursor，插入后就能连续输入。
+   * 🔴 **D-224：插入完 ⛔ 不再 `refocus()`（原来那套已删除）。**
+   *
+   * 失效链条（思傅 2026-12-06 报的第①条「插完符号光标自己跑到结尾或别处」）：
+   * ```
+   * 点符号 → textarea 失焦、键盘收起（动画 250~300ms）
+   *   → setState(value+cursor) → 90ms 后 refocus()     ← 正好撞在收起动画中间
+   *   → iOS 对「失焦后重聚焦」不保证光标落点（社区报至 iOS 18/26 仍未修）
+   *   → 光标出现在结尾 / 别处
+   * ```
+   * 也就是说：`refocus()` 本身就在赌一个不保证的行为。**删掉它，这条链就不存在了。**
+   * 代价是插入后要再点一次框才能接着打字 —— 但 iOS 原生**点击**定位本来就是准的
+   * （D-218 的确证：「光标第一次点击落在正确位置」）。宁可多点一次，不可落错位置。
    */
   /**
    * 展开符号面板（D-223）：**不动页面、不动光标**。
@@ -454,8 +462,31 @@ export default function DetailPage() {
     }, 120)
   }
 
+  /**
+   * 符号插入的统一执行器（D-224）：**先收键盘 → 纯文本插入 → ⛔ 不重聚焦**。
+   *
+   * 为什么「先收键盘」是硬要求（不是体验优化）：
+   *   `setState(value)` 一旦落在**仍聚焦**的原生 textarea 上，就是文件顶部记过的
+   *   「下发的值与原生当前文本不一致 ⇒ 光标跳末尾」。插入必须发生在**失焦之后**，
+   *   这样它只是一次纯文本改动，光标根本不存在，也就无从「跳」。
+   * - 面板态：本来就已经失焦（`openSymbolPanel` 先收了键盘）⇒ 没有竞态，立即执行；
+   * - 页内符号栏：点它会先失焦，但 blur 事件可能晚于 tap 回调 ⇒ 等一拍再插。
+   */
+  const runSymbolInsert = (apply: () => void) => {
+    if (symPanelRef.current) {
+      apply()
+      return
+    }
+    try {
+      Taro.hideKeyboard({})
+    } catch {
+      /* 某些环境没有这个 API：照样插，只是键盘可能还开着 */
+    }
+    setTimeout(apply, 60)
+  }
+
   const insertAnswerSymbol = (snippet: string) => {
-    const run = () => {
+    runSymbolInsert(() => {
       const cur = aDraftRef.current
       const pos = aCaret.position(cur.length)
       const marker = snippet.indexOf('|')
@@ -467,27 +498,17 @@ export default function DetailPage() {
       // 第二个参数是插入后的文本长度：万一输入法没在 onInput 里给 cursor，
       // useCaret 用「长度差」也能把光标跟到正确位置（而不是落回 -1 甩到末尾）
       aCaret.request(marker >= 0 ? pos + marker : pos + plain.length, next)
-      /**
-       * 🔴 **D-223：面板展开时⛔ 不许重新聚焦。**
-       *
-       * 面板期间键盘收起、文本框失焦、没有光标 —— 插入只改文本。整条链上**没有一次
-       * 「失焦 → 重聚焦」**，也就碰不到 iOS 18「textarea 重聚焦光标回开头」的缺陷。
-       * 聚焦只发生在用户点「⌨ 返回键盘」那一次（`backToKeyboard`）。
-       */
-      if (!symPanelRef.current) aCaret.refocus()
-    }
-    // 页内符号栏那条路要先等一拍（点它会让输入框先失焦）；面板这条路没有竞态，立即执行
-    if (symPanelRef.current) run()
-    else setTimeout(run, 60)
+      // 🔴 D-224：⛔ 这里不许再 refocus()（理由见函数上方长注释）
+    })
   }
 
   /**
    * 数学符号/模板插入题目栏（思傅 2026-10-23：题目栏也支持数学符号输入）。
    * 题干是纯文本编辑（不转 LaTeX），符号与模板的可读片段直接插入。
-   * 延迟一拍 + 插入后 refocus 的道理同 insertAnswerSymbol。
+   * 执行器、延迟一拍、不重聚焦的道理同 insertAnswerSymbol（D-224）。
    */
   const insertQuestionSymbol = (snippet: string) => {
-    const run = () => {
+    runSymbolInsert(() => {
       const pos = qCaret.position(qDraftRef.current.length)
       const marker = snippet.indexOf('|')
       const plain = snippet.replace('|', '')
@@ -496,11 +517,8 @@ export default function DetailPage() {
       setQContent(next)
       dirtyRef.current = true
       qCaret.request(marker >= 0 ? pos + marker : pos + plain.length, next)
-      // D-223：面板展开时不重新聚焦（理由同 insertAnswerSymbol）
-      if (!symPanelRef.current) qCaret.refocus()
-    }
-    if (symPanelRef.current) run()
-    else setTimeout(run, 60)
+      // 🔴 D-224：⛔ 不许 refocus()
+    })
   }
 
   /**
