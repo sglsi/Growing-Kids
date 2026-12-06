@@ -197,15 +197,12 @@ export default function DetailPage() {
    * 点它只是普通的页面点击（不失焦、不需要切换、没有第三区冲突）。
    */
   /**
-   * 文本框可用的可见高度 = 可见区 − **页内符号栏**（框上方那一块，约 52px）。
+   * ⚠️ **D-226：`SYMBOL_BAR_RESERVE` / `textVisibleH` 已删除**。
    *
-   * 🔴 D-225：符号栏回到**页面里、框的上方**（思傅否掉了「与键盘切换」的面板方案）。
-   * 它跟框一起占据可见区，所以必须从框的预算里扣掉 ——
-   * 否则「框整块可见」会把符号栏顶出屏幕顶部，用户又得滑一下才能找到符号入口。
-   * 扣掉之后「符号栏 + 框」总高 ≤ 可见区 ⇒ 两者同时可见，不需要任何滚动去找。
+   * 它们原来把「可见区 − 符号栏」交给 `Textarea` 反推一个**框高上限**（`capH`）。
+   * 真机上那一层把框压成一行（思傅 2026-12-06 截图），而安卓从不需要它。
+   * 现在框高只由内容决定，两端同一套；符号栏与框的可见性交给 `reveal` 滚动解决。
    */
-  const SYMBOL_BAR_RESERVE = 52
-  const textVisibleH = kb.visibleHeight > 0 ? Math.max(120, kb.visibleHeight - SYMBOL_BAR_RESERVE) : kb.visibleHeight
 
   /** 用户是否已经动过输入框：SWR 的网络回包不得覆盖正在编辑的内容 */
   const dirtyRef = useRef(false)
@@ -1116,7 +1113,7 @@ export default function DetailPage() {
                   cursor={qCaret.cursor}
                   focus={qCaret.focus}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
+                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1200,7 +1197,7 @@ export default function DetailPage() {
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           />
 
           <AnswerEditor
@@ -1435,7 +1432,7 @@ export default function DetailPage() {
                 cursor={qCaret.cursor}
                 focus={qCaret.focus}
                 // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
+                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                 // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                 //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1624,7 +1621,7 @@ export default function DetailPage() {
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
             onCollapse={() => setATextOpen(false)}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           />
           </>
         ) : (

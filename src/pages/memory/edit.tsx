@@ -179,11 +179,12 @@ export default function MemoryEditPage() {
    */
   const kb = useKeyboardAvoid()
   /**
-   * 内容框可用的可见高度 = 可见区 − **页内符号栏**（D-225，与详情页同一口径）。
-   * 符号栏在框上方、也在可见区里，必须从框的预算里扣掉，否则「框整块可见」会把
-   * 符号栏顶出屏幕，用户又得滑一下才能找到它。
+   * ⚠️ **D-226：`memoryVisibleH` 已删除**。
+   *
+   * 它原来是「按可见区反推框高」的入口（页面 → `revealBox.visibleHeight` → 组件 `capH`），
+   * 真机上正是它把框压成一行（2026-12-06 截图）。框高恢复为「只由内容决定」，
+   * 与详情页、与安卓**逐字节同一套**。
    */
-  const memoryVisibleH = kb.visibleHeight > 0 ? Math.max(120, kb.visibleHeight - 52) : kb.visibleHeight
   /** 内容框的光标庇护所（D-225）：与详情页同一套（`utils/use-caret`） */
   const contentCaret = useCaret()
   /**
@@ -871,7 +872,7 @@ export default function MemoryEditPage() {
            */
           cursor={contentCaret.cursor}
           focus={contentCaret.focus}
-          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: memoryVisibleH }}
+          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => {
             setContent(e.detail.value)

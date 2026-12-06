@@ -233,7 +233,7 @@ m.test('🔴 ui/textarea 必须原样下发 value，focus/cursor 必须条件展
     '下发的值必须优先取「输入事件里记下的最新文本」，否则 commit 时会用滞后的 state 覆盖用户输入'
   )
   c.ok(
-    src.includes("if (typeof next !== 'string') return"),
+    /if \(typeof next !== ['"]string['"]\) return/.test(src),
     '没有 detail.value 的 input 事件必须丢弃：视图层应用 value 后会回抛一次空 detail 的 input，照常上抛就是 setContent(\'\') ⇒ 清空用户刚打的字'
   )
   /**

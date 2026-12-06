@@ -146,9 +146,9 @@ m.test('C 接线：地板只压包裹层，原生节点在聚焦期不被写', (
 
   // C1 内层原生的样式依赖里**不许**有 lockMin —— 有它就是「聚焦即 setData 原生节点」
   c.ok(
-    /const innerStyle = React\.useMemo<React\.CSSProperties>\(\(\) => \{[\s\S]*?\}, \[style, autoHeight, cappedH\]\)/.test(ta),
-    '🔴 innerStyle 的依赖只能有 [style, autoHeight, cappedH]（cappedH 只在跨过内容上限时变一次，' +
-      '不是聚焦那一拍；⛔ 含 lockMin 就会在聚焦时写原生节点）',
+    /const innerStyle = React\.useMemo<React\.CSSProperties>\(\(\) => \{[\s\S]*?\}, \[style, autoHeight\]\)/.test(ta),
+    '🔴 innerStyle 的依赖只能有 [style, autoHeight]（D-226 删掉限高后 cappedH 已不存在；' +
+      '⛔ 含 lockMin 就会在聚焦时写原生节点）',
   )
   c.ok(
     !/\[style, autoHeight[^\]]*lockMin/.test(ta),
@@ -160,17 +160,14 @@ m.test('C 接线：地板只压包裹层，原生节点在聚焦期不被写', (
   c.ok(/applyHeightFloor\(\{ width: "100%" \}, lockMin\)/.test(ta), '地板必须由 applyHeightFloor 并进包裹层样式')
   c.ok(/<View id=\{boxIdRef\.current\} style=\{boxStyle\}>/.test(ta), '包裹层必须带测量锚点 id 与 boxStyle')
   c.ok(
-    /const boxStyle = React\.useMemo<React\.CSSProperties>\([\s\S]{0,320}\[lockMin, cappedH\],?\s*\)/.test(ta),
-    'boxStyle 只依赖 [lockMin, cappedH]（D-220 加了「锁高」这一支；⛔ 不许掺 style / autoHeight）',
+    /const boxStyle = React\.useMemo<React\.CSSProperties>\([\s\S]{0,320}\[lockMin\],?\s*\)/.test(ta),
+    'boxStyle 只依赖 [lockMin]（D-226：限高那支已删除；⛔ 不许掺 style / autoHeight）',
   )
-  /* 🔴 D-220：锁高时包裹层与内层必须写**同一个数值**，否则会重演 D-209「半行浮在框外」 */
+  /* 🔴 D-226：限高机制整段删除，⛔ 不许以任何形式回来 */
   c.ok(
-    /if \(cappedH > 0\) return \{ width: "100%", height: cappedH \}/.test(ta),
-    '🔴 锁高时包裹层必须写 height: cappedH（与 innerStyle 同值）；⛔ 不许只给其中一层',
-  )
-  c.ok(
-    /if \(cappedH > 0\) return \{ width: "100%", alignSelf: "stretch", height: cappedH \}/.test(ta),
-    '🔴 锁高时内层必须写同一个 cappedH，且⛔ 不许再叠 minHeight（CSS 里 min-height 压过 height，等于没锁）',
+    !/cappedH|capH|setCapped|autoHeight: false/.test(ta),
+    '🔴 D-226：⛔ 不许再出现 `cappedH` / `autoHeight:false` 这类「锁高 + 内部滚动」分支' +
+      '（真机上把框压成一行；安卓从不需要）',
   )
   const boxStyleBody = (ta.match(/const boxStyle = React\.useMemo<React\.CSSProperties>\(([\s\S]{0,160})/) || [])[1] || ''
   c.ok(!/padding|border/.test(boxStyleBody), '⛔ 包裹层不许有 padding/border（有就不再等于内容高度，地板会算矮）')
@@ -180,8 +177,8 @@ m.test('C 接线：地板只压包裹层，原生节点在聚焦期不被写', (
 
   // C4 地板语义不变（D-207）：只增不减 + 失焦解除 + 历史高度清零
   c.ok(
-    /if \(focusRef\.current && !overCap\) setLockMin\(\(prev\) => \(prev == null \|\| h > prev \? h : prev\)\)/.test(ta),
-    '聚焦期地板只能升不能降（且 D-220：被限高时⛔ 不许再动地板 —— min-height 会压过 height）',
+    /if \(focusRef\.current\) setLockMin\(\(prev\) => \(prev == null \|\| h > prev \? h : prev\)\)/.test(ta),
+    '聚焦期地板只能升不能降（D-226：限高那一支已删除，不再有 `!overCap` 前提）',
   )
   c.ok(/setLockMin\(null\)/.test(ta), '失焦必须解除地板')
   c.ok(/seenHRef\.current = 0/.test(ta), '失焦必须清零历史高度（否则把上一题的高度背过来）')

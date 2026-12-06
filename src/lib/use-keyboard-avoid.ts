@@ -106,17 +106,6 @@ export interface KeyboardAvoid {
    * 前者是 `reveal` 算出 0（kb 当 0 用），后者是滚到内容末尾再也滚不动。
    */
   reportKeyboardHeight: (height: number) => void
-  /**
-   * 🔴 **键盘弹起后的「可见编辑区」高度**（`windowHeight − 键盘高`），键盘收起时为 **0**。
-   *
-   * 交给 `ui/Textarea` 的 `revealBox.visibleHeight`，用来把「限高」的框压到可见区以内：
-   * 框高 ≤ 可见区 ⇒ `useKeyboardAvoid` 走「整块顶到键盘上方」，用户能看见整块内容，
-   * 而不是「上半截在屏幕外、下半截在键盘下」。
-   *
-   * ⚠️ 它守恒于 `baseWin`（键盘弹起前的窗口高）而不是当前 `windowHeight`：
-   *    当前值可能已经被键盘压缩，再减一次就是双重相减。
-   */
-  visibleHeight: number
   /** 主动把 ScrollView 滚到指定位置（删除列表项后原位补偿用） */
   scrollTo: (top: number) => void
 }
@@ -148,23 +137,11 @@ export interface RevealOptions {
    * 取大的那个就是「完全弹起后」的高度，对「别被盖住」这个目的永远更安全。
    */
   keyboardHeight?: number
-
   /**
-   * 🔴 **D-224：调用方给的「可用可见高」**（`revealBox.visibleHeight`）。
-   *
-   * 之前这个数只在 `Textarea` 里用来**压低框高**（`capH`），**从来没参与「把框推到哪」**——
-   * 于是「框高 ≤ 可见区」成立、框被顶到键盘上沿，而框**下面**那一行工具条
-   * （`MathSymbolDock` 收起态的「Σ 数学符号」，约 28px + `mt-2`）正好落在键盘下面，
-   * 用户点不到 ⇒ 思傅报的第②条「无法滑到数学符号选择区域」。
-   *
-   * 这里把它换算成「可见底边要再往上让出多少」：
-   * ```
-   * reserve = (windowHeight − kb) − visibleHeight     // 调用方已扣掉工具条
-   * ```
-   * `computeRevealScroll` 只认 `keyboardHeight`，所以传 `kb + reserve` 即可
-   * ——公式一行都不用改（M158 的真值表照旧锁死）。
+   * ⚠️ **D-226 删除了 `visibleHeight` 字段**（原「调用方给的可用可见高」）。
+   * 它是「按可见区反推框高」那条路的入口，而那条路就是真机上「文本框被压成一行」
+   * 的来源。框现在不设高度上限，塞不下就靠 `reveal` 滚动，⛔ 不要再请回来。
    */
-  visibleHeight?: number
 }
 
 interface KeyboardChange {
@@ -189,13 +166,6 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    * 「窗口是不是已经被键盘吃了」——比猜平台行为可靠。
    */
   const baseWinRef = useRef(0)
-  /**
-   * `baseWinRef` 的**可渲染副本**（D-222）。
-   *
-   * `baseWinRef` 只在副作用里读，不进渲染；但「可见编辑区高度」要交给 `Textarea` 决定框高，
-   * 必须触发渲染 ⇒ 同一个值多存一份 state。只在首次挂载写一次，之后不变。
-   */
-  const [baseWinH, setBaseWinH] = useState(0)
 
   useEffect(() => {
     const onChange = (res: KeyboardChange) => {
@@ -212,10 +182,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
      */
     try {
       const wh = Number((Taro.getWindowInfo?.() || Taro.getSystemInfoSync())?.windowHeight) || 0
-      if (wh > 0) {
-        baseWinRef.current = wh
-        setBaseWinH(wh)
-      }
+      if (wh > 0) baseWinRef.current = wh
     } catch {
       /* 取不到就退化为「拿当前 windowHeight 当基准」（见 reveal 里的兜底） */
     }
@@ -308,27 +275,18 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
           setKeyboardHeight((prev) => (prev === kb ? prev : kb))
         }
         /**
-         * 🔴 **D-224：可见底边必须把调用方扣掉的那一条让出来。**
-         *
-         * `visibleHeight` 是调用方算好的「框 + 工具条」之外还剩多少（详情页
-         * `textVisibleH = visibleHeight − 40`）。之前它只进 `capH` 压框高，
-         * 框照样被顶到键盘上沿 ⇒ 工具条落到键盘底下 ⇒ 点不到 Σ。
-         * 换算成 reserve 交给公式（`keyboardHeight: kb + reserve`），框就会多让出这一条。
+         * ⚠️ **D-226：`visibleHeight` / reserve 已删除**。
+         * 那一套是「按可见区反推框高」的配套，真机上把框压成一行；现在框不设上限，
+         * 公式只认真实键盘高，`computeRevealScroll` 一行未改（M158 真值表照旧）。
          */
-        const visibleBottomBase = windowHeight - kb
-        const callerVisible = Math.max(0, Number(opts?.visibleHeight) || 0)
-        const reserve =
-          callerVisible > 0 && visibleBottomBase > callerVisible
-            ? visibleBottomBase - callerVisible
-            : 0
-        const visibleBottom = visibleBottomBase - reserve
+        const visibleBottom = windowHeight - kb
         const wholeBoxFits = h > 0 && h <= visibleBottom
         const dy = computeRevealScroll({
           top: rect.top,
           bottom: rect.bottom,
           height: h,
           windowHeight,
-          keyboardHeight: kb + reserve,
+          keyboardHeight: kb,
           caretRatio: wholeBoxFits ? undefined : opts?.caretRatio,
         })
         if (dy <= 0) return
@@ -365,28 +323,15 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   })()
 
   /**
-   * 🔴 **D-222：键盘弹起后的可见编辑区高度。**
-   *
-   * 思傅 2026-12-05 第三个问题：「文本框会有一个高度，但进入编辑时这个高度的框不会全部显示在
-   * 屏幕中（下部有半个界面的软键盘）……程序需要适配不同机型」。
-   *
-   * 框高原来是**写死的 280**（`ui/Textarea` 的 `maxHeight` 默认值），而可见区随机型/键盘高度变化：
-   * iPhone 12 约 460、iPhone SE 约 340、横屏更小。框高超过可见区时，
-   * `computeRevealScroll` 会判成「长框」⇒ **一像素都不滚** ⇒ 框下半截永远埋在键盘下。
-   *
-   * 把可见区高度暴露出去、由 `Textarea` 用它给框高设上限，是**唯一与机型无关**的解法：
-   * 无论屏多大、键盘多高，编辑态下框永远整块放得进可见区。
-   *
-   * 键盘收起（`keyboardHeight = 0`）时返回 0 ⇒ 调用方不设上限 ⇒ 保持原样（不编辑时不需要）。
+   * ⚠️ **D-226：`visibleHeight` 已删除**（原 `baseWinH − keyboardHeight`）。
+   * 它唯一的用途是给 `Textarea` 反推一个框高上限，而那就是「框被压成一行」的来源。
+   * 现在框高只由内容决定，塞不下靠 `reveal` 滚 —— iOS 与安卓同一条路。
    */
-  const visibleHeight =
-    keyboardHeight > 0 && baseWinH > 0 ? Math.max(0, baseWinH - keyboardHeight) : 0
 
   return {
     scrollTop,
     onScroll,
     keyboardHeight,
-    visibleHeight,
     bottomPadding,
     reveal,
     reportKeyboardHeight,

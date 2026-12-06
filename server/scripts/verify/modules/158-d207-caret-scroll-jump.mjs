@@ -238,20 +238,16 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
       '「看见整块内容」而不只是看见光标那一行；长框仍按比例（物理上放不下整块）',
   )
 
-  // C2 题干：两个分支都要走 revealQuestionBox；比例口径必须**真的是个位置**
+  // C2 题干：两个分支都要走 revealQuestionBox
   //
-  // D-213 起比例不再由页面拼（页面拿不到光标），页面把 `revealBox` 交给 `ui/Textarea`，
-  // 由组件按「点击坐标 → 字符索引 → 行底比例」算完再调 `kb.reveal`（D-215 起用
-  // `caretHitFromPoint` 一次算出索引＋比例）。三条路都认，但**都必须是真实位置**：
-  // ⛔ 不许写死常量（D-214 的「恒 1」＝点哪都到末尾，已被思傅否掉）。
-  c.ok(
-    /caretRatio:\s*typeof cursor === 'number'[^\n]*cursor \/ len/.test(detail) ||
-      /caretRatio:\s*target\.ratio/.test(ta) ||
-      /caretRatio:\s*ratio/.test(ta),
-    '聚焦时必须给 caretRatio，且比例来自真实光标/索引（D-215：组件侧用 caretHitFromPoint 算）',
-  )
-  c.ok(!/caretRatio:\s*1\b/.test(ta), '⛔ 不许把 caretRatio 写死成 1（＝点哪都到末尾，D-214 已否）')
+  // 🔴 D-226：`revealBox` 只做「量框 + 滚到键盘上方」，**不再有 caretRatio**。
+  // 点击比例（D-218）随触摸摆位一起删除 —— 那条路要求组件在 iOS 上算「点在哪一行」，
+  // 真机上把框压成一行（见 D-226）。现在拿不到光标就按 `scroll-reveal.ts` 的铁律
+  // 「长框一 px 不滚」，⛔ 不许再编一个比例出来。
   c.ok((detail.match(/revealQuestionBox\(c\)/g) || []).length >= 2, '题干两个分支（question / image）都必须调 revealQuestionBox')
+  c.ok(!/caretRatio:\s*1\b/.test(ta), '⛔ 不许把 caretRatio 写死成 1（＝点哪都到末尾，D-214 已否）')
+  c.ok(!/caretRatio:\s*ratio/.test(ta),
+    '🔴 D-226：组件⛔ 不许再自己算点击比例（触摸摆位已整段删除）')
   c.ok(!/kb\.reveal\('#question-box'\)/.test(detail), '⛔ 不得再出现无 ratio 的 kb.reveal(\'#question-box\')')
 
   // C3 答案：聚焦回调必须把 cursor 传出来
@@ -265,16 +261,13 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
 
   // C4 高度地板：lineChange 取值 + 聚焦门控 + 失焦清空
   c.ok(/onLineChange=\{handleLineChange/.test(ta), 'autoHeight 的高度地板必须来自 onLineChange')
-  c.ok(/if \(focusRef\.current && !overCap\) setLockMin/.test(ta),
-    '只有聚焦期间、且没被限高时才能锁地板（未聚焦时高度该跟着内容走；限高时写的是 height，min-height 会压过它）')
-  /* 🔴 D-220：限高 + 框内滚动 —— 让滑动由原生 textarea 消化，页面不滚 ⇒ iOS 不收起键盘 */
-  c.ok(/h > capH\) setCapped\(true\)/.test(ta),
-    '🔴 D-220：内容越过 maxHeight 必须锁高。不锁 ⇒ 框高＝内容高 ⇒ 滑动必然传导到 ScrollView ' +
-    '⇒ iOS 收键盘、失焦、光标回开头（思傅 2026-12-05 报的死循环）')
-  c.ok(/h < capH - LOCK_RELEASE_SLACK\) setCapped\(false\)/.test(ta),
-    '🔴 解除锁高必须带滞回（LOCK_RELEASE_SLACK）：卡在边界上每按一键就切一次状态，光标必被打断')
-  c.ok(/if \(!IS_IOS\) return 0/.test(ta),
-    '🔴 限高只许在 iOS 生效 —— 安卓的滑动本来就不收键盘（思傅原话），限高对它只有代价没有收益')
+  c.ok(/if \(focusRef\.current\) setLockMin/.test(ta),
+    '只有聚焦期间才锁地板（未聚焦时高度该跟着内容走，切题/回填/清空都要能自己收拢）')
+  /* 🔴 D-226：限高 + 框内滚动整段删除 —— 真机上它把框压成一行，安卓从无此问题 */
+  c.ok(!/capH|cappedH|setCapped|LOCK_RELEASE_SLACK/.test(ta),
+    '🔴 D-226：⛔ 不许再出现「按可见区反推框高」的限高机制（2026-12-06 真机：框被压成一行）')
+  c.ok(!/IS_IOS|PLATFORM === "ios"/.test(ta),
+    '🔴 D-226：⛔ 组件里不许再有平台特判 —— iOS 跑的就是安卓那条路')
   c.ok(/prev == null \|\| h > prev \? h : prev/.test(ta), '地板只能升不能降（降了就回到「删一行缩一行」）')
   c.ok(/setLockMin\(null\)/.test(ta), '失焦必须解除地板，让框收拢回真实内容高度')
   c.ok(/seenHRef\.current = 0/.test(ta), '失焦必须清零历史高度，否则会把上一题的高度背到下一题')

@@ -8683,3 +8683,86 @@ if (next !== null) applyShot(next)      // ⇒ 组件下发 cursor={next}，并�
 - 真机验收（⛔ 待思傅）：① 插符号后**光标出现且落在插入处**；② **点击框内任意位置，光标就在点击处**；
   ③ 长内容时框高度被锁住、**滑动只在框内**；④ 符号栏与框同时可见、点得到；
   ⑤ 记忆页与详情页行为一致（含符号输入）；⑥ 安卓不变。
+
+---
+
+## D-226 输入框收成一条路：删掉全部 iOS 特判，两端跑同一份代码（2026-12-06 晚）
+
+### 一、思傅的原话
+
+> 「这是当前修复后界面出现的一些问题，**文本框被压缩到只有一行的距离**，同时还出现了其他的
+> 一系列的问题，先不描述了。我想问一下，之前一直说 iOS 18 系统下有问题，为了解决 18 版本中
+> 存在的问题，我已经将 iOS 系统升级到 26.7.3，现在还是一系列的问题，而且这三四天一直卡在这个
+> 问题上反反复复多次还是不成功，能不能**直接统一用安卓系统下当前比较成熟的文本框输入、编辑
+> 功能**，不要针对 iOS 系统不停反复修改，但也修复不成功；」
+
+真机截图（iPhone 12 / iOS 26.7.3 / 微信 8.0.56）：页内符号栏占掉上半屏，文本框只剩**一行**，
+下面是一大片空白与键盘工具条。
+
+### 二、判断：他是对的，而且「平台分支」本身就是病根
+
+| 时间段 | 为 iOS 加的层 | 结果 |
+|---|---|---|
+| D-211~217 | 坐标 → 字符索引、`selection-*`、`lineCount` 反算行高，去「接管光标」 | 越往下越偏（D-218 亲眼看到「先落在正确位置，然后被程序挪走」）|
+| D-218 | 撤掉接管，只保留「点击比例 → scrollTop」 | 滚动与光标互不干扰，但**滑动仍会收键盘** |
+| D-220 | 内容超过 280px 就锁高 + 框内滚动 | 滑动进了框，但**框变短**、`capped` 在真机上静默不生效 |
+| D-222 | 框高改由「可见区 − 键盘高」推（`capH`） | 键盘高在真机不可信 ⇒ **框被压成一行** |
+| D-224 | 关 `adjust-position`、把 `visibleHeight` 折成 reserve | 两个推手变一个，但框高继续被那个不可信的数牵着 |
+
+安卓侧**从未需要上面任何一层**：安卓的 `adjust-position`、原生点击定位、`onKeyboardHeightChange`
+本来就按预期工作 —— 用户三次确认「安卓都没问题」。
+
+⇒ 结论不是「再修 iOS」，而是**删掉「按平台分叉」这个机制本身**：让 iOS 执行安卓那条路。
+这也是唯一能在结构上终止「一个问题打一个补丁」的办法。
+
+### 三、删了什么、留了什么
+
+**删除（`src/components/ui/textarea.tsx` 从 1271 行降到约 430 行）**
+
+1. `IS_IOS` / `PLATFORM` 判定 —— 组件内**不再出现任何 platform 分支**；
+2. 限高整套：`maxHeight` 属性、`capH`、`capped` / `cappedH`、`CAP_VISIBLE_RESERVE`、
+   `LOCK_RELEASE_SLACK`、`handleFocus` 的第二判定源、`autoHeight: false` 的临时关闭；
+3. 触摸摆位整套（D-218）：`placeEnabled`、`handleTouchStart/End/LongPress`、
+   `settleReveal`、`measureBox`、`tapScrollRef` / `tapPointRef` / `rectRef` / `focusKbRef` 的
+   点击语义、`TAP_REVEAL_DELAY_MS` / `TAP_WINDOW_MS` / `TAP_MOVE_TOLERANCE` / `REVEAL_METRICS_MS`；
+4. `adjustPositionProp`：不再按 `revealBox` 强制关掉 —— 没显式传就交给微信官方默认（`true`），
+   与安卓一致；
+5. 页面侧：`textVisibleH` / `memoryVisibleH` / `SYMBOL_BAR_RESERVE`，以及
+   `revealBox.visibleHeight` 这个字段（hook 的 `visibleHeight` + `baseWinH` 一并删除）。
+
+**保留（这些是硬事实，⛔ 不许跟着删）**
+
+- 受控 value 三条纪律：`value` 永远下发、`onInput` 里 `flushSync()`、丢掉没有 `detail.value`
+  的回声事件（打字丢字 / 光标跳末尾的全部历史）；
+- `focus` 只下发 `true`（`false` 是强制收键盘）；`cursor` 只走页面这一条通道；
+- 编辑期高度地板（D-207/210）：只压包裹层、只升不降、失焦解除、⛔ 不写原生节点；
+- 键盘避让：聚焦时**只调一次** `reveal(measureSelector)`（量框自己），
+  `reportKeyboardHeight` 把 `bindfocus` 的键盘高写回 hook（D-221）；
+- `computeRevealScroll` **一行未改**（M158 真值表照旧锁死）。
+
+### 四、这一版的行为（两端逐字节一致）
+
+- 框高**只由内容决定**（`autoHeight` + `minHeight`），⛔ 不存在「压缩」；
+- 键盘弹起：短框由 `reveal` 整块顶到键盘上方；长框按「拿不到光标就不许盲滚」不动，
+  用户自己滑（安卓行为）；
+- 点框：光标位置**完全归微信原生**，本组件不下发任何定位/选区；
+- 插数学符号：`hideKeyboard` → 60ms → `write(next)` + `caret.focusAt()`（`value+cursor+focus` 同批）。
+
+### 五、⛔ 诚实边界
+
+- **真机未验收**，⛔ 不说「已解决」。这一版删掉的是**已知会打架的机制**，不是证明新机制更好。
+- 代价明说：iOS 上「点长文本框的下半部分 ⇒ 自动把那一行滚上来」这条能力**没有了**
+  （它依赖 D-218 的点击比例）。换来的是：框不再被压扁、不再有两个推手抢页面、不再有
+  「限高生效瞬间光标重置一次」这个固有代价。
+- 若 iOS 仍复现「框被压扁」，说明还有第二处在写 `height`（例如调用方 `style`），
+  查 `boxStyle` / `innerStyle` 两条链路，⛔ 不要回退到「按可见区推框高」。
+- 若 iOS 上键盘仍盖住框，先确认 `bindfocus` 的 `detail.height` 与
+  `onKeyboardHeightChange` 是否真派发（`reveal` 的 kb=0 判定），⛔ 不要加第三个估值。
+
+### 六、验证
+
+- 新模块 **M162 = `162-d226-single-textarea-path.mjs`**（原 `162-d218-ios-caret-native.mjs`
+  已重命名重写，13 条，以**反向断言**为主）：无平台判定 / 无限高 / 无触摸摆位 / 无选区接管 /
+  受控值三条纪律仍在 / 页面只传三件套 / hook 无 `visibleHeight` / 符号模块仍共用；
+- M158 / M160 里锁死旧形态的断言同步改成反向断言（⛔ `capH` / `cappedH` / `IS_IOS` 不许回来）；
+- D-211~D-225 的历史条目**全部保留**（那是每一轮真机结论的证据）。
