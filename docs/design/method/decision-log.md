@@ -8583,3 +8583,103 @@ visibleHeight = baseWinH − keyboardHeight            // 键盘弹起后才 > 0
 - B5 的 `holdKeyboard` 默认值断言同步改为「⛔ 不许自动注入」；
 - B6/B7 正则随新形态同步（`keyboardHeight: kb + reserve`、`visibleBottomBase − reserve`）；
 - M162/M158/M159/M160/M12/M18 = **51/51**；`tsc --skipLibCheck` ✅、`eslint` ✅。
+
+## D-225 `cursor` 属性用过即撤：它分不清「手指点击」和「程序定位」；符号面板整块删除（2026-12-06）
+
+### 一、思傅的原话（五条，一次报清）
+
+> 「一是进行数学符号输入时，**光标不再乱跳，但光标不在文本框中显示**，输入的位置是之前光标所在位置；
+> 二是滑动文本框中内容时，**当前滑动范围也不会限制在文本框内**；还有以下问题：
+> 一是**点击文本框时默认光标还是在文本框的开始位置**，而不是你点击的位置；
+> 二是记忆页面中的文本框输入功能需**完全使用**题目详情页面中的相关功能，当前记忆页面中的文本框问题还比较多；
+> 三是**可去掉数学符号与键盘切换功能**……现在还是**两套系统**，出现数学符号的时候软键盘收起，
+> 出现软键盘的时候会覆盖住数学符号，这和之前的功能一样，但两者之间又不能同时显示（即不能在一起使用），
+> **所以这个设计等于白设计**」
+
+### 二、五条不是五个 bug，是三个「来源」没定清
+
+| 现象 | 代码事实 | 真正的来源 |
+|---|---|---|
+| ① 光标不显示 | D-224 把插入后的 `refocus()` 整条删了 ⇒ 插入只改文本、没有聚焦 ⇒ 没有光标 | **焦点**：为了不赌落点而放弃聚焦，代价是用户看不见插到哪 |
+| ② 点击落在开头 | `useCaret.blur()` 调 `decideBlurCursor` 把旧位置写进 `cursor` 且**一直挂着** | **`cursor` 属性**：官方语义「**focus 时的光标位置**」，它不区分「手指点击」与「程序化聚焦」 |
+| ③ 滑动不受框限制 | 限高唯一判定源是 `onLineChange` 的 `detail.height`（D-220），真机上 `capped` 没变成 `true` | **判定源单一**：一旦那次事件没按预期派发/上报，整条限高就静默失效 |
+| ④ 记忆页问题多 | 记忆页没有符号输入、没有 caret 接线 | **能力分叉**：同一功能写两遍，必然一边好一边坏 |
+| ⑤ 面板白设计 | 面板是 `fixed` 层，键盘是客户端原生层，二者只能互相覆盖 | **结构不可行**：小程序无法把自己的视图放进系统键盘容器 |
+
+### 三、决定性的一条：`cursor` 不是「建议值」，是「聚焦时的定位指令」
+
+`blur()` 原来的写法（D-218 时代一直留着）：
+
+```ts
+const next = decideBlurCursor(live.current >= 0 ? live.current : undefined)
+if (next !== null) applyShot(next)      // ⇒ 组件下发 cursor={next}，并一直保留
+```
+
+它想解决的是「重新聚焦落在用户离开处」。但 `cursor` 的生效时机是**每一次聚焦**，
+包括**用户手指点进来**的那一次 —— 于是「点哪儿去哪」被一个程序记下的旧值顶掉，
+表现就是思傅说的「点击文本框，光标还是在开始位置」。
+
+⇒ **`cursor` 只能活在一次「程序化定位」里。** 用过必须撤掉，让下一次聚焦回到原生。
+这与 D-218 的证据不矛盾，而是它的补全：原生点击本来就准，**前提是没人拿 `cursor` 抢**。
+
+### 四、改动
+
+1. **`utils/use-caret.ts`**
+   - `blur()`：**不再写 `cursor`**，改为 `releaseCursor()`；只记录位置供插符号取。
+   - `request()` / 新增 `focusAt()`：定位后 `CARET_RELEASE_MS = 400` 自动撤掉 `cursor`。
+   - `focusAt(pos, value?)`：`value + cursor + focus:true` **同批**下发；
+     若调用时已经聚焦（`focusedRef`），先移除 `focus` 属性再 20ms 置 `true` 制造边沿
+     —— D-224 的 90ms 是「value / cursor / focus 分三批」，这里只让 `focus` 晚 20ms，
+     而 `value + cursor` 已经落地。
+   - 维护 `focusedRef`：`refocus` / `blur` / `focusAt` 三处同步，避免读到 React 的滞后 state。
+
+2. **新增 `lib/use-symbol-insert.ts`**（**两页共用**）
+   - `hideKeyboard()` → 60ms → 读 `caret.position()` → 拼文本 → `write(next)` + `caret.focusAt()`
+   - `|` 为插入后光标落点（模板用）
+   - 详情页题干 / 答案、记忆页内容框，三处**同一个模块**。⛔ 不许再各写一套。
+
+3. **删除 `components/math-symbol-dock.tsx`**（整文件）与详情页的面板状态机
+   （`symPanel` / `symPanelRef` / `symPanelH` / `openSymbolPanel` / `backToKeyboard` / 四处挂载）。
+   保留页内 `MathSymbolBar`，位置在**框的上方**；框的可见高度扣掉 `SYMBOL_BAR_RESERVE = 52`
+   ⇒ 「符号栏 + 框」总高 ≤ 可见区 ⇒ 两者同时可见，不需要滚动去找。
+
+4. **记忆页接同一套能力**：`useCaret` + `useSymbolInsert` + `MathSymbolBar` +
+   `cursor/focus/onInput(onCaret)/onBlur/onFocus`，与详情页题干框逐字同款；
+   `memoryVisibleH = 可见区 − 52`。
+
+5. **限高的第二条判定源**（`ui/textarea.tsx`）：聚焦后量一次包裹层实际高度，
+   `capHRef.current > 0 && h > capHRef.current ⇒ setCapped(true)`。
+   与 `onLineChange` 是**同一判据的两个来源**（都只往 `true` 走，放开仍由滞回负责）。
+
+### 五、⛔ 诚实边界
+
+- **真机未验收**，⛔ 不说「已解决」。
+- ①「光标显示」依赖 `focusAt` 的聚焦被原生接受；若真机上仍不显示，下一步查
+  「移除 `focus` 属性是否真的产生边沿」，而不是再加补偿。
+- ②「点击定位」现在把 `cursor` 撤干净了，理论上回到原生；但**如果微信在 `cursor` 从有到无
+  的那次 diff 里做了额外动作**，仍可能有残留 —— 真机若还有偏差，先加日志确认「点击时
+  `cursor` 是否已为 undefined」，⛔ 不要直接改回写 `cursor`。
+- ③限高若仍不生效，说明两条判定源都没拿到「内容高」；下一步是查 `bindlinechange`
+  在该场景是否派发（而非再调数字）。
+- ④`capped` 之后 `lineCount` 的 `height` 报的是**框高**，`height/lineCount` 失真 ⇒
+  「内容变短自动解锁」仍然失效（D-222 已记）。若要解，需在输入时按文本长度估算行数，
+  本轮不做。
+- ⑤删除面板是**能力收缩**：面板曾提供的「符号页签 + 网格」与页内符号栏是同一份
+  `SYMBOL_PAGES`，功能不再缺失，但交互回到「点页面里的符号栏」。
+- 安卓 `capH=0`、`placeEnabled=false`，`adjustPosition` 仍 `true`，逐像素不变。
+
+### 六、验证
+
+- **M162 B9 重写**（16 条）：面板文件必须不存在、`MathSymbolDock` / `symPanel` 状态机
+  ⛔ 残留、页内符号栏必须 ≥2 处、`useSymbolInsert` 必须收在一个模块、必须先 `hideKeyboard`
+  再 60ms 插、**必须 `caret.focusAt()`**（只改文本不聚焦＝光标不显示）、两页都必须用它、
+  `CARET_RELEASE_MS` / `releaseCursor` 必须在场、`focusAt` 的 `applyShot` 与 `setFocused(true)`
+  必须同函数、**`blur()` 内 ⛔ 出现 `applyShot` / `decideBlurCursor`**、两页 `SYMBOL_BAR_RESERVE=52`、
+  聚焦量高兜底 `setCapped(true)`；
+- D 组追加 D-225 / P-100 与四条定性（「光标不在文本框中显示」「点击落在开始位置」
+  「两套系统 / 等于白设计」「`cursor` 是 focus 时的位置」）；
+- M162/M158/M159/M160/M12/M18 = **51/51**；`tsc --skipLibCheck` ✅、`eslint --max-warnings=0` ✅、
+  `taro build --type weapp` ✅（19.1s）。
+- 真机验收（⛔ 待思傅）：① 插符号后**光标出现且落在插入处**；② **点击框内任意位置，光标就在点击处**；
+  ③ 长内容时框高度被锁住、**滑动只在框内**；④ 符号栏与框同时可见、点得到；
+  ⑤ 记忆页与详情页行为一致（含符号输入）；⑥ 安卓不变。

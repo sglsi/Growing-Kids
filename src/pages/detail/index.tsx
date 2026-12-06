@@ -19,7 +19,7 @@ import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
 import MathSymbolBar from '@/components/math-symbol-bar'
-import MathSymbolDock from '@/components/math-symbol-dock'
+import { useSymbolInsert } from '@/lib/use-symbol-insert'
 import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
 import { useCaret } from '@/utils/use-caret'
@@ -186,40 +186,26 @@ export default function DetailPage() {
   /**
    * `null` = 收起；`'question'` / `'answer'` = 在**键盘那个位置**展开。
    *
-   * 为什么不是「键盘上方再加一条」：思傅原话「键盘已经占屏幕 1/2，再移到其上方，
-   * 可显示区域就更小」⇒ 面板必须**占键盘的位置**，与键盘互相切换。
-   * 详见 `components/math-symbol-dock.tsx` 顶部（含三个现象同一个病根的分析）。
-   */
-  const [symPanel, setSymPanel] = useState<null | 'question' | 'answer'>(null)
-  /** 插入回调里要用最新值（决定「插完要不要重新聚焦」），ref 避免闭包读到旧的 */
-  const symPanelRef = useRef<null | 'question' | 'answer'>(null)
-  symPanelRef.current = symPanel
-  /**
-   * 最后一次已知的键盘高度 —— 面板展开时键盘会**收起**、`kb.keyboardHeight` 归零，
-   * 面板高度只能用缓存值。没有缓存（还没弹过键盘）时按屏高 42% 估（与
-   * `use-keyboard-avoid.ts` 的兜底同口径）。
-   */
-  const kbHRef = useRef(0)
-  if (kb.keyboardHeight > 0) kbHRef.current = kb.keyboardHeight
-  /** 屏高只取一次（渲染期反复调 getWindowInfo 有开销） */
-  const winHRef = useRef(0)
-  if (!winHRef.current) winHRef.current = Number(Taro.getWindowInfo?.()?.windowHeight) || 0
-  /**
-   * 面板高度 = 键盘高度。**这是「切换不跳」的全部秘密**：
-   * 面板占的位置正好是键盘原本的位置 ⇒ 可见区一像素不变 ⇒ 框高不用重算 ⇒ 页面不跳。
-   */
-  const symPanelH = Math.max(
-    240,
-    kbHRef.current || Math.round((winHRef.current || 667) * 0.42),
-  )
-  /**
-   * 文本框可用的可见高度 = 可见区 − **符号工具条**（收起态那条 `Σ 数学符号`，约 40px）。
+   * 🔴 **D-225：这条「与键盘切换」的分支整块删除。**
+   * 思傅 2026-12-06：「可去掉数学符号与键盘切换功能……现在还是两套系统，出现数学符号的时候
+   * 软键盘收起，出现软键盘的时候会覆盖住数学符号，这和之前的功能一样，但两者之间又不能同时
+   * 显示（即不能在一起使用），所以这个设计等于白设计」。
    *
-   * 工具条紧贴框下方、也在可见区里，所以必须从框的预算里扣掉它 ——
-   * 否则「框整块可见」会把工具条挤出屏幕：用户又得滑一下才能找到符号入口，
-   * 就退回了「滑到上面」的老问题。
+   * 判断成立：系统键盘由微信客户端绘制，我们**无法**把自己的面板放进同一个键盘容器，
+   * 所以任何「占键盘位」的做法本质仍是两套视图在抢同一块屏幕 —— 谁在上面谁盖住谁。
+   * 与其继续模拟，不如回到**页内符号栏**：它和输入框同处一个文档流，一起顶到键盘上方，
+   * 点它只是普通的页面点击（不失焦、不需要切换、没有第三区冲突）。
    */
-  const textVisibleH = kb.visibleHeight > 0 ? Math.max(120, kb.visibleHeight - 40) : kb.visibleHeight
+  /**
+   * 文本框可用的可见高度 = 可见区 − **页内符号栏**（框上方那一块，约 52px）。
+   *
+   * 🔴 D-225：符号栏回到**页面里、框的上方**（思傅否掉了「与键盘切换」的面板方案）。
+   * 它跟框一起占据可见区，所以必须从框的预算里扣掉 ——
+   * 否则「框整块可见」会把符号栏顶出屏幕顶部，用户又得滑一下才能找到符号入口。
+   * 扣掉之后「符号栏 + 框」总高 ≤ 可见区 ⇒ 两者同时可见，不需要任何滚动去找。
+   */
+  const SYMBOL_BAR_RESERVE = 52
+  const textVisibleH = kb.visibleHeight > 0 ? Math.max(120, kb.visibleHeight - SYMBOL_BAR_RESERVE) : kb.visibleHeight
 
   /** 用户是否已经动过输入框：SWR 的网络回包不得覆盖正在编辑的内容 */
   const dirtyRef = useRef(false)
@@ -402,124 +388,39 @@ export default function DetailPage() {
   // 旧的 handleSearch（直接填文本框、无来源标注）已移除，避免两套搜题入口。
 
   /**
-   * 数学符号/模板插入「答案与解题过程」框：`|` 为插入后光标停留位（模板用）。
-   * 光标位置取最近一次真实输入/失焦事件（caret.position），插入后一次性定位——
-   * 不再每次输入都改 cursor 属性（那是光标跳末尾的元凶）。
+   * 数学符号 / 模板插入（D-225）：两个入口、两页共用 `useSymbolInsert`。
    *
-   * ⚠️ 插入必须**延迟一拍**（思傅 2026-10-29「符号插到上一次编辑的位置」）：
-   * 点 chip 会让 textarea 先失焦，而带真实 cursor 的 blur 事件常常晚于 chip 的
-   * tap 回调落地。抢在 blur 之前插入，用的就是上一次打字的光标位置。
-   * 等 60ms（手指无感）再读位置，插入点才等于用户当前光标。
+   * 链路见 `@/lib/use-symbol-insert`：**先收键盘 → 60ms → 纯文本插入 → 同批焦点定位**。
+   * `|` 是插入后光标停留位（模板用）。
    *
-   * 🔴 **D-224：插入完 ⛔ 不再 `refocus()`（原来那套已删除）。**
-   *
-   * 失效链条（思傅 2026-12-06 报的第①条「插完符号光标自己跑到结尾或别处」）：
-   * ```
-   * 点符号 → textarea 失焦、键盘收起（动画 250~300ms）
-   *   → setState(value+cursor) → 90ms 后 refocus()     ← 正好撞在收起动画中间
-   *   → iOS 对「失焦后重聚焦」不保证光标落点（社区报至 iOS 18/26 仍未修）
-   *   → 光标出现在结尾 / 别处
-   * ```
-   * 也就是说：`refocus()` 本身就在赌一个不保证的行为。**删掉它，这条链就不存在了。**
-   * 代价是插入后要再点一次框才能接着打字 —— 但 iOS 原生**点击**定位本来就是准的
-   * （D-218 的确证：「光标第一次点击落在正确位置」）。宁可多点一次，不可落错位置。
+   * 🔴 为什么又回到「插完重新聚焦」：
+   * D-224 为了不让光标落错，把重聚焦整条删了 —— 结果思傅 2026-12-06 报
+   * 「光标不再乱跳，但**光标不在文本框中显示**」。那不叫修好：用户看不见自己插到哪。
+   * 所以改的是**批次**而不是「要不要聚焦」：
+   *   · 老做法：setData(value+cursor) → 90ms → setData(focus:true)，两次之间光标被 iOS 摆好了；
+   *   · 现在：value / cursor / focus:true **一次下发** ⇒ 聚焦那一刻读到的 cursor 就是插入点。
+   * 且 `cursor` 只在这一次存在（`CARET_RELEASE_MS` 后撤掉）⇒ 之后的**手指点击**回归原生定位
+   * —— 这正是思傅第③条「点击后光标在开头」的解药。
    */
-  /**
-   * 展开符号面板（D-223）：**不动页面、不动光标**。
-   *
-   * 三件事的顺序是关键，⛔ 别改：
-   * ① **先把面板高度当作键盘高度上报** ⇒ 底部留白 / 可见区 / 框高全部按「键盘还在」算；
-   * ② 再收起键盘（`bindblur` 会把真实光标写进 caret，插入位置就靠它）；
-   * ③ 最后开面板。
-   *
-   * 若先收键盘再上报，中间会有一帧 `bottomPadding` 归零（`Textarea.handleBlur` 无条件上报 0）
-   * ⇒ `maxScroll` 收缩 ⇒ `scrollTop` 被钳制 ⇒ **页面往上跳一下**——那正是思傅说的「页面有时会乱跳」。
-   */
-  const openSymbolPanel = (target: 'question' | 'answer') => {
-    kb.reportKeyboardHeight(symPanelH)
-    setSymPanel(target)
-    try {
-      Taro.hideKeyboard({})
-    } catch {
-      /* 某些环境没有这个 API：面板照样开，只是键盘不会立刻收（不影响使用） */
-    }
-    // 失焦上报的 0 会盖掉上一行，这里补回来（0ms 排在 bindblur 之后）
-    setTimeout(() => kb.reportKeyboardHeight(symPanelH), 0)
-  }
-
-  /**
-   * 「⌨ 返回键盘」：收起面板后聚焦**一次**。
-   *
-   * ⚠️ 不主动把面板高度归零：真实键盘弹起时 `bindfocus` 的 `detail.height` 会重新上报，
-   *    两者数值几乎相等 ⇒ 底部留白无缝衔接。若这里先归零，聚焦前那一帧又会让页面跳。
-   */
-  const backToKeyboard = () => {
-    const target = symPanel
-    setSymPanel(null)
-    setTimeout(() => {
-      if (target === 'question') qCaret.refocus()
-      else if (target === 'answer') aCaret.refocus()
-    }, 120)
-  }
-
-  /**
-   * 符号插入的统一执行器（D-224）：**先收键盘 → 纯文本插入 → ⛔ 不重聚焦**。
-   *
-   * 为什么「先收键盘」是硬要求（不是体验优化）：
-   *   `setState(value)` 一旦落在**仍聚焦**的原生 textarea 上，就是文件顶部记过的
-   *   「下发的值与原生当前文本不一致 ⇒ 光标跳末尾」。插入必须发生在**失焦之后**，
-   *   这样它只是一次纯文本改动，光标根本不存在，也就无从「跳」。
-   * - 面板态：本来就已经失焦（`openSymbolPanel` 先收了键盘）⇒ 没有竞态，立即执行；
-   * - 页内符号栏：点它会先失焦，但 blur 事件可能晚于 tap 回调 ⇒ 等一拍再插。
-   */
-  const runSymbolInsert = (apply: () => void) => {
-    if (symPanelRef.current) {
-      apply()
-      return
-    }
-    try {
-      Taro.hideKeyboard({})
-    } catch {
-      /* 某些环境没有这个 API：照样插，只是键盘可能还开着 */
-    }
-    setTimeout(apply, 60)
-  }
-
-  const insertAnswerSymbol = (snippet: string) => {
-    runSymbolInsert(() => {
-      const cur = aDraftRef.current
-      const pos = aCaret.position(cur.length)
-      const marker = snippet.indexOf('|')
-      const plain = snippet.replace('|', '')
-      const next = cur.slice(0, pos) + plain + cur.slice(pos)
+  const insertAnswerSymbol = useSymbolInsert({
+    caret: aCaret,
+    read: () => aDraftRef.current,
+    write: (next) => {
       aDraftRef.current = next
       setAnswerDraft(next)
-      dirtyRef.current = true
-      // 第二个参数是插入后的文本长度：万一输入法没在 onInput 里给 cursor，
-      // useCaret 用「长度差」也能把光标跟到正确位置（而不是落回 -1 甩到末尾）
-      aCaret.request(marker >= 0 ? pos + marker : pos + plain.length, next)
-      // 🔴 D-224：⛔ 这里不许再 refocus()（理由见函数上方长注释）
-    })
-  }
+    },
+    onDirty: () => { dirtyRef.current = true },
+  })
 
-  /**
-   * 数学符号/模板插入题目栏（思傅 2026-10-23：题目栏也支持数学符号输入）。
-   * 题干是纯文本编辑（不转 LaTeX），符号与模板的可读片段直接插入。
-   * 执行器、延迟一拍、不重聚焦的道理同 insertAnswerSymbol（D-224）。
-   */
-  const insertQuestionSymbol = (snippet: string) => {
-    runSymbolInsert(() => {
-      const pos = qCaret.position(qDraftRef.current.length)
-      const marker = snippet.indexOf('|')
-      const plain = snippet.replace('|', '')
-      const next = qDraftRef.current.slice(0, pos) + plain + qDraftRef.current.slice(pos)
+  const insertQuestionSymbol = useSymbolInsert({
+    caret: qCaret,
+    read: () => qDraftRef.current,
+    write: (next) => {
       qDraftRef.current = next
       setQContent(next)
-      dirtyRef.current = true
-      qCaret.request(marker >= 0 ? pos + marker : pos + plain.length, next)
-      // 🔴 D-224：⛔ 不许 refocus()
-    })
-  }
+    },
+    onDirty: () => { dirtyRef.current = true },
+  })
 
   /**
    * 「导出打印」（思傅 2026-10-26 修两点）：
@@ -1231,13 +1132,6 @@ export default function DetailPage() {
                   onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
                   onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
                 />
-                <MathSymbolDock
-                  open={symPanel === 'question'}
-                  onOpen={() => openSymbolPanel('question')}
-                  onBackToKeyboard={backToKeyboard}
-                  onInsert={insertQuestionSymbol}
-                  height={symPanelH}
-                />
               </Card>
             </>
           ) : (
@@ -1307,13 +1201,6 @@ export default function DetailPage() {
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
             revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
-          />
-          <MathSymbolDock
-            open={symPanel === 'answer'}
-            onOpen={() => openSymbolPanel('answer')}
-            onBackToKeyboard={backToKeyboard}
-            onInsert={insertAnswerSymbol}
-            height={symPanelH}
           />
 
           <AnswerEditor
@@ -1556,13 +1443,6 @@ export default function DetailPage() {
                 onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
                 onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
               />
-            <MathSymbolDock
-              open={symPanel === 'question'}
-              onOpen={() => openSymbolPanel('question')}
-              onBackToKeyboard={backToKeyboard}
-              onInsert={insertQuestionSymbol}
-              height={symPanelH}
-            />
             </Card>
           </>
         ) : (
@@ -1745,13 +1625,6 @@ export default function DetailPage() {
             onInsert={insertAnswerSymbol}
             onCollapse={() => setATextOpen(false)}
             revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
-          />
-          <MathSymbolDock
-            open={symPanel === 'answer'}
-            onOpen={() => openSymbolPanel('answer')}
-            onBackToKeyboard={backToKeyboard}
-            onInsert={insertAnswerSymbol}
-            height={symPanelH}
           />
           </>
         ) : (

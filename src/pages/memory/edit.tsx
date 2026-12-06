@@ -8,6 +8,9 @@ import {
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
+import MathSymbolBar from '@/components/math-symbol-bar'
+import { useCaret } from '@/utils/use-caret'
+import { useSymbolInsert } from '@/lib/use-symbol-insert'
 import { Label } from '@/components/ui/label'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 import { hideLoadingSafe } from '@/lib/loading'
@@ -175,6 +178,29 @@ export default function MemoryEditPage() {
    * 内容框靠下时会被输入法盖住。详见 lib/use-keyboard-avoid.ts。
    */
   const kb = useKeyboardAvoid()
+  /**
+   * 内容框可用的可见高度 = 可见区 − **页内符号栏**（D-225，与详情页同一口径）。
+   * 符号栏在框上方、也在可见区里，必须从框的预算里扣掉，否则「框整块可见」会把
+   * 符号栏顶出屏幕，用户又得滑一下才能找到它。
+   */
+  const memoryVisibleH = kb.visibleHeight > 0 ? Math.max(120, kb.visibleHeight - 52) : kb.visibleHeight
+  /** 内容框的光标庇护所（D-225）：与详情页同一套（`utils/use-caret`） */
+  const contentCaret = useCaret()
+  /**
+   * 数学符号插入（D-225）：与详情页**同一个模块**。
+   *
+   * 思傅 2026-12-06：「记忆页面中的文本框输入功能需**完全使用**题目详情页面中的相关功能」。
+   * 原来记忆页没有符号输入，是两套能力；现在两页共用 `lib/use-symbol-insert`，
+   * 行为（插入位置 / 插完是否聚焦 / 光标落点）完全一致。
+   */
+  const insertContentSymbol = useSymbolInsert({
+    caret: contentCaret,
+    read: () => contentRef.current,
+    write: (next) => {
+      contentRef.current = next
+      setContent(next)
+    },
+  })
   const isEdit = false as never
   // 兼容旧代码（下方 hooks 不要使用 isEdit）
   void isEdit
@@ -821,6 +847,14 @@ export default function MemoryEditPage() {
           ⚠️ `autoHeight` 时 `height` 不生效，只能给 `minHeight`（组件会把同一个值写给内层）。
           ⛔ 不要再改成固定高度（门禁 M159 会扫所有调用点）。
         */}
+        {/*
+          🔴 D-225：页内符号栏放在**框的上方**（与详情页同位置、同一组件、同一份数据）。
+
+          为什么不是「和键盘切换的面板」：思傅 2026-12-06 已判定那套等于白设计 ——
+          系统键盘由微信绘制，我们无法把自己的视图放进同一个容器，两者只能互相覆盖。
+          符号栏留在页面里，点击它只是普通页面点击，且和框一起被顶到键盘上方，随时可见。
+        */}
+        <MathSymbolBar onInsert={insertContentSymbol} />
         <View id="memory-content-box">
         <Textarea
           autoHeight
@@ -828,14 +862,24 @@ export default function MemoryEditPage() {
           placeholder="写下今天的小发现 / 心得 / 感悟"
           maxlength={2000}
           /**
-           * 键盘避让 + iOS 光标摆位（D-213）：交给 `ui/Textarea` 统一调。
-           * 组件那边能拿到「点击坐标 → 字符索引 → 行底比例」，页面这边拿不到
-           *（微信 `bindfocus` 的 detail 没有 cursor，D-208 实测）。
+           * 光标三件套 + 键盘避让（D-225）：与详情页题干框**逐字同款**。
+           *
+           * - `cursor` / `focus`：程序化插入后由 `useCaret.focusAt()` 同批下发一次，
+           *   `CARET_RELEASE_MS` 后自动撤掉 ⇒ 用户手指点击永远走原生定位。
+           * - `select-*`、`focus:false` 一概不用（D-218）。
            * ⛔ 页面不要再自己调 `kb.reveal` —— 会滚两下。
            */
-          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
+          cursor={contentCaret.cursor}
+          focus={contentCaret.focus}
+          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: memoryVisibleH }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
-          onInput={(e) => { setContent(e.detail.value); contentRef.current = e.detail.value }}
+          onInput={(e) => {
+            setContent(e.detail.value)
+            contentRef.current = e.detail.value
+            contentCaret.track(e.detail.cursor, e.detail.value)
+          }}
+          onBlur={(e) => contentCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor)}
+          onFocus={(e) => contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor)}
           className="bg-muted rounded-xl p-3 text-sm"
           style={{ minHeight: 160 }}
         />

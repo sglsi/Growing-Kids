@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from 'react'
-import { decideBlurCursor, diffCursor } from './caret-decision'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { diffCursor } from './caret-decision'
 
 /**
  * 输入框光标的「庇护所」（思傅 2026-10-26 起；2026-10-31 第十一轮重写）
@@ -35,6 +35,21 @@ import { decideBlurCursor, diffCursor } from './caret-decision'
  *   4. `position(len)`：当前可用的插入位置。
  */
 
+/**
+ * 🔴 **D-225：`cursor` 属性只能在「程序化定位」的那一拍出现，用过即撤。**
+ *
+ * 官方语义：`cursor` 是「**focus 时的光标位置**」。只要这个属性挂在节点上，
+ * 用户**手指点击**引发的那次聚焦，微信也会按它定位 —— 于是点击位置被一个
+ * 程序记下的旧值覆盖。思傅 2026-12-06 报的「点击文本框，光标还是在开头」
+ * 就是它：`blur()` 把上次位置写进 `cursor` 并一直挂着，下一次点击便落在那个值上。
+ *
+ * 现在的分工（⛔ 不许混）：
+ * - **点击定位**：`cursor` 属性**不存在** ⇒ 原生按手指位置落，本来就准（D-218 的证据）；
+ * - **程序化定位**：`focusAt()` 把 `value + cursor + focus:true` **同批**下发一次，
+ *   `CARET_RELEASE_MS` 后撤掉 `cursor` ⇒ 之后的点击立刻回归原生。
+ */
+const CARET_RELEASE_MS = 400
+
 export interface Caret {
   /** 传给 Textarea 的 cursor；-1 = 不指定（原生按自己的规则走） */
   cursor: number
@@ -48,6 +63,22 @@ export interface Caret {
   track: (cursor?: number, value?: string) => void
   /** 程序化插入文本后调用：请求把光标定位到 pos（与页面 setState 同批下发） */
   request: (pos: number, value?: string) => void
+  /**
+   * 🔴 **D-225：程序化插入后「定位并聚焦」，一次 setData 全带上。**
+   *
+   * 与 `request` + `refocus` 的区别不是写法，而是**批次数量**：
+   * 老做法先把 value/cursor 落一次、90ms 后再落 `focus:true`，两次 setData 之间
+   * iOS 可能已经把光标按它自己的规则放好了（开头或末尾）；现在三个属性同批到达，
+   * 微信在那次聚焦时读到的 `cursor` 就是我们刚插完的位置。
+   */
+  focusAt: (pos: number, value?: string) => void
+  /**
+   * 把 `cursor` 属性撤掉（回到「不指定」）。
+   *
+   * 用途有两个：失焦时、以及程序化定位后 `CARET_RELEASE_MS` 自动调用 ——
+   * 保证「点击定位」永远不会被一个陈旧的 `cursor` 顶掉。
+   */
+  releaseCursor: () => void
   /**
    * 程序化插入后重新聚焦（思傅 2026-10-29「插完符号就退出输入状态」）。
    *
@@ -74,6 +105,10 @@ export function useCaret(): Caret {
   const [shot, setShot] = useState(-1)
   /** 受控聚焦态（见 Caret.refocus 的说明） */
   const [focused, setFocused] = useState(false)
+  /** `focused` 的同步副本：`focusAt` 在回调里要立刻知道「现在是不是已经聚焦」 */
+  const focusedRef = useRef(false)
+  /** 「用过即撤」的定时器（D-225）：只留一个，新的一次定位会顶掉旧的 */
+  const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   /**
    * 把光标位置下发给 `cursor` 属性。
@@ -136,10 +171,81 @@ export function useCaret(): Caret {
     live.current = p
     if (typeof value === 'string') prevValueRef.current = value
     applyShot(p)
+    // D-225：和 `focusAt` 同一口径 —— 定位过就撤，别让 `cursor` 常驻到下一次点击
+    if (releaseTimerRef.current) clearTimeout(releaseTimerRef.current)
+    releaseTimerRef.current = setTimeout(() => {
+      releaseTimerRef.current = null
+      if (shotRef.current === p) {
+        shotRef.current = -1
+        setShot(-1)
+      }
+    }, CARET_RELEASE_MS)
   }, [applyShot])
+
+  /** 撤掉 `cursor` 属性（-1 = 不下发，原生按自己的规则走） */
+  const releaseCursor = useCallback(() => {
+    if (releaseTimerRef.current) {
+      clearTimeout(releaseTimerRef.current)
+      releaseTimerRef.current = null
+    }
+    if (shotRef.current !== -1) {
+      shotRef.current = -1
+      setShot(-1)
+    }
+  }, [])
+
+  /**
+   * 🔴 **D-225：程序化定位 + 聚焦，同批下发，`CARET_RELEASE_MS` 后撤掉 cursor。**
+   *
+   * 为什么撤：`cursor` 一旦常驻，用户下一次**点击**框时微信仍按它定位 ⇒
+   * 「点哪儿都落到上次的位置」。撤掉之后，点击立刻回归原生（原生点击本来就准）。
+   *
+   * ⚠️ `applyShot` 传 `quiet`：插入场景位置每次都变，不需要那个 ±1 的抖动
+   *   （抖动是给「输入期间 cursor 值没变」用的，这里只会多一次 setData）。
+   */
+  const focusAt = useCallback((pos: number, value?: string) => {
+    const p = Math.max(0, Math.round(pos))
+    live.current = p
+    if (typeof value === 'string') prevValueRef.current = value
+    if (releaseTimerRef.current) {
+      clearTimeout(releaseTimerRef.current)
+      releaseTimerRef.current = null
+    }
+    applyShot(p, typeof value === 'string' ? value.length : undefined, true)
+    /**
+     * 已经聚焦时⛔ 不能只写 `setFocused(true)` —— 值没变 React 不重渲染，
+     * 微信也收不到新的 `focus` 属性，于是「插了字、光标不出现」。
+     * 这种情况先让属性落下去（移除 `focus`，**不是**下发 `focus:false`，所以不会收键盘），
+     * 20ms 后再置 `true` 制造一次真实边沿。20ms 远小于 D-224 记的 90ms，
+     * 且 `value + cursor` 已在第一批落地，聚焦时读到的就是插入点。
+     */
+    if (focusedRef.current) {
+      setFocused(false)
+      focusedRef.current = false
+      setTimeout(() => {
+        setFocused(true)
+        focusedRef.current = true
+      }, 20)
+    } else {
+      setFocused(true)
+      focusedRef.current = true
+    }
+    releaseTimerRef.current = setTimeout(() => {
+      releaseTimerRef.current = null
+      if (shotRef.current === p) {
+        shotRef.current = -1
+        setShot(-1)
+      }
+    }, CARET_RELEASE_MS)
+  }, [applyShot])
+
+  useEffect(() => () => {
+    if (releaseTimerRef.current) clearTimeout(releaseTimerRef.current)
+  }, [])
 
   const refocus = useCallback(() => {
     setFocused(false)
+    focusedRef.current = false
     /**
      * 90ms 才做 true 的边沿（原为 60ms）。
      *
@@ -151,16 +257,27 @@ export function useCaret(): Caret {
      * 插一整段长文本时 setData 更大、落地更慢，60ms 不够。安卓上只是晚 30ms 收键盘，
      * 用户无感（键盘动画本来就是 250ms 量级）。
      */
-    setTimeout(() => setFocused(true), 90)
+    setTimeout(() => {
+      setFocused(true)
+      focusedRef.current = true
+    }, 90)
   }, [])
 
   const blur = useCallback((cursor?: number) => {
     setFocused(false)
+    focusedRef.current = false
     if (typeof cursor === 'number' && cursor >= 0) live.current = cursor
-    // 失焦也要写：写下真实位置，重新聚焦才落在用户离开处
-    const next = decideBlurCursor(live.current >= 0 ? live.current : undefined)
-    if (next !== null) applyShot(next)
-  }, [applyShot])
+    /**
+     * 🔴 **D-225：失焦⛔ 不许把光标写进 `cursor`。**
+     *
+     * 老实现（`decideBlurCursor`）在这里写一次，理由是「重新聚焦才落在用户离开处」。
+     * 但 `cursor` 的官方语义是「**focus 时的光标位置**」—— 它不区分「程序化聚焦」
+     * 和「用户手指点击」。于是那次写入会一直生效：**用户点框的任何位置，光标都回到
+     * 那个旧值**（思傅 2026-12-06「点击文本框时默认光标还是在开始位置」）。
+     * 现在只记录（供插符号取位置），属性本身撤掉 ⇒ 点击走原生。
+     */
+    releaseCursor()
+  }, [releaseCursor])
 
   const position = useCallback((len: number) => {
     const p = live.current
@@ -168,5 +285,5 @@ export function useCaret(): Caret {
     return Math.min(p, len)
   }, [])
 
-  return { cursor: shot, focus: focused, track, request, refocus, blur, position }
+  return { cursor: shot, focus: focused, track, request, focusAt, releaseCursor, refocus, blur, position }
 }

@@ -45,6 +45,8 @@ const MEMORY = 'src/pages/memory/edit.tsx'
 const KSV = 'src/components/ui/keyboard-scroll-view.tsx'
 const DOCK = 'src/components/math-symbol-dock.tsx'
 const BAR = 'src/components/math-symbol-bar.tsx'
+const INSERT = 'src/lib/use-symbol-insert.ts'
+const CARET = 'src/utils/use-caret.ts'
 const DECISION = 'docs/design/method/decision-log.md'
 const P093 = 'docs/design/method/proposals/P-093-光标归原生.md'
 
@@ -363,66 +365,77 @@ m.test('B8 D-222：量点必须是框自己 + 框高受可见区约束 + 留白�
     '⛔ 详情页也不许自己摆留白：位置只许由 `KeyboardScrollView` 决定')
 })
 
-/* ==================== B9：D-223 符号面板占键盘位 ==================== */
+/* ==================== B9：D-225 符号栏回页面、插入后同批定位 ==================== */
 
-m.test('B9 D-223：符号面板占键盘位置；面板提示期间⛔ 不许重新聚焦', (c) => {
-  const dock = stripComments(read(DOCK)).replace(/\r/g, '')
+m.test('B9 D-225：符号面板⛔ 已删除；插入走共用模块且必须把光标显示出来', (c) => {
   const detail = stripComments(read(DETAIL)).replace(/\r/g, '')
+  const memory = stripComments(read(MEMORY)).replace(/\r/g, '')
   const bar = stripComments(read(BAR)).replace(/\r/g, '')
+  const insert = stripComments(read(INSERT)).replace(/\r/g, '')
+  const caret = stripComments(read(CARET)).replace(/\r/g, '')
 
   /**
-   * 🔴 思傅 2026-12-06：「数学符号输入后，光标会自己移动到文本框的结尾或其他意想不到的地方」+
-   * 「键盘已经占屏幕 1/2，再移到其上方，可显示区域就更小，能和键盘进行切换」。
+   * 🔴 思傅 2026-12-06 判定：「可去掉数学符号与键盘切换功能……现在还是两套系统，
+   * 出现数学符号的时候软键盘收起，出现软键盘的时候会覆盖住数学符号……所以这个设计等于白设计」。
    *
-   * 病根：**点页内符号栏 = textarea 先失焦**，而 **iOS 18 上「失焦再聚焦，光标回开头」是微信
-   * 官方未修复的缺陷**（社区 2025-09 仍报未修；`cursor` 属性也治不了）。原有的
-   * `setTimeout(60) → request(cursor) → refocus()` 正好踩在这条链上。
-   *
-   * 解法：面板**占键盘的位置**（不是键盘上方再加一条），面板期间**完全不聚焦** ——
-   * 整条链上没有一次「失焦 → 重聚焦」，也就碰不到那个缺陷。
+   * 为什么这个判定无法反驳：系统键盘由微信客户端绘制，小程序**无法**把自己的视图放进
+   * 同一个键盘容器。任何「占键盘位」的做法都只是另一个 fixed 层，与键盘互相覆盖 ⇒
+   * 本质仍是两套。⛔ 不许再以任何形式复活它。
    */
+  c.ok(!fs.existsSync(path.join(ROOT, 'src/components/math-symbol-dock.tsx')),
+    '🔴 D-225：符号面板组件必须已删除（与键盘「切换」是两套视图互相覆盖，思傅判定为白设计）')
+  c.ok(!/MathSymbolDock/.test(detail), '⛔ 详情页不许再引用符号面板')
+  c.ok(!/symPanel|openSymbolPanel|backToKeyboard/.test(detail),
+    '⛔ 面板状态机（`symPanel` / `openSymbolPanel` / `backToKeyboard`）必须整块删除')
+  c.ok((detail.match(/<MathSymbolBar /g) || []).length >= 2,
+    '🔴 页内符号栏必须保留（题干两分支 / 答案）—— 符号能力不能因此消失')
 
-  /* 面板占键盘位（不是额外一条） */
-  c.ok(/position: 'fixed'[\s\S]{0,80}bottom: 0[\s\S]{0,200}height,/.test(dock) || /bottom: 0,[\s\S]{0,120}height,/.test(dock),
-    '🔴 面板必须是 `fixed` + `bottom: 0` + `height = 键盘高`：占键盘的位置，屏幕可显示区域不变')
-  c.ok(/height\s*[:=]\s*height/.test(dock.replace(/\s/g, '')) || /height,/.test(dock),
-    '🔴 面板高度必须直接取 props（调用方传键盘高度），⛔ 不许自己另定一个高度')
-
-  /* 🔴 D-224 取代 D-223 的「按面板状态决定要不要 refocus」：两个入口一条路径，一律不聚焦 */
-  c.ok(!/symPanelRef\.current\)\s*(?:qCaret|aCaret|q|a)\.?refocus\(\)/.test(detail),
-    '🔴 D-224：插入后⛔ 一律不许 refocus（原 D-223 的 `if (!symPanelRef.current) …refocus()` 已删除）—— ' +
-    '重聚焦就是在赌 iOS「失焦后光标落点」这个不保证的行为，而它正是「插符号光标跑别处」的来源')
-  c.ok(/const runSymbolInsert = \(apply: \(\) => void\) => \{/.test(detail),
-    '🔴 必须只有一条插入执行器 `runSymbolInsert`：题干/答案两个入口都走它，⛔ 各写一套')
-  const insertRun = detail.slice(detail.indexOf('const runSymbolInsert'), detail.indexOf('const insertQuestionSymbol'))
-  c.ok(/hideKeyboard/.test(insertRun),
-    '🔴 D-224：页内符号栏那条路必须**先收键盘再插入** —— 插入必须发生在失焦之后，' +
-    '否则 `setState(value)` 落在仍聚焦的原生框上就是「光标跳末尾」')
-  c.ok(/setTimeout\(apply, 60\)/.test(insertRun),
-    '页内符号栏路径要等一拍（blur 事件常晚于 tap 回调），⛔ 抢在 blur 之前插入会用到上一次的光标位置')
-  c.ok(!/refocus/.test(insertRun), '🔴 执行器内部⛔ 不许出现 refocus')
-  c.ok(/const symPanelRef = useRef<null \| 'question' \| 'answer'>\(null\)/.test(detail),
-    '必须有 `symPanelRef`：执行器要读**最新**的面板状态决定「立即插」还是「先收键盘再插」')
-
-  /* 切换顺序：先上报面板高度（当键盘用），再收键盘，否则中间一帧 bottomPadding 归零 ⇒ 页面跳 */
-  const open = detail.slice(detail.indexOf('const openSymbolPanel'), detail.indexOf('const backToKeyboard'))
-  c.ok(/kb\.reportKeyboardHeight\(symPanelH\)[\s\S]{0,200}?hideKeyboard/.test(open),
-    '🔴 必须先 `reportKeyboardHeight(面板高)` 再 `hideKeyboard`：反过来会让 `bottomPadding` 掉一帧 ⇒ 页面往上跳')
-  c.ok(/setTimeout\(\(\) => kb\.reportKeyboardHeight\(symPanelH\), 0\)/.test(open),
-    '🔴 `bindblur` 会把键盘高度上报成 0，必须补一次（0ms 排在它之后）')
-
-  /* 符号数据单一来源 */
+  /* ---------- 插入：一个模块、两页共用 ---------- */
+  c.ok(/export function useSymbolInsert/.test(insert),
+    '🔴 插入逻辑必须收在 `lib/use-symbol-insert.ts` 一个模块里（两页共用，⛔ 各写一套）')
+  c.ok(/Taro\.hideKeyboard/.test(insert),
+    '🔴 必须先收键盘再插入：`setState(value)` 落在仍聚焦的原生框上就是「光标跳末尾」')
+  c.ok(/setTimeout\(apply, SYMBOL_INSERT_DELAY_MS\)/.test(insert),
+    '插入要等一拍（blur 事件常晚于 tap 回调），⛔ 抢在 blur 之前插入会用旧光标位置')
+  c.ok(/caret\.focusAt\(/.test(insert),
+    '🔴 D-225：插入后**必须** `focusAt()` —— 只改文本不聚焦＝光标不显示（思傅「光标不在文本框中显示」）')
+  c.ok(/const insertAnswerSymbol = useSymbolInsert\(/.test(detail) &&
+       /const insertQuestionSymbol = useSymbolInsert\(/.test(detail),
+    '详情页两个入口都必须走 `useSymbolInsert`')
+  c.ok(!/runSymbolInsert/.test(detail), '⛔ D-224 的执行器 `runSymbolInsert` 已被共用模块取代，不许残留')
+  c.ok(/const insertContentSymbol = useSymbolInsert\(/.test(memory),
+    '🔴 记忆页必须用**同一个** `useSymbolInsert`（思傅：记忆页要完全使用详情页的功能）')
+  c.ok(/<MathSymbolBar onInsert=\{insertContentSymbol\}/.test(memory),
+    '🔴 记忆页必须有符号栏，且插到内容框（与详情页同组件、同数据源）')
   c.ok(/export const SYMBOL_PAGES/.test(bar), '🔴 符号数据必须导出成 `SYMBOL_PAGES`（单一来源）')
-  c.ok(/import \{[^}]*SYMBOL_PAGES[^}]*\} from '@\/components\/math-symbol-bar'/.test(dock),
-    '🔴 面板必须复用 `SYMBOL_PAGES`，⛔ 另抄一份（否则两处入口会「你有我无」）')
-  c.ok(!/const PAGES\s*:\s*Group\[\]/.test(dock), '⛔ 面板里⛔ 不许出现第二份 `PAGES` 表')
 
-  /* 工具条必须从框高预算里扣掉，否则「框整块可见」会把符号入口挤出屏幕 */
-  c.ok(/const textVisibleH = kb\.visibleHeight > 0 \? Math\.max\(120, kb\.visibleHeight - 40\) : kb\.visibleHeight/.test(detail),
-    '🔴 框的可见高度必须扣掉工具条约 40px：否则工具条会被挤出可见区，用户又得滑一下才能找到符号入口')
-})
+  /* ---------- 光标：只在这两处出现，用过即撤 ---------- */
+  c.ok(/const CARET_RELEASE_MS/.test(caret),
+    '🔴 D-225：必须有 `CARET_RELEASE_MS` —— 程序化定位的 `cursor` 用过就撤')
+  c.ok(/const focusAt = useCallback/.test(caret), '必须有 `focusAt`（定位 + 聚焦同批）')
+  const focusAtBody = caret.slice(caret.indexOf('const focusAt = useCallback'))
+  c.ok(/applyShot\(p[\s\S]{0,700}?setFocused\(true\)/.test(focusAtBody),
+    '🔴 `focusAt` 必须把 cursor 与 focus 放在同一批：分两拍时 iOS 会先按自己的规则摆好光标')
+  c.ok(/const releaseCursor = useCallback/.test(caret), '必须有 `releaseCursor`')
+  const blurBody = caret.slice(caret.indexOf('const blur = useCallback'), caret.indexOf('const position = useCallback'))
+  c.ok(/releaseCursor\(\)/.test(blurBody),
+    '🔴 D-225：失焦必须**撤掉** cursor —— 老实现把旧位置写进 cursor 并一直挂着，' +
+    '于是用户点框的任何位置，光标都回到那个旧值（「点击后光标在开头」的直接原因）')
+  c.ok(!/applyShot|decideBlurCursor/.test(blurBody),
+    '⛔ 失焦⛔ 不许再写 cursor（`decideBlurCursor` 那条口径已废）')
 
-/* ==================== B10：D-224 单一推手 ==================== */
+  /* ---------- 框高预算要扣掉符号栏 ---------- */
+  c.ok(/const SYMBOL_BAR_RESERVE = 52/.test(detail),
+    '🔴 框的可见高度必须扣掉页内符号栏（约 52px），否则「框整块可见」会把符号栏顶出屏幕')
+  c.ok(/const memoryVisibleH = kb\.visibleHeight > 0 \? Math\.max\(120, kb\.visibleHeight - 52\)/.test(memory),
+    '记忆页同一口径：可见区扣掉符号栏')
+
+  /* ---------- 限高的第二条判定源 ---------- */
+  c.ok(/if \(capHRef\.current > 0 && h > capHRef\.current\) setCapped\(true\)/.test(
+    stripComments(read(TA)).replace(/\r/g, '')),
+    '🔴 D-225：聚焦后要量一次实际框高兜底 `capped` —— 唯一的 `onLineChange` 判定源真机上没生效，' +
+    '表现为「滑动范围不受框限制」')
+})/* ==================== B10：D-224 单一推手 ==================== */
 
 m.test('B10 D-224：`adjust-position` 必须显式关掉，页面只由 reveal 一处移动', (c) => {
   const raw = read(TA)
@@ -481,7 +494,7 @@ m.test('C 三处长文本框仍把 revealBox 交给 Textarea，页面⛔ 不许�
     '答案框（AnswerSolutionEditor）必须把 revealBox（含 visibleHeight）透传下去')
   c.ok(!/kb\.reveal\('#answer-box'/.test(detail), '答案框页面侧⛔ 不许调 kb.reveal')
 
-  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: (?:kb\.visibleHeight|textVisibleH) \}\}/.test(memory),
+  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: (?:kb\.visibleHeight|textVisibleH|memoryVisibleH) \}\}/.test(memory),
     '记忆页内容框必须把 revealBox（含 visibleHeight）交给 Textarea')
   c.ok(!/kb\.reveal\('#memory-content-box'/.test(memory), '记忆页内容框⛔ 不许再自己调 kb.reveal')
 })
@@ -598,6 +611,20 @@ m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历�
   c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-099-iOS26清理遗留修复型操作.md')) ||
     fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith('P-099')),
     '🔴 必须留下提案 P-099（iOS 26 下清理遗留操作 + 「仍不对」的排查顺序）')
+
+  /* 🔴 D-225：cursor 只在程序化定位那一拍存在；符号面板已删 */
+  c.ok(/## D-225/.test(log), '🔴 决策日志必须有 D-225（光标属性用过即撤 + 删除符号面板）')
+  c.ok(/光标不在文本框中显示/.test(log),
+    '🔴 必须保留思傅原话「光标不在文本框中显示」—— 这是「不聚焦」那条取舍被推翻的证据')
+  c.ok(/点击.*光标.*开始位置/.test(log),
+    '🔴 必须保留「点击文本框光标在开始位置」这条 —— 它是 `cursor` 属性常驻的直接后果')
+  c.ok(/两套系统|等于白设计/.test(log),
+    '🔴 必须保留思傅对「与键盘切换」的判定（两套系统 / 白设计），⛔ 防止再复活面板方案')
+  c.ok(/focus 时的光标位置|focus 时.*位置/.test(log),
+    '🔴 必须写清 `cursor` 的官方语义是「focus 时的光标位置」，所以它无法区分点击与程序化聚焦')
+  c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-100-光标属性用过即撤.md')) ||
+    fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith('P-100')),
+    '🔴 必须留下提案 P-100（光标属性用过即撤 + 删除符号面板）')
 })
 
 export default m

@@ -575,6 +575,12 @@ const Textarea = React.forwardRef<
   const [capped, setCapped] = React.useState(false)
   /** 当前锁高值：`capped` 才是唯一开关，这里只是把「0 表示不限」翻译成可用值 */
   const cappedH = capped && capH > 0 ? capH : 0
+  /**
+   * `capH` 的 ref 副本：`handleFocus` 里的兜底判定要读它，但**不能**把它放进依赖数组
+   * （那会让 `handleFocus` 每次键盘高度变化都重建，带动一次 Taro props diff）。
+   */
+  const capHRef = React.useRef(capH)
+  capHRef.current = capH
 
   /* ------------------------------------------------------------------ */
   /* iOS：点一下 ⇒ 只把点的那一段滚进键盘上方（D-218；⛔ 不碰光标）        */
@@ -971,6 +977,19 @@ const Textarea = React.forwardRef<
             .boundingClientRect((r) => {
               const h = Math.round((r as { height?: number } | null)?.height || 0)
               if (h > 0) setLockMin((prev) => (prev == null || h > prev ? h : prev))
+              /**
+               * 🔴 **D-225：限高的第二条判定源 —— 聚焦后量一次实际框高。**
+               *
+               * 唯一判定源是 `onLineChange` 的 `detail.height`（D-220），但它有两个前提：
+               * ① `bindlinechange` 真的派发（`auto-height` 关闭时不派发）；
+               * ② 上报的 `height` 是**内容高度**。
+               * 思傅 2026-12-06 报「滑动范围不会限制在文本框内」⇒ 真机上 `capped` 没有变成
+               * `true`（框一直随内容长高，滑动自然落回页面）。这里补一条不依赖事件口径的
+               * 判定：聚焦后直接量包裹层 —— `autoHeight` 时它的高度就是内容高度。
+               * 量到「超过上限」就锁，和 `handleLineChange` 是**同一判据的两个来源**，
+               * 不会互相打架（都只往 `true` 走，放开仍只由 `handleLineChange` 的滞回负责）。
+               */
+              if (capHRef.current > 0 && h > capHRef.current) setCapped(true)
             })
             .exec()
         } catch {
