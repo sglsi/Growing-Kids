@@ -43,6 +43,8 @@ const KB = 'src/lib/use-keyboard-avoid.ts'
 const DETAIL = 'src/pages/detail/index.tsx'
 const MEMORY = 'src/pages/memory/edit.tsx'
 const KSV = 'src/components/ui/keyboard-scroll-view.tsx'
+const DOCK = 'src/components/math-symbol-dock.tsx'
+const BAR = 'src/components/math-symbol-bar.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
 const P093 = 'docs/design/method/proposals/P-093-光标归原生.md'
 
@@ -358,20 +360,70 @@ m.test('B8 D-222：量点必须是框自己 + 框高受可见区约束 + 留白�
     '⛔ 详情页也不许自己摆留白：位置只许由 `KeyboardScrollView` 决定')
 })
 
+/* ==================== B9：D-223 符号面板占键盘位 ==================== */
+
+m.test('B9 D-223：符号面板占键盘位置；面板提示期间⛔ 不许重新聚焦', (c) => {
+  const dock = stripComments(read(DOCK)).replace(/\r/g, '')
+  const detail = stripComments(read(DETAIL)).replace(/\r/g, '')
+  const bar = stripComments(read(BAR)).replace(/\r/g, '')
+
+  /**
+   * 🔴 思傅 2026-12-06：「数学符号输入后，光标会自己移动到文本框的结尾或其他意想不到的地方」+
+   * 「键盘已经占屏幕 1/2，再移到其上方，可显示区域就更小，能和键盘进行切换」。
+   *
+   * 病根：**点页内符号栏 = textarea 先失焦**，而 **iOS 18 上「失焦再聚焦，光标回开头」是微信
+   * 官方未修复的缺陷**（社区 2025-09 仍报未修；`cursor` 属性也治不了）。原有的
+   * `setTimeout(60) → request(cursor) → refocus()` 正好踩在这条链上。
+   *
+   * 解法：面板**占键盘的位置**（不是键盘上方再加一条），面板期间**完全不聚焦** ——
+   * 整条链上没有一次「失焦 → 重聚焦」，也就碰不到那个缺陷。
+   */
+
+  /* 面板占键盘位（不是额外一条） */
+  c.ok(/position: 'fixed'[\s\S]{0,80}bottom: 0[\s\S]{0,200}height,/.test(dock) || /bottom: 0,[\s\S]{0,120}height,/.test(dock),
+    '🔴 面板必须是 `fixed` + `bottom: 0` + `height = 键盘高`：占键盘的位置，屏幕可显示区域不变')
+  c.ok(/height\s*[:=]\s*height/.test(dock.replace(/\s/g, '')) || /height,/.test(dock),
+    '🔴 面板高度必须直接取 props（调用方传键盘高度），⛔ 不许自己另定一个高度')
+
+  /* 面板期间⛔ 不许重新聚焦 —— 这是「插符号光标乱跳」的唯一止血点 */
+  c.ok(/if \(!symPanelRef\.current\) (?:qCaret|aCaret)\.refocus\(\)/.test(detail),
+    '🔴 D-223：插入后⛔ 必须按「面板是否展开」决定要不要 refocus —— ' +
+    '面板期间聚焦就会触发 iOS 18「重聚焦光标回开头」')
+  c.ok(/const symPanelRef = useRef<null \| 'question' \| 'answer'>\(null\)/.test(detail),
+    '必须有 `symPanelRef`：插入回调闭包要读**最新**的面板状态，⛔ 用 state 会读到旧值')
+
+  /* 切换顺序：先上报面板高度（当键盘用），再收键盘，否则中间一帧 bottomPadding 归零 ⇒ 页面跳 */
+  const open = detail.slice(detail.indexOf('const openSymbolPanel'), detail.indexOf('const backToKeyboard'))
+  c.ok(/kb\.reportKeyboardHeight\(symPanelH\)[\s\S]{0,200}?hideKeyboard/.test(open),
+    '🔴 必须先 `reportKeyboardHeight(面板高)` 再 `hideKeyboard`：反过来会让 `bottomPadding` 掉一帧 ⇒ 页面往上跳')
+  c.ok(/setTimeout\(\(\) => kb\.reportKeyboardHeight\(symPanelH\), 0\)/.test(open),
+    '🔴 `bindblur` 会把键盘高度上报成 0，必须补一次（0ms 排在它之后）')
+
+  /* 符号数据单一来源 */
+  c.ok(/export const SYMBOL_PAGES/.test(bar), '🔴 符号数据必须导出成 `SYMBOL_PAGES`（单一来源）')
+  c.ok(/import \{[^}]*SYMBOL_PAGES[^}]*\} from '@\/components\/math-symbol-bar'/.test(dock),
+    '🔴 面板必须复用 `SYMBOL_PAGES`，⛔ 另抄一份（否则两处入口会「你有我无」）')
+  c.ok(!/const PAGES\s*:\s*Group\[\]/.test(dock), '⛔ 面板里⛔ 不许出现第二份 `PAGES` 表')
+
+  /* 工具条必须从框高预算里扣掉，否则「框整块可见」会把符号入口挤出屏幕 */
+  c.ok(/const textVisibleH = kb\.visibleHeight > 0 \? Math\.max\(120, kb\.visibleHeight - 40\) : kb\.visibleHeight/.test(detail),
+    '🔴 框的可见高度必须扣掉工具条约 40px：否则工具条会被挤出可见区，用户又得滑一下才能找到符号入口')
+})
+
 /* ==================== C 组：页面接线 ==================== */
 m.test('C 三处长文本框仍把 revealBox 交给 Textarea，页面⛔ 不许自己再调 kb.reveal', (c) => {
   const detail = read(DETAIL)
   const memory = read(MEMORY)
 
   c.ok(/export interface TextareaRevealBox/.test(read(TA)), '必须导出 TextareaRevealBox（页面要传的类型）')
-  c.ok(/revealBox=\{\{ selector: '#question-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: kb\.visibleHeight \}\}/.test(detail),
+  c.ok(/revealBox=\{\{ selector: '#question-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: (?:kb\.visibleHeight|textVisibleH) \}\}/.test(detail),
     '题干框必须把 revealBox（含 D-222 的 visibleHeight）交给 Textarea')
   c.ok(!/kb\.reveal\('#question-box'/.test(detail), '题干框页面侧⛔ 不许再调 kb.reveal（会滚两下）')
-  c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: kb\.visibleHeight \}\}/.test(detail),
+  c.ok(/revealBox=\{\{ selector: '#answer-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: (?:kb\.visibleHeight|textVisibleH) \}\}/.test(detail),
     '答案框（AnswerSolutionEditor）必须把 revealBox（含 visibleHeight）透传下去')
   c.ok(!/kb\.reveal\('#answer-box'/.test(detail), '答案框页面侧⛔ 不许调 kb.reveal')
 
-  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: kb\.visibleHeight \}\}/.test(memory),
+  c.ok(/revealBox=\{\{ selector: '#memory-content-box', reveal: kb\.reveal[\s\S]{0,160}?reportKeyboardHeight: kb\.reportKeyboardHeight, visibleHeight: (?:kb\.visibleHeight|textVisibleH) \}\}/.test(memory),
     '记忆页内容框必须把 revealBox（含 visibleHeight）交给 Textarea')
   c.ok(!/kb\.reveal\('#memory-content-box'/.test(memory), '记忆页内容框⛔ 不许再自己调 kb.reveal')
 })
@@ -451,6 +503,23 @@ m.test('D 文档：D-218 在场并保留用户原话；D-211~D-217 与提案历�
   c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-097-文本框统一与机型适配.md')) ||
     fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith('P-097')),
     '🔴 必须留下提案 P-097（文本框统一与机型适配）')
+
+  /* 🔴 D-223：三个现象同一个病根的定性，以及「面板占键盘位」这条结构性解法 */
+  c.ok(/## D-223/.test(log), '🔴 决策日志必须有 D-223（符号面板占键盘位，面板期间不聚焦）')
+  c.ok(/未修复|官方.*缺陷|官方.*bug/.test(log),
+    '🔴 必须写清 iOS 18「textarea 失焦再聚焦光标回开头」是**微信官方未修复的缺陷** —— ' +
+    '这是「不再在页面层赌重聚焦」的唯一依据，删了就会有人再写一次 setTimeout + refocus')
+  c.ok(/占键盘的位置|占住键盘|与键盘互相切换/.test(log),
+    '🔴 必须写清面板「占键盘的位置」而不是「键盘上方再加一条」——思傅明确否掉了后者会挤压可见区')
+  c.ok(/键盘已占|占屏幕 1\/2|可显示区域就更小/.test(log),
+    '🔴 必须保留思傅的原话理由（键盘已占半屏，再加一条可显示区域更小）')
+  c.ok(/面板期间.*不聚焦|没有一次「失焦 → 重聚焦」|不失焦/.test(log),
+    '🔴 必须写清「面板期间完全不聚焦」是止血点：整条链上没有失焦→重聚焦，才碰不到那个缺陷')
+  c.ok(/keyboard-accessory/.test(log) && /⛔|不许|否掉/.test(log),
+    '🔴 必须记下 `keyboard-accessory` 被否掉的原因（会再占一条高度），防止下一轮又被提出来')
+  c.ok(fs.existsSync(path.join(ROOT, 'docs/design/method/proposals/P-098-符号面板占键盘位.md')) ||
+    fs.readdirSync(path.join(ROOT, 'docs/design/method/proposals')).some((f) => f.startsWith('P-098')),
+    '🔴 必须留下提案 P-098（符号面板占键盘位）')
 })
 
 export default m

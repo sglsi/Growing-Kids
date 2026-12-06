@@ -22,21 +22,27 @@ import { rankSymbolUsage, type SymbolUseRecord } from '@/utils/symbol-usage'
  *  - 默认收起只占一行按钮，点开后面板展开，避免常驻占地方。
  */
 
-interface Chip {
+export interface Chip {
   /** chips 上显示的文字 */
   label: string
   /** 实际插入的文本（含 `|` 光标停留位标记） */
   insert: string
 }
 
-interface Group {
+export interface Group {
   label: string
   chips: Chip[]
   /** 符号/希腊字母/序号页用多行网格（思傅 2026-10-23：与常用序号同款排列），模板页横滑 */
   wrap?: boolean
 }
 
-const PAGES: Group[] = [
+/**
+ * 符号数据表：页内快捷栏（本文件）与「键盘位面板」（`math-symbol-dock.tsx`）共用。
+ *
+ * ⚠️ 只有一份数据源：两处入口若各维护一份，用户会遇到「面板里有、快捷栏里没有」
+ *    这种不一致，而且新加符号要改两处。
+ */
+export const SYMBOL_PAGES: Group[] = [
   {
     label: '常用符号',
     wrap: true,
@@ -132,8 +138,8 @@ export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Pr
   /** 插过 1 个不同符号就置顶「我常用」（D-172）；一个都没插过时页签与顺序完全同旧版 */
   const fav = rankSymbolUsage(usage)
   const pages: Group[] = fav.length
-    ? [{ label: '我常用', wrap: true, chips: fav.map((r) => ({ label: r.label, insert: r.insert })) }, ...PAGES]
-    : PAGES
+    ? [{ label: '我常用', wrap: true, chips: fav.map((r) => ({ label: r.label, insert: r.insert })) }, ...SYMBOL_PAGES]
+    : SYMBOL_PAGES
   const active = pages.find((g) => g.label === pageKey) || pages[0]
 
   /** 插入 + 记一次频次（先插入：光标庇护所的时序不能被打断） */

@@ -19,6 +19,7 @@ import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
 import MathSymbolBar from '@/components/math-symbol-bar'
+import MathSymbolDock from '@/components/math-symbol-dock'
 import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
 import { useCaret } from '@/utils/use-caret'
@@ -177,6 +178,49 @@ export default function DetailPage() {
   // 只有程序化插入符号时才一次性定位，绝不逐字干预原生光标（详见 utils/use-caret.ts）
   const qCaret = useCaret()
   const aCaret = useCaret()
+
+  /* ------------------------------------------------------------------ */
+  /* 数学符号「键盘位面板」（D-223，思傅 2026-12-06）                      */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * `null` = 收起；`'question'` / `'answer'` = 在**键盘那个位置**展开。
+   *
+   * 为什么不是「键盘上方再加一条」：思傅原话「键盘已经占屏幕 1/2，再移到其上方，
+   * 可显示区域就更小」⇒ 面板必须**占键盘的位置**，与键盘互相切换。
+   * 详见 `components/math-symbol-dock.tsx` 顶部（含三个现象同一个病根的分析）。
+   */
+  const [symPanel, setSymPanel] = useState<null | 'question' | 'answer'>(null)
+  /** 插入回调里要用最新值（决定「插完要不要重新聚焦」），ref 避免闭包读到旧的 */
+  const symPanelRef = useRef<null | 'question' | 'answer'>(null)
+  symPanelRef.current = symPanel
+  /**
+   * 最后一次已知的键盘高度 —— 面板展开时键盘会**收起**、`kb.keyboardHeight` 归零，
+   * 面板高度只能用缓存值。没有缓存（还没弹过键盘）时按屏高 42% 估（与
+   * `use-keyboard-avoid.ts` 的兜底同口径）。
+   */
+  const kbHRef = useRef(0)
+  if (kb.keyboardHeight > 0) kbHRef.current = kb.keyboardHeight
+  /** 屏高只取一次（渲染期反复调 getWindowInfo 有开销） */
+  const winHRef = useRef(0)
+  if (!winHRef.current) winHRef.current = Number(Taro.getWindowInfo?.()?.windowHeight) || 0
+  /**
+   * 面板高度 = 键盘高度。**这是「切换不跳」的全部秘密**：
+   * 面板占的位置正好是键盘原本的位置 ⇒ 可见区一像素不变 ⇒ 框高不用重算 ⇒ 页面不跳。
+   */
+  const symPanelH = Math.max(
+    240,
+    kbHRef.current || Math.round((winHRef.current || 667) * 0.42),
+  )
+  /**
+   * 文本框可用的可见高度 = 可见区 − **符号工具条**（收起态那条 `Σ 数学符号`，约 40px）。
+   *
+   * 工具条紧贴框下方、也在可见区里，所以必须从框的预算里扣掉它 ——
+   * 否则「框整块可见」会把工具条挤出屏幕：用户又得滑一下才能找到符号入口，
+   * 就退回了「滑到上面」的老问题。
+   */
+  const textVisibleH = kb.visibleHeight > 0 ? Math.max(120, kb.visibleHeight - 40) : kb.visibleHeight
+
   /** 用户是否已经动过输入框：SWR 的网络回包不得覆盖正在编辑的内容 */
   const dirtyRef = useRef(false)
 
@@ -372,8 +416,46 @@ export default function DetailPage() {
    * 用户必须再点一次输入框才能接着打字。refocus 做一次 false→true 的边沿，
    * 配合同一个 cursor，插入后就能连续输入。
    */
-  const insertAnswerSymbol = (snippet: string) => {
+  /**
+   * 展开符号面板（D-223）：**不动页面、不动光标**。
+   *
+   * 三件事的顺序是关键，⛔ 别改：
+   * ① **先把面板高度当作键盘高度上报** ⇒ 底部留白 / 可见区 / 框高全部按「键盘还在」算；
+   * ② 再收起键盘（`bindblur` 会把真实光标写进 caret，插入位置就靠它）；
+   * ③ 最后开面板。
+   *
+   * 若先收键盘再上报，中间会有一帧 `bottomPadding` 归零（`Textarea.handleBlur` 无条件上报 0）
+   * ⇒ `maxScroll` 收缩 ⇒ `scrollTop` 被钳制 ⇒ **页面往上跳一下**——那正是思傅说的「页面有时会乱跳」。
+   */
+  const openSymbolPanel = (target: 'question' | 'answer') => {
+    kb.reportKeyboardHeight(symPanelH)
+    setSymPanel(target)
+    try {
+      Taro.hideKeyboard({})
+    } catch {
+      /* 某些环境没有这个 API：面板照样开，只是键盘不会立刻收（不影响使用） */
+    }
+    // 失焦上报的 0 会盖掉上一行，这里补回来（0ms 排在 bindblur 之后）
+    setTimeout(() => kb.reportKeyboardHeight(symPanelH), 0)
+  }
+
+  /**
+   * 「⌨ 返回键盘」：收起面板后聚焦**一次**。
+   *
+   * ⚠️ 不主动把面板高度归零：真实键盘弹起时 `bindfocus` 的 `detail.height` 会重新上报，
+   *    两者数值几乎相等 ⇒ 底部留白无缝衔接。若这里先归零，聚焦前那一帧又会让页面跳。
+   */
+  const backToKeyboard = () => {
+    const target = symPanel
+    setSymPanel(null)
     setTimeout(() => {
+      if (target === 'question') qCaret.refocus()
+      else if (target === 'answer') aCaret.refocus()
+    }, 120)
+  }
+
+  const insertAnswerSymbol = (snippet: string) => {
+    const run = () => {
       const cur = aDraftRef.current
       const pos = aCaret.position(cur.length)
       const marker = snippet.indexOf('|')
@@ -385,8 +467,18 @@ export default function DetailPage() {
       // 第二个参数是插入后的文本长度：万一输入法没在 onInput 里给 cursor，
       // useCaret 用「长度差」也能把光标跟到正确位置（而不是落回 -1 甩到末尾）
       aCaret.request(marker >= 0 ? pos + marker : pos + plain.length, next)
-      aCaret.refocus()
-    }, 60)
+      /**
+       * 🔴 **D-223：面板展开时⛔ 不许重新聚焦。**
+       *
+       * 面板期间键盘收起、文本框失焦、没有光标 —— 插入只改文本。整条链上**没有一次
+       * 「失焦 → 重聚焦」**，也就碰不到 iOS 18「textarea 重聚焦光标回开头」的缺陷。
+       * 聚焦只发生在用户点「⌨ 返回键盘」那一次（`backToKeyboard`）。
+       */
+      if (!symPanelRef.current) aCaret.refocus()
+    }
+    // 页内符号栏那条路要先等一拍（点它会让输入框先失焦）；面板这条路没有竞态，立即执行
+    if (symPanelRef.current) run()
+    else setTimeout(run, 60)
   }
 
   /**
@@ -395,7 +487,7 @@ export default function DetailPage() {
    * 延迟一拍 + 插入后 refocus 的道理同 insertAnswerSymbol。
    */
   const insertQuestionSymbol = (snippet: string) => {
-    setTimeout(() => {
+    const run = () => {
       const pos = qCaret.position(qDraftRef.current.length)
       const marker = snippet.indexOf('|')
       const plain = snippet.replace('|', '')
@@ -404,8 +496,11 @@ export default function DetailPage() {
       setQContent(next)
       dirtyRef.current = true
       qCaret.request(marker >= 0 ? pos + marker : pos + plain.length, next)
-      qCaret.refocus()
-    }, 60)
+      // D-223：面板展开时不重新聚焦（理由同 insertAnswerSymbol）
+      if (!symPanelRef.current) qCaret.refocus()
+    }
+    if (symPanelRef.current) run()
+    else setTimeout(run, 60)
   }
 
   /**
@@ -1102,7 +1197,7 @@ export default function DetailPage() {
                   cursor={qCaret.cursor}
                   focus={qCaret.focus}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
+                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1117,6 +1212,13 @@ export default function DetailPage() {
                   // 失焦还要把受控 focus 一起落下，否则状态与原生不一致，用户会收不起键盘
                   onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
                   onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
+                />
+                <MathSymbolDock
+                  open={symPanel === 'question'}
+                  onOpen={() => openSymbolPanel('question')}
+                  onBackToKeyboard={backToKeyboard}
+                  onInsert={insertQuestionSymbol}
+                  height={symPanelH}
                 />
               </Card>
             </>
@@ -1186,7 +1288,14 @@ export default function DetailPage() {
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
+          />
+          <MathSymbolDock
+            open={symPanel === 'answer'}
+            onOpen={() => openSymbolPanel('answer')}
+            onBackToKeyboard={backToKeyboard}
+            onInsert={insertAnswerSymbol}
+            height={symPanelH}
           />
 
           <AnswerEditor
@@ -1421,7 +1530,7 @@ export default function DetailPage() {
                 cursor={qCaret.cursor}
                 focus={qCaret.focus}
                 // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
+                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
                 // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                 //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1429,6 +1538,13 @@ export default function DetailPage() {
                 onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
                 onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
               />
+            <MathSymbolDock
+              open={symPanel === 'question'}
+              onOpen={() => openSymbolPanel('question')}
+              onBackToKeyboard={backToKeyboard}
+              onInsert={insertQuestionSymbol}
+              height={symPanelH}
+            />
             </Card>
           </>
         ) : (
@@ -1599,6 +1715,7 @@ export default function DetailPage() {
             会被读成"还得把图里的答案手抄一遍"。有字 / 采纳搜题结果 → 自动展开，
             所以不会出现"搜了却看不见"。 */}
         {aTextVisible ? (
+          <>
           <AnswerSolutionEditor
             value={answerDraft}
             onBoxFocus={(c) => revealAnswerBox(c)}
@@ -1609,8 +1726,16 @@ export default function DetailPage() {
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
             onCollapse={() => setATextOpen(false)}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: kb.visibleHeight }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, visibleHeight: textVisibleH }}
           />
+          <MathSymbolDock
+            open={symPanel === 'answer'}
+            onOpen={() => openSymbolPanel('answer')}
+            onBackToKeyboard={backToKeyboard}
+            onInsert={insertAnswerSymbol}
+            height={symPanelH}
+          />
+          </>
         ) : (
           <View
             className="mt-4 rounded-2xl border border-dashed border-border px-4 py-3 mb-2"
