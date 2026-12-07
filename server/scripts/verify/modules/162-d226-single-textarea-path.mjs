@@ -154,6 +154,11 @@ m.test('D1 三处长文本框仍把 revealBox 交给 Textarea，且只传三件�
   c.ok(/reportKeyboardHeight: kb\.reportKeyboardHeight/.test(detail), '题干/答案框必须回写键盘高（D-221）')
   c.ok(/reportKeyboardHeight: kb\.reportKeyboardHeight/.test(memory), '记忆框必须与详情页同款接线')
   c.ok(!/kb\.reveal\('#question-box'\)/.test(all), '⛔ 页面不许自己再调 `kb.reveal`（组件已经调了一次，再调会滚两下）')
+  c.ok(memory.includes('<KeyboardScrollView kb={kb} className={`h-full bg-background ${fontClass}`}>'),
+    '🔴 D-228：记忆页根滚动容器必须与详情页一致使用 h-full；竖向 scroll-view 需要确定高度，' +
+    '页面根节点用 flex-1 会让滑动手势落回原生 textarea，iOS 随 blur 收键盘')
+  c.ok(!/<KeyboardScrollView[^>]*(?:flex-1|enhanced)/.test(memory),
+    '⛔ 记忆页不得恢复 flex-1 或重复传 enhanced；增强滚动只由 KeyboardScrollView 统一拥有')
 })
 
 m.test('D2 hook：⛔ 不许再有「可见区反推框高」的出口', (c) => {

@@ -747,8 +747,12 @@ export default function MemoryEditPage() {
      * 于是 `maxScroll` 不增、`scrollTop` 被钳制，**框永远推不到键盘上方**。
      * 同一份 `ui/Textarea`，详情页把留白加在内层 `<View>` 上，所以那边「好一些」。
      * 现在统一交给 `KeyboardScrollView`（留白写死在内层，页面摆错的机会从设计上消失）。
+     * D-228：根滚动容器必须与详情页一致使用 `h-full`。竖向 scroll-view 需要确定高度；
+     * `flex-1` 只有父级是 flex 容器时才成立，而这里是页面根节点。高度不确定时，
+     * 滑动手势会落回原生 textarea，iOS 随 blur 收键盘 —— 同组件、不同状态的直接来源。
+     * `enhanced` / `scrollAnchoring` 由 KeyboardScrollView 统一提供，页面⛔ 不再另传。
      */
-    <KeyboardScrollView kb={kb} className={`flex-1 bg-background ${fontClass}`} enhanced>
+    <KeyboardScrollView kb={kb} className={`h-full bg-background ${fontClass}`}>
       {/* 时间 + 分类 + 心情 */}
       <View className="px-4 pt-4">
         <Text className="block text-xs text-muted-foreground mb-1">发生时间</Text>
