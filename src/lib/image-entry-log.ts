@@ -14,7 +14,8 @@
  *
  * ⚠️ 只写日志、不面客、不改流程、不抛错（getImageInfo 失败也要把字节数打出来）。
  */
-import Taro from '@tarojs/taro'
+// 🔴 D-229：webp 尺寸测量唯一实现
+import { tryMeasureImageSize } from '@/lib/image-measure'
 
 export type ImageEntryTrack = 'print' | 'recognize' | 'other'
 
@@ -43,12 +44,11 @@ export async function logImageEntry(
     let w = Number(first.width) || 0
     let h = Number(first.height) || 0
     if (!w || !h) {
-      try {
-        const info = await Taro.getImageInfo({ src: first.tempFilePath })
+      // 🔴 D-229：webp 走 measureImageSize，否则「量不到尺寸」会把取证日志打成 0x0
+      const info = await tryMeasureImageSize(first.tempFilePath)
+      if (info) {
         w = info.width
         h = info.height
-      } catch {
-        // 个别机型/基础库量不到尺寸：仍要把 size 打出来，别让取证整条断掉
       }
     }
     console.log(

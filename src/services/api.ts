@@ -17,6 +17,8 @@ import { buildHeaders, captureUserId } from '@/services/net'
 import { ensureAuthToken } from '@/services/auth-bootstrap'
 import { invalidateDomain } from '@/services/cache'
 import { runJob } from '@/services/jobs'
+// 🔴 D-229：`getImageInfo` 读不出 webp ⇒ 上传压缩判断改用能解码 webp 的测量模块
+import { tryMeasureImageSize } from '@/lib/image-measure'
 import type {
   ApiEnvelope, Paged, TimelineItem, Subject, LibraryDoc, DocItem, Overview, GradeScope,
   SimilarItem, ReviewPlan, ReviewSummary, AnswerAttachment, AnswerSource, ErrorAnalysis, DocumentFolder,
@@ -253,12 +255,9 @@ function fileSizeOf(filePath: string): Promise<number> {
 async function compressForUpload(filePath: string): Promise<string> {
   if (!filePath || isRemoteImageUrl(filePath)) return filePath
   const size = await fileSizeOf(filePath)
-  let info: { width?: number; height?: number } | null = null
-  try {
-    info = await Taro.getImageInfo({ src: filePath })
-  } catch {
-    info = null // 不是图片（PDF/docx/视频）：原样返回
-  }
+  // 🔴 D-229：`getImageInfo` 读不出 webp ⇒ 旧实现会把 webp 当「不是图片」跳过压缩，
+  // 直接把大体积 webp 传上去（413 风险）。统一走能解码 webp 的测量模块。
+  const info = await tryMeasureImageSize(filePath)
   const w = Number(info?.width) || 0
   const h = Number(info?.height) || 0
   if (!w || !h) return filePath

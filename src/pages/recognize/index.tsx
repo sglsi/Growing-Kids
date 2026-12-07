@@ -25,6 +25,8 @@ import { bottomBarPadding } from '@/lib/safe-area'
 import { logImageEntry } from '@/lib/image-entry-log'
 // P-079 / D-202：入口取原图后一次性归一到 1600，全流程共用这一份副本
 import { normalizeEntryImage, ENTRY_MAX_SIDE } from '@/lib/image-entry'
+// 🔴 D-229：webp 尺寸测量唯一实现（getImageInfo 读不出 webp）
+import { measureImageSize } from '@/lib/image-measure'
 import { CheckDot } from '@/components/selection-bar'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
@@ -1687,7 +1689,7 @@ export default function RecognizePage() {
       let h = 0
       try {
         // key 路径用回传的展示 URL 量尺寸；本地路径直接量本地文件
-        const info = await Taro.getImageInfo({ src: typeof result === 'string' ? result : up.url })
+        const info = await measureImageSize(typeof result === 'string' ? result : up.url)
         w = info.width
         h = info.height
       } catch {

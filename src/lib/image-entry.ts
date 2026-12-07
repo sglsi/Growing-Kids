@@ -24,6 +24,8 @@
  */
 import Taro from '@tarojs/taro'
 import { isRemoteImageUrl } from '@/utils/url'
+// 🔴 D-229：webp 尺寸测量唯一实现（getImageInfo 读不出 webp）
+import { tryMeasureImageSize } from '@/lib/image-measure'
 
 /** 识别 / 编辑轨的入口长边上限。改这个值 = 改整条链路的分辨率，先看 P-079 的代价表。 */
 export const ENTRY_MAX_SIDE = 1600
@@ -74,15 +76,11 @@ export async function normalizeEntryImage(
 
   const cap = Number.isFinite(maxSide) && maxSide > 0 ? Math.round(maxSide) : ENTRY_MAX_SIDE
 
-  let w = 0
-  let h = 0
-  try {
-    const info = await Taro.getImageInfo({ src: filePath })
-    w = Number(info?.width) || 0
-    h = Number(info?.height) || 0
-  } catch {
-    return keep('not-image')
-  }
+  // 🔴 D-229：webp 也要能读出尺寸 —— 旧实现用 `getImageInfo`（读不出 webp）
+  // 会把库内/相册里的 webp 误判成「非图片」直接跳过归一化。
+  const measured = await tryMeasureImageSize(filePath)
+  const w = Number(measured?.width) || 0
+  const h = Number(measured?.height) || 0
   if (!w || !h) return keep('not-image')
 
   const srcLongSide = Math.max(w, h)
@@ -107,11 +105,10 @@ export async function normalizeEntryImage(
       if (!out || out === filePath) continue
       // 复量一次：少数基础库/机型会忽略 compressedWidth/Height，不能假设「传了就生效」
       let outLongSide = 0
-      try {
-        const outInfo = await Taro.getImageInfo({ src: out })
+      // 🔴 D-229：压缩产物可能是 webp，`getImageInfo` 读不出 ⇒ 一律走测量模块
+      {
+        const outInfo = await tryMeasureImageSize(out)
         outLongSide = Math.max(Number(outInfo?.width) || 0, Number(outInfo?.height) || 0)
-      } catch {
-        outLongSide = 0
       }
       // 量不到尺寸也认这个产物（体积已明显更小），只是把 outLongSide 记 0
       if (outLongSide && outLongSide > Math.round(cap * 1.15)) continue

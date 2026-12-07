@@ -8841,3 +8841,92 @@ if (next !== null) applyShot(next)      // ⇒ 组件下发 cursor={next}，并�
 - M162 D1 新增契约：记忆页根容器必须 `h-full`，⛔ `flex-1` / 页面侧 `enhanced` 不得回来。
 - M12/M158/M159/M160/M162/M18 = **52/52**；TypeScript、ESLint、小程序构建（46.06s）通过。
 - ⛔ 待思傅真机验收：记忆页键盘保持弹出、滑动不收键盘、符号与内容可交替编辑，且详情页不回退。
+
+---
+
+## D-229 图片尺寸测量收成一条路：`wx.getImageInfo` 读不出 WebP（2026-12-07 夜）
+
+### 一、思傅的原话
+
+> 「在微信开发者工具中使用真机调试对一张图片进行预览处理时正常，但**选中一个模式点击确定后**，
+> 系统**一直显示「增强并锐化处理」转圈圈**的过程，同时在开发者工具的调度器后显示有错误；
+> 同时，**保存该图片后（只能以原图保存）再次进行编辑时显示「图片加载失败，请退出重试」**，
+> 退出重试故障依旧。」
+
+三条现象看似无关，实际是同一条链上的三次断裂。
+
+### 二、先排除了两件「看起来很像」的事
+
+| 怀疑 | 取证 | 结论 |
+|---|---|---|
+| 后端处理失败 | 生产日志：23:11:53 `[image] 智能高清(SR) 完成：922x1280 → 922x1280；模式 classical 倍率 x1`；另用真机同参数自签令牌打生产 `/api/image/process` → **HTTP 200、2.10s**，返回 `url/key/width/height/debug` 全齐 | ❌ 后端没问题 |
+| 图片 URL 取不到 | `curl` 同一 `https://deep-root.cn/api/storage/files/blobs/8a/…/display.webp` → **200 / image/webp / 245072B**，带/不带身份头都是 200 | ❌ 存储与网关没问题 |
+
+### 三、定因：`getImageInfo` 对 WebP 直接报 invalid
+
+在**开发者工具逻辑层**（`appservice` 上下文）实测同一张图：
+
+| 调用 | 结果 |
+|---|---|
+| `wx.downloadFile({url})` | **200**，`tempFilePath` 正常 |
+| `wx.getImageInfo({src: tempFilePath})` | **`getImageInfo:fail invalid`** |
+| `wx.getImageInfo({src: 同一远程 URL})` | **`getImageInfo:fail invalid`** |
+| 同尺寸 **PNG**（1×1 探针，同一条 API） | **成功**，`type: 'png'` |
+| **WebP** 探针（合法 VP8 头） | **`fail invalid`** |
+| `createOffscreenCanvas({type:'2d'}).createImage()` 解同一 WebP | **成功，922×1280**（与后端 `debug.width/height` 完全一致）|
+
+一个已从后端清掉、但需要记住的事实：**`wx.getImageInfo` 不支持 WebP**，
+而本项目的**库内图、后端成品、display / thumb 派生物全部是 WebP**。
+
+于是三条现象各自成立：
+
+1. `handleAi` 拿 `getImageInfo` 校验后端成品 → 抛「处理结果不是有效图片」
+   → 走 `gentle_fallback` 回退原图（现象②：只能存原图）；
+2. `openImage` 打开库内 WebP → `getImageInfo` 抛错 → `previewError = true`
+   → 渲染「图片加载失败，请退出重试」（现象③）；
+3. 失败弹窗**开在 `showLoading({mask:true})` 还没收起的时候** → 遮罩把弹窗盖住
+   → 用户看到的就是一直转圈（现象①）。这一条与 D-086 是同一个坑，
+   当时只修了成功路径，失败路径一直漏着。
+
+### 四、修法（一处实现，全部调用点改走它）
+
+新增 `src/lib/image-measure.ts`：
+
+- `measureImageSize(src)`：`getImageInfo` 优先（PNG/JPG 最短路径）→ 失败落
+  **离屏画布** `canvas.createImage()`（与本地预览同一个解码器，实测能解 WebP）；
+- `tryMeasureImageSize(src)`：读不出返回 `null`，给「先问一句这是不是图片」的调用点；
+- 离屏画布**复用同一个实例** + `CANVAS_MEASURE_TIMEOUT_MS = 2500` 兜底，
+  ⛔ 不许让非图片文件把上传链路挂住。
+
+改走的调用点（全仓已无裸调，M163 B1 锁死）：
+
+| 文件 | 位置 | 不修的后果 |
+|---|---|---|
+| `components/image-editor.tsx` | 开图 / AI 结果 / 旋转 / 裁剪 / 压缩 / 失败回退（6 类共 9 处） | 本次三条现象 |
+| `lib/image-entry.ts` | 入口归一的上限判断 + 压缩后复量 | WebP 被当成「非图片」，跳过 1600 归一 |
+| `services/api.ts` | `compressForUpload` 的「是不是图片」判断 | WebP 不压缩直接上传（413 风险） |
+| `components/wrongq-box-editor.tsx` | 错题框选的原图尺寸 | 框选比例与原图对不上 |
+| `lib/image-entry-log.ts` | 入口尺寸取证日志 | 日志恒 `0x0`，取证断链 |
+| `pages/recognize/index.tsx` | 识别页回填页尺寸 | 页宽高沿用旧值 |
+
+配套：`handleAi` 的 `catch` 里**先 `hideLoadingSafe()` 再弹任何窗**；
+`gentle_fallback` 细分归因——「下载/解码失败」说「这次没能完成处理」，
+⛔ 不许说「文字不易识别」（P-074 R2：不把客户端故障甩给用户的照片）。
+
+### 五、⛔ 诚实边界
+
+- **真机未验收**，⛔ 不说「已解决」。已确证的是「`getImageInfo` 读不出 WebP」与
+  「离屏画布能读出 922×1280」这两条事实，以及代码路径已全部改走新模块。
+- `TaroImage` 显示 WebP 一直正常（题库/资料图都是 WebP），本次**没有**改渲染层。
+- 若真机仍报「图片加载失败」：先确认 `previewError` 是否仍被置位，再查
+  `upgradeThumbUrl` 换档后是否 404（极老 blob 没有 display 派生物），
+  ⛔ 不要回退到「按扩展名猜格式」。
+- 若离屏画布在个别机型不可用（`canvasUnavailable = true`），该机型上 WebP 仍读不出；
+  那时才需要换方案（例如后端为编辑器单独出 PNG 派生档），属另一件事。
+
+### 六、验证
+
+- 新模块 **M163 = `163-d229-webp-image-measure.mjs`**（A1~A3 / B1~B2 / C1~C2 / D1）：
+  唯一实现存在且带回退、⛔ 业务代码无裸调、弹窗前必收 loading、归因不混用；
+- 工具逻辑层实测证据留在本节表格里（`downloadFile` 200 → `getImageInfo` invalid →
+  `createImage` 922×1280）。

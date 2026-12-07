@@ -2,6 +2,8 @@ import { View, Text, Image as TaroImage } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useState, useRef, useEffect } from 'react'
 import { getWindowSize } from '@/lib/device-info'
+// 🔴 D-229：库内 webp 的尺寸测量（getImageInfo 读不出）
+import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT } from '@/lib/theme'
 
 /**
@@ -82,7 +84,8 @@ export default function WrongqBoxEditor(props: Props) {
   useEffect(() => {
     if (!visible || !imageSrc) return
     let alive = true
-    Taro.getImageInfo({ src: imageSrc })
+    // 🔴 D-229：错题框选读的可能是库内 webp（getImageInfo 读不出）
+    measureImageSize(imageSrc)
       .then((info) => {
         if (!alive) return
         const w = info.width || 0

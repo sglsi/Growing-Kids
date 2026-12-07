@@ -28,6 +28,8 @@ import { applyPresetPixels, PRESET_SLIDER_DEFAULT } from '@/lib/preset-pixels'
 import { IMAGE_TIMEOUT_MESSAGE, isImageTimeoutError } from '@/lib/image-request-policy'
 // D-201：缩略图 → 展示档（编辑器绝不在 400px 的 thumb 上动刀）
 import { upgradeThumbUrl } from '@/lib/media-variant'
+// 🔴 D-229：`wx.getImageInfo` 读不出 WebP（库内图/后端成品全是 WebP）⇒ 统一走本模块
+import { measureImageSize } from '@/lib/image-measure'
 // D-200/P-077：像素级滤镜的实现已移到 src/lib/preset-pixels.ts（真源 server/src/shared/preset-pixels.ts），
 // 后端成品调用同一份代码，保证「预览 = 成品」。⛔ 不要在本文件里再写一套。
 
@@ -788,7 +790,7 @@ export default function ImageEditor({
      * 会与真实显示图错位 ⇒ 框选位置整体偏移。所以这里按**预览图**取尺寸。
      */
     try {
-      const shown = await Taro.getImageInfo({ src: res.url })
+      const shown = await measureImageSize(res.url)
       resetBox(shown.width, shown.height)
     } catch {
       // 取不到就退回后端尺寸（宁可框略偏，也不要让编辑态尺寸为 0）
@@ -910,7 +912,7 @@ export default function ImageEditor({
     // 走了回退就必须认回原始 URL 的身份，否则「看到的图」与「记下的 key」不是同一份。
     const originKey = keyFromStorageUrl(usedFallback ? target : best)
     try {
-      const info = await Taro.getImageInfo({ src: local })
+      const info = await measureImageSize(local)
       applyImage(local, originKey)
       resetBox(info.width, info.height)
     } catch {
@@ -1327,7 +1329,7 @@ export default function ImageEditor({
     // 撤销目标是擦除前的图（本地成品，库里没有对应对象）⇒ key 置空
     applyImage(last, null)
     try {
-      const info = await Taro.getImageInfo({ src: last })
+      const info = await measureImageSize(last)
       setRotation(0)
       setCrop(DEFAULT_CROP)
       setQuad(DEFAULT_QUAD)
@@ -1377,7 +1379,7 @@ export default function ImageEditor({
       }
       if (!done) {
         const out = await exportEdited(nextRot, true)
-        const info = await Taro.getImageInfo({ src: out })
+        const info = await measureImageSize(out)
         // P-073 / S1a：Canvas 旋转出来的是一张新图，库里没有 ⇒ key 置空
         applyImage(out, null)
         setRotation(0)
@@ -1740,7 +1742,7 @@ export default function ImageEditor({
       }
       if (!done) {
         const out = await exportEdited()
-        const info = await Taro.getImageInfo({ src: out })
+        const info = await measureImageSize(out)
         // P-073 / S1a：Canvas 裁出来的图库里没有 ⇒ key 置空（保存时老实重传）
         applyImage(out, null)
         setRotation(0)
@@ -1767,7 +1769,7 @@ export default function ImageEditor({
     try {
       // P0-1：分轨上限。远程 URL 直接跳过（已在库里，重编码只会掉画质）。
       const cap = Number.isFinite(maxSide) && maxSide > 0 ? maxSide : DEFAULT_MAX_SIDE
-      const info = await Taro.getImageInfo({ src: filePath })
+      const info = await measureImageSize(filePath)
       const longSide = Math.max(info.width, info.height)
       if (longSide <= cap) return filePath
       const ratio = cap / longSide
@@ -2009,7 +2011,7 @@ export default function ImageEditor({
           // 用户放弃：把后端返回的原图（内容保真）落到当前预览
           const dl: any = await downloadWithTimeout(data.url, 30000)
           if (dl?.tempFilePath) {
-            const info = await Taro.getImageInfo({ src: dl.tempFilePath })
+            const info = await measureImageSize(dl.tempFilePath)
             // P-073 / S1a：这张也已在库（后端 ingest 过）⇒ 带上 key
             applyImage(dl.tempFilePath, data.key || null, data.thumb_key || null, {
               width: data.width, height: data.height, size_bytes: data.size_bytes,
@@ -2032,7 +2034,7 @@ export default function ImageEditor({
       if (!dl || dl.statusCode !== 200 || !dl.tempFilePath) {
         throw new Error('处理结果下载失败，请重试')
       }
-      const info = await Taro.getImageInfo({ src: dl.tempFilePath })
+      const info = await measureImageSize(dl.tempFilePath)
       if (!info || !info.width || !info.height) {
         throw new Error('处理结果不是有效图片')
       }
@@ -2180,6 +2182,15 @@ export default function ImageEditor({
       const e = viaJob ? toImageJobError(rawErr) : rawErr
       console.error('AI 图片处理失败', e)
       /**
+       * 🔴 D-229：**弹任何窗之前先收 loading。**
+       *
+       * `showLoading({ mask: true })` 的遮罩会盖住 `showModal`，用户看到的是
+       * 「一直转圈圈」而不是错误 —— 思傅 2026-12-07 报的原始现象就是这一条。
+       * 这与 D-086 记的是同一个坑（先收 mask 再弹提示），但当时只修了成功路径，
+       * 失败路径一直漏着。以后新增任何失败出口都必须在它之前调用本函数。
+       */
+      hideLoadingSafe()
+      /**
        * P-073 / S1a：失败回退到处理前的图。
        * key 只在「回退的就是原样的那张图」时才沿用（`lastGoodSrc === before.src`）；
        * 若中途被默认预压过（compressImage 产出的是**另一个本地文件**），内容已不是
@@ -2195,7 +2206,7 @@ export default function ImageEditor({
       }
       applyImage(lastGoodSrc, failKey)
       try {
-        const info = await Taro.getImageInfo({ src: lastGoodSrc })
+        const info = await measureImageSize(lastGoodSrc)
         resetBox(info.width, info.height)
       } catch { /* ignore */ }
       if (isImageTimeoutError(e)) {
@@ -2213,10 +2224,22 @@ export default function ImageEditor({
       } else if (opts?.gentle_fallback) {
         // D-149 / D-131：拍照增亮这条路径的失败提示只说人话——
         // 不露 HTTP 状态、阈值、一致性、OCR、识别率或耗时；技术细节只进 console。
+        /**
+         * 🔴 D-229：**「取不回结果」不是「图片不行」。**
+         *
+         * 后端已 200 返回、但本地下载/解码这一步失败时，说「文字不易识别」等于
+         * 把客户端故障甩给用户的照片（P-074 R2 明令禁止的误归因），
+         * 而且用户会照着提示去重拍，问题永远修不掉。按错误来源分两种说法。
+         */
+        const localPipelineError = /图片读取失败|不是有效图片|处理结果下载失败|下载超时/.test(
+          String((e as Error)?.message ?? e ?? ''),
+        )
         console.error('[D-149] 增亮保色处理失败，已保留原图', e)
         await Taro.showModal({
-          title: '文字不易识别',
-          content: '已保留原图，可换更轻的处理后再试。',
+          title: localPipelineError ? '这次没能完成处理' : '文字不易识别',
+          content: localPipelineError
+            ? '已保留原图，可以稍后再试一次。'
+            : '已保留原图，可换更轻的处理后再试。',
           confirmText: '知道了',
           showCancel: false,
         })
