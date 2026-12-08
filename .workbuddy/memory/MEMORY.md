@@ -42,6 +42,7 @@
 
 - 🔴 **输入框＝一条路，动前必读 `rules/04` D-226~228**：**⛔ 不许有任何 iOS 特判**（platform 分支不许回来）；框高只由内容决定（⛔ 限高/capH）；键盘避让只走 `reveal(measureSelector)` 一处（`ui/KeyboardScrollView` 留白写内层 View，⛔ scroll-view 自身 padding）。**硬事实**：`value` 永远下发 + `onInput` 里 `flushSync()` + 丢空 detail；`focus` 只 `true`；`cursor` 单通道、用过即撤（400ms）；地板只压包裹层；插符号＝`hideKeyboard→60ms→write+focusAt`（`lib/use-symbol-insert.ts`）；⛔ `selection-*`、⛔ 反算行高、⛔ 符号面板。**D-227 单推手**：有 `revealBox` 默认 `adjustPosition=false`；键盘高只认两个真实事件；`KeyboardScrollView` 开 `enhanced+scrollAnchoring`。**D-228 根容器同款**：记忆页 `h-full`（⛔ `flex-1`、⛔ 重传 enhanced）。`computeRevealScroll` 一行未改。⛔ 真机未验收不说「已解决」。
 - 🔴 **图片尺寸≠`getImageInfo`**（`rules/04` D-229）：`wx.getImageInfo` **读不出 WebP**（实测 `fail invalid`，PNG 正常），库内图/成品/派生档全是 WebP ⇒ 成品被判坏图（只能存原图）、开图报「图片加载失败」。唯一实现 `src/lib/image-measure.ts`（getImageInfo→离屏画布 `createImage`→远程先下载）；⛔ 业务再裸调 getImageInfo（M163 锁）、⛔ 按扩展名猜。失败出口**先 `hideLoadingSafe()` 再弹窗**（否则 mask 盖住＝只看到转圈），下载/解码失败⛔ 说「文字不易识别」。
+- 🔴 **增强档锐化限幅（D-231，`rules/04`）**：想更像扫描王的厚黑字，**降锐化**才对（0.375→0.25），⛔ 加墨迹曲线/二值化实测全掉召回；公式为 `Math.min(0.45, 0.10+slider*0.30)`，两入口共用真源，M165 锁。语文图六档 OCR 无差别、不得宣称识别提升；数学图回归 26/26 + CER 0.027。已实施未发货。
 - 🟢 打印 D-091~094：Canvas2D 硬墙 1365，治本走 `POST /api/image/crop-box`；页图 216dpi。
 
 ## 🔴 侧车与高清
