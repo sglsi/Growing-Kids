@@ -5,6 +5,8 @@ import { UsersService } from '../users/users.service'
 import { code2Session } from './wechat-session'
 import { signAuthToken } from '../shared/auth-token'
 import { schoolYearStart } from '../shared/grade'
+import { errText } from '../shared/err-text'
+import { mergeAnonSubjects } from './subject-merge'
 import type { User } from '../users/users.types'
 import {
   MIGRATION_TABLES,
@@ -27,19 +29,6 @@ interface QrTicket {
 /** 票据有效期：5 分钟（与微信 code 有效期对齐，超时重扫即可） */
 const TICKET_TTL_MS = 5 * 60 * 1000
 const TABLE = 'login_tickets'
-
-/** P2-3：错误详情统一格式化。PostgREST 错误不是 Error 实例，只取 .message 会得到空串 */
-function errText(e: unknown): string {
-  if (e == null) return ''
-  if (typeof e === 'string') return e
-  if (e instanceof Error) return e.message || e.name
-  if (typeof e === 'object') {
-    const o = e as Record<string, unknown>
-    const parts = [o.message, o.code, o.details, o.hint].filter((v) => v != null && v !== '').map(String)
-    if (parts.length) return parts.join(' ')
-  }
-  return String(e)
-}
 
 /**
  * 票据存储后端（OPS-18 `R-技术-10` 第 2 项：解除单机假设）。
@@ -307,7 +296,17 @@ export class QrLoginService implements OnModuleDestroy {
     for (const anonId of anonIds) {
       const anon = await this.usersService.findById(anonId)
       if (!anon || !anon.is_anonymous) continue
+      // 🔴 D-230：`subjects` 走按行合并（UNIQUE (user_id, name)，批量改挂必撞键）
+      const sub = await mergeAnonSubjects(client, targetUserId, anonId)
+      for (const msg of sub.errors) this.logger.error(`[qr-login] ${msg}`)
+      migrated.subjects += sub.moved
+      if (sub.merged) {
+        this.logger.log(`[qr-login] 合并同名学科 ${sub.merged} 条（匿名 ${anonId} → ${targetUserId}）`)
+      }
+      if (sub.failed) coreFailed = true
+
       for (const table of MIGRATION_TABLES) {
+        if (table === 'subjects') continue // 已在上面按行合并
         const { data, error } = await client
           .from(table)
           .update({ user_id: targetUserId })

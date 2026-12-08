@@ -4,6 +4,8 @@ import { UsersService } from '../users/users.service'
 import { UgcTextGuard } from '../security/ugc-text-guard.service'
 import type { User } from '../users/users.types'
 import { code2Session } from './wechat-session'
+import { mergeAnonSubjects } from './subject-merge'
+import { errText } from '../shared/err-text'
 import type { LoginResult, WechatSession } from './auth.types'
 import {
   MIGRATION_TABLES,
@@ -115,14 +117,27 @@ export class AuthService {
       const anon = await this.usersService.findById(anonId)
       if (!anon || !anon.is_anonymous) continue
 
+      // 🔴 D-230：`subjects` 必须先单独「合并」，⛔ 不能用批量 update 改 user_id。
+      //    它有 UNIQUE (user_id, name)，而匿名号与正式号几乎必然各有一批**同名默认学科**
+      //    ⇒ 批量改挂必撞 `subjects_user_id_name_key` ⇒ 登录 400 且重试永远失败。
+      //    顺序也必须在其它表之前：合并时要按 `.eq('user_id', anonId)` 改挂引用。
+      const sub = await mergeAnonSubjects(client, targetUserId, anonId)
+      for (const msg of sub.errors) this.logger.error(`[auth] ${msg}`)
+      migrated.subjects += sub.moved
+      if (sub.merged) {
+        this.logger.log(`[auth] 合并同名学科 ${sub.merged} 条（匿名 ${anonId} → ${targetUserId}）`)
+      }
+      if (sub.failed) coreFailed = true
+
       for (const table of MIGRATION_TABLES) {
+        if (table === 'subjects') continue // 已在上面按行合并
         const { data, error } = await client
           .from(table)
           .update({ user_id: targetUserId })
           .eq('user_id', anonId)
           .select('id')
         if (error) {
-          this.logger.error(`[auth] 迁移 ${table}（${anonId}）失败`, error.message)
+          this.logger.error(`[auth] 迁移 ${table}（${anonId}）失败`, errText(error))
           if (isCoreMigrationTable(table)) coreFailed = true
           continue
         }
