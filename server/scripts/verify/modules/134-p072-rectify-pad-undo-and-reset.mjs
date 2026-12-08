@@ -43,7 +43,12 @@ m.test('A2 回退栈：所有改图动作都要入栈，且失败不入栈', (c)
   c.ok(/HISTORY_MAX/.test(s), '栈深要有上限，避免无限增长')
   // 四个调用点：自动调正/智能高清/去手写（都在 handleAi）、旋转、确定裁剪、重置
   const aiAt = s.indexOf('const handleAi = async (')
-  const aiBody = s.slice(aiAt, aiAt + 8000)
+  // 同 crop 的教训（P0-3）：⛔ 别用固定字符窗口。2026-12-08 实测 handleAi 已长到 ~15.6k 字符，
+  // 原来的 8000 窗口把 `commitHistory(before)` 切在窗口外 ⇒ 假失败「AI 处理成功后才入栈」。
+  // 改为「用下一个顶层函数做右边界」，判据本身（成功后才入栈）不变。
+  const aiEnd = s.indexOf('const showAiErrorDetail', aiAt)
+  c.ok(aiEnd > aiAt, 'handleAi 后面应有 showAiErrorDetail（函数边界可定位）')
+  const aiBody = s.slice(aiAt, aiEnd > aiAt ? aiEnd : aiAt + 20000)
   c.ok(/const before = captureSnapshot\(\)/.test(aiBody), 'AI 处理要 capture 处理前状态')
   c.ok(/commitHistory\(before\)/.test(aiBody), 'AI 处理成功后才入栈')
   const rotAt = s.indexOf('const handleRotate = async (')

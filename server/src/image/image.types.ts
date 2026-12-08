@@ -130,6 +130,20 @@ export interface OcrPageResult {
    * 识别结果仅供参考，前端可提示用户手动旋转后重试。
    */
   orient_suspect?: boolean
+  /**
+   * 🔴 D-235：本页**未能自动摆平**（UVDoc 已重试仍失败，只走了轻量几何）。
+   *
+   * 轻量几何治不了弯曲/透视（实测同一张弯曲试卷：完全摆正 378 字符 / 10 锚点，
+   * deskew 兜底 119 字符 / 4 锚点，输出尺寸一字未变）。因此 true ⇒ 结果**可能缺行**，
+   * 前端必须据 `notice` 明确告知，⛔ 不许静默当成功。
+   * ⚠️ `OCR_RECTIFY=0` 之类的主动关闭不会置 true。
+   */
+  rectify_failed?: boolean
+  /**
+   * D-235：给用户看的降级提示（沿用「凡是没改动/有降级都必须带 notice」的既有约定）。
+   * ⛔ 文案里不得出现侧车、HTTP、字符数、阈值等内部细节（D-131）。
+   */
+  notice?: ImageNotice
 }
 
 /**

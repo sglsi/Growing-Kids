@@ -51,6 +51,17 @@ export interface LayoutContext {
   /** 朝向未经 OCR 消歧确认（侧车不可用时静默回落几何）→ 本页可能整页倒置 */
   orientSuspect?: boolean
   orientMethod?: 'projection' | 'ocr' | 'none'
+  /**
+   * 🔴 D-235：UVDoc 摆正失败（已重试），本页只走了轻量几何。
+   *
+   * 对弯曲/拍歪的图，轻量几何**完全无效**（实测 deskew 路径 119 字符 vs UVDoc 378 字符），
+   * 所以这个位一旦为 true，下游（ocr-page / 错题提取）必须把「本页未摆正、可能缺行」
+   * 传给用户，⛔ 不许当无事发生。
+   */
+  rectifyFailed?: boolean
+  rectifyErrorCode?: string
+  rectifyReason?: string
+  rectifyAttempts?: number
 }
 
 /** 给定 y，返回该 y 落入的 section 的栏数组（无 section 时回落全局 cols）。 */
@@ -500,5 +511,10 @@ export async function buildLayoutContext(buf: Buffer): Promise<LayoutContext> {
     orientAngle: st.orientAngle ?? 0,
     orientSuspect: st.orientSuspect === true,
     orientMethod: st.orientMethod,
+    // D-235：摆正失败透传（true ⇒ 本页可能漏行，必须告知用户）
+    rectifyFailed: st.rectifyFailed === true,
+    rectifyErrorCode: st.rectifyErrorCode,
+    rectifyReason: st.rectifyReason,
+    rectifyAttempts: st.rectifyAttempts,
   }
 }

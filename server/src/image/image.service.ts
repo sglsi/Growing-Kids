@@ -13,7 +13,7 @@ import type { IngestResult } from '../storage/ingest.service'
 import { resolveHdDisplayMaxEdge } from '../storage/image-pipeline'
 import { assertSafeHttpUrl } from '../shared/ssrf-guard'
 import { TimelineService } from '../timeline/timeline.service'
-import type { ImageAction, ProcessImageDto, ImageProcessResult, ExtractWrongDto, ExtractWrongResult, WrongqBlockSource, RecropWrongDto, RecropWrongResult, BoxFeedback, PageBox, PageTextSegment, OcrPageDto, OcrPageResult, CropBoxDto, CropBoxResult } from './image.types'
+import type { ImageAction, ProcessImageDto, ImageProcessResult, ExtractWrongDto, ExtractWrongResult, WrongqBlockSource, RecropWrongDto, RecropWrongResult, BoxFeedback, PageBox, PageTextSegment, OcrPageDto, OcrPageResult, CropBoxDto, CropBoxResult, ImageNotice } from './image.types'
 import {
   fitSizeToRatio,
   isSizeValid,
@@ -1119,6 +1119,8 @@ export class ImageService {
         itemsBeforeDedup: mergedItems.length,
         redCoverage: result.debug?.redCoverage,
         inferredHierarchy: hier.inferred,
+        // D-235：本页是否摆正失败（true ⇒ 框/文字可能缺行；排查「错题少了几道」先看这里）
+        rectifyFailed: ctx.rectifyFailed === true,
       },
       // P2 叠加视图：全部系统块（含非错题块，供用户改框/补捞）+ 页面尺寸 + 题面图 URL
       blocks: blocks.map((b) => ({ id: b.id, box: b.box, verdict: b.verdict, question_label: b.questionLabel })),
@@ -1167,7 +1169,10 @@ export class ImageService {
       if (hit) return hit
     }
     const out = await this.ocrPageInner(dto, forwardHeaders)
-    if (ref) await this.ocrCache.set(ref, out)
+    // 🔴 D-235：**降级结果不许进缓存**。摆正失败时结果是「可能缺行」的次品，
+    // 一旦写进缓存，用户点「重新识别」（不 force 的入口）仍会拿到同一份缺页结果，
+    // 等于修复没生效；也挡住「换一侧车恢复后仍命中旧次品」。
+    if (ref && out.rectify_failed !== true) await this.ocrCache.set(ref, out)
     return out
   }
 
@@ -1220,6 +1225,9 @@ export class ImageService {
     let pageW = 0
     let pageH = 0
     let orientSuspect = false
+    // 🔴 D-235：摆正降级必须让用户知道（弯曲/拍歪图上轻量几何完全无效，会漏行）
+    let rectifyFailed = false
+    let rectifyNotice: OcrPageResult['notice'] | undefined
     if (rectify) {
       let ctx: LayoutContext
       try {
@@ -1233,6 +1241,21 @@ export class ImageService {
       pageW = ctx.w
       pageH = ctx.h
       orientSuspect = ctx.orientSuspect === true
+      rectifyFailed = ctx.rectifyFailed === true
+      if (rectifyFailed) {
+        console.warn(
+          `[ocr-page] 本页未能自动摆正（${ctx.rectifyErrorCode ?? 'unknown'}，尝试 ${ctx.rectifyAttempts ?? 0} 次）：` +
+            `${ctx.rectifyReason ?? ''} ⇒ 已按轻量几何兜底，结果可能缺行，随结果下发 notice`,
+        )
+        rectifyNotice = {
+          // 用户可见文案：只说「没摆平 / 可能缺行 / 可以怎么做」，⛔ 不露侧车、HTTP、字符数
+          level: 'warn',
+          title: '页面未能自动摆正',
+          message:
+            '这张图有弯曲或拍歪，本次没能自动摆平，识别结果可能漏掉部分内容。' +
+            '可以点开这张图的「编辑 → 自动调正」手动摆平后再识别，或换个角度重拍一张。',
+        }
+      }
     } else {
       try {
         // 不做几何摆正，仅统一通道/去掉 alpha（PNG 带透明会让 OCR 侧车出怪结果）
@@ -1316,6 +1339,9 @@ export class ImageService {
       image_url: pageUrl,
       // 朝向未经 OCR 消歧（侧车缺席）：前端可提示"本页可能侧躺，识别结果供参考"
       orient_suspect: orientSuspect,
+      // D-235：摆正失败（已重试）⇒ 结果可能缺行，必须让用户看见
+      ...(rectifyFailed ? { rectify_failed: true } : {}),
+      ...(rectifyNotice ? { notice: rectifyNotice } : {}),
     }
   }
 
@@ -1743,6 +1769,25 @@ export class ImageService {
         // perspective 路径：行不平行度的前后值，便于排查「该修没修 / 越修越歪」
         parallelBefore: result.parallelBefore,
         parallelAfter: result.parallelAfter,
+        ...(result.rectifyFailed ? { rectifyFailed: true } : {}),
+        /**
+         * 🔴 D-235：UVDoc 摆平失败也必须在这里说。
+         *
+         * 这条链路（编辑器「自动调正」）此前只在 `needManual` 时提示；UVDoc 失败会
+         * 落到 skew/orient 兜底并**照样返回"完成"** —— 用户点完自动调正，图看起来几乎没变，
+         * 与「点了没反应」同型（五轮历史反馈的老坑）。带 notice 后前端弹窗说明并给出下一步。
+         */
+        ...(result.rectifyFailed
+          ? {
+              notice: {
+                level: 'warn',
+                title: '未能摆平这张图',
+                message:
+                  '这张图有弯曲或明显的透视，本次没能自动摆平（只做了轻微的旋转校正）。\n\n' +
+                  '可以用「四角拉框」手动框出试卷四角后点「确认四角」，或换一张更平整的图重试。',
+              } as ImageNotice,
+            }
+          : {}),
       },
     }
   }

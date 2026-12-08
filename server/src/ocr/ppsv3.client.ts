@@ -130,6 +130,14 @@ export class Ppsv3Client {
   private readonly probe: OcrHealthProbe | null
   /** 最近一次 parse 失败原因（成功时清空）——上层区分「侧车故障」与「图中无文字」用 */
   private lastParseError: string | null = null
+  /**
+   * 最近一次 rectify 失败原因（成功时清空）。
+   *
+   * 🔴 D-235：`rectify()` 一直「任何失败返回 null」，而 image-dewarp 又静默回落 deskew
+   * ⇒ 用户看到的是「识别结果突然缺了中段」却没有任何提示。上层要区分
+   * 「侧车没起来 / 超时 / HTTP 错 / 空结果」才能决定是否重试与如何告知，故在此留痕。
+   */
+  private lastRectifyError: string | null = null
   /** D-129：推理失败/成功回调（见类注释「半死态自愈」） */
   private readonly onInferenceFailure?: (reason: string) => void
   private readonly onInferenceSuccess?: () => void
@@ -226,6 +234,11 @@ export class Ppsv3Client {
     return this.lastParseError
   }
 
+  /** 最近一次 rectify 失败原因（无失败为 null）。D-235：供摆正链路判定重试与告知。 */
+  getLastRectifyError(): string | null {
+    return this.lastRectifyError
+  }
+
   /**
    * 仅 UVDoc 矫正（摆正链路专用，返回矫正后图 base64 + 尺寸）。
    * 端点用独立 UVDoc 轻量单例，与生产 PPSV3_UNWARP=0 坐标保真解耦——恒定真正矫正。
@@ -238,16 +251,39 @@ export class Ppsv3Client {
         body: JSON.stringify({ ...input }),
         signal: AbortSignal.timeout(this.timeoutMs),
       })
-      if (!res.ok) return null
+      if (!res.ok) {
+        const body = (await res.text().catch(() => '')).slice(0, 200)
+        this.lastRectifyError = `侧车 /ppsv3/rectify 返回 HTTP ${res.status}${body ? `：${body}` : ''}`
+        // D-129 同款口径：5xx 是「推理会话坏了」的强信号（UVDoc 模型崩/OOM），交自愈；4xx 不算。
+        if (res.status >= 500) this.onInferenceFailure?.(this.lastRectifyError)
+        return null
+      }
       const data = (await res.json()) as { rectified_image_base64?: string; width?: number; height?: number; elapsed_ms?: number }
-      if (!data?.rectified_image_base64) return null
+      if (!data?.rectified_image_base64) {
+        this.lastRectifyError = '侧车 /ppsv3/rectify 响应缺少 rectified_image_base64（UVDoc 未产出，或版本不匹配）'
+        return null
+      }
+      this.lastRectifyError = null
+      this.onInferenceSuccess?.()
       return {
         rectified_image_base64: data.rectified_image_base64,
         width: data.width ?? 0,
         height: data.height ?? 0,
         elapsed_ms: data.elapsed_ms ?? 0,
       }
-    } catch {
+    } catch (e) {
+      this.lastRectifyError = `侧车 /ppsv3/rectify 请求失败：${String((e as Error)?.message ?? e)}`
+      // 🔴 D-124/D-129 同款埋点必须在**这里**也打：rectify 是唯一真正跑 UVDoc 的入口，
+      //   `parse()` 那条埋点抓不到它 —— 侧车半死态（/healthz 200 但推理 500/超时）只有它先暴露。
+      const name = (e as { name?: string })?.name || ''
+      const msg = String((e as Error)?.message ?? '')
+      if (name === 'TimeoutError' || name === 'AbortError' || /timeout|aborted/i.test(msg)) {
+        this.onInferenceFailure?.(this.lastRectifyError)
+      }
+      throttledAlert(this.alertSink, 'rectify-failed', {
+        baseUrl: this.baseUrl,
+        error: String((e as Error)?.message ?? e),
+      })
       return null
     }
   }

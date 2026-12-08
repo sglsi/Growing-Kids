@@ -317,6 +317,22 @@ export interface StraightenOutput {
   /** perspective 路径专用：校正前后的行不平行度（度） */
   parallelBefore?: number
   parallelAfter?: number
+  /**
+   * 🔴 D-235：UVDoc 矫正**失败**（已重试过），本次只能走轻量几何兜底。
+   *
+   * 为什么要这个字段（事故）：弯曲/拍歪的图上轻量几何**完全无效**（实测同一张图
+   * deskew 路径 119 字符 / 4 锚点，UVDoc 378 字符 / 10 锚点，输出尺寸甚至一字未变）。
+   * 旧实现把失败吞成 `console.warn` → 上层当成功 → 用户看到「识别突然缺了中段」却毫无提示。
+   * ⛔ 调用方拿到 true 时**必须**把「本页未摆正、结果可能缺行」告知用户（notice），
+   *    不得当无事发生（`OCR_RECTIFY=0` 显式关闭不置此位，那是用户主动选择）。
+   */
+  rectifyFailed?: boolean
+  /** 失败类型（内部诊断用，⛔ 不上界面）：not-ready/timeout/http/http-4xx/empty/error */
+  rectifyErrorCode?: string
+  /** 失败原因摘录（内部诊断用，⛔ 不上界面） */
+  rectifyReason?: string
+  /** 实际尝试次数（含重试） */
+  rectifyAttempts?: number
 }
 
 /**
@@ -400,22 +416,59 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
   //   四角检测依赖「画面里有纸张外框」，纸面占满画面时恒不命中；UVDoc 是透视/
   //   曲面模型（治本），投影估计器（deskew）只是旋转模型且密页上不可靠（#135）。
   //   矫正成功 → 后续 deskew/透视残留在矫正后的图上继续跑（coarse-to-fine）；
-  //   侧车不可用/超时/失败 → 静默回落 deskew 兜底，主链路不抛错。
+  //   侧车不可用/超时/失败 → 回落 deskew 兜底，主链路不抛错。
+  //
+  // 🔴 D-235：兜底可以，**静默兜底不行**（见 StraightenOutput.rectifyFailed 事故说明）。
+  //   这里改成「重试 + 失败留痕」，由上层决定如何告知用户。
   let rectInfo: { elapsed_ms: number } | null = null
+  let rectifyFailed = false
+  let rectifyErrorCode: string | undefined
+  let rectifyReason: string | undefined
+  let rectifyAttempts: number | undefined
   if (opts.rectify !== false) {
     try {
-      const { rectifyBySidecar } = await import('./image-rectify')
-      const r = await rectifyBySidecar(workBuf)
-      if (r) {
-        workBuf = r.buffer
-        rectInfo = { elapsed_ms: r.elapsed_ms }
+      const { rectifyBySidecarDetailed } = await import('./image-rectify')
+      const o = await rectifyBySidecarDetailed(workBuf)
+      rectifyAttempts = o.attempts
+      if (o.ok && o.result) {
+        workBuf = o.result.buffer
+        rectInfo = { elapsed_ms: o.result.elapsed_ms }
         console.log(
-          `[image-dewarp] UVDoc 矫正完成：${r.width}x${r.height}（${r.elapsed_ms}ms）`,
+          `[image-dewarp] UVDoc 矫正完成：${o.result.width}x${o.result.height}` +
+            `（${o.result.elapsed_ms}ms，尝试 ${o.attempts} 次）`,
+        )
+      } else if (o.code === 'disabled') {
+        // 显式关闭（OCR_RECTIFY=0）：用户主动选择，⛔ 不算降级、不许弹提示
+        console.log('[image-dewarp] UVDoc 已按 OCR_RECTIFY=0 关闭，走轻量几何')
+      } else {
+        rectifyFailed = true
+        rectifyErrorCode = o.code
+        rectifyReason = o.reason
+        console.warn(
+          `⚠️ [image-dewarp] UVDoc 矫正失败（${o.code}，尝试 ${o.attempts} 次，未重试原因 ${o.retrySkipped ?? 'n/a'}），` +
+            `回落轻量几何兜底；弯曲/拍歪图在此路径上会明显漏识别 —— 必须告知用户：${o.reason ?? ''}`,
         )
       }
     } catch (e) {
-      console.warn('[image-dewarp] UVDoc 矫正失败，回落投影估计器：', (e as Error).message)
+      // 动态 import 失败等非预期异常：同样算「没摆正」，不许静默
+      rectifyFailed = true
+      rectifyErrorCode = 'error'
+      rectifyReason = (e as Error).message
+      console.warn('[image-dewarp] UVDoc 矫正异常，回落投影估计器：', (e as Error).message)
     }
+  }
+  /** 把 UVDoc 结果（成功/失败留痕）并入任意返回体，避免每处 return 漏字段 */
+  const withRect = (out: StraightenOutput): StraightenOutput => {
+    if (rectifyFailed) {
+      return {
+        ...out,
+        rectifyFailed: true,
+        ...(rectifyErrorCode ? { rectifyErrorCode } : {}),
+        ...(rectifyReason ? { rectifyReason } : {}),
+        ...(rectifyAttempts ? { rectifyAttempts } : {}),
+      }
+    }
+    return rectifyAttempts ? { ...out, rectifyAttempts } : out
   }
 
   // ⭐ 倾斜兜底（默认开启）：四角检测依赖「画面里有纸张外框」，而真实拍摄绝大多数是
@@ -471,7 +524,7 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
         console.log(
           `[image-dewarp] 检测到透视残留并校正：行不平行度 ${p.beforeStd.toFixed(2)}° → ${p.afterStd.toFixed(2)}°`,
         )
-        return {
+        return withRect({
           buffer: p.buffer,
           width: m.width || p.width,
           height: m.height || p.height,
@@ -484,7 +537,7 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
           orientAxis: orientResult.axis, orientSuspect: orientResult.suspect,
           parallelBefore: p.beforeStd,
           parallelAfter: p.afterStd,
-        }
+        })
       }
     } catch (e) {
       console.warn('[image-dewarp] 透视残留校正失败：', (e as Error).message)
@@ -493,7 +546,7 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
 
   if (rotBuf) {
     const m = await sharp(rotBuf).metadata()
-    return {
+    return withRect({
       buffer: rotBuf,
       width: m.width || 0,
       height: m.height || 0,
@@ -503,7 +556,7 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
       orientAngle: orientResult.angle,
       orientMethod: orientResult.method,
       orientAxis: orientResult.axis, orientSuspect: orientResult.suspect,
-    }
+    })
   }
 
   // ⭐ 兜底：即使四角/倾斜/透视三路全部未命中，也【绝不能丢弃已完成的朝向旋转】。
@@ -514,7 +567,7 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
   const fbBuf = workBuf ?? buf
   try {
     const m = await sharp(fbBuf).metadata()
-    return {
+    return withRect({
       buffer: fbBuf,
       width: m.width || 0,
       height: m.height || 0,
@@ -524,9 +577,9 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
       orientMethod: orientResult.method,
       orientAxis: orientResult.axis,
       orientSuspect: orientResult.suspect,
-    }
+    })
   } catch {
-    return {
+    return withRect({
       buffer: fbBuf,
       width: 0,
       height: 0,
@@ -536,6 +589,6 @@ export async function straightenImage(buf: Buffer, opts: StraightenOptions): Pro
       orientMethod: orientResult.method,
       orientAxis: orientResult.axis,
       orientSuspect: orientResult.suspect,
-    }
+    })
   }
 }
