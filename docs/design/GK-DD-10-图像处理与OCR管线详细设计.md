@@ -25,7 +25,7 @@
 | 动作 | 后端端点 | 前端入口 | 引擎 / 实现 | 典型耗时 |
 |---|---|---|---|---|
 | 裁剪 / 旋转 | **无后端端点**（纯前端 Canvas） | `image-editor.tsx` | Canvas 2D | 毫秒级 |
-| 自动调正（`auto`） | `POST /api/image/process` `action=auto` | `AI_ACTIONS.auto` | `image-dewarp.ts` 几何链（朝向→曲面→四角→UVDoc rectify→deskew→透视），失败回退图生图 | 亚秒~2s |
+| 自动调正（`auto`） | `POST /api/image/process` `action=auto` | `AI_ACTIONS.auto` | `image-dewarp.ts` 几何链（朝向→曲面→四角→UVDoc rectify→deskew→透视），失败回退图生图 | **10~11s**（含 UVDoc 侧车；冷启含预热 **34s**）；仅轻量几何（无 UVDoc）**2s** |
 | 黑白（`enhance` + preset `bw`） | 同上 `action=enhance&enhance_preset=bw` | `ENHANCE_PRESETS`（默认档 `bw`） | 服务端**全局 Otsu** | 1~3s |
 | 智能高清（`enhance`） | 同上 `action=enhance` | `AI_ACTIONS.enhance` | `image-superres.ts`：ESPCN 或 classical | 1~5s（受闸排队） |
 | 去手写（`erase_v2`） | 同上 `action=erase_v2` | `AI_ACTIONS.erase_v2` | hybrid mask → 词级判别 → adaptive inpaint → 验收 | 2~6s |
@@ -144,6 +144,42 @@ process(action, image_url, ...)
 
 ⚠️ **`notice` 机制不可省**（`image.types.ts:269-276`）：凡是"没改动"的返回必须带 notice，否则前端静默替换 = 用户看到"点了没用"（历史上有五轮此类反馈）。
 
+### 4.7 ⚠️ OCR 前置摆正的实测边界：UVDoc 是唯一有效路径（2026-12-08）
+
+`/image/ocr-page` 默认 `rectify=true`（见 §8.3），内部走 `buildLayoutContext` →
+`straightenImage({ auto: true, curved: false, keepFullCanvas: true })`，即**识别前已经在摆正**，
+调用方不需要再加一道。注意 `curved:false` 只跳过「自研曲面展开」（`image-curvedewarp.ts` 恒返 null），
+**不会**跳过 `rectify`（UVDoc 侧车默认开启）。
+
+实测边界（真实手机拍照 900×617，纸面弯曲 + 透视，图中段为大段说明文字）：
+
+| 路径 | 输出 | OCR 字符 | 锚点 | 耗时 |
+|---|---|---|---|---|
+| 不摆正 `rectify=false` | 900×617 原样 | **119** | 4/10 | 1.1s |
+| 轻量几何（auto 四角 + deskew + 透视，跳 UVDoc） | **900×617 原样** | **119** | 4/10 | 2.1s |
+| UVDoc `rectify`（默认） | 972×689 | **378** | 10/10 | 10.3s |
+| 先 `process(auto)` 再 `ocr-page(rectify=false)` | 972×689 | **378** | 10/10 | 10.3 + 1.4s |
+
+三条硬结论：
+
+1. **轻量几何对弯曲/拍歪图完全无效**。这张图四角未命中（纸面占满画面，§4.2 外框依赖）、
+   deskew 判 0°（整体确实不歪，歪的是行与行的透视）、透视估计形变过大被护栏拦下
+   （`900×617 → 1356×721`，宽高比 ×1.29）⇒ 输出仍是原图，识别结果与「完全不摆正」**一字不差**。
+   ⛔ 不要指望用 deskew / 透视兜底替代 UVDoc。
+2. **「调正前置」与「识别时摆正」等效**：字符数同为 378，总耗时 11.8s vs 12.2s。
+   前置本身不省时间，但**有产品价值**（用户可见、可回退、可手动四角）。
+3. **代价必须记清**：UVDoc 热态 10~11s、侧车冷启含预热可达 34s。
+   §2 表原先写「亚秒~2s」是错的（那只适用于四角/deskew 命中的轻量路径）。
+
+⚠️ **好图也会被摆正**（对好图是纯开销）：本来就方正的图强行 `auto`，实测宽高比漂移
+**1.34% / 2.88%**、尺寸被放大重采样（1080×1499→1200×1619、690×584→746×640），
+OCR 字符数几乎不变（1348→1349、454→453）。若要省掉这笔，只能加「要不要上 UVDoc」的**预判**
+（`image-perspective` 已在拦，检测到透视即上），⛔ 不能用轻量几何去替代（见结论 1）。
+
+🔴 **最大风险是静默降级**：`image-dewarp.ts:414` 附近 UVDoc 失败时 `catch` 只 `console.warn`
+后回落 deskew，用户会从「能识别」直接掉到「119 字符 / 中段丢失」而**没有任何提示**。
+⇒ 失败要么重试、要么把降级告知前端；⛔ 不得静默。
+
 ---
 
 ## 5. 黑白二值化：服务端 Otsu vs 客户端 Sauvola
@@ -169,6 +205,38 @@ process(action, image_url, ...)
 **结论**：客户端要零延迟、可调、所见即所得（Sauvola 局部适应强）；服务端要可复现、批量一致、噪点可控（全局 Otsu 在整页文档上更干净，ink 占比更贴近基准）。注意服务端**仍用 Sauvola 做软增强**（`:723-726`），只是最终硬二值化改用 Otsu。
 
 配套：`detectMonoSource`（`maxSide 640`、`inkChromaP95Max 28`、`otsuSeparationMin 55`、`inkDarkness 40`）——命中单色源时智能默认档切到 `bw`。
+
+### 5.9 前置光照归一化（四档共用，`illumStrength = 0.65`）
+
+四档预设（brighten / gray / enhance / bw）共用同一处前置 `normalizeIllumination`
+（真源 `server/src/shared/preset-pixels.ts`，力度**统一 `0.65`**，见 D-234）。⛔ 不许按档分流回 0.5（M168 锁）。
+
+**它是按局部背景亮度自适应的乘性增益，不是「全局提亮旋钮」**：
+
+```
+a    = 255 / bg            // bg = 膨胀 + 大半径模糊估出的局部背景亮度，clamp 到 [0.5, 2.0]
+gain = 1 + (a - 1) * strength
+out  = clamp(pixel * gain)
+```
+
+⇒ **`bg = 255`（纸面已经纯白）时 `gain ≡ 1`，strength 取任何值都不动像素。**
+
+因此「用户图片千差万别，统一 0.65 会不会把本身效果好的图过度处理」**不成立**：
+
+| 局部背景 bg | 0.5 与 0.65 之差（灰阶） |
+|---|---|
+| 255 / 250 / 240 | 0 / 0.7 / 2.2 |
+| 230 / 220 / 200 / 180 | 3.8 / 5.3 / 8.3 / 11.3 |
+
+实测（2026-12-08，真实图）：背景 255 且格间差 0 的完美光照图，背景 / 暗部 / 格间差**一字未动**，
+可见改动（≥6 灰阶）仅 **0.18%**、平均差 **0.13**；背景 252 的轻不均图 3 倍放大目视无差异，
+OCR 去标点后实质一致（增强档 0.65 版反而多识别 88 字）。
+报告 `docs/reports/统一归一化0.65对良好光照图的影响-实测-20261208.md`。
+
+边界（⛔ 别当成可继续上调的旋钮）：
+- 0.9 会洗掉浅色笔迹（D-200）、0.8 会稳定吃平极浅印刷行（D-234：实测漏「面积·1600·1200」整段，3 次复现）；
+- **黑白档对完美光照图仍有 7.66% 可见改动**（暗部 p5 122→136，二值化对中间调最敏感；方向仍更白、OCR 无劣化）；
+- 增量恒为乘性，**墨迹会与背景同时被抬**，所以「背景更白」是靠「墨迹略变浅」换来的，是否伤字只能由 OCR 判。
 
 ---
 
