@@ -261,8 +261,15 @@ export function applyPresetPixels(
   if (preset === 'original') return
 
   // ── 共用前置：光照归一化（去阴影/光照不均）──────────────────────────────
-  // 固定较强力度 0.9：Retinex 分解的纯增益步，不做反而把手影留给后续处理。
-  normalizeIllumination(d, w, h, 0.5) // 原固定 0.9：光照归一化过强会洗掉浅色笔迹
+  // 默认 0.5：原固定 0.9 会洗掉浅色笔迹（D-200 教训）。
+  // 🔴 D-232（2026-12-08）：brighten 单独用 0.65 —— 增亮档的文档曲线 thetaHigh=214
+  //    只把 ≥214 的背景压白，归一化不足时中下部大片落在 184~213 的灰区 ⇒ 块状阴影。
+  //    参数网格实测（语文 1080×1499 + 数学 690×569 / 26 锚点）：
+  //      0.5 → 阴影 gridmin 185 / spread 70；0.65 → 202 / 53，数学图仍 26/26、CER 0.027（比 0.5 的 0.029 还略好）。
+  //      ⛔ 别用「降 thetaHigh 到 190」去修阴影：数学图掉到 24/26，漏「问题探究」「花卉」（硬切伤浅色笔迹）。
+  //    只抬 brighten 一档，其它档维持 0.5，避免动到已发货的 bw/enhance/gray。
+  const illumStrength = preset === 'brighten' ? 0.65 : 0.5
+  normalizeIllumination(d, w, h, illumStrength)
 
   if (preset === 'gray') {
     // 灰度 + 文档曲线（背景白化 + 中间调对比扩展），滑杆再叠一层用户对比
