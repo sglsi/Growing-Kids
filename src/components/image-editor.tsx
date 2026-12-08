@@ -1905,6 +1905,9 @@ export default function ImageEditor({
     sourceOverride?: string,
   ) => {
     if (aiBusy || busy) return
+    // ⏱ 临时耗时埋点（D-232 附案：定位真机「选模式后出图」等待；取回日志后删除）
+    const perfStart = Date.now()
+    console.log(`[GK_PERF] handleAi START ${label} ${perfStart}`)
     setAiBusy(true)
     Taro.showLoading({ title: `${label}处理中…`, mask: true })
     // D-183：本次运行代次；重置/换图会自增 aiSeqRef，本发结果即作废
@@ -2034,10 +2037,14 @@ export default function ImageEditor({
       if (!dl || dl.statusCode !== 200 || !dl.tempFilePath) {
         throw new Error('处理结果下载失败，请重试')
       }
+      // ⏱ 临时耗时埋点（D-232 附案）
+      console.log(`[GK_PERF] handleAi DOWNLOADED ${label} +${Date.now() - perfStart}ms`)
       const info = await measureImageSize(dl.tempFilePath)
       if (!info || !info.width || !info.height) {
         throw new Error('处理结果不是有效图片')
       }
+      // ⏱ 临时耗时埋点（D-232 附案）：START → 落地总耗时
+      console.log(`[GK_PERF] handleAi LANDED ${label} total=${Date.now() - perfStart}ms`)
       /**
        * 🔴 D-183：本次运行已被「重置 / 换图」作废 ⇒ 结果丢弃，绝不覆盖预览。
        * 不拦的后果就是思傅看到的：重置后图片先回原样，接着这一发结果回来把预览又换成
@@ -2607,39 +2614,64 @@ export default function ImageEditor({
    * 不依赖后端，规避网络往返；像素操作（灰度/增亮/二值化/锐化）在客户端完成，点击即显。
    */
   const renderLocalPreset = async (baseSrc: string, preset: string, sliderVal: number): Promise<string> => {
-    const node = await waitCanvasNode()
-    if (!node) throw new Error('画布未就绪，请稍后重试')
-    const presetSrc = await toLocalIfRemote(baseSrc)
-    const img = await loadImageOnCanvas(node, presetSrc)
-    let w = img.width
-    let h = img.height
-    // 限幅到安全上限（预览无需原分辨率，小尺寸更快更即时；超分请走「高清扩展」）
-    const fit = Math.min(1, MAX_CANVAS_SIDE / Math.max(w, h, 1))
-    w = Math.max(1, Math.round(w * fit))
-    h = Math.max(1, Math.round(h * fit))
-    setCanvasCss({ w, h })
-    await waitCanvasCss(w, h)
-    node.width = w
-    node.height = h
-    const ctx = node.getContext('2d')
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.clearRect(0, 0, w, h)
-    ctx.drawImage(img, 0, 0, img.width, img.height, 0, 0, w, h)
-    const imageData = ctx.getImageData(0, 0, w, h)
-    applyPresetPixels(imageData.data, imageData.data.length / 4, w, h, preset, enhanceStrength, sliderVal)
-    ctx.putImageData(imageData, 0, 0)
-    await waitCanvasCss(w, h)
-    return new Promise<string>((resolve, reject) => {
-      Taro.canvasToTempFilePath({
-        canvas: node,
-        x: 0, y: 0, width: w, height: h,
-        destWidth: w, destHeight: h,
-        // PNG 无损：二值图/细笔画经 JPEG 会产生振铃，是「处理后发糊」的成因之一
-        fileType: 'png',
-        success: (res: any) => resolve(res.tempFilePath),
-        fail: (err: any) => reject(err),
-      } as any)
-    })
+    // ⏱ 临时耗时埋点（D-232 附案：定位真机切滤镜/选模式预览变慢；取回日志后删除）
+    const perfMarks: string[] = []
+    let perfPrev = Date.now()
+    const mark = (name: string) => {
+      const now = Date.now()
+      perfMarks.push(`${name}=${now - perfPrev}`)
+      perfPrev = now
+    }
+    const remoteAtStart = isRemoteImageUrl(baseSrc)
+    let outW = 0, outH = 0, downloaded = false
+    try {
+      const node = await waitCanvasNode()
+      mark('node')
+      if (!node) throw new Error('画布未就绪，请稍后重试')
+      const presetSrc = await toLocalIfRemote(baseSrc)
+      downloaded = presetSrc !== baseSrc
+      mark('toLocal')
+      const img = await loadImageOnCanvas(node, presetSrc)
+      mark('loadImg')
+      let w = img.width
+      let h = img.height
+      // 限幅到安全上限（预览无需原分辨率，小尺寸更快更即时；超分请走「高清扩展」）
+      const fit = Math.min(1, MAX_CANVAS_SIDE / Math.max(w, h, 1))
+      w = Math.max(1, Math.round(w * fit))
+      h = Math.max(1, Math.round(h * fit))
+      outW = w; outH = h
+      setCanvasCss({ w, h })
+      await waitCanvasCss(w, h)
+      mark('css1')
+      node.width = w
+      node.height = h
+      const ctx = node.getContext('2d')
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(0, 0, w, h)
+      ctx.drawImage(img, 0, 0, img.width, img.height, 0, 0, w, h)
+      const imageData = ctx.getImageData(0, 0, w, h)
+      mark('drawGet')
+      applyPresetPixels(imageData.data, imageData.data.length / 4, w, h, preset, enhanceStrength, sliderVal)
+      mark('pixels')
+      ctx.putImageData(imageData, 0, 0)
+      await waitCanvasCss(w, h)
+      mark('putCss2')
+      const out = await new Promise<string>((resolve, reject) => {
+        Taro.canvasToTempFilePath({
+          canvas: node,
+          x: 0, y: 0, width: w, height: h,
+          destWidth: w, destHeight: h,
+          // PNG 无损：二值图/细笔画经 JPEG 会产生振铃，是「处理后发糊」的成因之一
+          fileType: 'png',
+          success: (res: any) => resolve(res.tempFilePath),
+          fail: (err: any) => reject(err),
+        } as any)
+      })
+      mark('export')
+      return out
+    } finally {
+      console.log(`[GK_PERF] renderLocalPreset preset=${preset} ${outW}x${outH} remote=${remoteAtStart} dl=${downloaded} ${perfMarks.join(' ')}`)
+    }
   }
 
   /** 切换「矩形裁剪 / 四角拉框」两种模式（互斥）。 */
