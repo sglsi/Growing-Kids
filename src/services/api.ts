@@ -1648,6 +1648,19 @@ export async function fetchDocPages(fileUrl: string, maxPages = 10, startPage = 
   }
 }
 
+/**
+ * D-235：OCR 页级降级提示（与后端 `ImageNotice` 同口径）。
+ *
+ * ⭐ 为什么单列一个类型：`ocr-page` 的返回体没有 `debug` 对象，notice 直接放在顶层。
+ *   后端只会在**确实发生降级**（如 UVDoc 摆正失败已重试仍不成）时下发，
+ *   前端收到就必须弹窗说清「哪一步没成、结果可能怎么不完整、下一步做什么」。
+ */
+export interface OcrPageNotice {
+  level: 'info' | 'warn'
+  title: string
+  message: string
+}
+
 export async function ocrPage(
   imageUrl: string,
   mode: 'fast' | 'precise' = 'precise',
@@ -1676,6 +1689,8 @@ export async function ocrPage(
         page_figures?: PageFigure[]
         image_url: string
         orient_suspect?: boolean
+        rectify_failed?: boolean
+        notice?: OcrPageNotice
       }>('ocr-page', params, {
         ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
         ...(opts?.shouldAbort ? { shouldAbort: opts.shouldAbort } : {}),
@@ -1686,6 +1701,8 @@ export async function ocrPage(
         page_figures?: PageFigure[]
         image_url: string
         orient_suspect?: boolean
+        rectify_failed?: boolean
+        notice?: OcrPageNotice
       }>(
         Network.request({
           url: '/api/image/ocr-page',
@@ -1705,6 +1722,10 @@ export async function ocrPage(
     page_figures: data?.page_figures || [],
     image_url: data?.image_url || imageUrl,
     orient_suspect: data?.orient_suspect === true,
+    // 🔴 D-235：摆正失败（已重试）⇒ 结果可能缺行。调用方**必须**展示 notice，
+    //  ⛔ 不许当成功静默返回（这正是「识别突然缺了中段却毫无提示」的修复点）。
+    rectify_failed: data?.rectify_failed === true,
+    notice: data?.notice,
   }
 }
 

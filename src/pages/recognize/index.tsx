@@ -1408,6 +1408,18 @@ export default function RecognizePage() {
       } else {
         Taro.showToast({ title: `识别到 ${r.page_text.length} 段文字`, icon: 'success' })
       }
+      // 🔴 D-235：本页摆正失败（已重试）⇒ 结果可能缺行。必须**弹窗**说清，
+      //   不能只在控制台留痕——用户看到的就是「识别突然少了一大段」，
+      //   而这条正是历史上最危险的静默降级（弯曲图上轻量几何完全无效）。
+      if (r.notice?.title) {
+        hideLoadingSafe()
+        void Taro.showModal({
+          title: r.notice.title,
+          content: r.notice.message,
+          showCancel: false,
+          confirmText: '知道了',
+        })
+      }
       return { segments: r.page_text, w: r.page.w, h: r.page.h, figures: r.page_figures || [] }
     } catch (e) {
       // 用户已离开本页：不是失败，别把它写成 error 态（也没人看得见）
