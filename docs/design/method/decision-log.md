@@ -8971,3 +8971,79 @@ D-201 12-01 开图提升到 display 档、再编辑库内图同样是 WebP），
 2. **「在工具里复现」不能直接推断「线上会坏」**；**「真机正常」也不能推断「工具里不是 bug」**。
    下结论前先问一句：这个观测环境与目标环境是否等价？（本轮本人犯了这条，已记入教训。）
 3. 断言范围必须与取证范围一致：只在工具里测过，就只能写「工具里」——⛔ 不许写成「真机也」。
+
+## D-230 登录「微信登录失败」＝`subjects` 唯一键冲突让匿名迁移必炸；改按行合并（2026-12-08）
+
+### 一、思傅的原话
+
+> 「当前电脑端还有一个故障是我点击登录时，显示『微信登录失败』，请检查原因并修复。」
+
+### 二、定因：不是 `wx.login` 失败，是**服务端匿名数据迁移撞唯一键**
+
+先按顺序排除了三层：
+
+| 怀疑 | 取证（2026-12-08 08:2x） | 结论 |
+|---|---|---|
+| `wx.login` 在工具里取不到 code | 工具逻辑层（`appservice`，`platform: devtools`）实测 `wx.login` → **成功**，code 32 位正常 | ❌ 不是取码问题 |
+| 后端 code2session / 登录接口坏 | 用真实 code 直打 `POST https://deep-root.cn/api/auth/login`（`anonymous_id` 传空 UUID）→ **HTTP 200**，返回 `user` + `auth_token` | ❌ 接口本身好的 |
+| 前端弹窗逻辑错 | `promptLogin` 只是把后端 `msg` 原样放进 `showModal` 内容 | ❌ 前端只是信使 |
+
+再用**工具里的真实身份**（`gk_user_id = 3fe5d251…`、真实 `X-User-Id`/`X-Device-Id`/`X-Auth-Token`）
+打同一个接口 ⇒ **HTTP 400**：
+
+```json
+{"code":400,"msg":"数据迁移未完成，原数据已保留，请稍后重新登录重试", …}
+```
+
+生产日志（`journalctl -u gk-api`）把根因写在明处：
+
+```
+ERROR [AuthService] [auth] 迁移 subjects（3fe5d251-97b6-444b-b926-bfa826b42099）失败
+duplicate key value violates unique constraint "subjects_user_id_name_key"
+ERROR [ExceptionFilter] [POST /api/auth/login] 400 数据迁移未完成…
+```
+
+库内实据：`subjects` 上有 `UNIQUE (user_id, name)`；该匿名号与正式号 `cc6d7b10…`
+**各有 10 个完全同名的默认学科**（语文/数学/英语/物理/化学/生物/历史/地理/道法/生活）。
+
+🔴 **这不是偶发**：注册时会自动建一批默认学科，所以只要用户「先在未登录态用过、之后才登录」，
+两边必然重名 ⇒ `update subjects set user_id = 正式号 where user_id = 匿名号` **必然撞键**，
+而且**每次重试都撞同一行** ⇒ 该用户**永远登不进来**。旧代码把 `dedupeSubjects` 排在迁移
+**之后**，撞键时根本走不到它。
+
+### 三、修法：`subjects` 走「按行合并」，其余表照旧批量改挂
+
+唯一实现 `server/src/auth/subject-merge.ts`（登录与扫码两个入口共用，防再次漂移）：
+
+- 目标账号**没有**同名学科 → **单行** `update user_id`（逐行执行，永不撞键）；
+- 目标账号**已有**同名学科 → 先把引用它的 6 张表的 `subject_id` 改指向目标学科，
+  再删掉匿名那份（同名默认学科内容等价；**先改挂 ⇒ 不留悬挂外键**）。
+
+⚠️ 顺序硬约束：合并必须在其它表 `update user_id` **之前**跑（改挂引用靠
+`.eq('user_id', anonId)` 圈行，先迁就圈不到了）。
+
+引用表清单取自生产实测外键：`timeline_items` / `library_docs` / `memories` /
+`questions` / `materials` / `documents`。⚠️ **`questions` 是 ON DELETE CASCADE**，
+反序（先删学科再改挂）会连带删掉用户的题。
+
+### 四、上线前演练与上线后核验（都在生产）
+
+| 步骤 | 结果 |
+|---|---|
+| 事务内 dry-run（改挂 → 删 10 行 → 查孤儿 → `ROLLBACK`） | `UPDATE 2` / `DELETE 10` / `orphan_refs=0`，回滚后匿名字科 10 行原样 |
+| 行级备份（`pg_dump -t subjects -t timeline_items --data-only --column-inserts`） | `/var/lib/gk/backups/manual-d230-before-20261208-083538.sql`（148KB，root 600） |
+| 换 `dist` 四文件（六步：全量 build → sha256 比对 → 备份旧 → `install -o gk -g gk -m 644` 点名覆盖 → 复比零差异 → 重启 `gk-api`） | 四个 sha256 与本地**完全一致**；`health=200` |
+| 工具里用真实身份重打登录 | **HTTP 200**，`user=cc6d7b10…`，日志：`合并同名学科 10 条` + `登录成功` |
+| 上线后库内核对 | 匿名号 0 行、匿名字科 0 行、正式号学科 10 个、`timeline_items` 58 条、**孤儿引用 0** |
+
+### 五、母题（为什么它藏了这么久）
+
+`dedupeSubjects` 的注释写着「学科可能撞唯一约束；撞了就删掉匿名那份重复的」——
+**思路是对的，位置是错的**：撞键发生在 `update` 那一刻，而清理排在迁移之后。
+「知道有坑」不等于「坑前面有护栏」；约束冲突必须在**写入前**规避，不能指望写后补救。
+
+### 六、门禁
+
+`M164`（9 条）：唯一实现存在、引用表清单全覆盖、逐行 + 同名校验、两个入口都走合并、
+⛔ 两处不得再批量 update `subjects`、删行前必须先改挂（CASCADE 风险）、
+改挂失败不得继续删、错误日志必用 `errText`、本节存在。

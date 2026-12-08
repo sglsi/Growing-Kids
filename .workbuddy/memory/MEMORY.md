@@ -19,6 +19,7 @@
 - **备份链（D-154）**：真实目录 `/var/lib/gk/backups`；全流式 GKBK v1；指纹 `04ce97bcb306`；滚动清理（上传校验后才删）db 每天 03:17 本地 7/网盘 14、files 周日 03:47 本地 2/网盘 6 —— ⛔ 本地 files 不得调到 6（爆盘）。✅ 异地备份 11-25 已恢复，⛔ 禁说「异地备份为 0」（真实问题是 OOM+token 失效停更 3 天）。派生表按需备份＝长期正式策略。
 - 重授权两坑：`<CODE>` 是占位标记；含 `read…; echo` 的命令**必须先 ssh 进生产 bash**，PowerShell 直接跑 `echo`＝`Write-Output`。
 - D-151/152 已发货：`0040` 周 GC＋`migrate.mjs` 前 `pg_try_advisory_lock`；`0041` 令牌可吊销；🔴 判据必库内 `current>0` 非 `claims.version>0`。
+- 🔴 **登录「微信登录失败」＝`subjects` 唯一键冲突**（D-230，`rules/02`）：`UNIQUE (user_id,name)`＋两边各有同名**默认学科** ⇒ 批量 `update user_id` 必撞 `subjects_user_id_name_key` ⇒ 400「数据迁移未完成」且**重试永远失败**。唯一实现 `server/src/auth/subject-merge.ts`（两入口共用、**先改挂引用再删行**、必须在其它表之前；`questions` 是 CASCADE）。✅ 2026-12-08 08:35 已发生产；门禁 M164（9 条）。
 
 ## 🔴 检索与判定（判定层一行未动是放行前提，rules/03）
 - 真相源 `shared/question-match.ts`（零依赖单文件，不加 import）。**P0 六条硬闸串联否决、⛔ 改加权求和**：≥3 长锚点／题干 ≤6000 字／设问一致／锚点共现限对象内／相邻解析段 ≥8 字不串题号／来源唯一；举证责任倒置。
