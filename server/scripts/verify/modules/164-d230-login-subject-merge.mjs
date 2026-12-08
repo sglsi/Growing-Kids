@@ -90,6 +90,17 @@ m.test('A3 必须「逐行」处理且带同名判断（拿目标账号现有学
     '单行改挂必须同时锁 `id` 与 `user_id`（无 RLS 的库，删除/改挂都要能校出作用行）')
 })
 
+m.test('A4 引用改挂 ⛔ 不得加 user_id 条件（会漏掉跨账号脏引用 ⇒ SET NULL 清空归属）', (c) => {
+  const s = stripComments(read(MERGE))
+  const i = s.indexOf(".update({ subject_id: sameId })")
+  c.ok(i > 0, '找不到引用改挂语句（结构变了要同步本断言）')
+  const tail = s.slice(i, i + 200)
+  c.ok(!/\.eq\('user_id'/.test(tail),
+    '🔴 D-230：改挂引用**不能**按 `.eq(\'user_id\', anonId)` 圈行 —— 生产实测正式号自己有 2 条 ' +
+    'timeline_items 指向匿名号学科，漏掉它们会在删行时被 ON DELETE SET NULL 静默清空学科归属。' +
+    '`subject_id = row.id` 已是强定位，只改 subject_id 一个字段')
+})
+
 /* ==================== B 组：两个入口都必须走合并 ==================== */
 
 m.test('B1 登录与扫码两个迁移入口都调用 `mergeAnonSubjects` 且跳过 subjects 批量迁移', (c) => {

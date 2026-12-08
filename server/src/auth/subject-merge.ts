@@ -20,6 +20,8 @@
 //   · 目标账号**没有**同名学科 → 单行 update 改挂（逐行执行，永不撞键）
 //   · 目标账号**已有**同名学科 → 先把引用它的 6 张表改指向目标学科，
 //     再删掉匿名那份（默认学科同名同义，删掉不丢信息；先改挂引用 ⇒ 不留悬挂外键）
+//     ⚠️ 改挂引用时**不加 user_id 条件**：生产实测存在跨账号脏引用（正式号的行指向
+//        匿名号的学科），漏掉它们会被 `ON DELETE SET NULL` 静默清空学科归属。
 //
 // ⚠️ 调用顺序：必须在其它表 `update user_id` **之前**跑。改挂引用时用
 //    `.eq('user_id', anonId)` 圈定匿名号名下的行，先迁了其它表就圈不到了。
@@ -124,13 +126,21 @@ export async function mergeAnonSubjects(
     }
 
     // ② 同名：引用先改挂到目标行，再删匿名那份
+    //
+    // 🔴 **不加 `.eq('user_id', anonId)`，这是故意的（2026-12-08 实测踩过）**：
+    //    生产上存在**跨账号脏引用**——正式号自己的 2 条 timeline_items 竟指向
+    //    匿名号的「数学」学科（历史迁移失败留下的）。只按 user_id 圈匿名号的行
+    //    会漏掉它们，随后删学科行触发外键 `ON DELETE SET NULL`（生产实测
+    //    confdeltype='n'）⇒ **这 2 条记录的学科归属被静默清空**。
+    //    `subject_id = row.id` 本身就是强定位（只有一个学科行），
+    //    把指向它的行改指向**同名**目标学科 = 学科名不变的最小语义变更；
+    //    这里只改 `subject_id` 一个字段，不移动任何行的所有权。
     let refFailed = false
     for (const table of SUBJECT_REF_TABLES) {
       const { error } = await client
         .from(table)
         .update({ subject_id: sameId })
         .eq('subject_id', row.id)
-        .eq('user_id', anonId)
       if (!error) continue
       if (isMissingTable(error)) continue
       refFailed = true
