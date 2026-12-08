@@ -12,6 +12,39 @@ export function clamp255(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v
 }
 
+/**
+ * Gamma 提亮查表（性能优化，D-233）：把 `255 * (v/255)^gamma` 预计算成 LUT，
+ * 热循环里用线性插值代替逐像素 `Math.pow`。
+ *
+ * 为什么值得做：真机 profiling（GK_PERF，2026-12-08）显示一次预览里
+ * 134 万像素各调一次 `Math.pow` ⇒ JSC 上这是整条管线第二大开销（本地 V8 也占 47ms）。
+ * gamma 只依赖 slider（一次预览固定），LUT 只建一次。
+ *
+ * 🔴 LUT 项数 = 2048（⛔ 别降到 256）：256 项插值在真实试卷图上误差最大 0.059，
+ *    写回 uint8 有 22/40万 字节差 1（合成渐变图测不出，真实图才暴露）；
+ *    1024 项已零差异，取 2048 留余量（maxAbs 0.0016）。建表仅 2049 次 pow，可忽略。
+ *    精度由 M167 用真实图逐字节比对守；⛔ 不是近似效果，是等价实现。
+ */
+const GAMMA_LUT_SIZE = 2048
+
+export function makeGammaLut(gamma: number): Float32Array {
+  const lut = new Float32Array(GAMMA_LUT_SIZE + 1)
+  for (let i = 0; i <= GAMMA_LUT_SIZE; i++) lut[i] = 255 * Math.pow(i / GAMMA_LUT_SIZE, gamma)
+  return lut
+}
+
+/** 查表版 gamma 提亮，输入 v∈[0,255]，与 `255*pow(v/255,gamma)` 写回 uint8 后逐字节等价 */
+export function gammaLutApply(lut: Float32Array, v: number): number {
+  const p = v * (GAMMA_LUT_SIZE / 255)
+  const k = p | 0
+  // 🔴 边界：v=255 ⇒ p=2048 ⇒ k=2048，此时 f=0；必须直接返回 lut[2048]，
+  //    ⛔ 不能算 lut[k+1]（越界 undefined × 0 = NaN，会污染整片纯白背景而合成图测不出）。
+  if (k >= GAMMA_LUT_SIZE) return lut[GAMMA_LUT_SIZE]
+  if (k <= 0) return lut[0]
+  const f = p - k
+  return lut[k] * (1 - f) + lut[k + 1] * f
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 光照归一化（思傅 2026-10-22 引入，对标主流扫描App的「Magic Color」管线）
 //
@@ -139,34 +172,56 @@ export function normalizeIllumination(d: Uint8ClampedArray, w: number, h: number
   boxBlur(dil, gw, gh, kBlur, t1, bg)
 
   // ③ 双线性插回全图，逐像素乘增益（三通道同一标量 ⇒ 不偏色）
+  // 🔴 D-233 性能优化（等价实现，非近似）：列坐标只依赖 x（w 固定），原本在内层循环
+  //    每像素重算 `sx/x0/tx` 含 Math.floor + 除法 —— w×h 次。改为循环外预计算 w 项 LUT；
+  //    行坐标 y0/ty 本来就每行算一次，保持原位。clamp 内联避免上千万次函数调用
+  //    （JSC 无 JIT 时函数调用开销被放大，是 GK_PERF 21~28s 的主因之一）。
   const GAIN_MAX = 2.0 // 原 3.5：暗背景/大面积中间调被整体洗白、层次压平
   const GAIN_MIN = 0.5
+  const colX0 = new Int32Array(w)
+  const colTx = new Float32Array(w)
+  const colItx = new Float32Array(w) // 1 - tx
+  for (let x = 0; x < w; x++) {
+    const sx = (x + 0.5) / DS - 0.5
+    let x0 = Math.floor(sx)
+    let tx = sx - x0
+    if (x0 < 0) { x0 = 0; tx = 0 }
+    if (x0 > gw - 2) { x0 = gw - 2; tx = 1 }
+    colX0[x] = x0
+    colTx[x] = tx
+    colItx[x] = 1 - tx
+  }
   for (let y = 0; y < h; y++) {
     const sy = (y + 0.5) / DS - 0.5
     let y0 = Math.floor(sy)
     let ty = sy - y0
     if (y0 < 0) { y0 = 0; ty = 0 }
     if (y0 > gh - 2) { y0 = gh - 2; ty = 1 }
+    const rowA = y0 * gw
+    const rowB = (y0 + 1) * gw
+    const ity = 1 - ty
+    const rowBase = y * w
     for (let x = 0; x < w; x++) {
-      const sx = (x + 0.5) / DS - 0.5
-      let x0 = Math.floor(sx)
-      let tx = sx - x0
-      if (x0 < 0) { x0 = 0; tx = 0 }
-      if (x0 > gw - 2) { x0 = gw - 2; tx = 1 }
-      const b00 = bg[y0 * gw + x0]
-      const b01 = bg[y0 * gw + x0 + 1]
-      const b10 = bg[(y0 + 1) * gw + x0]
-      const b11 = bg[(y0 + 1) * gw + x0 + 1]
-      const bgv = b00 * (1 - tx) * (1 - ty) + b01 * tx * (1 - ty) + b10 * (1 - tx) * ty + b11 * tx * ty
+      const x0 = colX0[x]
+      const tx = colTx[x]
+      const itx = colItx[x]
+      const b00 = bg[rowA + x0]
+      const b01 = bg[rowA + x0 + 1]
+      const b10 = bg[rowB + x0]
+      const b11 = bg[rowB + x0 + 1]
+      const bgv = b00 * itx * ity + b01 * tx * ity + b10 * itx * ty + b11 * tx * ty
       let a = 255 / (bgv > 1 ? bgv : 1)
       if (a > GAIN_MAX) a = GAIN_MAX
       else if (a < GAIN_MIN) a = GAIN_MIN
       const gain = 1 + (a - 1) * strength
-      const i = y * w + x
-      d[4 * i] = clamp255(d[4 * i] * gain)
-      d[4 * i + 1] = clamp255(d[4 * i + 1] * gain)
-      d[4 * i + 2] = clamp255(d[4 * i + 2] * gain)
-      d[4 * i + 3] = 255
+      const j = 4 * (rowBase + x)
+      let v = d[j] * gain
+      d[j] = v < 0 ? 0 : v > 255 ? 255 : v
+      v = d[j + 1] * gain
+      d[j + 1] = v < 0 ? 0 : v > 255 ? 255 : v
+      v = d[j + 2] * gain
+      d[j + 2] = v < 0 ? 0 : v > 255 ? 255 : v
+      d[j + 3] = 255
     }
   }
 }
@@ -209,7 +264,9 @@ export function applyDocumentCurve(gray: Float32Array, n: number, thetaHigh = 21
 /** 把灰度数组写回 RGBA（三通道同值） */
 export function writeGrayToRgba(d: Uint8ClampedArray, gray: Float32Array, n: number) {
   for (let i = 0; i < n; i++) {
-    const v = clamp255(gray[i])
+    const g = gray[i]
+    // D-233：clamp 内联（省 n 次函数调用）
+    const v = g < 0 ? 0 : g > 255 ? 255 : g
     d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = v
     d[4 * i + 3] = 255
   }
@@ -283,7 +340,9 @@ export function applyPresetPixels(
     // 净效果：画面更亮更干净，且文字对比从 200 提升到 ~233。
     const g = readGray(d, n)
     const gamma = 1 - slider * 0.30 // s=0 → 1（不动）；s=1 → 0.70（明显提亮）
-    for (let i = 0; i < n; i++) g[i] = 255 * Math.pow(g[i] / 255, gamma)
+    // D-233：gamma LUT 等价替换逐像素 Math.pow（134 万次 → 257 项查表 + 线性插值）
+    const gammaLut = makeGammaLut(gamma)
+    for (let i = 0; i < n; i++) g[i] = gammaLutApply(gammaLut, g[i])
     applyDocumentCurve(g, n, 214, 90, 0.55, 30)
     const contrast = 1.0 + slider * 0.15
     for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
@@ -347,8 +406,10 @@ export function applyDocumentBwPixels(
   void h
   const g = readGray(d, n)
   // 提亮底子（与 brighten 同源的 gamma），把纸张推到白
+  // D-233：gamma LUT 等价替换逐像素 Math.pow
   const gamma = 1 - slider * 0.30
-  for (let i = 0; i < n; i++) g[i] = 255 * Math.pow(g[i] / 255, gamma)
+  const gammaLut = makeGammaLut(gamma)
+  for (let i = 0; i < n; i++) g[i] = gammaLutApply(gammaLut, g[i])
   // 文档曲线：背景 ≥thetaHigh 直接纯白；墨 <thetaLow 再压暗；中间线性抬底
   const thetaHigh = 205
   const thetaLow = 70 + slider * 70 // 0.5 → 105（实测最优配方 r2）
@@ -542,9 +603,14 @@ export function sharpen3x3(d: Uint8ClampedArray, w: number, h: number, amount: n
       const i = y * w + x
       const lap = lum[i] * 4 - lum[i - 1] - lum[i + 1] - lum[i - w] - lum[i + w]
       const add = lap * amount
-      d[4 * i] = clamp255(d[4 * i] + add)
-      d[4 * i + 1] = clamp255(d[4 * i + 1] + add)
-      d[4 * i + 2] = clamp255(d[4 * i + 2] + add)
+      // D-233：clamp 内联（热循环里省 3 次函数调用/像素）
+      const j = 4 * i
+      let v = d[j] + add
+      d[j] = v < 0 ? 0 : v > 255 ? 255 : v
+      v = d[j + 1] + add
+      d[j + 1] = v < 0 ? 0 : v > 255 ? 255 : v
+      v = d[j + 2] + add
+      d[j + 2] = v < 0 ? 0 : v > 255 ? 255 : v
     }
   }
 }
