@@ -51,7 +51,7 @@
 
 ## 🔴 侧车与高清
 - `:9300` legacy 常驻（快、无 blocks）／`:9301` `gk-ppsv3` 主路径（按需、带 blocks）；高清不用侧车（本地 sharp），只一致性校验调两次。`/healthz` 200≠能用：连续失败计数→重启；先看 `/ppsv3` 是否 500。校验归一长边 1280、阈值 0.75、fail-closed 未动。
-- 🔴 **D-235 摆正失败不许静默**：`rectifyBySidecarDetailed()` 失败分类＋**只对可自愈快速失败重试 1 次**（⛔ 超时类不重试：90s×2 超微信 55s）→ `rectify_failed`＋`notice` 前端弹窗；**降级结果不进缓存**；`OCR_RECTIFY=0`＝主动关闭不算故障。弯曲图实测轻量几何 119 字符 vs UVDoc 378（M169 锁）。P1 质量自检 **S1/S2/S4/S5 已实施、✅ 已发生产 2026-12-09 08:28 灰度只写日志**（D-236：`ocr-coverage-check.ts` 纯函数 `uncovInk`＋`bandMax/bandInk`，`bandGap=1.5×medH` ⛔ 不许去掉否则整段缺行漏判；`bandInk` 第二条件防好图误报；图/表/公式豁免；**灰度期只写日志 ⛔ 前端不许弹提示**，阈值全为初值待 ROC 标定；M170 11 条锁）。方法论 `docs/reports/OCR识别后质量自检-P1方法论与标定过程-20261208.md`（⛔ 别用「rectify 重跑」补救）。
+- 🔴 **D-235 摆正失败不许静默**：`rectifyBySidecarDetailed()` 失败分类＋**只对可自愈快速失败重试 1 次**（⛔ 超时类不重试：90s×2 超微信 55s）→ `rectify_failed`＋`notice` 前端弹窗；**降级结果不进缓存**；`OCR_RECTIFY=0`＝主动关闭不算故障。弯曲图实测轻量几何 119 字符 vs UVDoc 378（M169 锁）。P1 质量自检 **S1/S2/S4/S5 已实施、✅ 已发生产 2026-12-09 08:28 灰度只写日志**（D-236：`ocr-coverage-check.ts` 纯函数 `uncovInk`＋`bandMax/bandInk`，`bandGap=1.5×medH` ⛔ 不许去掉否则整段缺行漏判；`bandInk` 第二条件防好图误报；图/表/公式豁免；**灰度期只写日志 ⛔ 前端不许弹提示**，阈值全为初值待 ROC 标定；M170 12 条锁；D-237 分母健全性 `STRIP_KEEP_MIN=0.25` 已发生产 18:55）。方法论 `docs/reports/OCR识别后质量自检-P1方法论与标定过程-20261208.md`（⛔ 别用「rectify 重跑」补救）。
 
 ## 🔴 发布与验证
 - ⛔ 个人主体不得做共享题库/UGC 分享；AI 助手对用户不可用（`AI_PUBLIC_ENTRY=false`＋fail-closed）；禁教育培训文案。发布门两阻断＝`urlCheck`／`__usePrivacyCheck__`（**只发布态 `GK_PRIVACY_CHECK=1` 写 true，开发态省略**，否则「无效的 app.json」）；mp 前置只认 `docs/reports/mp后台-隐私指引7项与UGC声明-操作指引.md`。
