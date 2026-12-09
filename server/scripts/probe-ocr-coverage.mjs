@@ -41,6 +41,12 @@ const arg = (name, def) => {
 const KEYS = arg('keys', '')
 const DIR = arg('dir', '')
 const LABELS = arg('labels', '')
+/**
+ * D-236 盲标支持：把每页识别文本单独落成 <name>.txt（按 y 排序）。
+ * 标注时只看「原图 + 本文件」，⛔ 不看 CSV 指标——否则会被指标锚定，
+ * 标签反推阈值就是循环论证。
+ */
+const TEXTS = arg('texts', '')
 const LIMIT = Number(arg('limit', '0')) || 0
 const STORAGE = arg('storage', '/var/lib/gk/storage')
 const DIST = arg('dist', './dist')
@@ -117,6 +123,13 @@ async function one(item) {
   const regions = raw
     .filter((t) => String(t.text ?? '').trim().length > 0 && Array.isArray(t.box) && t.box.length >= 4)
     .map((t) => ({ text: t.text, box: scaleBox(t.box, sx, sy) }))
+
+  if (TEXTS) {
+    fs.mkdirSync(TEXTS, { recursive: true })
+    const stem = path.basename(item.name, path.extname(item.name))
+    const lines = regions.slice().sort((a, b) => a.box[1] - b.box[1]).map((t) => t.text)
+    fs.writeFileSync(path.join(TEXTS, `${stem}.txt`), lines.join('\n') + '\n')
+  }
 
   const fast = assessOcrCoverage(ctx, regions, [], COVERAGE_THRESHOLDS_FAST)
   // 同一份数值换算到 precise 阈值下的判定（指标与阈值无关，只是换线比较）

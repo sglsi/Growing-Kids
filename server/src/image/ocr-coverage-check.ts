@@ -40,6 +40,12 @@ export interface CoverageInkSource {
   medH: number
   /** 二值墨迹（1=墨）；长度必须 = w*h */
   ink: Uint8Array
+  /**
+   * stripGraphics 之前的墨迹占比（buildLayoutContext 已算出）。
+   * D-237：strip 会把「>4 字高 × >2 字高」的连通块当插图删掉；暗纸/截图/表格页
+   * 的文字会连成大片被整块删除 ⇒ ctx.ink 只剩 0~6%，覆盖率分母失真、好图误报。
+   */
+  inkRatio?: number
   /** 按栏的行（可选）：只用于参考指标 rowCoverage */
   colRows?: Array<Array<{ y0: number; y1: number }>>
 }
@@ -113,6 +119,16 @@ export const COVERAGE_THRESHOLDS_FAST = {
   band: 0.24,
   bandInk: 0.35,
 } as const
+
+/**
+ * D-237：stripGraphics 剔除比例上限。保留率低于它 ⇒ 分母不可信，跳过判定。
+ *
+ * 2026-12-09 真实样本实测（50 页）：
+ *   s014 英语卷 inkRatio 0.102 → strip 后仅剩 5.5%，chars 2672 / 56 框逐段对上，
+ *   却被判 suspect（uncovInk 0.9113）；s008/s015 更被剔到 8px / 0px 而当成「白页」跳过。
+ *   正常页 s007 保留 44%，故 25% 是安全线。
+ */
+export const STRIP_KEEP_MIN = 0.25
 
 export interface OcrCoverageAssessment {
   /** false = 条件不足（无版面上下文 / 墨迹过少），调用方不得据此判 suspect */
@@ -230,6 +246,20 @@ export function assessOcrCoverage(
   const ink = src?.ink
   if (!w || !h || !ink || ink.length < w * h) {
     return { ...EMPTY, skipReason: '版面上下文缺失（无 ink / 尺寸不匹配）' }
+  }
+
+  // 🔴 D-237 分母健全性：stripGraphics 把暗纸/截图/表格页的文字整块当插图删除，
+  //    此时「未覆盖墨迹 / 墨迹」的分母已失真（好图 0.91、白页 0px），
+  //    ⛔ 不许据此判 suspect，也不许误报成「近乎白页」。
+  let inkPx = 0
+  for (let i = 0; i < w * h; i++) if (ink[i]) inkPx++
+  const rawPx = typeof src.inkRatio === 'number' ? src.inkRatio * w * h : 0
+  if (rawPx > thr.minInkPx && inkPx < rawPx * STRIP_KEEP_MIN) {
+    return {
+      ...EMPTY,
+      checked: false,
+      skipReason: `墨迹剔除异常（strip 后仅剩 ${((inkPx / rawPx) * 100).toFixed(1)}%，分母不可信）`,
+    }
   }
 
   const blockList = Array.isArray(blocks) ? blocks : []

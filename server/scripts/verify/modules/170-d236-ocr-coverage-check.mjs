@@ -284,4 +284,31 @@ m.test('A7 决策台账 D-236 在场且写明「阈值未标定」', (c) => {
   c.ok(/uncovInk/.test(seg) && /bandMax/.test(seg), '必须记录主判据与辅助判据的定义')
 })
 
+m.test('A8 D-237 分母健全性：strip 剔除过多时 checked=false，⛔ 不许拿失真分母误报', async (c) => {
+  const C = await loadCheck()
+  c.ok(typeof C.STRIP_KEEP_MIN === 'number' && C.STRIP_KEEP_MIN > 0 && C.STRIP_KEEP_MIN < 1,
+    '必须有保留率下限常量 STRIP_KEEP_MIN')
+
+  const w = 100, h = 100, medH = 10
+  // strip 后只剩 30px，但 inkRatio=0.2 ⇒ 原本 2000px（仅剩 1.5%）
+  const thin = new Uint8Array(w * h)
+  for (let i = 0; i < 30; i++) thin[i] = 1
+  const bad = C.assessOcrCoverage({ w, h, medH, ink: thin, inkRatio: 0.2 }, [], [], C.COVERAGE_THRESHOLDS_PRECISE)
+  c.eq(bad.checked, false, 'strip 掉 98.5% 墨迹 ⇒ 分母失真，必须 checked=false')
+  c.ok(/剔除异常/.test(bad.skipReason || ''), 'skipReason 要写明是剔除异常，不能混同为「近乎白页」')
+  c.eq(bad.suspect, false, '⛔ 失真分母不许判 suspect')
+
+  // 反向：保留率 100% 且墨迹足够 ⇒ 无框仍须正常判 suspect（闸门不能变成全局豁免）
+  const full = new Uint8Array(w * h)
+  for (let i = 0; i < 1000; i++) full[i] = 1
+  const good = C.assessOcrCoverage({ w, h, medH, ink: full, inkRatio: 0.01 }, [], [], C.COVERAGE_THRESHOLDS_PRECISE)
+  c.eq(good.checked, true, '保留率正常的页不许被误跳过')
+  c.eq(good.suspect, true, '无框的真缺页仍须判 suspect')
+
+  const src = read(CHECK)
+  c.ok(/inkRatio/.test(src) && /STRIP_KEEP_MIN/.test(src), '源码必须用 inkRatio 做健全性检查')
+  const log = read(DECISION)
+  c.ok(/## D-237/.test(log), '台账必须有 D-237（真实样本暴露的分母失真）')
+})
+
 export default m
