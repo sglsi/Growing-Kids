@@ -467,6 +467,7 @@ VL 调用有 **> 8GB 内存**门槛。侧车生命周期与环境变量透传见
 - 探针：`server/scripts/probe-ocr-coverage.mjs`（生产 `--keys` / 本地 `--dir`，输出 CSV + 分位 + 阈值网格搜索）。
   只跑 fast：precise 的缩放/补检逻辑长在 `ocr.service` 里，复刻必然两套口径漂移；precise 指标由灰度日志产出。
 - 完整方法论与标定步骤：`docs/reports/OCR识别后质量自检-P1方法论与标定过程-20261208.md`（含 §九 自洽性实测、§十 阈值记录表）。
+- 🔴 **D-237 分母健全性**：`stripGraphics` 把「>4 字高 × >2 字高」的连通块当插图删，暗纸/截图/表格页的文字会连成大块被整块删除（`ctx.ink` 只剩 0~6%，正常页保留 44%）。`assessOcrCoverage` 现在用 `ctx.inkRatio` 校验保留率，`< STRIP_KEEP_MIN(0.25)` 即 `checked=false/skipReason=墨迹剔除异常`，⛔ 不许拿失真分母判 suspect 或误报白页。首批 50 张真实图盲标（44 ok/5 exempt/1 uncertain/**0 故障**）暴露 s014 误报（0.9113）与 s008/s015 白页跳过；已发生产复验。报告 §十三。
 
 ---
 
