@@ -50,6 +50,7 @@ import { OcrService } from '../ocr/ocr.service'
 import { OcrCacheService, contentHashFromRef } from '../ocr/ocr-cache.service'
 import { extractWrongQuestions } from './wrongq'
 import { buildLayoutContext, type LayoutContext } from './wrongq-layout'
+import { assessOcrCoverage, coverageThresholdsFor } from './ocr-coverage-check'
 import { renderBlockAssets } from './wrongq-render'
 import { splitBlocksByNumber, type RowSplitContext } from './wrongq-pureblock'
 import { estimateSharpness, sharpnessHint } from './image-sharpness'
@@ -1228,6 +1229,9 @@ export class ImageService {
     // 🔴 D-235：摆正降级必须让用户知道（弯曲/拍歪图上轻量几何完全无效，会漏行）
     let rectifyFailed = false
     let rectifyNotice: OcrPageResult['notice'] | undefined
+    // D-236：留一份版面上下文给「识别后质量自检」用（只有摆正路径才有 ink；
+    // rectify=false 的裁图 OCR 没有 ctx，自检直接跳过——小图本来也不该有版面级缺行）
+    let layoutCtx: LayoutContext | null = null
     if (rectify) {
       let ctx: LayoutContext
       try {
@@ -1242,6 +1246,7 @@ export class ImageService {
       pageH = ctx.h
       orientSuspect = ctx.orientSuspect === true
       rectifyFailed = ctx.rectifyFailed === true
+      layoutCtx = ctx
       if (rectifyFailed) {
         console.warn(
           `[ocr-page] 本页未能自动摆正（${ctx.rectifyErrorCode ?? 'unknown'}，尝试 ${ctx.rectifyAttempts ?? 0} 次）：` +
@@ -1332,6 +1337,40 @@ export class ImageService {
       console.warn('[ocr-page] 图形块提取失败:', brief(e))
     }
 
+    // D-236 P1：识别后质量自检 —— 「页面上看得见的墨迹，有多少没有被任何文字框认领」。
+    // 全部复用已有产出（`ctx.ink` + 本次 `regions/blocks`），无额外 OCR / 网络 / 存储；
+    // 单页增量只有一次 O(w×h) 的 mask 写入与一次求交。
+    // ⚠️ 当前是**灰度期（文档 S6 第一步）**：只写日志 + 下发数值，
+    // ⛔ 前端不得据此弹提示 —— 阈值尚未用样本标定，误报会耗尽提示信任（D-150/Q2 已踩过一次）。
+    let quality: OcrPageResult['quality'] | undefined
+    if (layoutCtx) {
+      try {
+        const a = assessOcrCoverage(layoutCtx, pageRegions, pageBlocks, coverageThresholdsFor(mode))
+        quality = {
+          checked: a.checked,
+          uncov_ink: a.uncovInk,
+          band_max: a.bandMax,
+          band_ink: a.bandInk,
+          row_coverage: a.rowCoverage,
+          char_density: a.charDensity,
+          suspect: a.suspect,
+          verdicts: a.verdicts,
+        }
+        // 灰度观测口径：一行日志就能统计真实 suspect 率（复核定标用）
+        console.log(
+          `[ocr-page] 覆盖自检 mode=${mode} checked=${a.checked}` +
+            `${a.skipReason ? `（${a.skipReason}）` : ''} ` +
+            `uncovInk=${a.uncovInk} bandMax=${a.bandMax} bandInk=${a.bandInk} ` +
+            `rowCov=${a.rowCoverage} chars=${a.chars} ink=${a.inkTotal} ` +
+            `exempt=${a.exemptRatio} regions=${a.regionCount} ` +
+            `suspect=${a.suspect}${a.verdicts.length ? `(${a.verdicts.join(',')})` : ''}`,
+        )
+      } catch (e) {
+        // 自检是旁路观测：⛔ 绝不能因为它抛错把一次成功的识别变成 500
+        console.warn('[ocr-page] 覆盖自检失败（已忽略）:', brief(e))
+      }
+    }
+
     return {
       page: { w: pageW, h: pageH },
       page_text: pageText,
@@ -1342,6 +1381,8 @@ export class ImageService {
       // D-235：摆正失败（已重试）⇒ 结果可能缺行，必须让用户看见
       ...(rectifyFailed ? { rectify_failed: true } : {}),
       ...(rectifyNotice ? { notice: rectifyNotice } : {}),
+      // D-236：覆盖自检数值（灰度期只观测，前端暂不消费）
+      ...(quality ? { quality } : {}),
     }
   }
 
