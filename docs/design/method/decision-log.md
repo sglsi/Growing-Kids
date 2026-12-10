@@ -9647,6 +9647,6 @@ D-236 立 P1 时假设「漏识别整段可被未覆盖墨迹自检发现」，�
 - `answer-editor.tsx` 内部的符号栏未接微调键（该组件本轮读取受限）；详情页真正
   可编辑的答案框是 `AnswerSolutionEditor`，已接入，不受影响。若以后要覆盖
   `answer-sheet.tsx` 里那处，按同一 prop 透传即可，⛔ 不许另写位置计算。
-- ✅ **已上传开发版 `2026.12.10.4`**（1,225,744 B，RC=0，IDE 端口 19327）；⚠️ 未真机验收、未提审、未发正式版、未 push。
+- ✅ **已上传开发版 `2026.12.10.4`**（1,225,744 B，RC=0，IDE 端口 19327）；**已推送 `origin/main`（5e9edb5，2026-12-10 23:17）**；⚠️ 未真机验收、未提审、未发正式版。
 - 落盘：`use-symbol-insert.ts`、`math-symbol-bar.tsx`、`answer-solution-editor.tsx`、
   `detail/index.tsx`、`memory/edit.tsx`、M172、rules/04、SRS-03。提案 P-104。
