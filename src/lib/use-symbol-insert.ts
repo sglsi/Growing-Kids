@@ -35,6 +35,26 @@ import type { Caret } from '@/utils/use-caret'
 /** 点符号 → 插入之间等多久（手指无感；也是 `blur` 的落地窗口） */
 export const SYMBOL_INSERT_DELAY_MS = 60
 
+/**
+ * 光标停留位标记（D-240）：片段里的这个字符**不插入**，插入后光标落在它原来的位置。
+ *
+ * 🔴 2026-12-10 修：旧实现用 `|` 当标记且只删**第一个**（旧 snippet.replace 写法），
+ * 于是「分数 `(|)/(|)`」→ 插入 `()/(|)`（分母残留一个竖线、分母变 `|`），
+ *「绝对值 `|(|)`」→ 插入 `(|)`（左侧绝对值竖线被当标记吃掉）。三个最常用模板全错。
+ *
+ * 根因是 `|` 在数学里本身就是合法字符（绝对值、条件概率），拿它当控制标记必然冲突。
+ * 改用 U+0001（SOH 控制字符）：用户键盘打不出来、不会与任何数学符号冲突；
+ * 同时换成全局替换，多个停留位都清掉、光标落在第一个。
+ */
+export const CURSOR_MARK = '\u0001'
+
+/** 把模板片段拆成「真正插入的纯文本」+「光标相对落点」；无标记时落在末尾 */
+export function parseSymbolSnippet(snippet: string): { plain: string; caretOffset: number } {
+  const marker = snippet.indexOf(CURSOR_MARK)
+  const plain = snippet.split(CURSOR_MARK).join('')
+  return { plain, caretOffset: marker >= 0 ? marker : plain.length }
+}
+
 export interface SymbolInsertOptions {
   /** 光标庇护所（`useCaret()`） */
   caret: Caret
@@ -47,8 +67,8 @@ export interface SymbolInsertOptions {
 }
 
 /**
- * @returns `(snippet) => void`；snippet 里的 `|` 表示插入后光标的落点，
- *          没有 `|` 就落在插入内容之后。
+ * @returns `(snippet) => void`；snippet 里的 `CURSOR_MARK`（U+0001）表示插入后光标的落点，
+ *          没有标记就落在插入内容之后。⛔ 别再用 `|`：见 `parseSymbolSnippet` 注释。
  */
 export function useSymbolInsert(opts: SymbolInsertOptions): (snippet: string) => void {
   const { caret, read, write, onDirty } = opts
@@ -57,12 +77,11 @@ export function useSymbolInsert(opts: SymbolInsertOptions): (snippet: string) =>
       const apply = () => {
         const cur = read()
         const pos = caret.position(cur.length)
-        const marker = snippet.indexOf('|')
-        const plain = snippet.replace('|', '')
+        const { plain, caretOffset } = parseSymbolSnippet(snippet)
         const next = cur.slice(0, pos) + plain + cur.slice(pos)
         write(next)
         onDirty?.()
-        caret.focusAt(marker >= 0 ? pos + marker : pos + plain.length, next)
+        caret.focusAt(pos + caretOffset, next)
       }
       try {
         Taro.hideKeyboard({})

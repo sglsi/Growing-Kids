@@ -97,4 +97,57 @@ m.test('新增符号不触发 readableToLatex 的特殊切分（/ 与 √→← 
   }
 })
 
+// ── D-240（2026-12-10）：公式模板只显示一行 + 分数/绝对值/幂插错 ──
+const CURSOR = '\\u0001' // 源码字面（TS 里写 '\u0001'）
+
+/** 还原源码里的 \u0001 转义为真实控制字符，再按共享解析规则算纯文本 */
+function parseSnippet(source) {
+  const s = source.replace(/\\u0001/g, '\u0001')
+  const marker = s.indexOf('\u0001')
+  const plain = s.split('\u0001').join('')
+  return { plain, caretOffset: marker >= 0 ? marker : plain.length }
+}
+
+m.test('D-240：公式模板页走多行网格（四页统一，⛔ 不得退回横滑单行）', async (c) => {
+  const group = groupOf('公式模板')
+  c.ok(/wrap:\s*true/.test(group), '公式模板页缺 wrap:true，会退回横滑单行（17 个模板只露一行）')
+})
+
+m.test('D-240：模板光标标记统一用 U+0001，⛔ 不许再用 `|`', async (c) => {
+  for (const t of templates) {
+    if (t.label === '绝对值') continue // 绝对值本身合法含 |
+    c.ok(!t.insert.includes('|'), `模板「${t.label}」仍用 \`|\` 当光标标记`)
+    c.ok(t.insert.includes(CURSOR), `模板「${t.label}」没有 U+0001 标记`)
+  }
+  // 两处插入逻辑必须共用同一解析函数（⛔ 不许再各写 replace）
+  const insertHook = fs.readFileSync(path.join(ROOT, 'src/lib/use-symbol-insert.ts'), 'utf8')
+  const editor = fs.readFileSync(path.join(ROOT, 'src/components/answer-editor.tsx'), 'utf8')
+  c.ok(/replace\('\|',\s*''\)/.test(insertHook) === false, 'use-symbol-insert.ts 仍有 replace(|)')
+  c.ok(/replace\('\|',\s*''\)/.test(editor) === false, 'answer-editor.tsx 仍有 replace(|)')
+  c.ok(/parseSymbolSnippet/.test(editor), 'answer-editor.tsx 未复用 parseSymbolSnippet')
+})
+
+m.test('D-240：「我常用」页按 label 取最新 insert，不照抄历史 `|` 模板', async (c) => {
+  const group = groupOf('公式模板')
+  const bar = fs.readFileSync(path.join(ROOT, FILE), 'utf8')
+  c.ok(/latestInsert/.test(bar), '缺 latestInsert 映射：老用户「我常用」会插入旧 `|` 模板')
+  c.ok(/latestInsert\.get\(r\.label\)/.test(bar), '「我常用」chips 未用最新 insert 覆盖历史值')
+  c.ok(group.length > 0, '公式模板页为空')
+})
+
+m.test('D-240：分数/绝对值/幂/下标模板插入结果正确（原 bug 回归）', async (c) => {
+  const byLabel = Object.fromEntries(templates.map((t) => [t.label, t]))
+  // 旧 bug：单字符替换只删第一个 ⇒ 分数插入 `()/(|)`、绝对值插入 `(|)`、幂插入 `^()`
+  const plainOf = (label) => parseSnippet(byLabel[label].insert).plain
+  c.ok(plainOf('分数') === '()/()', `分数模板插入结果错：实得 ${plainOf('分数')}（期望 ()/()）`)
+  c.ok(plainOf('绝对值') === '||', `绝对值模板插入结果错：实得 ${plainOf('绝对值')}（期望 ||）`)
+  c.ok(plainOf('幂') === 'x^()', `幂模板必须有底数 x：实得 ${plainOf('幂')}（期望 x^()）`)
+  c.ok(plainOf('下标') === 'x_()', `下标模板必须有底数 x：实得 ${plainOf('下标')}（期望 x_()）`)
+  c.ok(plainOf('平均数') === '(上划线)', `平均数模板插入结果错：实得 ${plainOf('平均数')}`)
+  // 光标落点在标记处（不是固定末尾）
+  c.ok(parseSnippet(byLabel['分数'].insert).caretOffset === 1, '分数光标应落在分子括号内')
+  c.ok(parseSnippet(byLabel['绝对值'].insert).caretOffset === 1, '绝对值光标应落在两条竖线中间')
+  c.ok(parseSnippet(byLabel['幂'].insert).caretOffset === 3, '幂光标应落在指数括号内')
+})
+
 export default m

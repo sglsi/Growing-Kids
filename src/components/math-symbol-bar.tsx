@@ -15,8 +15,9 @@ import { rankSymbolUsage, type SymbolUseRecord } from '@/utils/symbol-usage'
  *  - 公式模板插入的是**可读形式**（编辑界面不能出现 \frac 这类源码，用户只
  *    编辑认识的符号）：分数 (|)/(|)、平均数 |(上划线)、绝对值 |(|)、幂 ^(|)、
  *     大括号 {|}，保存时由 readableToLatex 转成标准 LaTeX 入库；
- *  - 片段里的 `|` 是「插入后光标停留位」标记，如 `√|` 插入成 `√` 且光标
- *    落在根号后面，直接接着填被开方式；
+ *  - 片段里的 U+0001（源码写 `\u0001`）是「插入后光标停留位」标记，
+ *    如 `√\u0001` 插入成 `√` 且光标落在根号后面，直接接着填被开方式；
+ *    🔴 D-240：旧版拿 `|` 当标记，与绝对值竖线冲突且只删第一个，已根治；
  *  - 模板 chips 显示中文类型名（分数/平均数/绝对值…），插入的是可读片段，
  *    两者分离（label ≠ insert）；
  *  - 默认收起只占一行按钮，点开后面板展开，避免常驻占地方。
@@ -25,14 +26,14 @@ import { rankSymbolUsage, type SymbolUseRecord } from '@/utils/symbol-usage'
 export interface Chip {
   /** chips 上显示的文字 */
   label: string
-  /** 实际插入的文本（含 `|` 光标停留位标记） */
+  /** 实际插入的文本（含 U+0001 光标停留位标记，见 use-symbol-insert.ts） */
   insert: string
 }
 
 export interface Group {
   label: string
   chips: Chip[]
-  /** 符号/希腊字母/序号页用多行网格（思傅 2026-10-23：与常用序号同款排列），模板页横滑 */
+  /** 多行网格（思傅 2026-10-23 符号/希腊/序号同款；D-240 起公式模板也用它，四页统一） */
   wrap?: boolean
 }
 
@@ -121,25 +122,33 @@ export const SYMBOL_PAGES: Group[] = [
   },
   {
     label: '公式模板',
+    // D-240：与符号/希腊/序号页一样走多行网格（思傅 2026-12-10：17 个中文标签
+    // 横滑只露一行，根本找不到「排列数/极限」这类后排模板）。
+    wrap: true,
     chips: [
-      { label: '分数', insert: '(|)/(|)' },
-      { label: '平均数', insert: '|(上划线)' },
-      { label: '绝对值', insert: '|(|)' },
-      { label: '幂', insert: '^(|)' },
-      { label: '根号', insert: '√|' },
-      { label: '小括号', insert: '(|)' },
-      { label: '中括号', insert: '[|]' },
-      { label: '大括号', insert: '{|}' },
-      { label: '组合数', insert: 'C(|, )' },
+      // 🔴 D-240：光标停留位一律用 U+0001（见 use-symbol-insert.ts 的 CURSOR_MARK）。
+      // 旧实现拿 `|` 当标记且只删第一个 ⇒ 分数/绝对值/平均数三个模板插出来都是错的。
+      { label: '分数', insert: '(\u0001)/(\u0001)' },
+      { label: '平均数', insert: '\u0001(上划线)' },
+      // 绝对值是「|内容|」，光标在两条竖线中间——旧 `|(|)` 把左竖线当标记吃了。
+      { label: '绝对值', insert: '|\u0001|' },
+      // 幂/下标必须自带底数：`^(2)` 无底数时 readableToLatex 不转（第 947 行要求 out 非空），
+      // 给了 `x^()` 再填指数才能转成 x^{2}。底数可直接改写。
+      { label: '幂', insert: 'x^(\u0001)' },
+      { label: '下标', insert: 'x_(\u0001)' },
+      { label: '根号', insert: '√\u0001' },
+      { label: '小括号', insert: '(\u0001)' },
+      { label: '中括号', insert: '[\u0001]' },
+      { label: '大括号', insert: '{\u0001}' },
+      { label: '组合数', insert: 'C(\u0001, )' },
       // 2026-12-10 补：高中概率统计的排列数、数列连乘、极限与取整
-      { label: '排列数', insert: 'A(|, )' },
-      { label: '连乘', insert: '∏|' },
-      { label: '极限', insert: 'lim_(|)' },
-      { label: '取整', insert: '⌊|⌋' },
-      { label: '求和', insert: '∑|' },
-      { label: '积分', insert: '∫|' },
-      { label: '下标', insert: '_(|)' },
-      { label: '向量', insert: '→|' },
+      { label: '排列数', insert: 'A(\u0001, )' },
+      { label: '连乘', insert: '∏\u0001' },
+      { label: '极限', insert: 'lim_(\u0001)' },
+      { label: '取整', insert: '⌊\u0001⌋' },
+      { label: '求和', insert: '∑\u0001' },
+      { label: '积分', insert: '∫\u0001' },
+      { label: '向量', insert: '→\u0001' },
     ],
   },
   {
@@ -172,8 +181,17 @@ export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Pr
 
   /** 插过 1 个不同符号就置顶「我常用」（D-172）；一个都没插过时页签与顺序完全同旧版 */
   const fav = rankSymbolUsage(usage)
+  /**
+   * D-240：历史频次记录里存的是**当时的 insert 字符串**。老用户本地可能还留着
+   * 用 `|` 当光标标记的旧模板（分数/绝对值/幂）——直接照抄会插出错的竖线。
+   * 频次排序照旧，但 insert 一律取当前符号表的最新值（按 label 对齐）。
+   */
+  const latestInsert = new Map(SYMBOL_PAGES.flatMap((g) => g.chips).map((c) => [c.label, c.insert]))
   const pages: Group[] = fav.length
-    ? [{ label: '我常用', wrap: true, chips: fav.map((r) => ({ label: r.label, insert: r.insert })) }, ...SYMBOL_PAGES]
+    ? [{
+      label: '我常用', wrap: true,
+      chips: fav.map((r) => ({ label: r.label, insert: latestInsert.get(r.label) ?? r.insert })),
+    }, ...SYMBOL_PAGES]
     : SYMBOL_PAGES
   const active = pages.find((g) => g.label === pageKey) || pages[0]
 
@@ -247,9 +265,8 @@ export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Pr
 
           {/* 当前页内容 */}
           {active.wrap ? (
-            /* 网格页（常用符号/希腊字母/常用序号，思傅 2026-10-23 统一为序号同款排列）：
-               最多展示三行（3×32px 芯片 + 2×6px 间距 = 108px），超出上下滑动。
-               公式模板页仍是横滑——中文标签横滑更省纵向空间。 */
+            /* 网格页（四页统一，D-240 起公式模板也走这里）：
+               最多展示三行（3×32px 芯片 + 2×6px 间距 = 108px），超出上下滑动。 */
             <ScrollView scrollY style={{ height: 108 }} className="w-full">
               <View className="flex flex-row flex-wrap gap-[6px]">
                 {active.chips.map((c) => (

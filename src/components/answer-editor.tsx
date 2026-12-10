@@ -16,6 +16,8 @@ import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
 import { uploadImage, uploadFile, fetchDocPages, ocrPage, warmupQuiet, searchAnswer, saveAnswer, updateQuestion } from '@/services/api'
 import { locateQuestions, type Rect01 } from '@/lib/question-locate'
+// D-240：符号模板光标标记解析与符号栏共用一份（⛔ 别再各写单字符替换逻辑）
+import { parseSymbolSnippet } from '@/lib/use-symbol-insert'
 import { isJobAborted } from '@/services/jobs'
 import { AI_DISABLED_HINT, ensureAiSetting } from '@/services/ai-settings'
 import type { AnswerAttachment, TimelineItem } from '@/types'
@@ -311,7 +313,7 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
   }
 
   /**
-   * 数学符号/模板插入答案框：`|` 为插入后光标停留位（模板用）。
+   * 数学符号/模板插入答案框：片段里的 U+0001 为光标停留位（D-240，解析与符号栏共用）。
    * 在预览态点符号面板会自动进入编辑态（先把已有内容转成可读形式再插入）。
    */
   const insertAnswerSymbol = (snippet: string) => {
@@ -320,13 +322,12 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
     setTimeout(() => {
       const cur = mode === 'edit' ? editingRef.current : latexToReadable(text)
       const pos = caret.position(cur.length)
-      const marker = snippet.indexOf('|')
-      const plain = snippet.replace('|', '')
+      const { plain, caretOffset } = parseSymbolSnippet(snippet)
       const next = cur.slice(0, pos) + plain + cur.slice(pos)
       editingRef.current = next
       setEditing(next)
       if (mode !== 'edit') setMode('edit')
-      caret.request(marker >= 0 ? pos + marker : pos + plain.length, next)
+      caret.request(pos + caretOffset, next)
       // 插入后把输入态还回去，否则每插一个符号都要再点一次输入框（思傅 2026-10-29）
       caret.refocus()
     }, 60)
