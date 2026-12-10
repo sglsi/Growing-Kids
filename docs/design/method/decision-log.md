@@ -9604,3 +9604,49 @@ D-236 立 P1 时假设「漏识别整段可被未覆盖墨迹自检发现」，�
 - `latex.ts` 一行未改——根因在插入层（标记字符冲突），不在渲染层。
 - 落盘：`src/components/math-symbol-bar.tsx`、`src/lib/use-symbol-insert.ts`、
   `src/components/answer-editor.tsx`、M171、`GK-SRS-03-用户使用手册.md`。
+
+## D-241（2026-12-10）：通用光标微调键（iOS 词边界吸附的「方案 2」）
+
+### 一、触发与定性
+思傅 2026-12-10 报：iOS 上点连续字母串（如 `SHDJ`）中间，光标落在 S 之前或 J 之后，
+想插到 S 之后做不到；安卓按字符精确落点正常。先只检索、不实施，结论：
+- **这是 iOS 系统的标准「词边界吸附」交互**（Textastic 官方回复、SuperEditor
+  `IosHeuristics.adjustTapOffset`、Apple `NSTextSelectionNavigation.Destination.word`
+  三条独立证据），不是微信 bug，也不是我们的代码 bug；原生备忘录同样如此。
+- 正确原生操作是长按调放大镜拖动 / 长按空格键变触控板；但社区报告微信 iOS
+  textarea 长按可能没有放大镜，该路前提未验。
+- 小程序侧**没有开关**：`cursor` 是「focus 时的位置」、`selection-*` 只在自动聚焦时有效，
+  都不是「点击命中规则」；改原生手势要 swizzle 私有 API，沙箱做不到。
+- ⚠️ 与 D-211/D-218 那批「点击落开头」**不是一类**：那批是我们写 `cursor` 二次接管，
+  七轮归因终点是「光标归原生」；这次原生本来就按词边界走，不存在我们改错。
+- ⛔ 用坐标→索引硬写 cursor 重走 D-213/214/217 老路（真机三次否掉，M162 反向断言拦截）。
+
+### 二、决策：思傅选定「方案 2」——通用光标微调键（绕开，不宣称修好）
+1. 符号栏头部加 **← → 单字符移动按钮**，用户点到词首/词尾后逐字符挪到目标位。
+   **两端都提供，无平台判断**，不算 iOS 特判（D-226）。
+2. 新增共享 hook `useCaretNudge()`（`src/lib/use-symbol-insert.ts`），位置计算只有这一份：
+   `caret.position()` → clamp 到 `[0, len]` → `releaseCursor()` → `caret.focusAt(next, value)`。
+   - `releaseCursor()` 必须先做：`focusAt` 的 quiet 模式遇到「目标 === 当前 shot」会早退，
+     不先撤就会出现「点了没反应」。
+   - ⛔ 不收键盘（用户会连点多次）、⛔ 不改文本、⛔ 不标脏、⛔ 不用 `selection-*`、
+     ⛔ 不坐标→索引；`cursor` 仍 400ms 用过即撤，点击定位继续归原生。
+3. 接线：详情页题干两个分支 + 答案合并框两个分支 + 记忆页内容框，
+   全部复用同一个 hook；`MathSymbolBar` 的 `onMoveCaret` 是可选 prop，
+   `AnswerSolutionEditor` 只透传，不自己算位置。
+
+### 三、验证
+- 新增 **M172 门禁 5 条**（hook 单一实现/用过即撤、不收键盘不改文本无平台分支、
+  400ms 释放未破、两端按钮条件渲染、三处输入框全接线），5/5 通过。
+- 回归：M12/M158/M159/M160/M162/M171/M18/M172 合计 **68/68** 通过；
+  `tsc --noEmit --skipLibCheck` 与 `eslint --max-warnings=0 --quiet` 全绿。
+
+### 四、边界（⛔ 不得越界表述）
+- 起点取 `caret.position()`：优先用 blur 事件带回来的真实光标；真机若 blur 也不带
+  cursor，则退化为「上一次输入/插入位置」——**首次微调可能偏一格**，连点之后
+  以我们下发的位置为准。⛔ 因此只说「提供逐字符微调手段」，⛔ 不说「已解决 iOS 光标问题」。
+- `answer-editor.tsx` 内部的符号栏未接微调键（该组件本轮读取受限）；详情页真正
+  可编辑的答案框是 `AnswerSolutionEditor`，已接入，不受影响。若以后要覆盖
+  `answer-sheet.tsx` 里那处，按同一 prop 透传即可，⛔ 不许另写位置计算。
+- ✅ **已上传开发版 `2026.12.10.4`**（1,225,744 B，RC=0，IDE 端口 19327）；⚠️ 未真机验收、未提审、未发正式版、未 push。
+- 落盘：`use-symbol-insert.ts`、`math-symbol-bar.tsx`、`answer-solution-editor.tsx`、
+  `detail/index.tsx`、`memory/edit.tsx`、M172、rules/04、SRS-03。提案 P-104。
