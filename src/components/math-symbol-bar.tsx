@@ -42,41 +42,70 @@ export interface Group {
  *
  * ⚠️ 只有一份数据源：两处入口若各维护一份，用户会遇到「面板里有、快捷栏里没有」
  *    这种不一致，而且新加符号要改两处。
+ *
+ * 分类口径（思傅 2026-12-10「核对小学/初中/高中符号，按通用分类补充完善」）：
+ *   常用符号页内按数学符号通用功能分类分块 —— Ⅰ关系 Ⅱ运算 Ⅲ分数度量
+ *   Ⅳ集合 Ⅴ数集 Ⅵ逻辑 Ⅶ几何 Ⅷ箭头其它；四个固定页签原样不动（D-171/D-172）。
+ *   ⚠️ 新增符号必须是 Unicode 字面量：readableToLatex 只转换分数/根号/向量/
+ *      上下标等明确模式，其余原样保留，故新符号不会被误转；⛔ 不新增含 `/`
+ *      的符号（会被当分数切分），也不新增 `→`/`←`/`√` 开头的符号（会被当
+ *      向量/根号前缀吞掉参数）。
  */
 export const SYMBOL_PAGES: Group[] = [
   {
     label: '常用符号',
     wrap: true,
     chips: [
-      // 四则运算四件套（思傅 2026-10-29 补：加号/减号/等号/平行四边形）——
-      // 原来一屏都是「高级符号」，最基本的 + − = 反而要切键盘，孩子录算式很别扭。
+      // ── Ⅰ 关系符号（小学起：比较大小/不等式；初高中：不等式与全等相似）──
+      // 🔴 < > 是最基础的比较符，小学一年级就要用，旧表竟只有 ≤ ≥ ≠ —— 2026-12-10 补。
+      { label: '<', insert: '<' }, { label: '>', insert: '>' },
+      { label: '=', insert: '=' },
+      { label: '≤', insert: '≤' }, { label: '≥', insert: '≥' }, { label: '≠', insert: '≠' },
+      { label: '≈', insert: '≈' }, { label: '≡', insert: '≡' }, { label: '∝', insert: '∝' },
+      { label: '≌', insert: '≌' }, { label: '∽', insert: '∽' }, { label: '∼', insert: '∼' },
+      { label: '∣', insert: '∣' }, // 整除 a∣b（初中因数倍数 / 高中数论初步）
+      // ── Ⅱ 运算符号（四则/幂/根，小学起；∓ 供高中求根公式）──
       // 减号 label 用 U+2212（视觉上的「−」），insert 用 ASCII `-`：连续文本里
       // 减号与括号/数字混排时 ASCII 更省事，readableToLatex 也按运算符处理。
       { label: '+', insert: '+' },
       { label: '−', insert: '-' },
-      { label: '=', insert: '=' },
-      // 平行四边形（▱ABCD 的读法；中文教材用空心斜四边形，与 △/○/⊙ 同族）
-      { label: '▱', insert: '▱' },
+      { label: '±', insert: '±' }, { label: '∓', insert: '∓' },
+      { label: '×', insert: '×' }, { label: '÷', insert: '÷' }, { label: '·', insert: '·' },
+      { label: '∶', insert: '∶' }, // 比号（小学六年级「比」）
       { label: '√', insert: '√' }, { label: '∛', insert: '∛' },
       { label: '²', insert: '²' }, { label: '³', insert: '³' }, { label: 'ⁿ', insert: 'ⁿ' },
-      { label: '½', insert: '½' }, { label: '⅓', insert: '⅓' }, { label: '¼', insert: '¼' },
-      { label: '±', insert: '±' }, { label: '×', insert: '×' }, { label: '÷', insert: '÷' }, { label: '·', insert: '·' },
-      { label: '≤', insert: '≤' }, { label: '≥', insert: '≥' }, { label: '≠', insert: '≠' },
-      { label: '≈', insert: '≈' }, { label: '≡', insert: '≡' }, { label: '∞', insert: '∞' },
+      // ── Ⅲ 分数与度量（小学起；∏ 为高中连乘）──
+      { label: '½', insert: '½' }, { label: '⅓', insert: '⅓' },
+      { label: '⅔', insert: '⅔' }, { label: '¼', insert: '¼' }, { label: '¾', insert: '¾' },
       { label: '°', insert: '°' }, { label: '%', insert: '%' }, { label: '‰', insert: '‰' },
-      // 几何（思傅 2026-10-23 补：全等/相似等）
-      { label: '≌', insert: '≌' }, { label: '∽', insert: '∽' }, { label: '∼', insert: '∼' },
-      { label: '∠', insert: '∠' }, { label: '∟', insert: '∟' }, { label: '⊥', insert: '⊥' },
-      { label: '∥', insert: '∥' }, { label: '△', insert: '△' }, { label: '⊿', insert: '⊿' },
-      { label: '○', insert: '○' }, { label: '⊙', insert: '⊙' }, { label: '⌒', insert: '⌒' },
-      { label: '∿', insert: '∿' }, { label: '∝', insert: '∝' },
-      { label: '∴', insert: '∴' }, { label: '∵', insert: '∵' },
+      { label: '∞', insert: '∞' }, { label: '∏', insert: '∏' },
+      // ── Ⅳ 集合符号（高中必修一第一章；旧表只有 ∈∉∪∩∅）──
       { label: '∈', insert: '∈' }, { label: '∉', insert: '∉' },
-      { label: '∪', insert: '∪' }, { label: '∩', insert: '∩' }, { label: '∅', insert: '∅' },
+      { label: '⊂', insert: '⊂' }, { label: '⊆', insert: '⊆' },
+      { label: '⊃', insert: '⊃' }, { label: '⊇', insert: '⊇' },
+      { label: '∪', insert: '∪' }, { label: '∩', insert: '∩' },
+      { label: '∅', insert: '∅' }, { label: '∁', insert: '∁' }, // ∁ 补集
+      { label: '∀', insert: '∀' }, { label: '∃', insert: '∃' }, // 全称/存在量词
+      // ── Ⅴ 数集符号（高中常用数集，latex 渲染层 BLACKBOARD 亦支持）──
+      { label: 'ℕ', insert: 'ℕ' }, { label: 'ℤ', insert: 'ℤ' }, { label: 'ℚ', insert: 'ℚ' },
+      { label: 'ℝ', insert: 'ℝ' }, { label: 'ℂ', insert: 'ℂ' },
+      // ── Ⅵ 逻辑与推导（初中几何证明 → 高中简易逻辑）──
+      { label: '∵', insert: '∵' }, { label: '∴', insert: '∴' },
+      { label: '⇒', insert: '⇒' }, { label: '⇐', insert: '⇐' }, { label: '⇔', insert: '⇔' },
+      { label: '↔', insert: '↔' }, { label: '∧', insert: '∧' }, { label: '∨', insert: '∨' },
+      { label: '¬', insert: '¬' },
+      // ── Ⅶ 几何符号（小学图形认识 → 高中立体几何）──
+      { label: '∠', insert: '∠' }, { label: '∟', insert: '∟' },
+      { label: '⊥', insert: '⊥' }, { label: '∥', insert: '∥' },
+      // ▱ABCD 平行四边形（中文教材用空心斜四边形，与 △/○/⊙ 同族）
+      { label: '△', insert: '△' }, { label: '⊿', insert: '⊿' },
+      { label: '▱', insert: '▱' }, { label: '□', insert: '□' },
+      { label: '○', insert: '○' }, { label: '⊙', insert: '⊙' },
+      { label: '⌒', insert: '⌒' }, { label: '∿', insert: '∿' },
+      // ── Ⅷ 箭头与其它 ──
       { label: '←', insert: '←' }, { label: '→', insert: '→' },
       { label: '↑', insert: '↑' }, { label: '↓', insert: '↓' },
-      { label: '⇒', insert: '⇒' }, { label: '⇔', insert: '⇔' },
-      { label: '★', insert: '★' }, { label: '″', insert: '″' }, { label: '′', insert: '′' },
+      { label: '★', insert: '★' }, { label: '′', insert: '′' }, { label: '″', insert: '″' },
     ],
   },
   {
@@ -86,7 +115,7 @@ export const SYMBOL_PAGES: Group[] = [
       // 小写 24 个全量
       ...['α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ',
         'ν', 'ξ', 'ο', 'π', 'ρ', 'σ', 'τ', 'υ', 'φ', 'χ', 'ψ', 'ω'].map((c) => ({ label: c, insert: c })),
-      // 大写常用 9 个（与拉丁同形的 Α Β Ε Ζ Η Ι Ο Μ Ν Τ Υ 省略，避免混淆）
+      // 大写常用 10 个（与拉丁同形的 Α Β Ε Ζ Η Ι Ο Μ Ν Τ Υ 省略，避免混淆）
       ...['Γ', 'Δ', 'Θ', 'Λ', 'Ξ', 'Π', 'Σ', 'Φ', 'Ψ', 'Ω'].map((c) => ({ label: c, insert: c })),
     ],
   },
@@ -102,6 +131,11 @@ export const SYMBOL_PAGES: Group[] = [
       { label: '中括号', insert: '[|]' },
       { label: '大括号', insert: '{|}' },
       { label: '组合数', insert: 'C(|, )' },
+      // 2026-12-10 补：高中概率统计的排列数、数列连乘、极限与取整
+      { label: '排列数', insert: 'A(|, )' },
+      { label: '连乘', insert: '∏|' },
+      { label: '极限', insert: 'lim_(|)' },
+      { label: '取整', insert: '⌊|⌋' },
       { label: '求和', insert: '∑|' },
       { label: '积分', insert: '∫|' },
       { label: '下标', insert: '_(|)' },
