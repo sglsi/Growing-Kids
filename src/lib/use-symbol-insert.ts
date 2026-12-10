@@ -93,3 +93,55 @@ export function useSymbolInsert(opts: SymbolInsertOptions): (snippet: string) =>
     [caret, read, write, onDirty],
   )
 }
+
+/** 光标微调方向：-1 = 左移一个字符，+1 = 右移一个字符 */
+export type CaretNudgeDirection = -1 | 1
+
+/**
+ * 光标单字符微调（2026-12-10，思傅选定的「方案 2」/ D-241）。
+ *
+ * ## 为什么需要它（⛔ 别把它当成「修好 iOS」）
+ *
+ * iOS 的 textarea 在点击连续字母串（如 `SHDJ`）时会按**词边界**吸附：
+ * 光标落在 S 之前或 J 之后，而不是点中的那一格。这是系统标准交互，
+ * 微信/小程序没有开关；D-218/D-225 又锁死了「点击定位归原生」
+ *（⛔ 不再写坐标→索引、`selection-*`、平台分支）。
+ * 所以只能**绕**：让用户点词首/词尾后，用 ← → 逐字符挪到目标位置。
+ * 两端都提供，**不是 iOS 特判**。
+ *
+ * ## 链路（与 `useSymbolInsert` 共用同一个 caret 通道）
+ *
+ * ```
+ * 点 ← / → → 读当前位置（blur 的 cursor 已由 caret.track 记下）
+ *         → releaseCursor() 撤掉可能还在的旧 shot
+ *         → caret.focusAt(next, value)   cursor + focus:true 同批下发
+ *         → 400ms 后 cursor 自动撤掉
+ * ```
+ *
+ * - ⛔ **不收键盘**：微调用户会连点多次，`hideKeyboard` 会打断；
+ *   `focusAt()` 自带聚焦边沿，失焦后仍能把输入态还回来。
+ * - ⛔ **不改文本**：没有插入/删除，不标脏、不写 `value`；
+ *   本 hook 只请求一次光标位置（这正是 `caret.request/focusAt` 的用途）。
+ * - ⚠️ 起点取自 `caret.position()`：它优先用 blur 事件带回来的真实光标；
+ *   真机若 blur 也不带 cursor，则退化为「上一次输入/插入的位置」——
+ *   那种情况下第一次微调可能偏一格，连点之后以我们下发的位置为准。
+ *   ⛔ 因此不许宣称「已解决 iOS 光标问题」，只说「提供逐字符微调手段」。
+ */
+export function useCaretNudge(
+  opts: Pick<SymbolInsertOptions, 'caret' | 'read'>,
+): (direction: CaretNudgeDirection) => void {
+  const { caret, read } = opts
+  return useCallback(
+    (direction: CaretNudgeDirection) => {
+      const cur = read()
+      const pos = caret.position(cur.length)
+      const next = Math.max(0, Math.min(cur.length, pos + direction))
+      if (next === pos) return
+      // focusAt 内部 quiet 模式在「目标 === 当前 shot」时会直接 return，
+      // 不下发 cursor ⇒ 用户点了没反应。先撤掉旧 shot，保证每次必下发。
+      caret.releaseCursor()
+      caret.focusAt(next, cur)
+    },
+    [caret, read],
+  )
+}

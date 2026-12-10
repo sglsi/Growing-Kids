@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import MathSymbolBar from '@/components/math-symbol-bar'
 import { useCaret } from '@/utils/use-caret'
-import { useSymbolInsert } from '@/lib/use-symbol-insert'
+import { useSymbolInsert, useCaretNudge } from '@/lib/use-symbol-insert'
 import { Label } from '@/components/ui/label'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 import { hideLoadingSafe } from '@/lib/loading'
@@ -202,6 +202,8 @@ export default function MemoryEditPage() {
       setContent(next)
     },
   })
+  /** D-241（方案 2）：记忆页内容框的 ← → 光标微调，与详情页同一个 hook */
+  const nudgeContentCaret = useCaretNudge({ caret: contentCaret, read: () => contentRef.current })
   const isEdit = false as never
   // 兼容旧代码（下方 hooks 不要使用 isEdit）
   void isEdit
@@ -859,7 +861,7 @@ export default function MemoryEditPage() {
           系统键盘由微信绘制，我们无法把自己的视图放进同一个容器，两者只能互相覆盖。
           符号栏留在页面里，点击它只是普通页面点击，且和框一起被顶到键盘上方，随时可见。
         */}
-        <MathSymbolBar onInsert={insertContentSymbol} />
+        <MathSymbolBar onInsert={insertContentSymbol} onMoveCaret={nudgeContentCaret} />
         <View id="memory-content-box">
         <Textarea
           autoHeight

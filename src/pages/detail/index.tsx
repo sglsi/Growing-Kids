@@ -19,7 +19,7 @@ import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
 import MathSymbolBar from '@/components/math-symbol-bar'
-import { useSymbolInsert } from '@/lib/use-symbol-insert'
+import { useSymbolInsert, useCaretNudge } from '@/lib/use-symbol-insert'
 import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
 import { useCaret } from '@/utils/use-caret'
@@ -418,6 +418,14 @@ export default function DetailPage() {
     },
     onDirty: () => { dirtyRef.current = true },
   })
+
+  /**
+   * D-241（方案 2）：题干框的 ← → 光标微调。
+   * iOS 点 SHDJ 这类连续字母会按词边界吸附，用户可以逐字符挪到想插的位置。
+   * ⛔ 与插入符号共用同一个 `qCaret`，位置计算只有 useCaretNudge 一份。
+   */
+  const nudgeQuestionCaret = useCaretNudge({ caret: qCaret, read: () => qDraftRef.current })
+  const nudgeAnswerCaret = useCaretNudge({ caret: aCaret, read: () => aDraftRef.current })
 
   /**
    * 「导出打印」（思傅 2026-10-26 修两点）：
@@ -1099,7 +1107,7 @@ export default function DetailPage() {
                 <Text className="block text-sm font-medium text-foreground">题干文字</Text>
                 <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
               </View>
-              <MathSymbolBar onInsert={insertQuestionSymbol} />
+              <MathSymbolBar onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} />
               <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
                 <Textarea
                   className="border-0 ring-0 focus-within:ring-0 rounded-xl"
@@ -1197,6 +1205,7 @@ export default function DetailPage() {
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
+            onMoveCaret={nudgeAnswerCaret}
             revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           />
 
@@ -1420,7 +1429,7 @@ export default function DetailPage() {
               <Text className="block text-sm font-medium text-foreground">题干文字</Text>
               <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
             </View>
-            <MathSymbolBar onInsert={insertQuestionSymbol} />
+            <MathSymbolBar onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} />
             <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
               <Textarea
                 className="border-0 ring-0 focus-within:ring-0 rounded-xl"
@@ -1620,6 +1629,7 @@ export default function DetailPage() {
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
+            onMoveCaret={nudgeAnswerCaret}
             onCollapse={() => setATextOpen(false)}
             revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           />

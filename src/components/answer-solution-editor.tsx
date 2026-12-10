@@ -55,6 +55,11 @@ interface Props {
   /** 点数学符号/模板：页面负责按光标位置插入并回请求光标 */
   onInsert: (snippet: string) => void
   /**
+   * D-241（方案 2）：← → 光标微调，由页面的 `useCaretNudge()` 提供。
+   * 本组件只透传，⛔ 不在这里算位置/写 cursor（光标归页面一条通道）。
+   */
+  onMoveCaret?: (direction: -1 | 1) => void
+  /**
    * 聚焦时通知页面（2026-11-02）：这个框在页面最下端，手机键盘一弹就把它盖住。
    * 页面接 `useKeyboardAvoid().reveal('#answer-box')` 把它滚到键盘上方。
    *
@@ -77,7 +82,7 @@ interface Props {
   onCollapse?: () => void
 }
 
-export default function AnswerSolutionEditor({ value, cursor, focus, onInput, onCaret, onBlurCaret, onInsert, onBoxFocus, onCollapse, revealBox }: Props) {
+export default function AnswerSolutionEditor({ value, cursor, focus, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
 
@@ -96,7 +101,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, onInput, on
         </View>
       </View>
 
-      <MathSymbolBar onInsert={onInsert} />
+      <MathSymbolBar onInsert={onInsert} onMoveCaret={onMoveCaret} />
 
       <Card className="rounded-2xl border-border p-4 mb-2">
         <Textarea

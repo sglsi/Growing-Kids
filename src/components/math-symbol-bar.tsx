@@ -164,12 +164,18 @@ export const SYMBOL_PAGES: Group[] = [
 interface Props {
   /** 插入一段文本（调用方负责写回 value 与光标） */
   onInsert: (snippet: string) => void
+  /**
+   * 可选：光标单字符微调（D-241 / 思傅「方案 2」）。不传则不显示 ← → 按钮。
+   * 调用方必须走 `useCaretNudge()`（共享 caret 通道，用过即撤），
+   * ⛔ 不许在这里直接算位置、写 `cursor` 或做平台判断。
+   */
+  onMoveCaret?: (direction: -1 | 1) => void
   /** 传入则显示「编辑 / 完成」开关（预览态点它进入编辑，编辑态点它保存回预览） */
   preview?: boolean
   onTogglePreview?: () => void
 }
 
-export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Props) {
+export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onTogglePreview }: Props) {
   const [open, setOpen] = useState(false)
   /**
    * 页签用「标签」而不是下标定位（P-063 P3）。
@@ -203,13 +209,36 @@ export default function MathSymbolBar({ onInsert, preview, onTogglePreview }: Pr
 
   const chip = 'flex-shrink-0 px-[10px] h-8 rounded-lg border border-border bg-white flex items-center justify-center'
   const tab = 'flex-shrink-0 px-[10px] h-7 rounded-lg flex items-center justify-center'
+  const nudge = 'w-8 h-8 rounded-lg border border-border bg-white flex items-center justify-center'
 
   return (
     <View className="mb-2">
       <View className="flex flex-row items-center justify-between">
         <Text className="flex-1 block text-xs text-muted-foreground">
-          数学符号不会打？点开下面面板插入
+          {onMoveCaret ? '符号插入 · ← → 微调光标' : '数学符号不会打？点开下面面板插入'}
         </Text>
+
+        {/* D-241：通用光标微调键，两端都有（不是 iOS 特判）。
+            iOS 点连续字母会按词边界吸附到 S 前/J 后，用户可用它逐格挪到目标位。
+            ⛔ 这里只发方向，实际定位由调用方的 useCaretNudge() 走 caret.focusAt 完成。 */}
+        {onMoveCaret ? (
+          <View className="flex flex-row items-center gap-1 mr-[6px]">
+            <View
+              className={nudge}
+              onClick={() => onMoveCaret(-1)}
+              aria-label="光标左移一个字符"
+            >
+              <Text className="block text-sm text-foreground">←</Text>
+            </View>
+            <View
+              className={nudge}
+              onClick={() => onMoveCaret(1)}
+              aria-label="光标右移一个字符"
+            >
+              <Text className="block text-sm text-foreground">→</Text>
+            </View>
+          </View>
+        ) : null}
 
         {/* 编辑 / 完成：预览态点「编辑」改内容，编辑态点「完成」保存回渲染态（思傅 2026-10-23） */}
         {onTogglePreview ? (
