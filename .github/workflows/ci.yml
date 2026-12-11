@@ -21,6 +21,13 @@
 # OCR 质量真值评测（server/scripts/ocr-gt/）同理不进 CI：它比的是"识别得准不准"，
 # 需要真引擎，且结论是相对基线的——跑在噪声大的 runner 上只会制造假回归。
 # 交付前在本机跑：pnpm ocr:gt
+#
+# 🔴 pnpm 版本只有一个来源：package.json 的 `packageManager: pnpm@9.0.0`。
+#    workflow 里**不要**再写 `version:` —— 2026-12-11 前两处都写了，
+#    pnpm/action-setup@v4 每次在 setup 阶段就报
+#    `Multiple versions of pnpm specified`（ERR_PNPM_BAD_PM_VERSION），
+#    结果：最近 10 次 run 全部 failure、耗时 9–16s，**一次门禁都没执行过**。
+#    ⛔ 不要用 `continue-on-error` 让它"看起来绿"；必须看到一次真正跑完的绿色 run。
 # ============================================================
 
 name: CI
@@ -38,7 +45,9 @@ concurrency:
 
 env:
   NODE_VERSION: '22'
-  PNPM_VERSION: '9'
+  # ⚠️ 这里刻意不设 PNPM_VERSION：pnpm 版本只有一个来源 = package.json 的
+  #    packageManager（pnpm@9.0.0）。两处同时指定会让 pnpm/action-setup@v4
+  #    在 setup 阶段直接报 `Multiple versions of pnpm specified`（见文件头）。
 
 jobs:
   # ----------------------------------------------------------
@@ -50,9 +59,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # ⚠️ 不写 version：packageManager 已声明 pnpm@9.0.0，双写会让 action
+      #    在 setup 阶段失败，一次门禁都跑不到（详见文件头）。
       - uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v4
         with:
@@ -123,9 +132,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # ⚠️ 不写 version：packageManager 已声明 pnpm@9.0.0，双写会让 action
+      #    在 setup 阶段失败，一次门禁都跑不到（详见文件头）。
       - uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v4
         with:
