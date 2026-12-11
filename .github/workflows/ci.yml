@@ -104,6 +104,38 @@ jobs:
           if-no-files-found: ignore
 
   # ----------------------------------------------------------
+  # 作业 1b：静态锁（M18 + M163–M173，89 条）
+  # ----------------------------------------------------------
+  # 与 gate 分开：这些是逐次事故沉淀的源码红线（D-229~D-241），
+  # 全部读 TS 源码 / 单编纯函数，不读 dist、不打后端、不需要密钥 ⇒
+  # 只需 install，无需 build。失败能单独归因到"哪条历史坑被改坏"。
+  # ⛔ 不得用 continue-on-error 掩盖；⛔ 不得靠删模块凑绿。
+  static-lock:
+    name: 静态锁（M18 + M163–M173）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+      - name: 静态锁套件（M18 + M163–M173）
+        working-directory: server
+        run: node scripts/verify/run.mjs M18 M163 M164 M165 M166 M167 M168 M169 M170 M171 M172 M173
+      - name: 上传验证报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-report-static-lock
+          path: |
+            docs/test/verify-summary.md
+            docs/test/verify-results.json
+          if-no-files-found: ignore
+
+  # ----------------------------------------------------------
   # 作业 2：接口契约（需要一套真实后端环境）
   # ----------------------------------------------------------
   # 先探测密钥在不在：GitHub 不允许在 job 级 if 里直接用 secrets，
