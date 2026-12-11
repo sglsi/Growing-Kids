@@ -1,0 +1,60 @@
+Growing-Kids
+Copyright (C) 2026 sglsi
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.  See the GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License along
+with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+Commercial licensing (closed-source use, SaaS operation) is available separately;
+see LICENSE-COMMERCIAL.md.
+
+--------------------------------------------------------------------------------
+第三方组件归属声明 / Third-Party Notices
+--------------------------------------------------------------------------------
+
+本产品包含由第三方开发的软件组件。完整清单与许可见
+THIRD_PARTY_LICENSES.md。以下为需要特别保留归属声明的组件：
+
+1. Taro (https://github.com/NervJS/taro)
+   Copyright (c) O2 Team / JD.com
+   Licensed under the MIT License.
+
+2. React (https://github.com/facebook/react)
+   Copyright (c) Meta Platforms, Inc. and affiliates
+   Licensed under the MIT License.
+
+3. PaddleOCR / PaddlePaddle (https://github.com/PaddlePaddle/PaddleOCR)
+   Copyright (c) PaddlePaddle Authors
+   Licensed under the Apache License, Version 2.0.
+   本项目在 ocr-engine/ 中通过独立进程调用，未修改其源码。
+
+4. RapidOCR (https://github.com/RapidAI/RapidOCR)
+   Copyright (c) RapidAI
+   Licensed under the Apache License, Version 2.0.
+
+5. Lightning CSS (https://github.com/parcel-bundler/lightningcss)
+   Copyright (c) Devon Govett
+   Licensed under the Mozilla Public License 2.0 (MPL-2.0).
+   本项目以构建期依赖方式使用，未修改其源码。
+
+6. libvips / sharp-libvips (https://github.com/libvips/libvips)
+   Copyright (c) 2012-2024 Lovell Fuller and contributors
+   Licensed under the GNU Lesser General Public License v3.0 or later.
+   本项目通过 sharp 以动态加载方式使用预编译二进制。
+
+7. jszip (https://github.com/Stuk/jszip)
+   Copyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso
+   Dual-licensed under the MIT License or GPL-3.0-or-later.
+   本项目选择适用 MIT License。
+
+--------------------------------------------------------------------------------
+
+AI 生成素材的权利声明见 ASSETS.md。
