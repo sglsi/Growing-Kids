@@ -185,8 +185,8 @@
 
 | 方法 | 路径 | 用途 | 入参 | 身份 |
 |---|---|---|---|---|
-| GET | `/api/image/capabilities` | 能力自检（version=3、pipeline_mode、straighten/enhance/erase_v2） | — | 否 |
-| GET | `/api/image/ocr-diagnose` | OCR 诊断（快速/精准路径 + 侧车状态） | — | 否 |
+| GET | `/api/image/capabilities` | 能力自检（version=3、pipeline_mode、straighten/enhance/erase_v2） | — | 否（前端失败自检链，刻意保留匿名） |
+| GET | `/api/image/ocr-diagnose` | OCR 诊断（快速/精准路径 + 侧车状态） | — | 需令牌（2026-12-11 源码收口，未发货；见 R-上线-02） |
 | POST | `/api/image/process` | 图像处理 | `action`(auto\|enhance\|erase\|erase_v2)、`image_url`、`save?`、`use_vlm?`、`manual_regions?`、`strategy?`、`erase_mode?`、`manual_corners?`、`sr_scale?`(2/3/4)、`sr_mode?`、`enhance_preset?`、`multi_modes?` 等 | 需 |
 | POST | `/api/image/wrongq` | 错题区域粗框（VLM + 红笔证据） | `ProcessImageDto` | 需 |
 | POST | `/api/image/extract-wrong` | 错题切块 + 逐块 OCR | `image_url`、`answer_image_keys?` | 需 |

@@ -257,7 +257,7 @@ GK_API_BASE=http://192.168.3.242:3001/api node scripts/verify/run.mjs   # 打真
 #### M09 图像处理管线（10 条）
 
 - 能力自检 capabilities：200 且版本 ≥ 3
-- OCR 诊断端点返回结构化报告
+- OCR 诊断端点返回结构化报告（带令牌；匿名收口由静态门禁 M173 锁，运行时不打 401 断言以免未发货误挂——见 D-243）
 - process 参数校验：缺 image_url → 4xx
 - process 参数校验：非法 action → 4xx
 - process 实跑：enhance（原图档，最省算力）

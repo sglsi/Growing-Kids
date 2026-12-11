@@ -36,7 +36,7 @@
 
 **灰度开关**：`IMG_PIPELINE_MODE` = `gen` | `hybrid` | `new`，**默认 `hybrid`**（`image.controller.ts:58-109`）。能力版本号 `IMAGE_CAPABILITIES_VERSION = 3`。
 
-**探测与诊断**：`GET /api/image/capabilities`（返回 straighten / enhance / erase_v2 可用性）、`GET /api/image/ocr-diagnose`（双引擎连通性诊断）。
+**探测与诊断**：`GET /api/image/capabilities`（返回 straighten / enhance / erase_v2 可用性，**刻意匿名**，前端失败自检链依赖）、`GET /api/image/ocr-diagnose`（双引擎连通性诊断，2026-12-11 起**源码已收口为需令牌**、匿名 401，因每次真跑 OCR 约 20s；⛔ 未换 dist/未发货，生产仍为旧行为，见 `R-上线-02` / D-243）。
 
 ---
 
