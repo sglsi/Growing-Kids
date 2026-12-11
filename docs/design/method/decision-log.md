@@ -9915,5 +9915,15 @@ D-246 让 `gate` 首次全绿，但其边界明确：M18 + M163–M173（12 模�
 ### 五、落盘
 `.github/workflows/ci.yml`（新增 `static-lock` 作业）、`.workbuddy/memory/MEMORY.md`（索引压缩至 14.6KB，
 明细外置 `rules/06`）、`rules/06-发布与验证.md`（§6.1 CI/记账明细）、
-`docs/design/GK-QA-15-测试策略与用例设计.md`（v1.6）、
-`docs/design/GK-QA-21-分模块验证测试报告.md`（v1.10）、本台账、今日日志。
+`docs/design/GK-QA-15-测试策略与用例设计.md`（v1.6→v1.7）、
+`docs/design/GK-QA-21-分模块验证测试报告.md`（v1.10→v1.11）、本台账、今日日志。
+
+### 六、CI 绿色 run 实测（2026-12-11，思傅授权 push 后复核）
+- 授权：思傅「push 吧，拿那次 static-lock 的绿色 run」⇒ push `12f5d19`（static-lock 配置）+ `3c7fe5d`（QA 文档），
+  `c8f5efc..3c7fe5d` 成功；fetch 后本地 ahead 0 / behind 0，远端 HEAD `3c7fe5d`。
+- 真实 run **`48807085198`**（SHA `3c7fe5d`）结论 **`success`**：`静态锁（M18 + M163–M173）` 37s ✅、
+  `静态门禁 + 前端纯函数` 1m2s ✅（含 taro build / ui:check / M12 M13 M16）、`探测接口测试密钥` 2s ✅、
+  `接口契约（M01–M08 + M15）` 无密钥默认 skipped ⇒ **此处边界不变，⛔ 不说"接口已在 CI 阻断"**。
+- 由此 §四 第一条边界闭合：`static-lock` 从「配置已写入 ≠ 生效」升级为**已在 CI 实跑生效、源码红线回归会被阻断**。
+- ⛔ 仍不成立：真机 0、B0 样本不足、生产 dist 未换、未提审 ⇒ **CI 绿 ≠ 可上线**；静态存活审计未执行（3/118≈2.5%）
+  ⇒ 纳入 CI 只增加拦截面，不证明每条断言会变红。
