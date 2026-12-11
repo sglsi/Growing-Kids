@@ -9885,3 +9885,35 @@ D-244 修掉 pnpm 双版本声明、D-244/245 清理了 M16 H1 提案债务后 p
 ### 五、落盘
 `package.json` + `pnpm-lock.yaml`（4 项显式依赖）、`docs/design/GK-QA-15-测试策略与用例设计.md`（v1.5）、
 `docs/design/GK-QA-21-分模块验证测试报告.md`（v1.9）、本台账、今日日志。
+
+---
+
+## D-247（2026-12-11）：M18 + M163–M173 纳入 CI `static-lock` 作业
+
+### 一、背景
+D-246 让 `gate` 首次全绿，但其边界明确：M18 + M163–M173（12 模块 / 89 条，逐次事故沉淀的源码红线）
+只在本地门生效。这些是"改坏源文件→变红"的防复发锁，长期不入 CI 等于防复发记忆没上闸。
+
+### 二、决策
+1. **单列独立 `static-lock` 作业**，不并入 `gate`：失败能单独归因到"哪条历史坑被改坏"，
+   且这些模块不读 dist、不打后端、不需密钥 ⇒ **只需 `pnpm install`，无需 build**。
+2. 作业内容：`node scripts/verify/run.mjs M18 M163 M164 M165 M166 M167 M168 M169 M170 M171 M172 M173`，
+   `working-directory: server`，上传独立 artifact `verify-report-static-lock`。
+3. ⛔ 不用 `continue-on-error`、⛔ 不靠删模块凑绿（配置中两处 `continue-on-error` 均为注释里的禁止警示）。
+
+### 三、事实核验（写配置前实测）
+- `verify:list` 解析：12 模块 / 89 条，与本地试跑一致。
+- 依赖扫描：M169/M170 的 `execFileSync` 是 tsc 单编纯函数（从 `node_modules/typescript` 读，写 `server/.tmp/`）；
+  M18 的 `dist` 字样是注释；**全 12 模块无一处真实读取 dist/build 产物**。
+- 本地等价：gate 全组 + 12 模块一起跑 **RC=0**；单独 static-lock **89/89、8.3s**；`ui-check` 0 违规。
+
+### 四、⛔ 边界（不得宣称）
+- **配置已写入 ≠ CI 生效**：未 push、未见 `static-lock` 作业的绿色 run ⇒ ⛔ 不说"这些红线已在 CI 阻断"。
+- `api-core` 无密钥默认跳过、真机 0、B0 样本不足、生产 dist 未换、未提审 ⇒ **CI 绿 ≠ 可上线**。
+- 静态锁存活审计仍未执行（3/118 ≈ 2.5%）：纳入 CI 只增加拦截面，**不证明断言会变红**。
+
+### 五、落盘
+`.github/workflows/ci.yml`（新增 `static-lock` 作业）、`.workbuddy/memory/MEMORY.md`（索引压缩至 14.6KB，
+明细外置 `rules/06`）、`rules/06-发布与验证.md`（§6.1 CI/记账明细）、
+`docs/design/GK-QA-15-测试策略与用例设计.md`（v1.6）、
+`docs/design/GK-QA-21-分模块验证测试报告.md`（v1.10）、本台账、今日日志。
