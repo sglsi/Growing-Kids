@@ -45,8 +45,13 @@ m.test('能力自检 capabilities：200 且版本 ≥ 3', async (c) => {
   c.ok(!!d.pipeline_mode, '缺少 pipeline_mode')
 })
 
-m.test('OCR 诊断端点返回结构化报告', async (c) => {
-  const res = await c.api('GET', '/image/ocr-diagnose', { timeout: 120000 })
+m.test('OCR 诊断端点返回结构化报告（带令牌；匿名收口由 M173 静态锁）', async (c) => {
+  // 2026-12-11 P0-02：ocr-diagnose 源码已移出 PUBLIC_ROUTES（见 M173）。
+  // 本用例打的是运行中的后端：未换 dist 前仍是旧行为，故这里只断言「带令牌仍 200」
+  // ——这条在新旧后端都成立。匿名 401 的契约不放在运行时断言，避免未发货时误挂；
+  // 换 dist 后在生产真机复验匿名不可调用。
+  const id = await c.ident('main')
+  const res = await c.api('GET', '/image/ocr-diagnose', { token: id.token, timeout: 120000 })
   c.status(res, 200)
   c.ok(res.json?.data !== undefined && res.json?.data !== null, '诊断无 data')
   c.state.ocrDiag = res.json.data
