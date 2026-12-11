@@ -149,7 +149,7 @@ git rev-list --count HEAD..origin/main    # 远端领先，应为 0
 | 5 | 可点击功能键字号 ≥ 12px | 小程序下限 |
 | 6 | 浮层 z-index > 100 | 避免被悬浮保存条遮挡 |
 | 7 | 🔴 **编辑态绝不暴露 LaTeX 源码** | 家长看不懂（见 DD-08 第 10 章） |
-| 8 | 🔴 **光标位置只记 ref，绝不写进 state 再绑 `cursor`** | 微信原生 textarea 收到 cursor 变化会重定位；统一用 `utils/use-caret.ts` |
+| 8 | 🔴 **光标位置只记 ref，绝不写进 state 再绑 `cursor`**；`cursor` 400ms 用过即撤，只有程序化插入/微调时短暂下发，点击定位归原生 | 微信原生 textarea 收到 cursor 变化会重定位；统一用 `utils/use-caret.ts`；输入框两端同一份代码，⛔ 无 iOS 特判/platform 分支（D-226），微调键走 `useCaretNudge()`（D-241） |
 | 9 | 长文本输入无需再写 `maxlength`（`ui/textarea.tsx` 已默认 `-1`） | 微信 textarea **默认 140 字**，不显式给 `-1` 即静默截断 |
 | 10 | 样式优先 Tailwind；**禁止硬编码 px**（`w-[340px]`、`style={{width:'200px'}}`） | Taro `pxtransform` 跨端单位转换，写 px 会不一致 |
 | 11 | 禁止 Tailwind 任意值选择器里的 `[data-...]`、`~`、`[&>*]` | 会生成非法 WXSS 导致预览上传失败 |
