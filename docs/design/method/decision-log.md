@@ -9851,3 +9851,37 @@ P-101~P-104 缺「关联缺口」），一并补齐。
 `docs/design/GK-QA-15-测试策略与用例设计.md`（v1.4：§0/§1.3/§1.5/§1.6/§6.3/§7.3/§8.3/§10/附录 A、B）、
 `docs/design/GK-QA-21-分模块验证测试报告.md`（v1.8：头部/§1/§2/§3/§5/**§2.6**/§7/§8/附录 A）、本台账、今日日志。
 `src/build-meta.ts` 随构建更新（角标 = HEAD），`dist/` 不入库。
+
+---
+
+## D-246（2026-12-11）：CI 首次绿色 run 与 ESLint 传递依赖事故收口
+
+### 一、背景
+D-244 修掉 pnpm 双版本声明、D-244/245 清理了 M16 H1 提案债务后 push 验证，预期 `gate` 能一次跑通。实际连跑 3 次才拿到第一个完整 `success`。
+
+### 二、根因与处置
+| 次序 | run / SHA | 结果 | 根因 | 处置 |
+|---|---|---|---|---|
+| 1 | `48780737393` / `dd96f4c` | 26/27 failure | M13 lint 找不到 `eslint-plugin-import`；它是 `eslint-config-taro` 的传递依赖，本地靠提升可解析，CI pnpm 严格隔离下项目根解析不到 | 显式声明 `eslint-plugin-import@2.32.0` |
+| 2 | `48781252760` / `0120023` | 26/27 failure | 同类问题换到 `@typescript-eslint/eslint-plugin` | 扫全 `eslint-config-taro` 的 plugin/parser 引用，一次补齐剩余 3 项 |
+| 3 | `48781847809` / `7433c51` | ✅ 27/27 success | — | — |
+
+最终 `devDependencies` 新增 4 项：`eslint-plugin-import@2.32.0`、`@typescript-eslint/eslint-plugin@6.21.0`、`@typescript-eslint/parser@6.21.0`、`@babel/eslint-parser@7.28.5`；锁文件同步，`pnpm install --frozen-lockfile` 通过。
+
+🔴 **可移植性根因**：`eslint.config.mjs` 用 `compat.extends('taro/react')`，而 `eslint-config-taro` 以**字符串**引用 plugin/parser；ESLint 从项目根解析这些包，pnpm 严格隔离不会把传递依赖提升到根。本地 `node_modules` 因历史安装顺序恰好可解析 ⇒ **本地绿不等于 CI 绿**。
+
+### 三、验证结果
+- 真实 CI run `48781847809`，HEAD `7433c51`，结论 `success`（exit 0）。
+- `gate` 全步骤通过：checkout → pnpm setup → node setup → install → nest build → taro build:weapp → ui:check → 验证套件 → 上传报告。
+- 验证套件 **27/27 / 18.5s**：M12 13/13、M13 10/10、M16 4/4（H1 105 提案 0 错）。
+- 本机复验：`pnpm install --frozen-lockfile` exit 0、M13 10/10；试跑前后已还原验证结果文件。
+
+### 四、⛔ 边界（不得宣称）
+- `api-core` 作业因无 `GK_SUPABASE_*` 密钥**默认跳过** ⇒ ⛔ 不得说"接口契约已在 CI 阻断"。
+- M18 + M163–M173（本地 89/89）仍未纳入 CI。
+- 真机 0 完成、B0 样本不足、`ocr-diagnose` 生产 dist 未换、未提审 ⇒ **CI 绿 ≠ 可上线**。
+- 静态锁存活审计基线仍未执行（3/118 ≈ 2.5%）。
+
+### 五、落盘
+`package.json` + `pnpm-lock.yaml`（4 项显式依赖）、`docs/design/GK-QA-15-测试策略与用例设计.md`（v1.5）、
+`docs/design/GK-QA-21-分模块验证测试报告.md`（v1.9）、本台账、今日日志。
