@@ -45,7 +45,7 @@
 ### 2.3 ⚠️ 约束快照（当前环境的实测口径，**不是永久铁律**）
 
 > **这一节的性质**：以下是 2026-10 前后在本项目实际环境中**观测到的约束**，它们决定了当时的选型与实现形态。
-> **平台规则、托管能力、网络条件、第三方配额都会变**——例如域名备案补齐、云托管支持多容器、Supabase 换区、配额提升，都会让某条约束失效。
+> **平台规则、托管能力、网络条件、第三方配额都会变**——例如域名备案补齐、云托管支持多容器、数据库换区/换供应商（**2026-11 已由 supabase 新加坡迁至国内自建 PG**）、配额提升，都会让某条约束失效。
 > 因此本文**不把它们当作"必须照此执行"的硬规定**，而是作为"当时为什么这么做"的依据。
 > **复核方法**：变更部署形态或引入新外部依赖前，重新实测下表"复核方式"一列；结论变化即回写本表并在第 11 章记 ADR。
 
@@ -55,7 +55,7 @@
 | C2 | 生产 API 需可备案域名；未备案 ⇒ 只能走微信云托管 `wx.cloud.callContainer` | 决定生产部署形态候选 | 备案完成后直连自有域名即可；复核方式：确认域名备案状态 |
 | C3 | 云托管单容器（不支持 Compose）⇒ NestJS 与 Python OCR 需打进同一镜像 | 影响镜像构建方式 | 平台若支持多容器/边车则解绑；复核云平台最新能力说明 |
 | C4 | `callContainer` 文本响应 ≤100KiB、超时 15s ⇒ 图片不能走文本通道 | 大图改走 `wx.cloud.uploadFile` 换 fileID | 平台放宽即失效；复核官方文档上限值 |
-| C5 | 数据库在 Supabase（新加坡区）⇒ 单次 RTT 高，且 CF IP 间歇被封 | 决定了缓存优先、查询合并、`supabase-dns-pin` 动态优选 | 换区/换供应商后 RTT 与封锁表现都变；复核 `supabase-dns-pin.ts` 探测日志 |
+| C5 | **原**数据库在 Supabase（新加坡区）⇒ 单次 RTT 高、CF IP 间歇被封。**2026-11 已迁国内自建 PG，该约束已消失** | 曾经的「缓存优先、查询合并、`supabase-dns-pin` 动态优选」都源于此 | ✅ 已解除：现为同机 PG（`127.0.0.1:5432`），RTT 可忽略；`supabase-dns-pin.ts` 仅作历史代码保留 |
 | C6 | 单人维护 + AI 协作 ⇒ 架构必须易理解、易回归 | 决定"少抽象、显式 `user_id`、写操作收口"等约定 | 团队规模变化后重新权衡 |
 | C7 | OCR 依赖仓库外 venv 与模型缓存（本机 `D:/AI/gk-ocr-env`） | venv 与缓存必须在仓库外，否则开发者工具文件监听耗尽句柄（EMFILE） | 迁移到容器部署后由镜像承载；复核 `OCR_VENV_DIR` 指向 |
 | C8 | 第三方配额有限（ima 日配额按调用计数、零命中也扣；LLM 各有额度） | 决定持久化答案缓存 + 单题调用次数压缩 | 配额提升或改自建检索后失效；复核接口返回码与供应商后台 |
@@ -80,10 +80,12 @@
        │           │           │           │           │
        ▼           ▼           ▼           ▼           ▼
   ┌────────┐ ┌──────────┐ ┌────────┐ ┌──────────┐ ┌────────────┐
-  │Supabase│ │OCR 引擎   │ │ima 知识库│ │LLM 供应商 │ │百度网盘     │
-  │PG+Store│ │（Python） │ │（自建库）│ │扣子/混元/ │ │（资料库归档）│
+  │Postgres│ │OCR 引擎   │ │ima 知识库│ │LLM 供应商 │ │百度网盘     │
+  │PG+files│ │（Python） │ │（自建库）│ │扣子/混元/ │ │（资料库归档）│
   │        │ │9301 / 9300│ │        │ │DeepSeek  │ │            │
   └────────┘ └──────────┘ └────────┘ └──────────┘ └────────────┘
+  （上图左一框 2026-12-12 更正：原写 Supabase，实为**自建 PostgreSQL 17.11 + 本机盘存储**，
+    REST 能力由 PostgREST(127.0.0.1:3001) 提供；变量名 SUPABASE_* 仅历史命名）
        ▲           ▲                                   │
        │           │                                   ▼
        │           │                          家长在电脑网盘查看
@@ -99,7 +101,7 @@
 |---|---|---|---|
 | 微信小程序 | 家长/孩子 | ⇅ | 唯一终端形态（本期）；H5 仅调试与扫码登录落地页 |
 | NestJS 后端 | 小程序 | ⇅ | 唯一对外 API；前端不直连任何第三方 |
-| Supabase | 后端 | ⇅ | PostgreSQL（业务库）+ Storage（对象存储）；跨境 RTT 高 |
+| 自建数据层（PostgreSQL + PostgREST） | 后端 | ⇅ | 业务库 + 对象存储同机部署，无跨境链路；变量名沿用 `SUPABASE_*` 纯属历史命名 |
 | OCR Python 进程 | 后端 | ⇅ | 快速引擎常驻（工具式）、精准引擎侧车（HTTP 9301），legacy 备份 9300 |
 | ima 知识库 | 后端 | → | 仅 `mode=kb` 搜题使用；⚠️ 订阅库不可通过 API 检索（见 9.3） |
 | LLM 供应商 | 后端 | → | 扣子 → DeepSeek → 混元 降级链；也用于图生图兜底 |
@@ -115,12 +117,12 @@
 | 容器 | 技术栈 | 职责 | 端口 | 协议 | 关键依赖 |
 |---|---|---|---|---|---|
 | 小程序前端 | Taro 4.1.9 + React 18 + Tailwind 4（weapp-tailwindcss）+ 本地 shadcn 风格组件（46 个） | 5 Tab / 13 页面；拍照、编辑、复习、导出 | — | HTTPS `/api` | `PROJECT_DOMAIN` 编译期常量 |
-| 后端 | NestJS 10（Express 适配器），20 controller / 70 处理器 | 业务编排、身份、存储、OCR 调度、AI 编排 | 3001（`0.0.0.0`） | HTTP JSON + multipart | Supabase、OCR、LLM |
+| NestJS 后端 | NestJS 10（Express 适配器），20 controller / 70 处理器 | 业务编排、身份、存储、OCR 调度、AI 编排 | 3000（生产，经 Caddy 8080）/ 3001（本机开发） | HTTP JSON + multipart | 自建 PG/PostgREST、OCR、LLM |
 | OCR 常驻（fast） | Python（venv 外置）+ RapidOCR，`--loop` 工具式调用 | 快速识别（默认路径） | — | 子进程 stdin/stdout | venv、模型缓存 |
 | OCR 侧车（precise） | Python + PaddleOCR PP-StructureV3（FastAPI） | 精准识别、版面分析、摆正 | 9301（legacy 9300） | HTTP `/healthz` `/ppsv3` | venv、`OCR_VENV_DIR` |
 | 唤醒服务 | Node ESM 脚本（`scripts/wake-server.mjs`） | 后端未运行时按需拉起；`/status` `/wake` `/wait-ready` | 3002 | HTTP | Node、OCR 环境变量 |
-| 数据库 | PostgreSQL（Supabase，Session pooler） | **17 张表**（活跃 14 / 空转 2 / 废弃 1） | 5432 | HTTPS PostgREST / `pg` | `SUPABASE_URL`、dns-pin |
-| 对象存储 | Supabase Storage（public `media` 桶）/ 本地盘（回退） | 图片、文档、导出产物 | — | HTTPS / 本地文件 | `STORAGE_DRIVER` |
+| 数据库 | **PostgreSQL 17.11（自建，与后端同机）** | **28 张业务表** + `schema_migrations`（共 29；清单见 GK-ADD-05 §3） | 5432（仅监听 `127.0.0.1`） | HTTP PostgREST（经 Caddy 8080） | `SUPABASE_URL`、`/etc/postgrest/gk.conf` |
+| 对象存储 | **本机盘**（生产 `/var/lib/gk/storage`，`STORAGE_DRIVER=local`）；Supabase Storage 驱动已随旧项目废弃 | 图片、文档、导出产物 | — | HTTPS（`STORAGE_PUBLIC_BASE_URL`）/ 本地文件 | `STORAGE_DRIVER`、`STORAGE_LOCAL_DIR` |
 | 百度网盘（可选） | OpenAPI | 资料库归档副本 | — | HTTPS | AppKey/Secret/refresh_token |
 
 **子进程与窗口纪律**（本机开发态）：所有 Python 派生一律走 `pythonw.exe`（`ocr/python-gui.ts` 的 `toGuiPython()`）+ `windowsHide`，避免控制台窗口弹出；唤醒服务**不得派生任何子进程**（探活用 `process.kill(pid,0)` 与 TCP）。详见 QA-16 与项目记忆。
@@ -131,14 +133,39 @@
 
 | 环境 | 前端 | 后端 | 存储 | 关键前提 / 备注 |
 |---|---|---|---|---|
-| 本地联调 | 微信开发者工具（真机需同 Wi-Fi） | `http://192.168.3.242:3001`（`PROJECT_DOMAIN`）+ 唤醒服务 3002 | Supabase（或 local 驱动） | 防火墙放行 3001/3002；`urlCheck:false`；真机改构建需重新扫码 |
-| 体验版 | 同本地联调地址 | 同上 | Supabase | 每次新构建需重新生成二维码 |
-| 生产（规划） | 微信云托管 | `wx.cloud.callContainer` | Supabase | 改造点：单镜像内含 NestJS + Python OCR；图片走 `uploadFile`；见第 12 章 |
+| 本地联调 | 微信开发者工具（真机需同 Wi-Fi） | `http://192.168.3.242:3001`（`PROJECT_DOMAIN`）+ 唤醒服务 3002 | `STORAGE_DRIVER=local`（supabase 驱动随旧项目一并废弃） | 防火墙放行 3001/3002；`urlCheck:false`；真机改构建需重新扫码 |
+| 体验版 | 同本地联调地址 | 同上 | local | 每次新构建需重新生成二维码 |
+| **生产（已上线，2026-12-12 核实）** | 微信小程序（体验版/正式版） | **腾讯云 L3 `42.192.36.120`**：`gk-api`(:3000) → `Caddy`(:8080/443, `https://deep-root.cn`) | **本机盘 `/var/lib/gk/storage`**（`STORAGE_DRIVER=local` + `STORAGE_PUBLIC_BASE_URL=https://deep-root.cn`） | 详见 §5.1；服务 `gk-api` / `postgrest` / `caddy` 三个 systemd 单元 |
+| 生产（历史规划，**未采用**） | 微信云托管 | `wx.cloud.callContainer` | Supabase | 已放弃：云托管单镜像装不下 NestJS + Python OCR，且云托管与云开发不互通（见 §7.2、ADR 记录） |
+
+### 5.1 生产实况（2026-12-12 逐层核实）
+
+> 这一段是**实测记录**，不是设计意图。凡与上文任何"规划"表述冲突，以此为准。
+
+```
+小程序 ──https──▶ Caddy :8080/:443 (deep-root.cn)
+                    │ 剥离 /rest/v1 前缀，反代两条上游
+                    ├─▶ gk-api   :3000  (NestJS, systemd: gk-api)
+                    └─▶ PostgREST:3001  (systemd: postgrest, /etc/postgrest/gk.conf)
+                              │
+                              ▼
+                     PostgreSQL 17.11 :5432  库 `gk`（29 表 / 44 迁移）
+                     + gk-ppsv3 侧车 :9301（PaddleOCR，按需启动）
+                     + legacy OCR :9300
+```
+
+| 项 | 实际值 |
+|---|---|
+| 数据库 | **自建 PostgreSQL 17.11**（非 supabase 云；变量名 `SUPABASE_*` 是历史命名） |
+| 后端访问数据 | `@supabase/supabase-js` → `http://127.0.0.1:8080`（Caddy）→ PostgREST → PG |
+| 存储 | `local`，`/var/lib/gk/storage`，公网基址 `https://deep-root.cn` |
+| 备份 | `/var/lib/gk/backups`，GKBK v1 全流式；db 每天 / files 每周（见 OPS-18） |
+| ⛔ 本机直连 | PG 只监听 `127.0.0.1`，公网仅开 22/80 ⇒ 查数、迁移、删数据**必须 ssh 上 L3 执行** |
 
 **配置差异要点**：
 
 - `PROJECT_DOMAIN`：编译期注入（`config/index.ts`），H5 端强制空串走 devServer 代理；小程序端取 `process.env.PROJECT_DOMAIN`，缺省 `http://127.0.0.1:3001`。
-- `STORAGE_DRIVER=local|supabase`：默认 `local`（断网可跑），生产显式设 `supabase`。
+- `STORAGE_DRIVER=local|supabase`：**生产实际为 `local`**——配上 `STORAGE_PUBLIC_BASE_URL=https://deep-root.cn` 即可输出 https 公网直链，无需对象存储桶；`supabase` 驱动已随旧项目废弃（2026-12-12 核实）。
 - 本机 OCR 与唤醒服务：`OCR_VENV_DIR`、`PADDLE_PDX_CACHE_HOME`、`XDG_CACHE_HOME` 三项必须在仓库外；由唤醒服务拉起后端时注入。
 - 密钥：`.env.secrets` → `encrypt-env.mjs` 加密为 `.env.secrets.enc` 后随部署包上传，启动时解密（见 ADD-07）。
 
@@ -212,8 +239,8 @@
 | Taro 4.1.9 + React 18 | 跨端小程序 | 一套代码覆盖微信/字节/H5；vite 编译链快 |
 | Tailwind 4 + 本地 shadcn 组件 | 样式 | 无第三方组件库依赖（小程序兼容成本低），令牌集中在 `app.css` |
 | NestJS 10 | 后端框架 | 模块/依赖注入清晰，中间件-守卫-拦截器-过滤器分层明确，适合"读得懂" |
-| PostgreSQL（Supabase） | 业务库 | 托管免运维；JSONB 承载 `content` 灵活结构 |
-| Supabase Storage / 本地盘双驱动 | 对象存储 | 断网可开发（local），生产切 supabase 不改调用方 |
+| PostgreSQL（自建 17.11，国内同机） | 业务库 | JSONB 承载 `content` 灵活结构；2026-11 由 supabase 云迁回同机，延迟由跨境 RTT 降为本地回环 |
+| 本机盘存储（`local` 驱动） | 对象存储 | 配 `STORAGE_PUBLIC_BASE_URL` 即输出 https 公网直链，生产即此配置；不依赖第三方存储服务 |
 | RapidOCR + PaddleOCR(PP-StructureV3) | OCR 双引擎 | 快速引擎秒级、精准引擎版面强，互补；失败可降级 VLM |
 | 内容寻址（sha256）+ 引用计数 | 存储去重 | 同一份内容天然只占一份，删除靠 ref_count 释放 |
 | 自研 LaTeX 渲染（`src/utils/latex.ts`） | 公式显示 | 零依赖，绕开 rich-text 环境限制（见下） |
@@ -227,7 +254,7 @@
 | 扣子 SDK 直连 | 快速接入 Bot | 只认平台运行时注入的 JWT，平台外不可用 ⇒ 改标准 OpenAPI |
 | WorkBuddy 云服务（cloud-service）托管后端 | 免运维部署 | 无容器运行时，跑不了 NestJS + Python |
 | `*.app.workbuddy.host` 当 API 后端 | 免备案域名 | 边缘网关拦 MicroMessenger UA + 无 ICP 备案 |
-| Supabase 静态 IP 池 | 规避 CF IP 封锁 | 已证伪（IP 池会变）⇒ 改 dns-pin 动态优选 + 5min 自愈重探 |
+| Supabase 静态 IP 池 | 规避 CF IP 封锁 | 已证伪（IP 池会变）⇒ 改 dns-pin 动态优选；**迁国内后该问题整体消失**，此项仅存档 |
 | 全局状态管理库（Redux/Zustand） | 跨页状态共享 | 项目规模下得不偿失；`zustand` 已装但零引用，实际用页面局部 state + 服务层缓存 |
 | 看门狗定时拉起后端 | 后端保活 | 每分钟的进程窗口严重干扰用户 ⇒ 改前端驱动的唤醒服务 |
 | WorkBuddy 百度网盘连接器做资料库归档 | 资料同步到网盘 | 只能传文本/URL 转存，传不了 PDF/图片二进制；凭据客户端加密后端拿不到 ⇒ 改后端直连 OpenAPI |
@@ -239,7 +266,7 @@
 | 属性 | 目标 | 手段 | 验证方式 |
 |---|---|---|---|
 | 性能 | 列表首帧快 | 前端 SWR（本地缓存铺首帧）+ 后端 mem-cache（30s + 前缀失效）+ 用户对象 60s 缓存 + 缩略图 | `docs/reports/` RTT 实测；真机首帧观感 |
-| 可用性 | 单点故障不致命 | LLM 降级链、Supabase IP 封锁自愈、OCR 侧车自愈 + 降级 VLM、后端唤醒 + 请求重放、匿名身份降级 | 断依赖演练（见 QA-16 故障剧本） |
+| 可用性 | 单点故障不致命 | LLM 降级链、OCR 侧车自愈 + 降级 VLM、后端唤醒 + 请求重放、匿名身份降级、（历史）Supabase IP 封锁自愈 | 断依赖演练（见 QA-16 故障剧本） |
 | 可维护性 | 改一处知道影响面 | 模块按业务域划分；写操作缓存失效收口在 `api.ts` 的 `invalidateAfter`；跨层约定集中在本文第 10 章 | 新接口按 ADD-06 第 10 章清单执行 |
 | 安全性 | 一人一库不越权 | RLS 未启用 ⇒ 所有查询显式 `.eq('user_id')`；令牌 HMAC 验签；密钥加密部署（详见 ADD-07） | `pnpm --filter server check:isolation` 静态门禁 |
 | 可测试性 | 可单编、可 curl | 纯函数可单编（如 `latex.ts`）；`server/dynamic-tests/` 动态探针；接口可 curl | QA-15 |
@@ -253,7 +280,7 @@
 
 | 系统 | 用途 | 协议 | 凭据位置 | 失败影响 |
 |---|---|---|---|---|
-| Supabase | DB + Storage | HTTPS | `.env`（URL）+ `.env.secrets`（Key） | 核心不可用；靠 dns-pin 自愈 |
+| **自建 PG + PostgREST**（原 Supabase） | DB + Storage | HTTP（本机回环） | `.env`（URL）+ `.env.secrets`（Key） | 核心不可用；同机部署，无跨境链路，无 dns-pin 依赖 |
 | 微信开放平台 | 登录、上传下载、云托管 | HTTPS | `WX_APPID` / `WX_SECRET` | 登录失败；已登录用户不受影响 |
 | 扣子 Coze | LLM（首选） | HTTPS OpenAPI | `COZE_API_TOKEN` / `COZE_BOT_ID` | 降级 DeepSeek |
 | DeepSeek | LLM（次选） | HTTPS | `DEEPSEEK_API_KEY` | 降级混元 |
@@ -264,10 +291,14 @@
 | OCR Python | 识别 | 子进程 / HTTP | 无需凭据（本机 venv） | 失败降级 VLM |
 | 本地 VLM / SBERT（可选） | 增强识别与判定 | HTTP | 未配则禁用 | 回退规则判定 |
 
-### 9.2 Supabase：跨境 RTT 与 IP 封锁
+### 9.2 数据层：自建 PG（原「Supabase 跨境 RTT 与 IP 封锁」，已归档）
 
-- `supabase-dns-pin.ts`：33 个候选 IP 的 TLS 探测优选，5min 自愈重探；**仅 GET 重试一次**（写请求重试可能造成重复写入）。
-- 对象读取一律经后端代理 `/api/storage/files/*`，避免手机直连。
+> 🔴 **本节标题原为「Supabase：跨境 RTT 与 IP 封锁」，描述的事实已不存在**（2026-12-12 核实）。
+> 现状：数据库是**同机自建 PostgreSQL 17.11**，走 `127.0.0.1` 回环，既无跨境 RTT 也无 CF IP 封锁问题。
+> 下列内容仅作历史归档，**不要据此做任何优化或排障**：
+
+- ~~`supabase-dns-pin.ts`：33 个候选 IP 的 TLS 探测优选，5min 自愈重探~~ —— 代码仍在，但对自建 PG **不生效**；若发现它在跑，属历史残留，不必修。
+- 对象读取一律经后端代理 `/api/storage/files/*`：**这条仍有效**（避免手机直连存储、统一鉴权与签名）。
 
 ### 9.3 ima 知识库：三条红线与当前结论
 
@@ -303,7 +334,7 @@
 
 | 依赖挂掉 | 系统表现 | 类型 |
 |---|---|---|
-| Supabase 主库 | 请求失败并提示；dns-pin 自愈重探 | fail-closed（数据不可伪造） |
+| 主库（自建 PostgreSQL） | 请求失败并明确提示；无 dns-pin 类自愈链，靠 systemd 重启 + 备份恢复（见 OPS-18） | fail-closed（数据不可伪造） |
 | OCR 侧车 | 降级 VLM / 快速引擎 | fail-open（能力降级不阻断） |
 | 任一 LLM | 降级下一级；全失败则明确报错 | fail-closed（不伪造答案） |
 | ima / 博查 | 该模式返回空并提示改用其他模式 | fail-closed |
@@ -321,7 +352,7 @@
 1. **全局 `/api` 前缀**：后端 `setGlobalPrefix('api')`；前端禁止漏写、禁止各 service 手写版本段（v2 方案见 ADD-06 第 8 章）。
 2. **数据隔离**：RLS 未启用 ⇒ 所有查询必须显式 `.eq('user_id', userId)`；删除必须 `.select('id')` 校验实际行数。
 3. **只存 `file_key` 不存 URL**：URL 由 `withUrls` 富化；手机打开一律走 `/api/storage/files/*` 代理。
-4. **前端不直连第三方**：LLM、Supabase、网盘一律后端代理。
+4. **前端不直连第三方**：LLM、数据库/存储、网盘一律后端代理。
 5. **查询参数必须清洗**：前端禁止把 `undefined` 拼进 query（会变字符串 `'undefined'`，日期比较直接 500）；后端用 `shared/query-param.ts` 兜底。
 6. **写操作后必须失效缓存**：收口在 `api.ts` 的 `invalidateAfter`；列表写操作必须 **silent 刷新**（置 loading 会让列表塌缩、滚动位置被钳回顶部）。
 7. **上传 purpose 语义**：见 ADD-06 第 6 章；附件类必须 `attach`，误用 `save` 会重复建条目。

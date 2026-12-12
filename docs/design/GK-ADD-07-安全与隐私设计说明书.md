@@ -142,10 +142,10 @@ migrateAnonymousData：把 anonymous_id **以及该 device_id 名下所有历史
 | 驱动 | URL 形态 | 安全性 |
 |---|---|---|
 | `local`（默认） | `http://127.0.0.1:<port>/api/storage/files/<key>` | 走后端静态路由；`resolveLocal()` 做路径逃逸防护（`../` 拒绝） |
-| `supabase` + 公共桶 | 公网直链，**URL 永久有效、无签名过期** | 依赖 **key 不可猜**（形如 `blobs/xx/<64位 sha256>/variant`）+ 不在前端暴露列表 |
-| `supabase` + 私有桶 | 签名 URL（86400s） | `SUPABASE_STORAGE_PUBLIC=false` 开启 |
+| `supabase` + 公共桶 | 公网直链，**URL 永久有效、无签名过期** | 依赖 **key 不可猜**（形如 `blobs/xx/<64位 sha256>/variant`）+ 不在前端暴露列表。**⚠️ 该驱动已废弃，本项目生产不用，仅存档** |
+| `supabase` + 私有桶 | 签名 URL（86400s） | `SUPABASE_STORAGE_PUBLIC=false` 开启。**⚠️ 同上，已废弃** |
 
-⚠️ **当前默认 `STORAGE_DRIVER=local` + `SUPABASE_STORAGE_PUBLIC=true`**。公共桶的"URL 永久有效"是已知取舍：好处是省一次签名 RTT（列表页几十张图差别明显），代价是拿到 URL 的人可永久访问。改造为私有桶 + 签名 URL 的评估已登记 **OPS-18**。
+⚠️ **当前生产（2026-12-12 实测）**：`STORAGE_DRIVER=local` + `STORAGE_PUBLIC_BASE_URL=https://deep-root.cn` ⇒ 图片走本机盘、经后端路由输出 https 公网直链。上表 `supabase` 两行是历史方案对比，`SUPABASE_STORAGE_PUBLIC` 已无实际作用。
 
 ⚠️ **后端代理下载** `/api/storage/files/{file_key}` 同样必须校验归属（文档预览走此路径），不能因为"key 不可猜"就跳过校验。
 

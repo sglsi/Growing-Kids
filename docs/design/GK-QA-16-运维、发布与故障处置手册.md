@@ -11,11 +11,13 @@
 
 | 环境 | 后端地址 | 数据库 / 存储 | 密钥来源 | 域名校验 |
 |---|---|---|---|---|
-| **本地联调（开发库·非现网）** | `http://192.168.3.242:3001`（`.env.local` 的 `PROJECT_DOMAIN`）；本机 3001 开发后端 | **Supabase 云 `yjsuzunoxvyrblhuigpv` + `STORAGE_DRIVER=supabase`**（迁库后遗留的开发库，⚠️ 无真实用户数据） | 本机 `server/.env` / `.env.secrets` / `.env.migrate` | `urlCheck:false`（临时） |
+| **本地联调（开发库·非现网）** | `http://192.168.3.242:3001`（`.env.local` 的 `PROJECT_DOMAIN`）；本机 3001 开发后端 | 🔴 **Supabase 云 `yjsuzunoxvyrblhuigpv`（**已撤销**）+ `STORAGE_DRIVER=supabase`**（迁库后遗留的开发库）。**2026-12-12 复核实测：该云项目已被撤销**，任何建号/查库都返回 `HTTP 401 {"message":"Unregistered API key"}` ⇒ **本地后端当前连不上库、接口层套件跑不通**（不是代码缺陷、也不是密码错）；要跑须另备独立测试库 | 本机 `server/.env` / `.env.secrets` / `.env.migrate` | `urlCheck:false`（临时） |
 | **体验版** | 同本地 或 `https://deep-root.cn` | 按所连后端而定 | 同上 | **开启** |
 | **生产（现网）** | `https://deep-root.cn`（L3 单机 `42.192.36.120`：Caddy + PG + PostgREST + Node 同机，2026-11-04 起 HTTPS） | **同机 PostgreSQL `gk`**：`SUPABASE_URL=http://127.0.0.1:8080`（PostgREST）+ `STORAGE_DRIVER=local` + `STORAGE_PUBLIC_BASE_URL=http://42.192.36.120` | `/etc/gk/secrets.env`（600）+ `/opt/gk/server/.env` / `.env.secrets` | 开启 |
 
 🔴 **两套库别搞混（2026-11-05 实测订正）**：本地 `server/.env` / `.env.migrate` 仍指向迁库后遗留的 Supabase 云**开发库**，而**现网数据只在 L3 的同机 PG `gk` 里**。L3 的 PG 只监听 `127.0.0.1:5432`、公网仅暴露 22/80 ⇒ 本机直连不上生产；本机验证套件（`verify`）、默认连库的运维脚本造的数据只会进开发库，**不会污染 L3**。凡涉及「现网数据」的查询、审计、删除，**一律 ssh 上 L3 在服务器上执行**（见 §3.1）。⚠️ 本表历史版本曾把生产行写成「同上（Supabase 新加坡 + local 驱动）」，是错的，v1.42 已订正。
+
+🔴 **2026-12-12 更新（本地开发库已不存在）**：上面「本机套件造的数据只进开发库」的前提**已不成立**——那份 Supabase 云开发库被撤销了（`Unregistered API key`），本机套件现在连不上任何库。要跑接口层必须先**自建独立测试库 + 独立 `.env`**：⛔ 不得指向生产 `gk`（用例含大量写操作、teardown 至今未实现，必留残留）；测完即 drop，不留常驻服务（临时服务会额外拉起 OCR 常驻进程，占内存）。
 
 **本地联调前置条件**：真机需同 Wi-Fi + 防火墙放行 3001 + `urlCheck:false`；H5 端 `PROJECT_DOMAIN` 恒空串（同源）。
 

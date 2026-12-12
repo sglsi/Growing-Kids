@@ -2,8 +2,14 @@
 
 > 编号：GK-ADD-05 ｜ 版本：v1.3 ｜ 日期：2026-11-04 ｜ 状态：**正文完成**
 > 读者：后端 / 运维 ｜ 上游：SRS-01、ADD-04 ｜ 下游：DD-09、DD-10、DD-11、DD-12、DD-14、QA-16
-> 定位：**17 张表**（活跃 14 + 空转 2 + 废弃 1）的权威说明。**含数据字典**（原 SRS-03 的数据字典部分并入第 5 章）。
-> ⚠️ 口径校正：v0.0 提纲记 15 张，现按 `migrations/` 实际为 **17 张**——2026-10-24 后新增 `answer_cache`（0014）与 `ocr_results`（0016）。
+> 定位：数据层权威说明，含数据字典（原 SRS-03 的数据字典部分并入第 4 章）。
+> 🔴 **现状校准（2026-12-12，生产 `42.192.36.120` 实测）**：生产 public schema 共 **29 张表**
+> = 业务表 **28 张** + 迁移记录表 `schema_migrations` 1 张（迁移 44 条，与 `migrations/*.sql` 44 个文件一致）。
+> 本文 v1.3 登记 **18 张**（含 1 张已废弃的 `health_check`），另有 **10 张本文尚未建字典**：
+> `async_jobs`(0020)、`review_events`(0021)、`question_objects`(0026)、`question_figures`(0028)、
+> `question_inline_figures`(0029)、`question_inline_done`(0030)、`doc_convert_done`(0031)、
+> `library_folders`(0033)、`document_folders`(0037)、`library_ocr_jobs`(0039)。
+> ⇒ **不得再把「17 张表」当作表总数**；表清单以 `migrations/` + 生产 `pg_tables` 为准，字典缺口见 §3.1。
 > 唯一真相源：**`migrations/*.sql`**。代码里 `.from('表名')` 的静态扫描**不完整**（部分访问走 RPC / 常量变量 / raw SQL），不得作为表清单依据。
 
 ---
@@ -14,13 +20,13 @@
 
 | 项 | 取值 / 约定 |
 |---|---|
-| 引擎 | PostgreSQL（Supabase 托管，新加坡 region） |
-| 连接方式 | **Session pooler（IPv4）**，后端统一走 `@supabase/supabase-js` + **service_role key** |
-| 用户名形态 | 必须是 `postgres.<project-ref>`；pooler 主机**只能从 Connect 面板复制**，不可手拼 |
-| 连接串获取 | 见 `docs/获取DATABASE_URL-操作指引.md`。**本文不记录任何密钥** |
-| 迁移执行 | `node server/scripts/migrate.mjs`（见 1.2） |
-| 迁移专用账号 | 低权角色 `migrator`（`server/scripts/setup-migrator-role.sql`），凭据放 `server/.env.migrate`（不进仓库） |
-| ORM | **无 ORM**。全项目手写 supabase 查询构造器；`schema.ts` 仅作 drizzle 内省留档，不参与运行时 |
+| 引擎 | **PostgreSQL 17.11（自建，国内 L3 同机）**，库 `gk`。2026-11 由 Supabase 云（新加坡区）迁入，旧项目已撤销 |
+| 连接方式 | 后端 `@supabase/supabase-js` → **PostgREST（`127.0.0.1:3001`）** → 同机 PostgreSQL（`:5432`）。**无 pooler、无跨境链路**；变量名 `SUPABASE_*` 是历史命名 |
+| 认证 | PostgREST 配置 `/etc/postgrest/gk.conf`：`db-anon-role=gk_rest_anon`、认证角色 `authenticator`；写入用 `.env.secrets` 里的 service key。**不是** supabase 的 `postgres.<project-ref>` |
+| 实际角色清单 | `gk_owner`（库 owner）、`gk_rest_anon`（REST 匿名）、`authenticator`（PostgREST 连接）、`service_role`、`gk_backup`（备份，必须 `bypassrls`）、`gk_drill`（演练）。**生产不存在 `migrator` 角色**（v1.3 曾如此记载，已订正） |
+| 连接串获取 | 服务器 `/opt/gk/server/.env.migrate`；PG 只监听 `127.0.0.1`、公网仅开 22/80 ⇒ **本机直连不上，须 ssh 上去跑脚本**。本文不记录任何密钥 |
+| 迁移执行 | `node server/scripts/migrate.mjs`（见 1.2）；生产在 L3 上以 `gk` 用户执行 |
+| ORM | **无 ORM**。全项目手写 supabase 查询构造器（实际打的是 PostgREST 兼容层）；`schema.ts` 仅作 drizzle 内省留档，不参与运行时 |
 
 ### 1.2 迁移器用法
 
@@ -94,6 +100,12 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 
 ## 3. 表清单与职责
 
+> 🔴 **本表已按生产实测补齐（2026-12-12）**：v1.3 只登记到 18 行且头部误记「17 张」。
+> 现补入 19–28 行的 10 张表（全部由 0020–0039 迁移新增，此前漏登）。
+> 生产 public schema 共 29 张：本表 **28 张（含 1 张废弃 `health_check`）** + `schema_migrations`。
+> ⚠️ 第 4 章数据字典**尚未覆盖**这 10 张（已知缺口，不得据本文反推字段）；
+> 需要字段详情时以 `migrations/<对应文件>` 为准。
+
 | # | 表 | 一句话职责 | 状态 | 主要写入方 |
 |---|---|---|---|---|
 | 1 | `users` | 用户身份（登录 / 匿名 / 设备），隔离根 | 活跃 | `users.service.ts`（`auth-token.ts` 解析后 upsert） |
@@ -114,6 +126,16 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | 16 | `knowledge_articles` | AI 对话知识库（**全局表**，内容进 system prompt，后台维护） | **活跃**（全局） | 后台（走 `requireAdmin`），读：`chat.service.ts` `getActiveArticles()` |
 | 17 | `health_check` | 运维探针（历史遗留） | **废弃** | 无 |
 | 18 | `netdisk_files` | 百度网盘资料索引（元数据 + 按需抽取的正文缓存，0022） | 活跃 | `netdisk-search.service.ts` |
+| 19 | `async_jobs` | 长任务队列（图像增强/高清扩展 >60s 走异步轮询，0020） | 活跃 | `jobs.service.ts` |
+| 20 | `review_events` | 复习行为事件流水（做对/做错的唯一够格指标来源，0021） | 活跃 | `timeline.service.ts` |
+| 21 | `question_objects` | 题目内部对象（题干/选项/解析分段，v3 结构化存储，0026） | 活跃 | `shared/question-object-store.ts` |
+| 22 | `question_figures` | 题目配图定位记录（几何/图注，0028） | 活跃 | `shared/question-figure-mode.ts`、`image.service.ts` |
+| 23 | `question_inline_figures` | 题干内嵌小图（行内图 run 切分，0029） | 活跃 | `shared/inline-figure-runs.ts` |
+| 24 | `question_inline_done` | 行内图处理完成标记（幂等去重，0030） | 活跃 | `image.service.ts`、`pdf.service.ts` |
+| 25 | `doc_convert_done` | 文档转 PDF 完成标记（幂等，0031） | 活跃 | `document.service.ts` |
+| 26 | `library_folders` | 资料库文件夹树（0033） | 活跃 | `library-folder.service.ts` |
+| 27 | `document_folders` | 生成文档文件夹树（0037，同时含 subject 字段变更） | 活跃 | `document-folder.service.ts` |
+| 28 | `library_ocr_jobs` | 资料库 OCR 检索索引任务（0039） | 活跃 | `library-ocr-index.service.ts` |
 
 ---
 

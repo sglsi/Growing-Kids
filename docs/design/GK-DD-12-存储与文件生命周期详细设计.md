@@ -19,14 +19,15 @@
 
 | 驱动 | 存储位置 | URL 形态 | 持久性 | 跨设备可见 |
 |---|---|---|---|---|
-| **`local`**（默认） | 本地盘 `STORAGE_LOCAL_DIR`（默认 `<cwd>/.local-storage`） | `http://127.0.0.1:{port}/api/storage/files/{key}` | 依本地盘 | ❌ 仅本机 |
-| **`supabase`** | Supabase Storage，bucket `media` | 公共桶公网直链 / 私有桶签名 URL | 高 | ✅ |
+| **`local`**（默认，**生产在用**） | 本地盘 `STORAGE_LOCAL_DIR`（默认 `<cwd>/.local-storage`；生产 `/var/lib/gk/storage`） | 配 `STORAGE_PUBLIC_BASE_URL` ⇒ `https://deep-root.cn/api/storage/files/{key}`（公网直链）；未配 ⇒ `http://127.0.0.1:{port}/...` | 依本地盘（靠 OPS-18 备份链） | ✅（配基址后公网可见） |
+| **`supabase`** | Supabase Storage，bucket `media` | 公共桶公网直链 / 私有桶签名 URL | 高 | ✅ **驱动已随旧项目废弃（2026-12-12），本项目不用** |
 
 - 切换：`STORAGE_DRIVER=local|supabase`；桶名 `SUPABASE_STORAGE_BUCKET`（默认 `media`）；公共桶开关 `SUPABASE_STORAGE_PUBLIC`（默认 `true`）。
+- 🔴 **关键**：`local` 驱动的公网可访问性由 `STORAGE_PUBLIC_BASE_URL` 决定（`storage.service.ts:138`：有基址就直接返回基址，否则回落 `http://127.0.0.1:<port>`）。生产设的是 `https://deep-root.cn`，所以「local 只能本机看」的说法**不成立**。
 - ⚠️ `local` 驱动的 `resolveLocal()` 做**路径逃逸防护**（`../` 拒绝）。
 - 相关：`blob_objects` 表（内容寻址）、`ref_count` 引用计数、`ingest.service.ts`。
 
-**当前生产配置**：`STORAGE_DRIVER=local`（本机 3001 联调）+ `SUPABASE_STORAGE_PUBLIC=true`。
+**当前生产配置（2026-12-12 实测）**：`STORAGE_DRIVER=local` + `STORAGE_LOCAL_DIR=/var/lib/gk/storage` + `STORAGE_PUBLIC_BASE_URL=https://deep-root.cn`（`SUPABASE_STORAGE_*` 三项已无实际作用）。
 
 ---
 
