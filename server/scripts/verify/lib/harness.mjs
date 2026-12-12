@@ -16,7 +16,30 @@
 //   GK_API_BASE=http://192.168.3.242:3001/api node scripts/verify/run.mjs
 // ============================================================
 
+import fs from 'fs'
+
 export const BASE = (process.env.GK_API_BASE || 'http://127.0.0.1:3001/api').replace(/\/+$/, '')
+
+/**
+ * 当前「执行主机形态」——用于给只能在生产机上跑的用例做显式 skip（D-250）。
+ *
+ * 为什么需要：M14 的「健康探针退出码 0」会去读 `/var/lib/gk/backups`、
+ * 并直连 `127.0.0.1:3000`。在开发机/隧道模式下这条用例**必然**失败，
+ * 但那是**执行位置**问题，不是产品缺陷。把它记成 FAIL 会稀释失败信号
+ * （2026-12-12 的 231 条里就有 1 条是这么红的）。
+ *
+ * 判据：显式 `GK_VERIFY_HOST` 优先；否则用生产标志目录自动识别。
+ * 生产机上该目录由 D-154 备份链必然存在，开发机/容器里不存在。
+ */
+export const VERIFY_HOST = process.env.GK_VERIFY_HOST || detectHost()
+
+function detectHost() {
+  try {
+    return fs.existsSync('/var/lib/gk/backups') ? 'production' : 'local'
+  } catch {
+    return 'local'
+  }
+}
 
 const RUN_TAG = process.env.GK_RUN_TAG || `verify-${Date.now().toString(36)}`
 
@@ -36,9 +59,17 @@ export class Module {
     this.ctx = null
   }
 
-  /** 注册一个用例；fn 抛 AssertError 记 FAIL，抛其它错误记 ERROR */
-  test(name, fn) {
-    this.cases.push({ name, fn })
+  /**
+   * 注册一个用例；fn 抛 AssertError 记 FAIL，抛其它错误记 ERROR。
+   *
+   * @param {string} name
+   * @param {(c:any)=>Promise<void>|void} fn
+   * @param {{requireHost?: 'production'|'local'}} [opts]
+   *   requireHost：该用例只在指定主机形态下成立。不匹配时记 **SKIP**
+   *   （不计入通过、不计入失败、不参与退出码），理由会写进报告。
+   */
+  test(name, fn, opts = {}) {
+    this.cases.push({ name, fn, requireHost: opts.requireHost })
   }
 }
 
@@ -50,6 +81,8 @@ export class Runner {
     this.identCache = new Map()
     this.startedAt = Date.now()
     this.tmpFiles = []
+    /** 执行主机形态（production / local），供 requireHost 用例判定 */
+    this.host = VERIFY_HOST
   }
 
   register(mod) {
@@ -95,7 +128,9 @@ export class Runner {
         module: mod.title, id: mod.id, name: current?.name || '(未命名)',
         ok, kind, detail: trunc(detail), ms: current ? Date.now() - current.t0 : 0,
       })
-      const mark = ok ? '  \x1b[32mPASS\x1b[0m' : '  \x1b[31mFAIL\x1b[0m'
+      const mark = kind === 'skip'
+        ? '  \x1b[33mSKIP\x1b[0m'
+        : (ok ? '  \x1b[32mPASS\x1b[0m' : '  \x1b[31mFAIL\x1b[0m')
       console.log(`${mark} ${mod.id} ${current?.name}${ok ? '' : `\n        ↳ ${trunc(detail, 200)}`}`)
     }
 
@@ -142,17 +177,23 @@ export class Runner {
       _begin(c) { current = c },
       _pass() { record(true, 'pass', '') },
       _fail(kind, err) { record(false, kind, err?.message || String(err)) },
+      /** 主机形态不匹配：记 SKIP（不通过也不失败，但必须留理由） */
+      _skip(reason) { record(false, 'skip', reason) },
     }
   }
 
   async run(filter = []) {
-    console.log(`\n\x1b[1m分模块验证套件\x1b[0m  目标：${BASE}\n${'─'.repeat(64)}`)
+    console.log(`\n\x1b[1m分模块验证套件\x1b[0m  目标：${BASE}  主机形态：${this.host}\n${'─'.repeat(64)}`)
     for (const mod of this.modules) {
       if (filter.length && !filter.includes(mod.id)) continue
-      console.log(`\n\xb1[36m▸ ${mod.id} ${mod.title}\x1b[0m`)
+      console.log(`\n\x1b[36m▸ ${mod.id} ${mod.title}\x1b[0m`)
       for (const c of mod.cases) {
         c.t0 = Date.now()
         mod.ctx._begin(c)
+        if (c.requireHost && c.requireHost !== this.host) {
+          mod.ctx._skip(`需在 ${c.requireHost} 主机运行，当前 ${this.host}（GK_VERIFY_HOST 可覆盖）`)
+          continue
+        }
         try {
           await c.fn(mod.ctx)
           mod.ctx._pass()
@@ -166,17 +207,32 @@ export class Runner {
 
   report() {
     const total = this.rows.length
-    const failed = this.rows.filter((r) => !r.ok)
+    const skipped = this.rows.filter((r) => r.kind === 'skip')
+    // ⚠️ skip 行 ok=false 只是沿用既有字段语义，判定时必须先按 kind 排掉，
+    //    否则「本地没跑生产探针」会被算成产品失败，稀释失败信号。
+    const failed = this.rows.filter((r) => !r.ok && r.kind !== 'skip')
+    const passed = total - failed.length - skipped.length
     const byModule = new Map()
     for (const r of this.rows) {
       const k = `${r.id} ${r.module}`
-      if (!byModule.has(k)) byModule.set(k, { total: 0, failed: 0, rows: [] })
+      if (!byModule.has(k)) byModule.set(k, { total: 0, failed: 0, skipped: 0, rows: [] })
       const m = byModule.get(k)
       m.total++
-      if (!r.ok) m.failed++
+      if (r.kind === 'skip') m.skipped++
+      else if (!r.ok) m.failed++
       m.rows.push(r)
     }
-    return { total, passed: total - failed.length, failed: failed.length, rows: this.rows, byModule, sec: (Date.now() - this.startedAt) / 1000 }
+    return {
+      total,
+      executed: total - skipped.length,
+      passed,
+      failed: failed.length,
+      skipped: skipped.length,
+      rows: this.rows,
+      byModule,
+      host: this.host,
+      sec: (Date.now() - this.startedAt) / 1000,
+    }
   }
 }
 

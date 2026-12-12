@@ -16,50 +16,88 @@ const OUT_DIR = path.join(ROOT, 'docs', 'test')
 function pct(n, d) { return d ? `${((n / d) * 100).toFixed(1)}%` : '—' }
 
 export function printSummary(rep) {
-  const { total, passed, failed, byModule, sec } = rep
+  const { total, passed, failed, skipped = 0, byModule, sec } = rep
   console.log(`\n${'─'.repeat(64)}`)
-  console.log(`\x1b[1m汇总\x1b[0m  用例 ${total}｜通过 \x1b[32m${passed}\x1b[0m｜失败 \x1b[31m${failed}\x1b[0m｜耗时 ${sec.toFixed(1)}s\n`)
-  console.log('模块'.padEnd(34) + '用例'.padEnd(8) + '通过'.padEnd(8) + '失败'.padEnd(8))
+  console.log(`\x1b[1m汇总\x1b[0m  用例 ${total}（执行 ${total - skipped}｜跳过 ${skipped}）｜通过 \x1b[32m${passed}\x1b[0m｜失败 \x1b[31m${failed}\x1b[0m｜耗时 ${sec.toFixed(1)}s\n`)
+  console.log('模块'.padEnd(34) + '用例'.padEnd(8) + '通过'.padEnd(8) + '失败'.padEnd(8) + '跳过')
   for (const [k, m] of byModule) {
-    const color = m.failed ? '\x1b[31m' : '\x1b[32m'
+    // ⚠️ 先把每格补齐宽度再上色：ANSI 转义也算字符长度，
+    //    `\x1b[31m0\x1b[0m`.padEnd(8) 会补不够，列就串位（失败 1 跳过 1 会印成 "11"）。
+    const pass = m.total - m.failed - (m.skipped || 0)
+    const failCell = String(m.failed).padEnd(8)
     console.log(
-      k.padEnd(34) + String(m.total).padEnd(8) + String(m.total - m.failed).padEnd(8) + `${color}${m.failed}\x1b[0m`.padEnd(8),
+      k.padEnd(34) + String(m.total).padEnd(8) + String(pass).padEnd(8)
+      + (m.failed ? `\x1b[31m${failCell}\x1b[0m` : failCell)
+      + String(m.skipped || 0),
     )
+  }
+  if (skipped) {
+    console.log('\n\x1b[33m跳过明细\x1b[0m（主机形态不匹配，非产品问题）')
+    for (const r of rep.rows.filter((x) => x.kind === 'skip')) {
+      console.log(`  · [${r.id}] ${r.name}\n    ${r.detail}`)
+    }
   }
   if (failed) {
     console.log('\n\x1b[31m失败明细\x1b[0m')
-    for (const r of rep.rows.filter((x) => !x.ok)) {
+    for (const r of rep.rows.filter((x) => !x.ok && x.kind !== 'skip')) {
       console.log(`  · [${r.id}] ${r.name}\n    ${r.detail.replace(/\n/g, '\n    ')}`)
     }
   }
   console.log('')
 }
 
+/**
+ * 落盘报告。
+ *
+ * @param meta 必须带 `git` 与 `env`（GK-QA-15 §4.7 P1-2）：没有 commit 与
+ *   运行环境的报告无法跨轮对比 —— 2026-12-12 那次就只有 base/total，
+ *   事后无法回答「这份结果对应哪份代码、哪个后端」。
+ */
 export function writeReports(rep, meta = {}) {
   fs.mkdirSync(OUT_DIR, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const rows = rep.rows
+  const skipped = rep.skipped ?? rows.filter((r) => r.kind === 'skip').length
+  const failRows = rows.filter((r) => !r.ok && r.kind !== 'skip')
+  const skipRows = rows.filter((r) => r.kind === 'skip')
 
   // ---- JSON（机器可读，便于比对历史） ----
   const jsonPath = path.join(OUT_DIR, `verify-results.json`)
   fs.writeFileSync(jsonPath, JSON.stringify({
     run_at: new Date().toISOString(),
     base: meta.base,
-    total: rep.total, passed: rep.passed, failed: rep.failed,
+    host: rep.host ?? meta.host,
+    git: meta.git ?? null,
+    env: meta.env ?? null,
+    total: rep.total,
+    executed: rep.executed ?? (rep.total - skipped),
+    passed: rep.passed,
+    failed: rep.failed,
+    skipped,
     sec: Number(rep.sec.toFixed(2)),
     rows,
   }, null, 2), 'utf8')
 
   // ---- Markdown（人读，贴进测试文档） ----
   const lines = []
-  lines.push('| 模块 | 用例 | 通过 | 失败 | 通过率 |')
-  lines.push('|---|---:|---:|---:|---:|')
+  lines.push('| 模块 | 用例 | 通过 | 失败 | 跳过 | 通过率 |')
+  lines.push('|---|---:|---:|---:|---:|---:|')
   for (const [k, m] of rep.byModule) {
-    lines.push(`| ${k} | ${m.total} | ${m.total - m.failed} | ${m.failed} | ${pct(m.total - m.failed, m.total)} |`)
+    const sk = m.skipped || 0
+    lines.push(`| ${k} | ${m.total} | ${m.total - m.failed - sk} | ${m.failed} | ${sk} | ${pct(m.total - m.failed - sk, m.total - sk)} |`)
   }
-  lines.push(`| **合计** | **${rep.total}** | **${rep.passed}** | **${rep.failed}** | **${pct(rep.passed, rep.total)}** |`)
+  lines.push(`| **合计** | **${rep.total}** | **${rep.passed}** | **${rep.failed}** | **${skipped}** | **${pct(rep.passed, rep.total - skipped)}** |`)
 
-  const failRows = rows.filter((r) => !r.ok)
+  if (skipRows.length) {
+    lines.push('')
+    lines.push('### 跳过明细')
+    lines.push('')
+    lines.push('| 模块 | 用例 | 原因 |')
+    lines.push('|---|---|---|')
+    for (const r of skipRows) {
+      lines.push(`| ${r.id} | ${r.name} | ${String(r.detail).replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`)
+    }
+  }
+
   if (failRows.length) {
     lines.push('')
     lines.push('### 失败明细')
@@ -71,11 +109,15 @@ export function writeReports(rep, meta = {}) {
     }
   }
 
+  const g = meta.git || {}
+  const e = meta.env || {}
   const mdPath = path.join(OUT_DIR, 'verify-summary.md')
   fs.writeFileSync(mdPath, [
     `# 分模块验证结果（自动生成）`,
     '',
     `> 运行时间：${new Date().toISOString()} ｜ 目标：${meta.base} ｜ 耗时 ${rep.sec.toFixed(1)}s`,
+    `> 代码版本：\`${g.sha || '(未知)'}\`${g.branch ? ` @ ${g.branch}` : ''}${g.dirty ? `（**工作区有 ${g.dirty_files} 个未提交改动，结果≠该 commit**）` : '（工作区干净）'}`,
+    `> 执行主机形态：${rep.host ?? meta.host ?? '(未知)'} ｜ Node ${e.node || '?'} / ${e.platform || '?'} ｜ 后端库：${e.db_provider || '(unset)'}`,
     `> 由 \`server/scripts/verify/run.mjs\` 生成，请勿手工编辑。`,
     '',
     ...lines,
