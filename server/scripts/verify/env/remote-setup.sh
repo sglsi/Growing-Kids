@@ -42,7 +42,9 @@ sudo -n -u postgres psql -q -d "$DB" -f /tmp/gk_qa_migr.sql >> /tmp/gk_qa_import
 sudo -n -u postgres psql -d "$DB" -tAc "select 'tables=' || (select count(*) from information_schema.tables where table_schema='public') || ' migrations=' || (select count(*) from schema_migrations) || ' users=' || (select count(*) from users);" || fail "verify db"
 
 echo "=== 2. 产物落位（解压当前 HEAD 的 dist）==="
-rm -rf "$RUN" /tmp/gk-qa-storage
+# 注意：/tmp/gk-qa-storage 里的文件属主是 gk（临时后端写的），
+# 不带 sudo 的 rm 会 Permission denied 并**静默留下旧 blob**，进而影响上传去重类用例。
+sudo -n rm -rf "$RUN" /tmp/gk-qa-storage || fail "清理旧运行目录"
 sudo -n mkdir -p "$SRV/dist" /tmp/gk-qa-storage || fail "mkdir"
 sudo -n tar xzf "$TGZ" -C "$SRV/dist" || fail "解压 dist"
 sudo -n ln -sfn /opt/gk/server/node_modules "$SRV/node_modules"     # 依赖复用生产（同 package.json）
