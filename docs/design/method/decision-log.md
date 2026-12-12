@@ -10074,3 +10074,86 @@ teardown：3 单元 inactive、`gk_qa` 已 drop、`/tmp/gk-qa*` 与三个启动�
 
 ### 六、落盘
 `docs/reports/接口层-231条-独立测试库-20261212-修正后重跑.md`（正文）、同名 `-verify-summary.md` / `-verify-results.json`（证据）、`server/scripts/verify/{run.mjs,lib/harness.mjs,lib/reporter.mjs,modules/11,14,15,28}`（代码）、本台账、今日日志。
+
+---
+
+## D-251（2026-12-12）：测试环境改用「当前 HEAD 构建的 dist」+ 产物一致性阻断闸门，根治接口层 dist/src 混载
+
+### 一、问题（被思傅点出并要求修掉）
+接口层 231 条的结论一直无法回答「到底在测哪份代码」：接口打的是生产机上 **2026-11-13 23:25 构建的 `dist`**（搭建脚本 `cp -al /opt/gk/server/dist` 硬链现成产物），而静态模块/单编断言读的是**本地 HEAD 的 `src`**。
+实证：本地 HEAD 构建产物 657 文件，与生产旧 dist 相差 **157 个文件**。两侧拼成一份"全绿"，绿灯没有明确语义。
+
+### 二、根因（不是"这次忘了换"）
+每次跑接口层都是**手写临时命令**：建库 → 硬链 dist → 起三个单元 → 开隧道。其中"拿 dist"最省事且唯一现成的来源就是生产目录 ⇒ **默认行为就是跑旧产物**。
+只要没有可复现脚本 + 没有校验，换人、换机、隔一周都会以同样方式复发。
+
+### 三、改动（两层，都落在测试侧，零产品代码）
+1. **固化环境搭建** `server/scripts/verify/env/`：
+   `build-dist.mjs`（全量重建，先删 tsbuildinfo → 逐文件 sha256 → 树指纹 → ustar 打包 → `--upload`）、
+   `fingerprint.mjs`（同算法远端复核，单文件零依赖）、`start-api.sh`、`rest-proxy.js`、
+   `remote-setup.sh`（建 gk_qa + 解压 + **指纹复核** + 起 3002/3003/3004 + 隔离核对）、`remote-teardown.sh`。
+   · 打包用 Node 内置 ustar，不用系统 tar：Windows bsdtar 对盘符路径 + `-C` 直接 `Command failed`，zip 又要求远端装 unzip。
+   · `remote-setup.sh` 清 `/tmp/gk-qa-storage` **必须带 sudo**：属主是 gk，不加会 Permission denied 并**静默留旧 blob**，污染上传去重用例（本轮实踩）。
+2. **产物一致性阻断闸门** `run.mjs#collectArtifact()`：读 `build-dist` 写的 `.tmp/verify-artifact.json`，在**跑用例前**校验——
+   产物 commit ≠ 当前 HEAD ⇒ `exit 1`；产物构建时工作区 dirty ⇒ `exit 1`（除非显式 `GK_ALLOW_DIRTY_ARTIFACT=1`）；
+   元数据缺失 ⇒ 记 `known:false`，报告标「身份未知」，⛔ 不得声称对应某 commit。
+   reporter 随之在 JSON 增 `artifact{sha,dirty_at_build,tree_fingerprint,files,built_at,matches_head}`，Markdown 在「代码版本」下一行紧跟「后端产物」。
+
+### 四、实证
+- 本地三次全量构建指纹一致（`af89a192e984c872…` / 657 文件 / 3.50 MiB）⇒ 构建可重复。
+- 远端解压后 `TREE/FILES` 与本地**逐字节一致** ⇒ 上传无损。
+- 本地 Node v22.23.4 构建 → 生产 **Node v20.20.2 启动正常**，全路由注册、OCR 常驻就绪。
+- 闸门自检：dirty 产物无放行 ⇒ `exit 1` 且不跑用例（实测）；放行后才继续。
+
+### 五、重跑（唯一一次可信的接口层全量）
+链路：本地套件 → 隧道 13003 → 临时 `gk-api:3003`（**HEAD 产物**）→ `/rest/v1` 代理 3004 → PostgREST 3002 → `gk_qa`。
+**231 条 / 执行 230 / 通过 230 / 失败 0 / 跳过 1 / 85.8s / exit 0**；
+`git.sha=7517ebc…`（`dirty=false`）与 `artifact.sha=7517ebc…`（`matches_head=true`）**同指一个 commit**。
+隔离：`gk_qa` 29 表/44 迁移，生产 `gk` **52 users / 29 表未变**，生产三服务 active、健康 200；收尾 3 单元 inactive、`gk_qa` drop、端口释放、隧道关闭。
+
+### 六、顺带暴露的生产 P0（见 D-252）
+M14 那条 `requireHost=production` 的 SKIP 本轮首次在生产形态手动跑：退出码 1 —— **最新 DB 备份停在 12-11 03:25（42h，阈值 26h）**，12-12 凌晨 `gk-backup-db.service` failed。不是本次改造引入，是探针第一次真跑到生产才看见。
+
+### 七、边界（⛔ 不得省略）
+闭合的是「**后端产物**与 HEAD 对齐」；生产机上**在跑的服务**仍是 11-13 构建的 dist，本轮**没有**替换生产 dist、没有重启生产 `gk-api`。
+`api-core` 在 CI 仍跳过、真机 0、B0 0、未提审 ⇒ **230/230 ≠ 可上线**。
+
+### 八、落盘
+`docs/reports/接口层-dist与src混载修复-20261212.md`（正文）、`接口层-231条-HEAD产物对齐-20261212-verify-results.json` / `-verify-summary.md`（证据）、
+`server/scripts/verify/env/*` 与 `run.mjs`/`lib/reporter.mjs`（代码）、本台账、今日日志。
+
+---
+
+## D-252（2026-12-12）：DB 备份连续失败——`decideDerived()` 全量扫描撞 120s 语句超时；已补备份，根因待修
+
+### 一、怎么发现的
+D-251 顺带把 M14 那条 `requireHost=production` 的 SKIP 首次放到生产机实跑，探针 **exit 1**：`backup freshness FAIL：最新 gk-db-20261211-032512，距今 42.0h（阈值 26h）`。
+不是本次改造引入；是探针第一次真跑到生产才看见（此前一直 SKIP）。
+
+### 二、事实
+- `gk-backup-db.service` 12-12 04:27:56 启动 → 04:30:55 **failed**：`canceling statement due to statement timeout`（179s）。
+- `FAILED.log` 同类记录：11-29(files) / 11-30 / 12-08 / 12-12(db) ⇒ 不是偶发。
+- 12-12 21:28 探针 exit 1；21:31 手动补跑成功（`gk-db-20261212-213033`，97419 行/215478.3 KB，读回自检通过）；21:39 网盘 size 校验通过，**684.6s 完成**；21:42 探针 **exit 0**。
+
+### 三、根因（两层）
+1. **`decideDerived()` 用全量读表算行 hash 判"派生表是否变化"**：三表 = `question_objects` 615370 行/1255MB + `question_inline_figures` 273037/181MB + `question_figures` 31685/20MB。
+   实测单页 `order by ctid limit 2000` **3.45s 且 read≈800MB**（顺序扫描，不是索引）；`count(*)` 仅 **0.86s**。
+   历史「开始→派生表决策」耗时 144–190s（12-06~12-11 逐日实测）⇒ **"判断要不要备"的成本≈备份本身**，早已抵着上限跑。
+2. **`pgConfig()` 的 `statement_timeout=120000` + 与「低峰补索引 22:00–6:00」窗口重叠**：IO 争抢下单语句超 120s 被 PG 取消 ⇒ 整次备份失败。12-12 日志连「派生表决策」都没打印，证明卡死在第 1 层的扫描里。
+
+### 四、处置（已做）
+手动补跑（先 `remote-teardown.sh` 腾内存再跑）：本地 + 网盘双份、读回自检通过；探针复验 exit 0。42h 空档已补齐，现有 12-12 21:31 完整备份。
+
+### 五、根因未修 —— 三方案（⛔ 不得只调大超时当修复）
+- **A（推荐）** 派生判定改 **O(1)**：三个构建脚本完成时写「构建批次 + 三表行数」标记（新表或写进 `DERIVED-SNAPSHOT.json`），备份只读标记，无标记兜底 `count(*)`（0.86s×3）。属 L2（一条迁移 + 改 3 脚本），**需思傅确认后实施**。
+- B `statement_timeout` 120s→600s：**表面修复**，只推迟失败；⛔ 单独立项不采纳。
+- **C（推荐，与 A 并行）** 备份与补索引窗口错开，消除 IO 争抢这一触发条件。
+- ⛔ 改动红线：不能把判定改成"行数相同即视为未变"（内容变而行数不变会漏判 ⇒ 备份里派生表旧、manifest 写"一致"，恢复时用错快照）。
+
+### 六、剩余风险
+- 12-13 03:18 定时备份**仍在补索引窗口内**，若争抢复现会再失败（现有 12-12 21:31 兜底）。
+- 探针**仍未挂 timer**：目前只有人工巡检才发现，建议随 A/C 一起落计划任务。
+- `gk-backup-files.service`（对象文件周备份）同样 failed（最近 12-06），**本轮未处理**，需单独确认。
+
+### 七、落盘
+`docs/reports/备份失败-20261212-诊断与处置.md`、本台账、今日日志。

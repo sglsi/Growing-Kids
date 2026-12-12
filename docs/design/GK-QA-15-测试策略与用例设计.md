@@ -1,6 +1,6 @@
 # GK-QA-15 测试策略与用例设计
 
-> 编号：GK-QA-15 ｜ 版本：v1.8 ｜ 日期：2026-12-12 ｜ 状态：**正文完成 + 当前态校准 + 记账/准入/存活三条规则定稿（§1.3–§1.6）+ CI 首次绿色 run 已实测验证 + static-lock 作业 CI 绿色 run 已实测验证（run `48807085198`）**
+> 编号：GK-QA-15 ｜ 版本：v1.9 ｜ 日期：2026-12-12 ｜ 状态：**正文完成 + 当前态校准 + 记账/准入/存活三条规则定稿（§1.3–§1.6）+ CI 首次绿色 run 已实测验证 + static-lock 作业 CI 绿色 run 已实测验证（run `48807085198`）**
 > 读者：测试 / 全体 ｜ 上游：全部设计文档 ｜ 下游：QA-16
 > 定位：定义"测什么、怎么测、什么算通过"的总原则，用最小成本建立可重复验证的能力。**务实优先，不追求覆盖率数字。**
 > 🔴 **实时用例清单唯一真源 = `pnpm verify:list`**（即 `node scripts/verify/run.mjs --list`）。本文任何静态清单都是历史快照，⛔ 不得据此判断当前覆盖度。
@@ -205,6 +205,35 @@ mock 仅允许用于**早期设计探索 / 没有后端时的本地调试**；�
 - 主机形态：`GK_VERIFY_HOST` 显式指定，否则按生产标志目录自动识别（存在 `/var/lib/gk/backups` ⇒ production，否则 local）；
 - 不匹配 ⇒ 记 `kind='skip'`：**不计通过、不计失败、不参与退出码**，报告单列「跳过明细 + 理由」；
 - 报数口径：写「执行 N｜跳过 M」+ 跳过原因，⛔ 不得并进通过数，⛔ 也不得当作"已验证"。
+
+### 2.9 🔴 测试环境搭建与产物一致性（v1.9 新增，D-251）
+
+**这一节存在的理由**：2026-12-12 之前，接口层验证跑的是**生产机上 11-13 构建的旧 dist**（搭建脚本 `cp -al /opt/gk/server/dist`），
+静态模块读的却是本地 HEAD 的 `src` —— 一次 run 混着两个版本的代码，相差 157 个文件，"全绿"没有明确语义。
+根因不是"忘了换 dist"，而是**搭建过程没有可复现脚本**：手写命令时，唯一现成的 dist 就是生产目录，于是默认跑旧产物。
+
+**必须用脚本搭环境**（`server/scripts/verify/env/`），⛔ 不手写临时命令：
+
+| 步骤 | 命令 | 判据 |
+|---|---|---|
+| 构建当前 HEAD 产物 | `node scripts/verify/env/build-dist.mjs --upload` | 全量重建（先删 `tsconfig.build.tsbuildinfo`），输出文件数/树指纹/commit |
+| 远端搭环境 | `bash /tmp/remote-setup.sh <tgz> <期望TREE> <期望FILES>` | **指纹复核不一致直接失败**；`SETUP_OK` 才算就绪 |
+| 跑套件 | `GK_API_BASE=http://127.0.0.1:13003/api GK_VERIFY_HOST=local node scripts/verify/run.mjs …` | 产物闸门通过才会开始跑 |
+| 收尾 | `bash /tmp/remote-teardown.sh` | `TEARDOWN_OK` + 生产 users/表数未变 |
+
+**产物闸门（阻断级，⛔ 不得降级为警告）**：`run.mjs#collectArtifact()` 在跑用例前读 `.tmp/verify-artifact.json`：
+
+- 产物 commit ≠ 当前 HEAD ⇒ **exit 1**（"测试会跑在别人的代码上"）；
+- 产物构建时工作区 dirty ⇒ **exit 1**，除非显式 `GK_ALLOW_DIRTY_ARTIFACT=1`（此时结果 ⛔ 不得记作某 commit 的结论）；
+- 元数据缺失 ⇒ 记 `known:false`，报告标「身份未知」，⛔ 不得声称对应某 commit。
+
+**报告口径**：`git.sha` 只说套件/源码是哪个 commit，**说不了后端跑的是哪份 dist**。
+一份可信结果必须 `git.sha` 与 `artifact.sha`（及 `tree_fingerprint`）**同时对齐**，两者不一致或 `artifact.known=false` 时 ⛔ 不得用作发布依据。
+
+**三个已踩过的坑**：
+1. 打包别用系统 `tar`：Windows 上是 bsdtar，对盘符路径 + `-C` 直接 `Command failed`；用 `build-dist.mjs` 内置 ustar。
+2. `remote-setup.sh` 清 `/tmp/gk-qa-storage` **必须带 sudo**：属主是 `gk`，不加会 Permission denied 并**静默留旧 blob**，污染上传去重用例。
+3. 本地 Node v22 构建的产物在生产 Node v20 上**能跑**（实测），但换大版本时仍要跑一次 `health` 确认。
 
 ---
 
@@ -646,6 +675,7 @@ cd server && npx ts-node dynamic-tests/probe-erase-chain.ts   # G16 必须达标
 | v1.6 | 2026-12-11 | **static-lock 作业纳入 CI（D-247）**：① `ci.yml` 新增独立 `static-lock` 作业——`node scripts/verify/run.mjs M18 M163…M173`（12 模块 / 89 条），只需 `install`、不读 dist / 不打后端 / 不需密钥；② §8.1 由"M18+M163–M173 未进 CI / 待办"改为"已纳入配置、CI 绿色 run 待推送验证"，⛔ 见到 run 前不说"已在 CI 生效"；③ 本地等价验证 gate 全组 + static-lock 89 条 RC=0、89/89、8.3s；`ui-check` 0 违规。⛔ 未 push、未换生产 dist、未提审 |
 | v1.7 | 2026-12-11 | **static-lock 绿色 run 实测、当前态由"待验证"闭合（D-247）**：① 思傅授权 push，两笔 `12f5d19`（static-lock 配置）+ `3c7fe5d`（QA 文档）推到 `origin/main`，`c8f5efc..3c7fe5d`，本地与远端完全对齐（ahead 0 / behind 0）；② 真实 CI run **`48807085198`** 结论 `success`（SHA `3c7fe5d`）——`static-lock` 作业 37s、`gate` 1m2s、`探测接口测试密钥` 2s 全绿，`api-core` 默认跳过；③ 头部状态、§8.1、§8.3 缺口表由"纳入≠生效 / 待推送验证"改为"已在 CI 实跑生效"；④ 边界保留：这仅证明静态红线已进 CI，**不等于可上线**（真机 0 / B0 样本不足 / api-core 跳过 / 生产 dist 未换 / 未提审），静态存活审计仍未执行（3/118≈2.5%）|
 | v1.8 | 2026-12-12 | **4 条用例判据修正 + 报告证据链闭环（D-250）**：① M11 判据改「403 + 信封 code + fail-closed 语义 + 无模型产物」，`reason: AI_DISABLED`/fail-closed 改由源码静态断言守（原断言在向实现要一个响应契约里没有的字段）；② 新增 **§2.8 主机形态与 SKIP** 与 harness `requireHost` 机制，M14 健康探针标 `production`，本地形态 SKIP 不计失败、不顶退出码；③ M15 改「加入复习本前后 `next_review_at` 逐字不变」，并修掉同用例硬编码档位天数（默认 2 档 ⇒ 首档 7 天/第二次 28 天），改为与纯函数同源比对；④ M28 改双形态（4 段存量 / 5 段带版本）并加行为侧令牌校验；⑤ **§4.7 P1-2 闭环**：`verify-results.json` 增 `host`/`git{sha,branch,dirty}`/`env{…}`/`executed`/`skipped`，Markdown 增跳过明细与代码版本；⑥ 实测重跑 **231 条 / 执行 230 / 通过 230 / 失败 0 / 跳过 1**（66.7s，独立测试库重建）|
+| v1.9 | 2026-12-12 | **测试环境搭建固化 + 产物一致性闸门（D-251）**：新增 **§2.9**，要求用 `scripts/verify/env/` 搭环境（build-dist → remote-setup → run → remote-teardown），⛔ 手写临时命令；`run.mjs` 增阻断级 `collectArtifact()`——产物 commit ≠ HEAD 或产物 dirty 直接 exit 1，报告 JSON/Markdown 同时记录 `git.sha` 与 `artifact{sha,tree_fingerprint,files,matches_head}`。实测把接口层从「跑生产 11-13 旧 dist（差 157 文件）」纠正为「跑 HEAD 产物」，重跑 231/230/0/1 |
 
 ### 附录 B：v1.1 历史用例清单（15 模块 / 177 条，⛔ 非当前覆盖度）
 
