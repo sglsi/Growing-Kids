@@ -67,6 +67,7 @@ export function writeReports(rep, meta = {}) {
     base: meta.base,
     host: rep.host ?? meta.host,
     git: meta.git ?? null,
+    artifact: meta.artifact ?? null,
     env: meta.env ?? null,
     total: rep.total,
     executed: rep.executed ?? (rep.total - skipped),
@@ -111,12 +112,19 @@ export function writeReports(rep, meta = {}) {
 
   const g = meta.git || {}
   const e = meta.env || {}
+  const a = meta.artifact || {}
+  // 产物行必须紧贴代码版本：`git.sha` 只说套件源码是哪个 commit，
+  // 说不了后端**实际运行**的是哪份 dist（D-251 的混载正是栽在这个缝里）。
+  const artifactLine = a.known
+    ? `> 后端产物：${a.tree_fingerprint ? `\`${String(a.tree_fingerprint).slice(0, 16)}…\`` : '(无指纹)'} ｜ ${a.files ?? '?'} 文件 ｜ 构建于 ${a.built_at || '?'} ｜ 产物 commit \`${String(a.sha || '?').slice(0, 12)}\`${a.matches_head ? '（**与 HEAD 一致**）' : ''}`
+    : `> 后端产物：**身份未知** —— ${a.note || '未提供元数据'}（⛔ 本结果不能声称"对应某个 commit 的后端"）`
   const mdPath = path.join(OUT_DIR, 'verify-summary.md')
   fs.writeFileSync(mdPath, [
     `# 分模块验证结果（自动生成）`,
     '',
     `> 运行时间：${new Date().toISOString()} ｜ 目标：${meta.base} ｜ 耗时 ${rep.sec.toFixed(1)}s`,
     `> 代码版本：\`${g.sha || '(未知)'}\`${g.branch ? ` @ ${g.branch}` : ''}${g.dirty ? `（**工作区有 ${g.dirty_files} 个未提交改动，结果≠该 commit**）` : '（工作区干净）'}`,
+    artifactLine,
     `> 执行主机形态：${rep.host ?? meta.host ?? '(未知)'} ｜ Node ${e.node || '?'} / ${e.platform || '?'} ｜ 后端库：${e.db_provider || '(unset)'}`,
     `> 由 \`server/scripts/verify/run.mjs\` 生成，请勿手工编辑。`,
     '',

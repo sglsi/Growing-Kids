@@ -41,6 +41,65 @@ function collectGit() {
   }
 }
 
+/**
+ * 采集「被后端实际运行的产物」身份（D-251）。
+ *
+ * 为什么必须有：`git.sha` 只说**套件/源码**是哪个 commit，说不了**后端跑的是哪份 dist**。
+ * 2026-12-12 那次就是接口打生产机 11-13 构建的旧 dist、静态模块读本地 HEAD 源码，
+ * 一次 run 混两个版本，231 条"全绿"其实不知道在测什么。这里读 build-dist.mjs 写的
+ * 元数据，并做**阻断级校验**：产物 commit ≠ 当前 HEAD、或产物构建时工作区 dirty，
+ * 直接失败 —— 宁可跑不起来，也不要产出对不上 commit 的绿灯。
+ *
+ * 元数据缺失时不阻断（静态层/命令门不需要后端产物），但如实记 `known:false`，
+ * 由 reporter 在报告里标出来，避免又变成"没人知道打的是哪份"。
+ */
+function collectArtifact(git) {
+  const p = process.env.GK_ARTIFACT_META || path.join(REPO_ROOT, '.tmp/verify-artifact.json')
+  if (!fs.existsSync(p)) {
+    return { known: false, source: p, note: '未提供产物元数据（先跑 scripts/verify/env/build-dist.mjs）' }
+  }
+  let meta
+  try {
+    meta = JSON.parse(fs.readFileSync(p, 'utf8'))
+  } catch (e) {
+    return { known: false, source: p, note: `元数据解析失败：${String(e?.message || e).slice(0, 160)}` }
+  }
+
+  const art = {
+    known: true,
+    source: p,
+    sha: meta.git?.sha ?? null,
+    branch: meta.git?.branch ?? null,
+    dirty_at_build: meta.git?.dirty ?? null,
+    dirty_files_at_build: meta.git?.dirty_files ?? null,
+    tree_fingerprint: meta.dist?.tree_fingerprint ?? null,
+    files: meta.dist?.files ?? null,
+    built_at: meta.built_at ?? null,
+    built_on_node: meta.built_on?.node ?? null,
+    matches_head: meta.git?.sha && git?.sha ? meta.git.sha === git.sha : null,
+  }
+
+  // ---- 阻断级校验 ----
+  const problems = []
+  if (art.matches_head === false) {
+    problems.push(`产物对应 ${String(art.sha).slice(0, 12)}，但当前 HEAD 是 ${String(git.sha).slice(0, 12)} —— 测试会跑在别人的代码上`)
+  }
+  if (art.dirty_at_build === true && process.env.GK_ALLOW_DIRTY_ARTIFACT !== '1') {
+    problems.push(`产物构建时工作区 dirty（${art.dirty_files_at_build} 个文件），无法对应任何 commit`)
+  }
+  if (art.matches_head === null) {
+    problems.push('缺少 git sha（套件不在仓库内运行？），无法核对产物身份')
+  }
+  if (problems.length) {
+    console.error('\n\x1b[31m产物一致性校验未通过\x1b[0m（D-251）')
+    for (const s of problems) console.error(`  · ${s}`)
+    console.error('  处理：node scripts/verify/env/build-dist.mjs --upload 重新构建对应 HEAD 的产物')
+    console.error('        确属临时排查可加 GK_ALLOW_DIRTY_ARTIFACT=1 显式放行（结果不得记作某 commit 的结论）\n')
+    process.exit(1)
+  }
+  return art
+}
+
 /** 采集运行环境（只取白名单键，⛔ 不落任何密钥/口令） */
 function collectEnv() {
   return {
@@ -98,15 +157,24 @@ if (LIST_ONLY) {
   process.exit(0)
 }
 
+// 产物一致性校验必须**先于**跑用例（D-251）：宁可跑不起来，也不产出一份
+// 「不知道在测哪份 dist」的绿灯。校验不过直接 exit 1，不白跑 78s。
+const git = collectGit()
+const artifact = collectArtifact(git)
+
 const rep = await runner.run(filter)
 printSummary(rep)
-const git = collectGit()
 const env = collectEnv()
-const { jsonPath, mdPath } = writeReports(rep, { base: BASE, host: rep.host, git, env })
+const { jsonPath, mdPath } = writeReports(rep, { base: BASE, host: rep.host, git, env, artifact })
 
 console.log(`报告已写出：`)
 console.log(`  · ${path.relative(process.cwd(), mdPath)}`)
 console.log(`  · ${path.relative(process.cwd(), jsonPath)}`)
 console.log(`  · 代码版本 ${git.sha || '(未知)'}${git.dirty ? `（工作区 ${git.dirty_files} 个未提交改动）` : ''}`)
+if (artifact.known) {
+  console.log(`  · 后端产物 ${String(artifact.tree_fingerprint || '').slice(0, 16)}…（${artifact.files} 文件，构建于 ${artifact.built_at}）✅ 与 HEAD 一致`)
+} else {
+  console.log(`  · ⚠️ 后端产物身份未知：${artifact.note}`)
+}
 
 process.exit(rep.failed > 0 ? 1 : 0)
