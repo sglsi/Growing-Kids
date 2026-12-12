@@ -1,6 +1,6 @@
 # GK-QA-15 测试策略与用例设计
 
-> 编号：GK-QA-15 ｜ 版本：v1.7 ｜ 日期：2026-12-11 ｜ 状态：**正文完成 + 当前态校准 + 记账/准入/存活三条规则定稿（§1.3–§1.6）+ CI 首次绿色 run 已实测验证 + static-lock 作业 CI 绿色 run 已实测验证（run `48807085198`）**
+> 编号：GK-QA-15 ｜ 版本：v1.8 ｜ 日期：2026-12-12 ｜ 状态：**正文完成 + 当前态校准 + 记账/准入/存活三条规则定稿（§1.3–§1.6）+ CI 首次绿色 run 已实测验证 + static-lock 作业 CI 绿色 run 已实测验证（run `48807085198`）**
 > 读者：测试 / 全体 ｜ 上游：全部设计文档 ｜ 下游：QA-16
 > 定位：定义"测什么、怎么测、什么算通过"的总原则，用最小成本建立可重复验证的能力。**务实优先，不追求覆盖率数字。**
 > 🔴 **实时用例清单唯一真源 = `pnpm verify:list`**（即 `node scripts/verify/run.mjs --list`）。本文任何静态清单都是历史快照，⛔ 不得据此判断当前覆盖度。
@@ -197,6 +197,15 @@ mock 仅允许用于**早期设计探索 / 没有后端时的本地调试**；�
 
 **当前实际（⛔ 不得写成已解决）**：`harness.mjs` 文件头承诺"跑完调 `DELETE /api/account`"，但 `run()` 未实现清理；`tmpFiles` 只登记不删除；M01 只有 `dry_run` 用例。缺口与整改项见 §8.3 剩余缺口表 / TC-QA-003。
 
+### 2.8 🔴 主机形态与 SKIP（v1.8 新增，D-250）
+
+有些用例**只在特定主机上成立**（M14 的健康探针要读 `/var/lib/gk/backups` 并直连 `127.0.0.1:3000`）。把它放在开发机/隧道模式跑，必然失败，但那是**执行位置**问题，不是产品缺陷 —— 记成 FAIL 会白占一个失败名额，真出问题时淹没在噪音里。
+
+- 声明方式：`m.test(name, fn, { requireHost: 'production' })`；
+- 主机形态：`GK_VERIFY_HOST` 显式指定，否则按生产标志目录自动识别（存在 `/var/lib/gk/backups` ⇒ production，否则 local）；
+- 不匹配 ⇒ 记 `kind='skip'`：**不计通过、不计失败、不参与退出码**，报告单列「跳过明细 + 理由」；
+- 报数口径：写「执行 N｜跳过 M」+ 跳过原因，⛔ 不得并进通过数，⛔ 也不得当作"已验证"。
+
 ---
 
 ## 3. 单元测试用例
@@ -325,15 +334,19 @@ GK_API_BASE=http://192.168.3.242:3001/api node scripts/verify/run.mjs   # 打局
 | `env` | Node 版本、是否 CI |
 | `rows` | 逐用例结果（现状已有） |
 
-**当前实际（⛔ 不得写成已解决）**：`reporter.mjs` 固定覆盖写 `verify-results.json`（无时间戳归档、无 `scope`/`git_sha`），当前文件只有 **14 条**（M13 + M173 子集运行结果），不是全量证据；跑一次子集就会覆盖掉上一次全量结果。
+**当前实际（v1.8，2026-12-12 已修，D-250）**：`reporter.mjs` + `run.mjs` 已落 `host` / `git{sha,branch,dirty,dirty_files}` / `env{scope,module_scope,module_count,node,platform,verify_host,run_tag,db_provider,throttle_limit,timeout_ms,node_env}` / `executed` / `skipped`；Markdown 表头追加「代码版本 + 是否 dirty + 主机形态 + Node/平台」与「跳过明细」表。实测证据见 `docs/reports/接口层-231条-独立测试库-20261212-修正后重跑-verify-results.json`。
 
-**🔴 过渡期规则（未改 reporter 前必须遵守）**：
+- **仍未解决**：`reporter` 依旧**固定覆盖写** `docs/test/verify-results.json`（不按时间戳归档），所以"跑一次子集覆盖上一次全量"的风险还在——归档靠人工 `cp` 到 `docs/reports/`（§四的过渡期规则 1 继续有效）。
+- **`env` 口径**：记的是**套件进程**的环境，不含后端实例的部署覆盖项（`SERVER_PORT`/`SUPABASE_URL`/`THROTTLE_LIMIT` 等）。⛔ 别把 `env` 里的 `(unset)` 读成"后端用的是默认值"。
+- **SKIP ≠ PASS**：带 `requireHost` 的用例在主机形态不匹配时记 `kind='skip'`，`ok=false` 但不计失败、不影响退出码；报数时必须写「执行 N｜跳过 M」，⛔ 不得并进通过数。
+
+**🔴 过渡期规则（归档仍需人工）**：
 
 1. 跑子集前先备份 `docs/test/verify-results.json` 与 `verify-summary.md`，跑完还原；
 2. 提交 / 汇报时若本次运行**未覆盖 §1.3 的三层**（模块列表短于全量 164，或只跑了静态层），必须写明"本次为子集（模块列表 + 覆盖了哪几层）"，⛔ 不得当作全量通过；报数一律用分层口径，⛔ 不报总数；
 3. 发布复核以**当次重跑的全量输出**为准，不引用历史 json。
 
-整改项与验收判据见 TC-QA-002 / §8.3 剩余缺口。
+验收判据见 TC-QA-002 / §8.3 剩余缺口。
 
 ---
 
@@ -632,6 +645,7 @@ cd server && npx ts-node dynamic-tests/probe-erase-chain.ts   # G16 必须达标
 | v1.5 | 2026-12-11 | **CI 首次绿色 run 已实测验证 + 依赖声明事故收口**：① push 后连跑 3 次——第 1 次 26/27 挂 `eslint-plugin-import`、第 2 次 26/27 挂 `@typescript-eslint/eslint-plugin`（均为 `eslint-config-taro` 的传递依赖，本地靠提升可解析、CI 严格隔离解析不到），第 3 次把 4 个插件/解析器（`eslint-plugin-import@2.32.0`、`@typescript-eslint/eslint-plugin/parser@6.21.0`、`@babel/eslint-parser@7.28.5`）显式写进 `devDependencies` 并同步锁文件后**全绿**；② 真实 run `48781847809`（SHA `7433c51`）结论 `success`，`gate` 全程通过，验证套件 **27/27（M12 13 + M13 10 + M16 4）**、18.5s；③ §1.1 / §6.3 TC-QA-014 / §7.3 / §8.1 / §8.3 / §8.4 由"待绿 run"改为"已生效"，并保留三次失败过程作为证据；④ ⛔ **剩余边界**：`api-core` 无密钥默认跳过、M18+M163–M173 未进 CI、真机 0 完成、B0 样本不足 ⇒ **CI 绿 ≠ 可上线**；未换生产 dist、未提审 |
 | v1.6 | 2026-12-11 | **static-lock 作业纳入 CI（D-247）**：① `ci.yml` 新增独立 `static-lock` 作业——`node scripts/verify/run.mjs M18 M163…M173`（12 模块 / 89 条），只需 `install`、不读 dist / 不打后端 / 不需密钥；② §8.1 由"M18+M163–M173 未进 CI / 待办"改为"已纳入配置、CI 绿色 run 待推送验证"，⛔ 见到 run 前不说"已在 CI 生效"；③ 本地等价验证 gate 全组 + static-lock 89 条 RC=0、89/89、8.3s；`ui-check` 0 违规。⛔ 未 push、未换生产 dist、未提审 |
 | v1.7 | 2026-12-11 | **static-lock 绿色 run 实测、当前态由"待验证"闭合（D-247）**：① 思傅授权 push，两笔 `12f5d19`（static-lock 配置）+ `3c7fe5d`（QA 文档）推到 `origin/main`，`c8f5efc..3c7fe5d`，本地与远端完全对齐（ahead 0 / behind 0）；② 真实 CI run **`48807085198`** 结论 `success`（SHA `3c7fe5d`）——`static-lock` 作业 37s、`gate` 1m2s、`探测接口测试密钥` 2s 全绿，`api-core` 默认跳过；③ 头部状态、§8.1、§8.3 缺口表由"纳入≠生效 / 待推送验证"改为"已在 CI 实跑生效"；④ 边界保留：这仅证明静态红线已进 CI，**不等于可上线**（真机 0 / B0 样本不足 / api-core 跳过 / 生产 dist 未换 / 未提审），静态存活审计仍未执行（3/118≈2.5%）|
+| v1.8 | 2026-12-12 | **4 条用例判据修正 + 报告证据链闭环（D-250）**：① M11 判据改「403 + 信封 code + fail-closed 语义 + 无模型产物」，`reason: AI_DISABLED`/fail-closed 改由源码静态断言守（原断言在向实现要一个响应契约里没有的字段）；② 新增 **§2.8 主机形态与 SKIP** 与 harness `requireHost` 机制，M14 健康探针标 `production`，本地形态 SKIP 不计失败、不顶退出码；③ M15 改「加入复习本前后 `next_review_at` 逐字不变」，并修掉同用例硬编码档位天数（默认 2 档 ⇒ 首档 7 天/第二次 28 天），改为与纯函数同源比对；④ M28 改双形态（4 段存量 / 5 段带版本）并加行为侧令牌校验；⑤ **§4.7 P1-2 闭环**：`verify-results.json` 增 `host`/`git{sha,branch,dirty}`/`env{…}`/`executed`/`skipped`，Markdown 增跳过明细与代码版本；⑥ 实测重跑 **231 条 / 执行 230 / 通过 230 / 失败 0 / 跳过 1**（66.7s，独立测试库重建）|
 
 ### 附录 B：v1.1 历史用例清单（15 模块 / 177 条，⛔ 非当前覆盖度）
 

@@ -5,7 +5,8 @@
 `00` 流程/评审 · `01` 生产/SSH/部署/侧车 · `02` 数据库/备份/去重 · `03` 检索判定/P0硬闸/图形 · `04` 前端/图片/令牌/隐私 · `05` AI开关/品牌/存储 · `06` 发布/备案/真机/CI/记账 · `07` 排程/年级/删除守卫
 
 ## 🔴 环境与发货（rules/01）
-- 生产＝L3 `42.192.36.120`，SSH **`ubuntu@42.192.36.120`**（非 root）；查删必 ssh、删前备份。本地 `.env` 是云开发库**非现网**。微信 IDE 唯一目录 `D:\AI\Growing-Kids`。
+- 生产＝L3 `42.192.36.120`，SSH **`ubuntu@42.192.36.120`**（非 root）；查删必 ssh、删前备份。微信 IDE 唯一目录 `D:\AI\Growing-Kids`。
+- 🔴 **数据库身份（D-248）：不是 supabase 云** ＝ L3 同机 **PostgreSQL 17.11 库 `gk`**（29 表=业务 28+`schema_migrations`，44 迁移）→ `PostgREST:3001` → `Caddy:8080` → `gk-api:3000`；`SUPABASE_*` 纯历史变量名。本地 `server/.env`＋`.env.migrate` 指的 supabase.co 云项目**2026-12-12 已撤销**（`Unregistered API key`）⇒ 本地后端连不上库、接口套件跑不通，**不是代码 bug、不是密码错**。⛔ 只看 `.env` 单行赋值就断言"项目用什么库"（已连错三次）；必读**完整注释块**＋查生产实况。⛔ 把 trivial 配置差异（如 `SERVER_PORT=3000` vs 套件 `:3001`）标成"关键发现"。
 - **commit ≠ 发货 ≠ 生产有代码**：前端 `build:weapp`→上传→提审→发版；后端换 `server/dist` 后重启 `gk-api`。
 - **换 dist 六步**：build（⛔ `nest build` 增量，先删 `dist/tsconfig.build.tsbuildinfo` 全量）→ sha256 → 备份旧 → `sudo install -o gk -g gk -m 644` **只覆盖点名文件** → 复比零差异 → 才重启。漏 `ocr-engine/*.py` ⇒ 静默降级。
 - 签 token：`sudo -u gk bash -c 'set -a; . .env.secrets; node gen-token.cjs <uid>'`，否则 401。`STORAGE_PUBLIC_BASE_URL=https://deep-root.cn`。`:8080` 是 Caddy 非 PostgREST；真健康打 `:3000/api/health`。
@@ -53,6 +54,7 @@
 - 验证 `ide-verify.mjs --launch --marker "<特征串>"`；冷启动唯一解＝纯 Node 写 UTF-8 `.cmd` 交桌面 `explorer.exe`，只认 9222＋哨兵；⛔ Start-Process／WMI／schtasks。测试期禁真登录。
 - 🔴 **CI（D-246）：首次完整绿 run 已验证**——run `48781847809`/HEAD `7433c51` `success`，最终 HEAD `c8f5efc` run `48782657467` 亦绿；`gate` 全程通过、套件 **27/27 / 18.5s**（M12 13＋M13 10＋M16 4）。三坎已清：① pnpm 双版本（删 `ci.yml` 两处 `version:`＋`env.PNPM_VERSION`）；② 4 个 ESLint 传递依赖显式声明（taro 配置字符串引用⇒**本地绿≠CI绿**）；③ M16 H1（D-244：105 提案 0 错）。⛔ `api-core` 无密钥默认跳过⇒别说「接口已在 CI 阻断」；真机 0、B0 样本不足、生产 dist 未换、未提审⇒**CI 绿≠可上线**；⛔ `continue-on-error`／移出 M16 凑绿。⚠️ 本机 `build:weapp` 内 `pnpm exec taro`，需先 `corepack enable pnpm`。**D-247：`ci.yml` 独立 `static-lock` 作业（M18+M163–M173，12 模块/89 条）已在 CI 实跑生效**——run `48807085198`/HEAD `3c7fe5d` `success`（static-lock 37s、gate 1m2s），push `c8f5efc..3c7fe5d`，本地远端对齐 0/0；✅ 可说「静态红线已在 CI 阻断」。⛔ 但存活审计未跑（3/118≈2.5%）≠断言会变红；api-core 跳过、真机 0、B0 样本不足、生产 dist 未换、未提审⇒**CI 绿≠可上线**。
 - 🔴 **测试记账三条（D-245，QA-15 v1.4/QA-21 v1.8；⛔ 别报「164 模块/1322 条」当质量证明）**：① **分层**——固定报 `17 接口模块/231 真打后端 + 32 命令门/382 + 115 静态模块/709 + 0 真机 + 0 指标`，"合计"只算表规模；② **静态红线增量准入**——必绑事故 `D-NNN`＋附「改坏源文件→变红」实跑记录，⛔ 补覆盖型／按条数考核／永真断言（门禁自检 M16/M18/M13 豁免但写失效后果）；③ **季度存活审计**——抽 12 个纯静态模块接种（改坏被断言行→跑门变红→还原），死断言记 P2 修。基线 104/115 模块已绑 D 号（90.4%），存活覆盖率 3/118≈2.5%⇒⛔ 别说「静态门可靠」。
+- 🔴 **接口层判据与证据链（D-250，QA-15 v1.8 / QA-21 v1.12）**：实测 **231 条/执行 230/通过 230/失败 0/跳过 1**（M14 探针标 `requireHost=production`，SKIP 不计失败**也不顶 `exit 1`**）。⛔ 硬编码档位天数（默认 2 档⇒首档 7 天/第二次 28 天，5 档才是 1/3）；⛔ 一条用例前面的断言失败会掩盖后面全部断言（M15 教训）；⛔ `OCR_ENGINE_DIR` 指空目录会让 M17 必红并连带幂等红。证据 JSON 已带 `host/git{sha,dirty}/env/executed/skipped`，但仍固定覆盖写、归档靠人工 cp。⛔ 230/230 ≠ 可上线。明细 rules/06 §6.2
 - 本机删除守卫：`Remove-Item -Recurse`／`rm -rf`／`fs.rmSync` 被拦，回收站不可用。合规＝逐文件 `[System.IO.File]::Delete`（每批 ≤10 校验）＋自底向上 `[System.IO.Directory]::Delete(p,$false)`；删前备份＋警告＋列清单。
 
 ## 全局 ⛔ 禁止清单（细节见各 rules）

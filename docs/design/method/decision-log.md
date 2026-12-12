@@ -10018,3 +10018,59 @@ OCR 通过「`dist` 硬链接到 `/tmp` + 四个 `ocr-engine` 候选路径落空
 
 ### 七、落盘
 `docs/reports/接口层-独立测试库-231条验证-20261212.md`（正文）、同名 `-verify-summary.md` / `-verify-results.json`（证据，`base` 字段可反证未打生产）、本台账、今日日志。
+
+---
+
+## D-250（2026-12-12）：4 条用例判据修正（M11/M14/M15/M28）+ 报告证据链补 `git`/`env`，重跑 **230/230 通过、0 失败、1 skip**
+
+### 一、背景
+D-249 给出 227/231，4 条未通过全部归因于**用例侧**（判据过时 / 执行位置不匹配 / 假设过时 / 断言过于字面），无产品缺陷。
+思傅要求「把这 4 条用例断言改对（M11 判据、M14 标 `requireHost=production`、M15 改"加入前后不变"、M28 双形态匹配），再补 reporter 的 git_sha/env」。
+同时 QA-15 §4.7 的 **P1-2 缺口**（报告只有 `run_at/base/total/passed/failed/sec/rows`）必须一并闭合。
+
+### 二、改动（只动测试侧，零产品代码）
+1. **M11**：判据从「响应体必须含字面 `AI_DISABLED`」改为三拆——
+   ① 状态码与信封 `code` 均为 403；② `msg` 是 fail-closed 口径（语义集合匹配，不锁字面）；③ 响应不带任何模型产物字段且无 `data`。
+   `reason: 'AI_DISABLED'` 与 `req.userAiEnabled === true`（fail-closed）改由**源码静态断言**守住。
+   根因：全局异常过滤器 `http-exception.filter.ts` 按设计只透出 `code/msg/data`，`reason` **本来就不进响应体**；旧断言在向实现要一个契约里没有的字段。
+2. **M14**：harness 新增 `requireHost` 机制（`Module.test(name, fn, { requireHost })`），主机形态由 `GK_VERIFY_HOST` 覆盖、否则按生产标志目录 `/var/lib/gk/backups` 自动识别。
+   不匹配时记 **SKIP**（不计通过、不计失败、不参与退出码），报告单列「跳过明细 + 理由」。M14 健康探针标 `requireHost: 'production'`。
+   ⇒ 退出码语义同时被修正：**skip 不再把 `process.exit(1)` 顶起来**。
+3. **M15**：原断言 `scheduled >= 1` 改为「**加入前后 `next_review_at` 逐字不变** + `scheduled === 0`（已排过无可补排）」；
+   顺带修正同案另两处**硬编码档位天数**（首档「1 天内」、做对后「3 天」）——默认档数自 D-105/0036 起为 **2 档（快节奏）**，首档 7 天、第二次 28 天，
+   现改为与纯函数 `firstReviewAt(now, stages)` / `advanceReview(..., stages)` **同源比对**，不再依赖用户档数。
+4. **M28**：字面正则改为**双形态**（4 段存量 / 5 段带版本）+ 验签必须同时接受 4/5 段 + 5 段用带版本 payload 验签；
+   并新增**行为侧**校验：真签一枚令牌，段数 ∈ {4,5}、`v1` 前缀、`parts[1] === users.id`、`exp` 未过期、签名 40 位 hex。
+5. **reporter/run**：JSON 增 `host`/`git{sha,branch,dirty,dirty_files}`/`env{scope,module_scope,module_count,node,platform,verify_host,run_tag,db_provider,throttle_limit,…}`/`executed`/`skipped`；
+   Markdown 表头加「代码版本 + 工作区是否 dirty + 主机形态 + Node/平台」与「跳过明细」表；控制台汇总改「用例 N（执行 X｜跳过 Y）」。
+
+### 三、重跑结果（第二次/第三次 run，独立测试库重建）
+链路与 D-249 完全一致（`gk_qa` + 3002/3003/3004 + 隧道 13003），**单一 run**：
+
+| 口径 | 结果 |
+|---|---|
+| 用例总数 | **231**（17 模块，与 D-249 同分母） |
+| 执行 | 230 |
+| 通过 | **230** |
+| 失败 | **0** |
+| 跳过 | 1（M14 探针，`requireHost=production`；本地形态 SKIP 并写明理由） |
+| 耗时 | 66.7s（暖机后第二次 run） |
+| 证据 | `docs/reports/接口层-231条-独立测试库-20261212-修正后重跑-verify-results.json`（`base=127.0.0.1:13003`、`git.sha=f3d19bf`、`dirty=true`） |
+
+隔离核对：`gk_qa` 12 users（三跑累积）↔ 生产 `gk` **52 users / 29 表未变**，生产 `gk-api`/`caddy`/`postgrest` 全程 active、`/api/health` 200。
+teardown：3 单元 inactive、`gk_qa` 已 drop、`/tmp/gk-qa*` 与三个启动脚本已删、3002/3003/3004 释放、隧道关闭。
+
+### 四、两条**新暴露**的旧问题（不是本轮改出来的）
+1. **M15 硬编码档位天数一直没被真正执行**：上一轮它前面的 `scheduled>=1` 先抛错，后面的「1 天内 / 3 天」根本没跑到，所以 227/231 里没体现；这轮改判据后立刻暴露（7 天 / 28 天）。
+   ⛔ 教训：**一个用例里前面的断言先失败，会掩盖后面同一用例的全部问题**，归因时必须把整条用例的断言过一遍，而不是只看第一个报错。
+2. **M17（异步任务）依赖 OCR 引擎可解析**：临时实例若用 `OCR_ENGINE_DIR` 指向空目录（D-249 为省内存的做法），快速识别 `no-script` 必失败，并连带「幂等 deduped」也红（失败任务不进幂等）。
+   本轮改为把 `ocr-engine` 软链指向 `/opt/gk/ocr-engine`（`resolveScript()` 的 `cwd/ocr-engine` 候选命中），M17 16/16 全绿。
+   ⇒ 记账：**「省内存跳过 OCR 预热」与「M17 全绿」二者不可兼得**，跑 M17 就必须让引擎可见。
+
+### 五、边界（不变）
+本地 `src` 与生产 `dist`（12-09 构建）**仍是混载**：接口打生产 dist，M15/M27/M28 单编用本地较新 `src`，结果 ≠ 当前 HEAD 的行为。
+`env` 段记的是**套件进程**的环境，不含后端实例的部署覆盖项（`module_scope` 字段在本次归档后才补，下一轮起生效）。
+真机 0、B0 0、`api-core` CI 仍跳过、生产 dist 未换、未提审 ⇒ **230/230 ≠ 可上线**。
+
+### 六、落盘
+`docs/reports/接口层-231条-独立测试库-20261212-修正后重跑.md`（正文）、同名 `-verify-summary.md` / `-verify-results.json`（证据）、`server/scripts/verify/{run.mjs,lib/harness.mjs,lib/reporter.mjs,modules/11,14,15,28}`（代码）、本台账、今日日志。
