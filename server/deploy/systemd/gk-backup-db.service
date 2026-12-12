@@ -1,0 +1,29 @@
+[Unit]
+Description=Growing-Kids 数据库每日备份（本地 + 百度网盘异地）
+After=postgresql.service network-online.target
+Wants=network-online.target
+# 🔴 D-154：失败必须留痕。脚本自己写 logs/backup-*.log，但被 OOM killer 杀掉的
+# 进程没有机会执行 writeRunLog —— 2026-11-23/24/25 连续三天 OOM 就是这样完全静默的：
+# 没有日志行、没有告警、timer 的 LAST 看起来还跑过了。OnFailure 由 systemd 保证触发。
+OnFailure=gk-backup-alert@%n.service
+
+[Service]
+Type=oneshot
+User=gk
+Group=gk
+WorkingDirectory=/opt/gk/server
+# 🔴 D-154：流式改造后实测峰值 RSS 592MB（旧实现约 2.3GB，正是被 OOM 的根因）。
+# 去掉 --quiet：journal 要能看到进度与错误，静默本身就是故障。
+ExecStart=/usr/bin/node scripts/db-backup.mjs --out /var/lib/gk/backups --keep-local 7 --keep-remote 14
+# D-252（2026-12-12）：900s 不够。含派生表的备份实测「导出 3min + 上传 459MB（32MB 分片失败降 4MB）」，
+#   12-12 22:04 那次 884s 仍在传，会在 900s 被 systemd 杀掉 —— 本地写成功、网盘没传完，
+#   而 state 已指向该文件，等于异地备份缺口。放宽到 1800s（30min）。
+TimeoutStartSec=1800
+# 内存上限：实测 592MB，留 2.5 倍余量。超限由 systemd 杀并记 failed ⇒ 能触发 OnFailure；
+# 交给内核 OOM killer 则只留一条 killed，告警链断掉。
+MemoryMax=1500M
+# 退出码 2 = 本地成功但网盘上传失败，必须算失败，否则只在本地留存会被静默忽略
+SuccessExitStatus=0
+
+[Install]
+WantedBy=multi-user.target

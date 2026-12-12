@@ -1,0 +1,13 @@
+[Unit]
+Description=每日触发数据库备份
+
+[Timer]
+# D-252（2026-12-12）：改 06:35 —— 必须避开 LIBRARY_OCR 低峰窗口（22:00–06:00），
+#   否则备份的计数/导出语句会撞 OCR 侧车写库的 IO 争抢（12-12 04:27 就是这样 failed）。
+#   非整点仍保留，避免与其他机器人的集中触发重合。
+OnCalendar=*-*-* 06:35
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

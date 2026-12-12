@@ -1,0 +1,11 @@
+[Unit]
+# D-252：03:47 → 07:30，同样避开 OCR 低峰窗口，并与 db 备份/网盘索引错开。
+Description=每周触发对象文件备份
+
+[Timer]
+OnCalendar=Sun *-*-* 07:30
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target
