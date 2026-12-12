@@ -32,6 +32,10 @@ m.test('🔴 备份口令托管文件存在（丢了所有历史备份永久打�
   c.ok(s.trim().length > 0, 'KEY-ESCROW.txt 为空')
 })
 
+// ⚠️ 只能在生产机跑（D-250）：探针会读 `/var/lib/gk/backups` 判备份新鲜度、
+//    并直连 `127.0.0.1:3000` 判后端健康。开发机/隧道模式下这两件事**必然**不成立，
+//    失败原因是"执行位置"而不是产品缺陷 —— 旧版把它记成 FAIL，白占一个失败名额，
+//    真出问题时就淹没在噪音里。不匹配时显式 SKIP 并写明理由。
 m.test('健康检查探针可运行且退出码 0', async (c) => {
   try {
     execFileSync(process.execPath, ['scripts/health-probe.mjs'], {
@@ -41,7 +45,7 @@ m.test('健康检查探针可运行且退出码 0', async (c) => {
     const out = `${e.stdout || ''}${e.stderr || ''}`
     throw new Error(`健康探针失败：${out.slice(-600)}`)
   }
-})
+}, { requireHost: 'production' })
 
 m.test('运行时自检 /api/health/runtime 暴露关键配置', async (c) => {
   // 偶发 `fetch failed`（跟在大量子进程 execFileSync 之后，undici 连接池抖动），

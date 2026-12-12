@@ -210,28 +210,60 @@ m.test('canReview：不在本 / 已毕业 都不该再显示复习按钮', async
 // 二、接口层（真实后端流转）
 // ============================================================
 
-m.test('🔴 加入复习本就排程（不再是「无排程、按加入时间排序」）', async (c) => {
-  const item = await newQuestion(c, '排程：加入即排程检查')
+// ⚠️ 本用例原来的断言是「加入复习本后 `scheduled >= 1`」——那是 **P-033 之前**的语义。
+//    P-033（录入即入本）之后 `buildPayload` 在**创建题目时**就写好了 `next_review_at`，
+//    加入复习本时已无新排程可补，`scheduled` 必然为 0（`addToReviewBook` 只补
+//    `next_review_at IS NULL` 的行）。所以判据从「加了才排程」改成「**加入前后排程不变**」：
+//    真正要防的是「重复加入把到期时间重置回最短档」，不是"有没有排程"。
+m.test('🔴 加入复习本不改动已有排程（录入即入本，加入前后一致）', async (c) => {
+  const item = await newQuestion(c, '排程：加入复习本前后一致')
+
+  // ① 创建即入本、即排首档（P-033）：漏了这一步题会停在 unscheduled，
+  //    既不进待办也不推进 ⇒ review_events 永远没有它的行 ⇒ 机制完全不发生。
+  const before = await detail(c, item.id)
+  c.eq(before.in_review_book, true, '创建后不在复习本 —— P-033「录入即入本」失效')
+  c.ok(!!before.next_review_at, '创建时未排程 —— 会停在 unscheduled，等于回到 C4 之前')
+  c.eq(before.review_count, 0, '新加入的题档位应为 0')
+  // 🔴 首档天数**随用户档数变化**（D-112）：标准 5 档＝1 天、精简 2 档＝7 天。
+  //    原来这里硬编码「1 天内」，在默认档数（0036 起库默认 2）下必然红 —— 那是用例
+  //    假设过时，不是排程坏了。改成与纯函数 `firstReviewAt(now, stages)` 同源比对。
+  const stages = before.review_plan?.total_stages
+  c.ok(stages === 2 || stages === 5, `review_plan.total_stages 异常：${JSON.stringify(stages)}`)
+  const expFirstDays = daysFromNow(R.firstReviewAt(new Date(), stages))
+  const daysBefore = daysFromNow(before.next_review_at)
+  c.eq(daysBefore, expFirstDays,
+    `首档应按 ${stages} 档模式等 ${expFirstDays} 天（实际 ${daysBefore} 天）—— 间隔表必须与纯函数同源`)
+
+  // ② 加入复习本：已排过 ⇒ 没有可补排的条目，`scheduled` 应为 0
   const add = await addToBook(c, item.id)
   c.status(add, 200)
-  c.ok((add.json?.data?.scheduled ?? 0) >= 1, `新条目未被排程：${JSON.stringify(add.json?.data)}`)
+  c.eq(add.json?.data?.updated, 1, `加入复习本没生效：${JSON.stringify(add.json?.data)}`)
+  c.eq(add.json?.data?.scheduled ?? 0, 0,
+    `已经排过程的条目又被补排了一次（scheduled=${add.json?.data?.scheduled}）—— 重复加入能把间隔锁死在最短档`)
 
-  const d = await detail(c, item.id)
-  c.ok(!!d.next_review_at, '加入复习本后 next_review_at 仍为空 —— 排程没落地，等于回到 C4 之前')
-  const days = daysFromNow(d.next_review_at)
-  c.ok(days === 0 || days === 1, `首次排程应在 1 天内（实际 ${days} 天）`)
-  c.eq(d.review_count, 0, '新加入的题档位应为 0')
-  c.ok(d.review_plan && d.review_plan.status === 'upcoming',
-    `详情应附带 review_plan 且状态为 upcoming，实际 ${JSON.stringify(d.review_plan?.status)}`)
+  // ③ 核心判据：加入前后排程**逐字不变**
+  const after = await detail(c, item.id)
+  c.eq(after.next_review_at, before.next_review_at,
+    `加入复习本改动了到期时间（${before.next_review_at} → ${after.next_review_at}）—— 反复勾选即可永久锁死最短档`)
+  c.eq(after.review_count, 0, '加入复习本把档位改了')
+  c.ok(after.review_plan && after.review_plan.status === 'upcoming',
+    `详情应附带 review_plan 且状态为 upcoming，实际 ${JSON.stringify(after.review_plan?.status)}`)
 })
 
 m.test('做对：接口推进档位并推后到期', async (c) => {
   const item = await newQuestion(c, '排程：做对推进')
   await addToBook(c, item.id)
+  // 🔴 间隔随档数变化（D-112）：标准 5 档＝3 天、精简 2 档＝28 天。
+  //    硬编码 3 天在默认档数下必红，改成用同一个纯函数算出期望值再比对。
+  const d0 = await detail(c, item.id)
+  const stages = d0.review_plan?.total_stages ?? 2
+  const expWaitDays = daysFromNow(R.advanceReview({ review_count: 0 }, 'correct', new Date(), stages).next_review_at)
+
   const res = await review(c, item.id, 'correct')
   c.status(res, 200, `复习提交失败：${res.text.slice(0, 200)}`)
   c.eq(res.json.data.review_count, 1, '做对后档位应为 1')
-  c.eq(daysFromNow(res.json.data.next_review_at), 3, '做对后应等 3 天')
+  c.eq(daysFromNow(res.json.data.next_review_at), expWaitDays,
+    `做对后应按第 1 档间隔等 ${expWaitDays} 天（${stages} 档模式），实际 ${daysFromNow(res.json.data.next_review_at)} 天`)
   const d = await detail(c, item.id)
   c.eq(d.review_count, 1, '档位未落库（只返回了没写库）')
   c.ok(!!d.last_reviewed_at, 'last_reviewed_at 未写入')

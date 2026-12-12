@@ -3,9 +3,14 @@
 // ⭐ 本模块是**合规红线**的核心（OPS-18 R-合规-02）：
 //   默认不外发任何内容到第三方 AI；只有用户显式开启才放行。
 
+import fs from 'fs'
+import path from 'path'
 import { Module } from '../lib/harness.mjs'
 
 const m = new Module('M11', 'AI 闸门与问答')
+
+/** 仓库根（本文件在 server/scripts/verify/modules） */
+const REPO = path.resolve(process.cwd(), '..')
 
 m.test('settings 默认：ai_enabled = false（默认仅本地）', async (c) => {
   const id = await c.ident('main')
@@ -20,6 +25,14 @@ m.test('settings 参数校验：enabled 非布尔 → 400', async (c) => {
   c.status(res, 400, '非布尔值未被拒绝')
 })
 
+// ⚠️ 判据为什么不是「响应体必须含 AI_DISABLED」（D-250，2026-12-12 修正）：
+//   全局异常过滤器 `src/shared/http-exception.filter.ts` 把异常统一成
+//   `{ code, msg, data: null }` 信封 —— 只透出 message，**`reason` 按设计不进响应体**。
+//   旧断言去找字面 `AI_DISABLED`，于是「403 已拦住」的用例红在了错误码上。
+//   真正要守的是三件事，分开断言：
+//     ① 状态码与信封 code 都是 403（拦住，且前端能识别为失败）
+//     ② msg 是 fail-closed 口径（文案可改，用语义集合，不锁字面串）
+//     ③ 响应不带任何模型产物；`reason: 'AI_DISABLED'` 仍保留 ↔ 由源码静态锁
 m.test('🔴 AI 关闭时 chat/message 必须 403（内容不得出机器）', async (c) => {
   const id = await c.ident('main')
   await c.api('PUT', '/settings/ai', { token: id.token, body: { enabled: false } })
@@ -27,8 +40,26 @@ m.test('🔴 AI 关闭时 chat/message 必须 403（内容不得出机器）', a
     token: id.token, body: { session_id: null, content: '你好' }, timeout: 60000,
   })
   c.status(res, 403, 'AI 关闭时聊天被放行了，等于默认外发未成年人数据')
-  const body = JSON.stringify(res.json || {})
-  c.ok(body.includes('AI_DISABLED') || body.includes('未开启'), `错误码不含 AI_DISABLED：${body.slice(0, 200)}`)
+  c.eq(res.json?.code, 403, `信封 code 不是 403（前端会把失败当成功读）：${JSON.stringify(res.json).slice(0, 200)}`)
+  // ⚠️ 闸门在中间件里直接 reject，走的是 `{ code, msg }`，**没有 data 键**；
+  //    用 `== null` 同时接受"无 data"与"data:null"，别锁成 `=== null`。
+  c.ok(res.json?.data == null, '拒绝响应不应带 data —— 带了就可能夹带模型产物')
+
+  const msg = String(res.json?.msg || res.json?.message || '')
+  c.ok(/未提供在线解题|仅在本机|AI_DISABLED|未开启|未开通/.test(msg),
+    `403 文案不是 fail-closed 口径（孩子会以为功能坏了）：${msg.slice(0, 160)}`)
+
+  // 内容不得出机器：拒绝时不该回任何"看起来像答案"的字段
+  const body = JSON.stringify(res.json ?? {})
+  for (const k of ['reply', 'answer', 'choices', 'completions', 'content', 'messages']) {
+    c.ok(!body.includes(`"${k}"`), `403 响应里出现了 ${k} 字段（可能夹带模型产物）：${body.slice(0, 200)}`)
+  }
+
+  // 静态锁：`reason: 'AI_DISABLED'` 是这条闸门的判据锚点，删了就没人能证「为什么拒」
+  const ctx = fs.readFileSync(path.join(REPO, 'server/src/shared/user-context.ts'), 'utf8')
+  c.ok(ctx.includes("reason: 'AI_DISABLED'"), 'requireAiEnabled 丢了 reason: AI_DISABLED（拒绝理由不可追溯）')
+  c.ok(/req\.userAiEnabled === true/.test(ctx),
+    'AI 闸门不再是 fail-closed（取不到开关时必须按"仅本地"处理）')
 })
 
 m.test('🔴 AI 关闭时 answer-search（search/ai 通道）必须 403', async (c) => {

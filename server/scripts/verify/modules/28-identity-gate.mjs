@@ -184,11 +184,36 @@ m.test('🔴 身份契约三处头注释一致（令牌 / openid / device_id 各
   }
 })
 
-m.test('🔴 完全 lazy 建号本轮不做：令牌仍绑定真实 users 行', (c) => {
+// ⚠️ 判据为什么改成「双形态 + 形参回读」（D-250，2026-12-12 修正）：
+//    D-151/152 给令牌加了**版本号**，签名处成了三元表达式：
+//      `version > 0 ? `v1.${userId}.${exp}.${version}` : `v1.${userId}.${exp}``
+//    旧断言拿字面正则找 4 段形态，必然匹配不到 —— 红的是"写法变了"，不是契约破了。
+//    真正要守的三条改成可验证的事实：
+//      ① 两种形态都在（4 段存量 / 5 段带版本），且各自用**对应 payload** 验签
+//      ② 实际签出来的令牌能对上其中一种，且 userId 段就是真实 users.id
+//      ③ bootstrap 仍物化 users 行（本轮只收敛，不取消 lazy 的替代）
+m.test('🔴 完全 lazy 建号本轮不做：令牌仍绑定真实 users 行', async (c) => {
   const token = read(TOKEN)
-  c.ok(/payload = `v1\.\$\{userId\}\.\$\{exp\}`/.test(token), '令牌格式被改了 —— 会动信任根，属 L2')
+  const has4 = token.includes('`v1.${userId}.${exp}`')
+  const has5 = token.includes('`v1.${userId}.${exp}.${version}`')
+  c.ok(has4 || has5, '两种令牌形态都被改掉了 —— 会动信任根，属 L2')
+  c.ok(/parts\.length !== 4 && parts\.length !== 5/.test(token),
+    '验签未同时接受 4/5 段 —— 存量脚本签的 4 段令牌会全线 401')
+  c.ok(/payload = `v1\.\$\{userId\}\.\$\{expStr\}\.\$\{version\}`/.test(token),
+    '5 段令牌验签没有用带版本的 payload（串味后版本号可被绕过）')
+
   c.ok(read(USERS).includes('.insert({ is_anonymous: true, expire_at: expireAt, device_id: deviceId })'),
     'bootstrap 阶段仍应物化 users 行（本轮只收敛，不取消）')
+
+  // ③ 行为侧：真签一枚令牌，形态与内容都要对得上（不靠源码字面）
+  const id = await c.ident('m28')
+  const parts = String(id.token || '').split('.')
+  c.ok(parts.length === 4 || parts.length === 5,
+    `令牌段数不是 4/5（实际 ${parts.length} 段）：${String(id.token).slice(0, 40)}…`)
+  c.eq(parts[0], 'v1', '令牌版本前缀不是 v1')
+  c.eq(parts[1], id.userId, '令牌里的 userId 与真实 users.id 不一致 —— 令牌已不绑定真实行')
+  c.ok(Number(parts[2]) * 1000 > Date.now(), '令牌 exp 已过期')
+  c.ok(/^[0-9a-f]{40}$/.test(parts[parts.length - 1]), '签名段不是 40 位 hex')
 })
 
 // ============================================================
