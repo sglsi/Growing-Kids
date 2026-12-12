@@ -12,10 +12,14 @@ Group=gk
 WorkingDirectory=/opt/gk/server
 # 🔴 D-154：tar 已压缩 + 全流式，去掉 --quiet 让 journal 有记录
 ExecStart=/usr/bin/node scripts/files-backup.mjs --out /var/lib/gk/backups --keep-local 2 --keep-remote 6
-# 打包 3.5G 对象文件 + 加密 + 分片上传，给足 40 分钟
+# 打包 3.5G 对象文件 + 加密 + 分片上传
 # D-253（2026-12-12）：2400s 不够。对象文件备份 3.34GB（170,155 文件）在百度 4MB 分片下上传超 40min，
-#   会踩 2400s 被 systemd 杀掉（本地已写、网盘未传完）。实测 2356s 仍在传（3.34GB≈835 片），2400/3600 都不够 ⇒ 放宽到 5400s（周备份，跑久无妨；被杀则异地缺一份）。
-TimeoutStartSec=5400
+#   会踩上限被 systemd 杀掉（本地已写、网盘未传完）。
+#   实测 2356s 仍在传；2026-12-12 22:04 那次跑到 3600s 仍未结束，按 /proc/<pid>/io 的 wchar 增量算出
+#   **实测速率 ≈ 0.55 MB/s ⇒ 3.34GB 需要约 100min**，5400s 仍不够 ⇒ 再放宽到 10800s（3h）。
+#   ⛔ 别再"按 40min 估"：瓶颈是百度非会员的分片上传速率，不是打包/加密/本地写入。
+#   ⚠️ 真正的提速办法是分片并发上传（现在 uploadWithPartSize 是 seq 串行，见 netdisk.mjs），未做。
+TimeoutStartSec=10800
 # 流式后不再整包进内存，上限从 1200M 收紧到 1000M（仍留足余量）
 MemoryMax=1000M
 
