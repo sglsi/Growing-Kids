@@ -29,6 +29,11 @@
  *   node scripts/db-backup.mjs --no-purge      跳过「备份前软删残留清理」（排障对照用）
  *   node scripts/db-backup.mjs --purge-dry-run 只打印待清理清单、不真删
  *   node scripts/db-backup.mjs --new-passphrase  已有备份但口令丢了时才用：确认弃旧就新
+ *   node scripts/db-backup.mjs --derived always  强制把三张派生表纳入本次备份（排障/手工触发）
+ *   node scripts/db-backup.mjs --derived never   强制跳过派生表（⛔ 仅排障，常规备份不得用）
+ *
+ * D-252（2026-12-12）：派生表是否「有变化」改由 migrations/0046 的变更标记判定（O(1)），
+ * 不再全量扫描三表算摘要——那一步实测 144~190 秒，撞上 statement_timeout=120000 会整次失败。
  *
  * D-156（2026-11-26）：备份前会先执行 `gk_purge_soft_deleted`（0044）把历史软删行物理清掉，
  * 保证「备份里不含用户早已删除的数据」。清理失败只告警、不阻断备份。
@@ -84,26 +89,26 @@ const PAGE_SIZE = 2000
 // B5：文件名自带口令指纹后缀（可选，兼容历史文件）
 export const FILE_RE = /^gk-db-(\d{8})-(\d{6})(?:-[0-9a-f]{12})?\.gkbk$/
 
-// 🔴 派生表按需备份（2026-11-25，思傅指示）：只备份一次、有更新才再备。
+// 🔴 派生表按需备份（2026-11-25 思傅指示；2026-12-12 D-252 把判据改成 O(1)）
 //    三张派生表是源数据的确定性产物，体积大（question_objects 曾 1250MB）。
-//    策略：无历史状态 / 内容指纹变了 / 指向的那份备份已被清理 ⇒ 纳入本次备份；
+//    策略：无历史状态 / 变更标记变了 / 行数对不上 / 指向的那份备份已被清理 ⇒ 纳入本次备份；
 //    否则跳过（沿用上一次已备份的快照）。状态存本地备份目录，随目录一起留存。
+//    ⛔ 不要再退回「全量读三表算多重集摘要」：那是 144~190 秒的顺序扫描
+//       （单页 2000 行 3.45s、读 800MB），撞上 pgConfig 的 statement_timeout=120000
+//       就会像 2026-12-12 04:27 那次一样整次备份 failed（D-252）。
+//    判据来源：migrations/0046 给三表挂的语句级触发器，任何写入都刷新 build_batch；
+//       本脚本只读三行比对，毫秒级。⛔ 不能只按 count(*) 判「没变」——内容变而
+//       行数不变（update 改正文/图形）会漏判，让备份里派生表变旧而 manifest 写「一致」。
 const DERIVED_TABLES = ['question_objects', 'question_figures', 'question_inline_figures']
 const DERIVED_STATE_FILE = 'DERIVED-SNAPSHOT.json'
-const DIGEST_MOD = 1n << 256n
-
-/** 与恢复端同一套加法多重集摘要：与行顺序无关，判「内容是否变了」 */
-function tableFingerprint(rows, digest) {
-  return { rows, digest }
-}
-function sumHex(sum) {
-  return (sum % DIGEST_MOD).toString(16).padStart(64, '0')
-}
-function rowHash(row) {
-  return BigInt('0x' + crypto.createHash('sha256').update(JSON.stringify(row, jsonReplacer)).digest('hex'))
+const DERIVED_MARKS_TABLE = 'derived_change_marks'
+// 排障开关：auto（默认）/ always（强制纳入）/ never（强制跳过，⛔ 常规备份不得用）
+const DERIVED_MODE = String(opt('derived', 'auto') || 'auto').toLowerCase()
+if (!['auto', 'always', 'never'].includes(DERIVED_MODE)) {
+  throw new Error(`--derived 只接受 auto|always|never，收到 "${DERIVED_MODE}"`)
 }
 
-/** 状态文件：记录最近一次「含派生表」备份的指纹与文件名 */
+/** 状态文件：记录最近一次「含派生表」备份的变更标记、行数与文件名（v2） */
 function readDerivedState(dir) {
   try {
     const s = JSON.parse(fs.readFileSync(path.join(dir, DERIVED_STATE_FILE), 'utf8'))
@@ -120,48 +125,98 @@ function writeDerivedState(dir, state) {
 }
 
 /**
+ * O(1) 读三张派生表的变更标记（由 0046 的语句级触发器维护）。
+ * 返回 { marks, missing, error }：表不存在/无权限时 error 非空，调用方一律保守纳入，
+ * ⛔ 不得把「读不到」当成「没变化」。
+ */
+async function readChangeMarks(client) {
+  try {
+    const q = await client.query(
+      `select table_name, build_batch, marked_at, last_op, last_by
+         from public.${DERIVED_MARKS_TABLE}
+        where table_name = any($1::text[])`,
+      [DERIVED_TABLES],
+    )
+    const marks = {}
+    for (const r of q.rows) marks[r.table_name] = r
+    return { marks, missing: DERIVED_TABLES.filter((t) => !marks[t]), error: '' }
+  } catch (e) {
+    return { marks: {}, missing: DERIVED_TABLES.slice(), error: e?.message || String(e) }
+  }
+}
+
+/** 三表行数（实测 count(*) 0.86s/表）——只做交叉校验，不单独作为「没变」的依据 */
+async function countDerivedRows(client) {
+  const rows = {}
+  for (const t of DERIVED_TABLES) {
+    const q = await client.query(`select count(*)::bigint as c from public."${t}"`)
+    rows[t] = Number(q.rows[0].c)
+  }
+  return rows
+}
+
+function packFingerprints(rows, marks) {
+  const fp = {}
+  for (const t of DERIVED_TABLES) fp[t] = { rows: rows[t], batch: marks[t]?.build_batch ?? null }
+  return fp
+}
+
+/**
  * 决定是否把派生表纳入本次备份。
- * 返回 { include, reason, fingerprints }：
+ * 返回 { include, reason, fingerprints, state, costMs }：
  *   include=true  时把三张表并进 backupTables，并把指纹写进 manifest；
  *   include=false 时跳过，manifest.derivedSnapshot 指向上一次含派生表的备份。
- * 判据（任一命中即纳入）：从未备份 / 行数或内容摘要变化 / 快照文件已被清理。
+ * 判据（任一命中即纳入，全部为「保守方向」）：
+ *   标记不可读 / 缺某表标记 / 无状态文件 / 状态是 v1（无标记基线）/
+ *   任一表 build_batch 与上次不同 / 行数与上次不同 / 上次快照文件已被清理。
  */
 async function decideDerived(client, dir) {
-  const fingerprints = {}
-  for (const t of DERIVED_TABLES) {
-    let sum = 0n
-    let rows = 0
-    let last = null
-    for (;;) {
-      const sql = last
-        ? `select ctid::text as __ctid, * from public."${t}" where ctid > $1::tid order by ctid limit ${PAGE_SIZE}`
-        : `select ctid::text as __ctid, * from public."${t}" order by ctid limit ${PAGE_SIZE}`
-      const q = await client.query(sql, last ? [last] : [])
-      if (!q.rows.length) break
-      for (const row of q.rows) {
-        last = row.__ctid
-        delete row.__ctid
-        sum = (sum + rowHash(row)) % DIGEST_MOD
-        rows += 1
-      }
-      if (q.rows.length < PAGE_SIZE) break
-    }
-    fingerprints[t] = tableFingerprint(rows, sumHex(sum))
+  const t0 = Date.now()
+  const state = readDerivedState(dir)
+  const marksInfo = await readChangeMarks(client)
+  const rows = await countDerivedRows(client)
+  const fingerprints = packFingerprints(rows, marksInfo.marks)
+  const costMs = Date.now() - t0
+  const done = (include, reason) => ({ include, reason, fingerprints, state, costMs })
+
+  if (DERIVED_MODE === 'always') {
+    return done(true, '--derived=always 强制纳入（排障/手工触发用）')
+  }
+  if (DERIVED_MODE === 'never') {
+    return { include: false, reason: '--derived=never 强制跳过（⛔ 仅排障，常规备份不得使用）', fingerprints, state, costMs }
   }
 
-  const state = readDerivedState(dir)
-  if (!state) return { include: true, reason: '首次备份或状态文件缺失', fingerprints, state }
+  if (marksInfo.error) {
+    return done(true, `变更标记不可读（0046 未应用？${marksInfo.error}）—— 保守纳入`)
+  }
+  if (marksInfo.missing.length) {
+    return done(true, `缺变更标记：${marksInfo.missing.join('、')} —— 保守纳入`)
+  }
+  if (!state) return done(true, '首次备份或状态文件缺失')
+  if (!state.marks) {
+    return done(true, `状态文件为 v${state.version || 1}（无变更标记基线）—— 纳入一次建立基线`)
+  }
   for (const t of DERIVED_TABLES) {
-    const prev = state.tables?.[t]
-    const cur = fingerprints[t]
-    if (!prev || prev.rows !== cur.rows || prev.digest !== cur.digest) {
-      return { include: true, reason: `${t} 内容或行数有更新`, fingerprints, state }
+    const prev = state.marks[t]
+    const cur = fingerprints[t].batch
+    if (!prev || !cur || prev !== cur) {
+      const op = marksInfo.marks[t]?.last_op || '?'
+      return done(
+        true,
+        `${t} 已变更（标记 ${String(prev).slice(0, 12)}… → ${String(cur).slice(0, 12)}…，last_op=${op}）`,
+      )
+    }
+  }
+  for (const t of DERIVED_TABLES) {
+    const prevRows = state.tables?.[t]?.rows
+    if (prevRows === undefined || Number(prevRows) !== rows[t]) {
+      return done(true, `${t} 行数变化 ${prevRows} → ${rows[t]}（交叉校验，保守纳入）`)
     }
   }
   if (state.backupFile && !fs.existsSync(path.join(dir, state.backupFile))) {
-    return { include: true, reason: '上一次派生表快照文件已被清理', fingerprints, state }
+    return done(true, '上一次派生表快照文件已被清理')
   }
-  return { include: false, reason: '与上次快照一致且快照仍在', fingerprints, state }
+  return done(false, '三表变更标记与行数均未变（O(1) 判定）')
 }
 
 const startedAt = Date.now()
@@ -344,7 +399,7 @@ async function main() {
     const derived = await decideDerived(client, OUT_DIR)
     const excludedTables = derived.include ? [] : tables.filter((t) => DERIVED_TABLES.includes(t))
     const backupTables = derived.include ? tables : tables.filter((t) => !DERIVED_TABLES.includes(t))
-    log(`[backup] 派生表决策：${derived.include ? '纳入' : '跳过'}（${derived.reason}）`)
+    log(`[backup] 派生表决策：${derived.include ? '纳入' : '跳过'}（${derived.reason}；判定耗时 ${derived.costMs}ms）`)
     if (excludedTables.length) log(`[backup] 派生表跳过（沿用快照）：${excludedTables.join('、')}`)
 
     // ④ 口令 + 流式写入器（2026-11-25 D-154）
@@ -483,15 +538,31 @@ async function main() {
 
       // 派生表状态：只有「本次确实纳入了」才推进快照指针，指向这份已自检通过的文件。
       // 跳过时保持旧状态不动（它仍指向那份含派生表的备份）。写失败不阻断备份本身。
+      // v2（D-252）：除行数外还记下**本次备份时的变更标记 build_batch**，
+      //   下次只要三表标记与这里一致就判「没变」，不必再全量扫描。
+      //   标记读不到（0046 未应用）时不写 marks —— 下次仍会纳入，⛔ 不得写假基线。
       if (derived.include) {
         try {
+          const marks = {}
+          let marksComplete = true
+          const rowsByTable = {}
+          for (const t of DERIVED_TABLES) {
+            const fp = derived.fingerprints?.[t] || {}
+            rowsByTable[t] = { rows: fp.rows ?? null }
+            if (fp.batch) marks[t] = fp.batch
+            else marksComplete = false
+          }
           writeDerivedState(OUT_DIR, {
-            version: 1,
+            version: 2,
             updatedAt: new Date().toISOString(),
             backupFile: fileName,
-            tables: derived.fingerprints,
+            ...(marksComplete ? { marks } : {}),
+            tables: rowsByTable,
           })
-          log(`[backup] 派生表快照状态已更新 → ${fileName}`)
+          log(
+            `[backup] 派生表快照状态已更新 → ${fileName}` +
+              (marksComplete ? `（三表标记 ${Object.values(marks).map((m) => m.slice(0, 12)).join(' / ')}…）` : '（⚠️ 无变更标记，下次仍会纳入）'),
+          )
         } catch (e) {
           console.error('[backup] 写派生表快照状态失败（下次会重新纳入，不丢数据）', e?.message || e)
         }
