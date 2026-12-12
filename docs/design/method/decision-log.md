@@ -10124,7 +10124,9 @@ M14 那条 `requireHost=production` 的 SKIP 本轮首次在生产形态手动�
 
 ---
 
-## D-252（2026-12-12）：DB 备份连续失败——`decideDerived()` 全量扫描撞 120s 语句超时；已补备份，根因待修
+## D-252（2026-12-12）：DB 备份连续失败——`decideDerived()` 全量扫描撞 120s 语句超时；已补备份，根因当日已修（D-253）
+
+> **状态更新（12-12 22:40）**：根因已按 A+C 修复并上生产实测通过 —— 派生表判定改 O(1)（**144–190s → 49ms**）、备份窗口移至 OCR 窗口外、超时 900s→1800s。详见 **D-253** 与 `docs/reports/备份根因修复-D252-AC-20261212.md`。本文其余部分为诊断记录，保留。
 
 ### 一、怎么发现的
 D-251 顺带把 M14 那条 `requireHost=production` 的 SKIP 首次放到生产机实跑，探针 **exit 1**：`backup freshness FAIL：最新 gk-db-20261211-032512，距今 42.0h（阈值 26h）`。
@@ -10144,7 +10146,7 @@ D-251 顺带把 M14 那条 `requireHost=production` 的 SKIP 首次放到生产�
 ### 四、处置（已做）
 手动补跑（先 `remote-teardown.sh` 腾内存再跑）：本地 + 网盘双份、读回自检通过；探针复验 exit 0。42h 空档已补齐，现有 12-12 21:31 完整备份。
 
-### 五、根因未修 —— 三方案（⛔ 不得只调大超时当修复）
+### 五、根因未修 → ✅ 同日已按 A+C 修复（见 D-253） —— 以下为当时的方案对比，保留作决策依据
 - **A（推荐）** 派生判定改 **O(1)**：三个构建脚本完成时写「构建批次 + 三表行数」标记（新表或写进 `DERIVED-SNAPSHOT.json`），备份只读标记，无标记兜底 `count(*)`（0.86s×3）。属 L2（一条迁移 + 改 3 脚本），**需思傅确认后实施**。
 - B `statement_timeout` 120s→600s：**表面修复**，只推迟失败；⛔ 单独立项不采纳。
 - **C（推荐，与 A 并行）** 备份与补索引窗口错开，消除 IO 争抢这一触发条件。
@@ -10157,3 +10159,56 @@ D-251 顺带把 M14 那条 `requireHost=production` 的 SKIP 首次放到生产�
 
 ### 七、落盘
 `docs/reports/备份失败-20261212-诊断与处置.md`、本台账、今日日志。
+
+---
+
+## D-253（2026-12-12）：D-252 根因已修（A+C）——派生表变更标记把判定降到 49ms，备份窗口移出 OCR 低峰窗口
+
+### 一、背景
+D-252 定性了两层根因但未修。思傅「按 A+C 把备份根因修掉」：
+A＝派生表判定改 O(1)（不再全量扫三表算摘要）；C＝备份窗口与低峰 OCR 窗口错开。
+
+### 二、A 的实现（`migrations/0046_derived_change_marks.sql` + `db-backup.mjs`）
+- 新表 `derived_change_marks(table_name PK, build_batch, marked_at, last_op, last_by)`，三行；
+  三张派生表各挂 **两个语句级触发器**（DML 一个、TRUNCATE 一个），任何写入刷新 `build_batch`。
+  函数 `gk_mark_derived_change()` 为 `security definer`（owner `gk_owner`、`search_path` 锁定）、**不吞异常**。
+  权限只给 `gk_owner/gk_backup/service_role` 的 `select`，`revoke all from public`。
+- **为什么用触发器而不是「构建脚本打标记」**：写派生表的入口还有 dedupe / mark-meaningless / audit / `db-restore` 重建 / 运维手工 SQL，挨个改必漏；漏一处就是「备份静默沿用旧快照」（D-154 的坑型）。触发器挂表上，任何路径逃不掉。
+- **⛔ 不是「行数相同即未变」**：判据是 `build_batch` 是否变化（写入即变）；`count(*)` 只做交叉校验（对不上也纳入），方向恒保守。
+- `decideDerived()` 重写为：读 3 行标记 + 三表 `count(*)`，五种情况任一命中即纳入（标记不可读/缺表/无状态/v1 状态/标记变/行数变/快照被清理）。
+- `DERIVED-SNAPSHOT.json` 升 **v2**（增 `marks{表→batch}`，行数保留）；读不到标记时**不写 marks**，⛔ 不写假基线。新增 `--derived=auto|always|never`。
+
+### 三、C 的实现（生产 unit，已存档到 `server/deploy/systemd/`）
+- `gk-backup-db.timer`：`03:17` → **`06:35`**（`LIBRARY_OCR_WINDOW_END=6` 之后 35 分钟）；下次触发实测 12-13 06:42。
+- `gk-backup-files.timer`：`Sun 03:47` → **`Sun 07:30`**；下次触发实测 12-13 07:37。
+- 原 unit 备份 `/var/lib/gk/backups/systemd-pre-d252/`；**仓库此前没有这些 unit 文件，本次补齐**（可复现资产缺口）。
+
+### 四、顺带修掉的第三个问题：`TimeoutStartSec=900` 不够
+含派生表的完整备份实测 **1096.0s**（导出 3min + 上传 459MB，32MB 分片 HTTP=500 降 4MB），
+超过 900s 会被 systemd 杀掉 ⇒ 本地有、网盘没传完，而 state 已指向该文件 = 异地备份缺口。已改 **1800s**。
+`daemon-reload` 后运行中的 oneshot 也吃到了新超时（实测 942s 未被杀）。
+
+### 五、实测
+| 口径 | 改前 | 改后 |
+|---|---|---|
+| 判定成本（生产真实数据） | **144–190s** 顺序扫描、单页读 800MB | **49ms**（3 行读 1.1ms + count 30/3.7/13.9ms）；套件内实测 52ms |
+| 含派生表备份 | 459MB 需上传 18 分钟，且 900s 会被杀 | 1096s 成功、网盘 size 470,220,045B 一致、内存峰值 802MB |
+| 日常备份（无变化） | 仍要付出判定成本 | 跳过派生表：27 表/97,423 行/215MB/48.8s |
+| 备份窗口 | 03:17 落在 OCR 窗口（22–06）内 | 06:35 / 周日 07:30，窗口外 |
+
+测试库 `gk_qa` 12 项验证全过（含 v1→v2 迁移、标记变/行数变/事务回滚/always-never/`gk_backup` 读权限）；
+生产：迁移入账 45 条、6 个触发器在表、零行 UPDATE 验证不改业务数据、探针 **exit 0**、`users=52` / 29 表未变。
+
+### 六、一次误操作（必须留档）
+验证 skip 路径时漏了 `--out`，脚本按默认写进手工备份目录 `/opt/gk/server/backups`（2 份测试件 + state/escrow/指纹）。
+已逐个删除并核对：两次 `localPruned` 均为 0，`gk-db-20261120-150909.gkbk` 与 `gk-pre-d152-*.dump.enc` **未受影响**（目录回到 423MB）。
+⇒ 教训写进规则：**在生产跑任何「会写文件」的脚本，必须先显式给 `--out` 并确认目标目录**；验证类运行一律用 `/tmp` 隔离目录。
+
+### 七、边界
+- `gk-backup-files.service` 自 12-06 起的 failed 与 A/C 无关：本次 restart timer 时 `Persistent=true` 触发补跑，产出 3.34GB（170,155 文件，读回自检通过），**网盘上传截至本文档仍在进行**，需单独确认终态。
+- 探针仍未挂 timer（只有人工巡检能发现 42h 无备份）。
+- 手工改派生表本身会被触发器捕获；但若有人 `disable trigger` 再改，行数交叉校验只能兜"行数变"，"行数不变的内容改"会漏 ⇒ 已写入 rules/02：禁用后必须手工 bump 标记。
+
+### 八、落盘
+`docs/reports/备份根因修复-D252-AC-20261212.md`（正文与回滚步骤）、本台账、`rules/02`、`rules/06`、今日日志、
+`migrations/0046_derived_change_marks.sql`、`server/scripts/db-backup.mjs`、`server/deploy/systemd/*`。
