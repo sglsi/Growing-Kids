@@ -1,0 +1,2089 @@
+{
+  "run_at": "2026-12-12T10:50:23.014Z",
+  "base": "http://127.0.0.1:13003/api",
+  "total": 231,
+  "passed": 227,
+  "failed": 4,
+  "sec": 100.8,
+  "rows": [
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "引导路由用 X-Device-Id 换到身份令牌",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 312
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "同一设备重复引导得到同一匿名身份（幂等）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 126
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "不同设备得到不同身份",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 73
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "业务路由完全不带身份 → 401",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "🔴 裸 X-User-Id（严格模式）必须不被采信 → 401",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "🔴 伪造的 X-Auth-Token 验签失败 → 401（不得回退）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "有效令牌访问 /auth/me → 200 且身份一致",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 56
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "🔴 /api/health 不带令牌必须 200（否则巡检误判后端已挂）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 83
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "🔴 /api/auth/logout 不带令牌必须 200（公开路由）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "响应头回传 X-Auth-Token（H5 扫码登录续签依赖）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 50
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "🔴 越权：A 拿不到 B 的学科（.eq(user_id) 生效）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 556
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "🔴 越权：删除他人学科 → 成功响应但删 0 行",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 187
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "PATCH /auth/profile 更新昵称生效且可回读",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 97
+    },
+    {
+      "module": "鉴权与身份隔离",
+      "id": "M01",
+      "name": "账号注销 dry_run 只统计不真删",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 109
+    },
+    {
+      "module": "学科管理",
+      "id": "M02",
+      "name": "列表：新用户首次访问自动铺设默认学科",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 49
+    },
+    {
+      "module": "学科管理",
+      "id": "M02",
+      "name": "创建学科：返回 id 且出现在列表中",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 90
+    },
+    {
+      "module": "学科管理",
+      "id": "M02",
+      "name": "参数校验：空名称 → 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 42
+    },
+    {
+      "module": "学科管理",
+      "id": "M02",
+      "name": "更新学科：改名改色生效",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 48
+    },
+    {
+      "module": "学科管理",
+      "id": "M02",
+      "name": "更新他人学科 → 404（不得泄漏存在性以外的信息）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 186
+    },
+    {
+      "module": "学科管理",
+      "id": "M02",
+      "name": "删除学科：从列表消失",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 139
+    },
+    {
+      "module": "学科管理",
+      "id": "M02",
+      "name": "删除不存在的 id：返回成功但无副作用（不得 500）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 46
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "创建题目条目（kind=question）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 130
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "参数校验：kind 非法 → 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "参数校验：题目缺少题干 → 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "参数校验：图片条目缺 file_key → 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "批量创建：一次落库多条",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 64
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "参数校验：批量 items 为空 → 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 39
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "🔴 列表：写操作后立刻可读（缓存已失效）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 106
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "列表：scope=recent 与分页参数",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 45
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "列表：subject_id=none 转为 IS NULL 查询（不报 500）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 51
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "概览 overview 返回统计与最近条目",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 52
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "详情 findOne 与列表数据一致",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 107
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "🔴 详情：带图题目必须补签名 URL 字段（曾漏 withUrls 导致详情页图片全无）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 218
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "更新：局部 content patch 不得清空未传字段（合并语义）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 118
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "更新：mastered 标记与列表过滤",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 117
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "复习本：加入 / 列表可见 / 移出",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 283
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "复习：提交结果推进排程（C4，详见 M15）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 214
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "相似题推荐：不崩且返回数组",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 157
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "🔴 越权：A 读不到 B 的题目详情",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 99
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "🔴 越权：B 删 A 的题目 → A 的数据仍在",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 146
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "批量删除与单条删除",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 200
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "参数健壮性：非法 page/page_size 不 500",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 179
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "🔴 未分类条目：subject_id 传空串不得撞外键",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 110
+    },
+    {
+      "module": "时间轴与错题库",
+      "id": "M03",
+      "name": "🔴 无效/越权学科 id：降级为未分类，不阻断保存",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 221
+    },
+    {
+      "module": "题目库旧表 questions",
+      "id": "M04",
+      "name": "列表返回 200 且结构为分页对象",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 46
+    },
+    {
+      "module": "题目库旧表 questions",
+      "id": "M04",
+      "name": "overview 统计返回 200",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 49
+    },
+    {
+      "module": "题目库旧表 questions",
+      "id": "M04",
+      "name": "创建题目（含必填 subject_id）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 89
+    },
+    {
+      "module": "题目库旧表 questions",
+      "id": "M04",
+      "name": "更新与查询单条",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 178
+    },
+    {
+      "module": "题目库旧表 questions",
+      "id": "M04",
+      "name": "🔴 越权：读他人题目 → 不得返回数据",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 132
+    },
+    {
+      "module": "题目库旧表 questions",
+      "id": "M04",
+      "name": "删除",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 137
+    },
+    {
+      "module": "题目库旧表 questions",
+      "id": "M04",
+      "name": "参数健壮性：mastered 非法值不 500",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 50
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "purpose=save（图片）→ 落库并出现在时间轴",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 113
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "purpose=attach → 持久化但**不**建条目（附件语义）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 136
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "purpose=memory → 持久化不建条目",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 89
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "purpose=temp → 临时对象，允许无条目",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 78
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "🔴 中文文件名不乱码（original_name 约定）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 147
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "🔴 同文件重复上传命中去重（不重复建条目）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 168
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "配额接口：返回用量结构",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 45
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "分层统计 storage/tier-stats 可访问",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 44
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "🔴 存储文件代理：key 越权/非法 → 400 或 404，不得返回任意文件",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 80
+    },
+    {
+      "module": "上传与存储",
+      "id": "M05",
+      "name": "上传：非图片文档（PDF）走资料库分流",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 63
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "列表返回 200 且为分页结构",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 94
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "图片以 archive_to=library 上传 → 进资料库",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 139
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "🔴 列表条目必须补签名 URL（否则前端只显示空白卡片）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 49
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "重命名（PATCH）生效",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 197
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "直接创建条目（已知 file_key）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 149
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "参数校验：缺 name 或 file_key → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 43
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "🔴 越权：B 看不到 A 的资料库条目",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 194
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "🔴 越权：B 删 A 的资料 → A 的数据仍在",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 234
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "批量删除",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 95
+    },
+    {
+      "module": "资料库",
+      "id": "M06",
+      "name": "关键词搜索：不存在的词返回空列表而非报错",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 44
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "创建记忆：返回 id 且字段落库",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 51
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "列表：包含刚创建的记忆",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 96
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "分类过滤：category=life 只返回生活类",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 96
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "非法 category 被拒绝或忽略（不得 500）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 46
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "详情查询一致（返回 { memory, media } 两段结构）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 96
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "更新记忆（含 mood 置空）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 97
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "媒体：上传并挂载到记忆，media_count 递增",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 225
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "媒体：删除后 media 列表缩短",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 99
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "🔴 越权：B 读不到 A 的记忆",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 94
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "🔴 越权：B 删 A 的记忆 → A 的数据仍在",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 157
+    },
+    {
+      "module": "成长记忆",
+      "id": "M07",
+      "name": "批量删除",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 186
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "documents 列表返回 200",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 44
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "上传 PDF → 进资料库 library（文档分流语义）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 127
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "documents 重命名：空标题 → 4xx（不得静默清空）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 252
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "🔴 文档错误信息必须带真实原因（历史坑：msg 被吞成 Http Exception）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 47
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "documents 删除与批量删除",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 219
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "🔴 越权：B 删 A 的文档 → A 的文档仍在",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 213
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "materials 列表（空转表）返回 200",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 46
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "materials 批量删除：非数组 ids → 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "素材与文档",
+      "id": "M08",
+      "name": "materials 删除不存在的 id：不 500",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 42
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "能力自检 capabilities：200 且版本 ≥ 3",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 39
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "OCR 诊断端点返回结构化报告（带令牌；匿名收口由 M173 静态锁）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 5661
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "process 参数校验：缺 image_url → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 81
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "process 参数校验：非法 action → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 189
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "process 实跑：enhance（原图档，最省算力）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 92
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "process 实跑：auto（几何纠偏）不崩",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 9935
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "🔴 \"没改动\"分支必须带 notice（否则前端静默无反应）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1137
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "extract-wrong 参数校验：缺 image_url → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 44
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "ocr-page 参数校验：缺 image_url → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 44
+    },
+    {
+      "module": "图像处理管线",
+      "id": "M09",
+      "name": "wrongq 参数校验：缺参 → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "recognize-exam 参数校验：缺 image_keys → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "recognize-exam：空数组 → 4xx 或空结果（不得 500）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "recognize-exam-url：空数组不 500",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "recognize-pair：空输入不 500",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "recognize-doc 参数校验：缺 file_url → 4xx",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "export-docx：空 items 不 500",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 41
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "文档导出（Word）：按 ids 白名单导出",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 140
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "文档导出：空筛选条件（全量）可跑通",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 88
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "🔴 导出口径：不传 include_answers 必须等于练习卷（不含答案）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 167
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "🔴 导出口径：include_answers=true 才输出答案/解析（答疑解惑版）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 158
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "导出口径：include_answers=false 显式传与不传结果一致",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 269
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "PDF 合成：ids 必须是数组",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 42
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "PDF 合成：空 ids 不 500",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 43
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "PDF 合成：真实图片素材合成为 PDF",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 411
+    },
+    {
+      "module": "OCR 与导出",
+      "id": "M10",
+      "name": "🔴 越权：B 不能用 A 的题目 id 导出",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 119
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "settings 默认：ai_enabled = false（默认仅本地）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 44
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "settings 参数校验：enabled 非布尔 → 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 AI 关闭时 chat/message 必须 403（内容不得出机器）",
+      "ok": false,
+      "kind": "fail",
+      "detail": "错误码不含 AI_DISABLED：{\"code\":403,\"msg\":\"当前版本仅在本机完成识别与整理，未提供在线解题。\",\"statusCode\":403,\"message\":\"当前版本仅在本机完成识别与整理，未提供在线解题。\",\"error\":\"Forbidden\"}",
+      "ms": 96
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 AI 关闭时 answer-search（search/ai 通道）必须 403",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "AI 关闭时 answer-search 的 kb 通道必须放行（不是 AI 生成）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 107
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 AI 关闭时 search/solve 必须 403",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "开关生效：开启后闸门放行（随后立即复位）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 151
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 缓存即时失效：切换开关后同一请求结果随之改变",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1294
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "聊天历史：AI 关闭时读取本地历史仍可用（不被闸门误伤）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 54
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 越权：读他人会话历史 → 空（不得串味）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 43
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 知识库（全局表）写入：非 admin 一律 403（fail-closed）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 42
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 知识库列表：非 admin 一律 403（fail-closed，与\"只有写才管\"的直觉相左）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "AI 闸门与问答",
+      "id": "M11",
+      "name": "🔴 越权：非 admin 改/删全局知识 → 403",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 79
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "备份脚本齐备（备份 / 恢复 / 计划任务注册）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "🔴 备份口令托管文件存在（丢了所有历史备份永久打不开）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "健康检查探针可运行且退出码 0",
+      "ok": false,
+      "kind": "error",
+      "detail": "健康探针失败：2026-12-12T10:49:27.476Z [INFO] backup freshness skipped（目录不存在：/var/lib/gk/backups）\n2026-12-12T10:49:27.483Z [INFO] weekly-gc heartbeat skipped（生产备份目录不存在）\n2026-12-12T10:49:27.486Z [WARN] health FAIL status=0 8015ms The operation was aborted due to timeout\n2026-12-12T10:49:27.488Z [INFO] ocr s…(截断 47 字符)",
+      "ms": 8228
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "运行时自检 /api/health/runtime 暴露关键配置",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 391
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "密钥管理：轮换脚本存在且 --check 可用",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 369
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "加密环境变量：可被解密（.env.secrets 可还原）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 385
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "管理员提权脚本存在（唯一入口，无 HTTP 面）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "日志目录可写（统一日志 tee 生效）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "🔴 日志不含请求体（题图 base64 会写炸盘）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 3
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "迁移脚本可运行（--dry 不落库）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 270
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "🔴 迁移编号唯一（重复会导致不可预期的执行顺序）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "运维与数据保障",
+      "id": "M14",
+      "name": "备份输出目录存在（或可创建）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "单编：timeline/review.ts 可独立编译（零 import 契约）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2079
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "间隔表 = [1,3,7,14,28]（改动必须有证据支撑，防手滑调参）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "做对：档位 +1，按**新档位**的间隔等待",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "做对到顶：第 5 档毕业，next_review_at 置空",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "🔴 做错：档位归零 + 明天再来 + 记账 lapses",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "🔴 到期判定：昨天/今天/明天/未排程/已毕业 各自状态正确",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "排程健壮性：脏数据不抛错（count 越界 / 非法日期 / 空对象）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "canReview：不在本 / 已毕业 都不该再显示复习按钮",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "🔴 加入复习本就排程（不再是「无排程、按加入时间排序」）",
+      "ok": false,
+      "kind": "fail",
+      "detail": "新条目未被排程：{\"updated\":1,\"scheduled\":0}",
+      "ms": 190
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "做对：接口推进档位并推后到期",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 227
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "🔴 做错：接口回退到第 1 档（做对做错必须能区分）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 324
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "参数校验：非法 result → 400（不得静默当成做对）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 210
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "兼容：不传 result 按做对处理（旧前端包仍可用）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 167
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "毕业：连续 5 次做对后不再排程，summary.graduated 增加",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 530
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "🔴 到期过滤：未到期的题不该出现在 due 列表与 due_today 里",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 230
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "复习本排序：默认按到期先后（不再按加入时间）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 88
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "移出复习本即取消排程；再次加入恢复排程且保留档位",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 434
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "重复加入不重置已有排程（否则反复勾选能把间隔锁死在最短档）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 316
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "🔴 越权：B 无法对 A 的题提交复习",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 269
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "🔴 鉴权：新端点不带令牌一律 401",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 77
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "summary 结构完整（三个计数各司其职）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 57
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "详情附带 review_plan 与列值一致（前端不再自己算）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 213
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "结果指标口径：迁移里锁住「首次作答 + 排除提前作答」两个关键片段",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "复习排程（分散练习）",
+      "id": "M15",
+      "name": "埋点不得阻断作答：写入失败只记日志，不抛给前端",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "提交任务立即返回 ticket（202，不等待执行结果）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 48
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "不支持的任务类型 → 400（不得静默建一条没人执行的任务）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "未登录提交任务 → 401（任务带用户内容，不得匿名）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 40
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "🔴 他人任务不可见（越权 → 404，且不区分「不存在」与「无权」）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 97
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "任务列表只返回自己的未完成任务",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 8823
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "🔴 AI 关闭时提交 answer-search → 403（异步化不得绕过 AI 外发闸门）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 131
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "🔴 AI 关闭时提交 search-solve → 403（同上，另一条通道）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 93
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "🔴 AI 关闭时提交 answer-search + mode=kb 必须放行（资料库搜题不受 AI 开关连坐）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 144
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "任务失败必须落到 failed 并给出可读原因（不得让客户端永远轮询）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 738
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "轮询不存在的任务 → 404（不暴露「有没有这条记录」）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 42
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "成功链路：上传图 → 提交 → 轮询得到结果（fast 模式）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 202
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "同参数重复提交命中幂等（deduped），不重复烧算力",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 253
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "删除任务记录（清理入口可用）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 92
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "P-076：image-enhance 拒绝非法 action（提交 202 → 执行期收敛为 failed 且文案可读）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 92
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "P-076：image-enhance 拒绝弃用的 multi_modes（否则一次 ingest 5 张图）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 93
+    },
+    {
+      "module": "异步任务（绕开 60s 超时天花板）",
+      "id": "M17",
+      "name": "P-076：image-enhance 真跑成功链路，结果结构与同步端点一致",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 24020
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "单编：shared/grade.ts 可独立编译（零依赖纯函数契约）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2098
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "年级字典：12 档连续编号，且与前端 constants/grades.ts 逐字一致",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "🔴 扩散序列：本年级在最前，±1 → ±2，低年级优先，边界不越界",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "normalizeGrade：空串 / \"0\" / 越界 / 非数字 一律 null（不能落成一年级）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "学年边界：9/1 起算新学年（东八区，不能用服务器时区）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "升年级建议：跨一学年 +1；本学年不提示；高三不再推",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "静态：提示文案是引导而非门槛（GK-SRS-20a M11）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "🔴 未选年级不拦截：不传 grade 照常返回，且不带 grade_scope",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 101
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "设置年级：返回值与标签正确；非法值 400；缺参数 400",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 173
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "创建题目：默认带用户年级快照；显式值覆盖；显式 null 不回退",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 303
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "🔴 本年级有命中 ⇒ 不扩散（返回结果的年级全部是本年级或未标注）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 220
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "🔴 本年级 0 命中 ⇒ 扩散到相邻年级，并标注扩散范围",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 155
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "🔴 老题兜底：未标注年级的存量题仍可见（不能被年级筛掉）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 156
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "🔴 隔离：B 按同年级检索看不到 A 的题",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 159
+    },
+    {
+      "module": "年级属性与按年级检索",
+      "id": "M26",
+      "name": "清理：测试账号年级复位为未选择",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 45
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "单编：shared/question-match.ts 可独立编译（零依赖纯函数契约）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2264
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "归一化：只留汉字/字母/数字，消除 OCR 与排版标点差异",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 主题词与噪声前缀不得单独成为原题判定锚点",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 粗筛词只收 ≥4 字长锚点（短数值/字母只进判定锚点，不进 SQL ilike）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 题干原文 + 【答案】/【解析】段 ⇒ exact，且答案取自解析段而非任意上下文",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 8
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 同专题不同题不得冒充答案（P-006 / D-009 核心断言）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 多锚点共现阈值：只命中 1 个 ⇒ 不判同题（哪怕正文里有【答案】段）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 原题判定通过但正文没有【答案】/【解析】段 ⇒ 仍降级（双前提缺一不可）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "短题干提不出 ≥3 个长锚点 ⇒ 一律降级（宁可判不出，也不冒充）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "判定参数锁定：≥3 个长锚点共现且命中率 ≥40%",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 缓存版本已 bump 到 v6（否则老 answer_cache 会绕过后续人工修复）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 P-009：来源位置三处契约同步（后端类型 / service / 前端 api）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 3
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 P-009：两个正文数据源都走 judgeObjects 硬闸（无数据源豁免）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 match_level 契约三处同名同值域（后端类型 / service / 前端 api）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 4
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 D-060：外部知识库召回源已移除且不得复活（判定层硬闸原样保留）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 topic 结果 answer 必须为空、verified 必须为 false；answer 不再来自 top.snippet",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 新增查库两处必须 .eq(user_id)：searchOwnAnswers / searchLibraryDocs",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 采纳闸门双保险：前端条件渲染 + handleAdopt 保存前再拦",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 分档呈现：topic 明说「没找到这道题的答案」，且不把文件名清单当解题过程渲染",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 H2 口径：搜题结果文案不含宣称词与门槛话术",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 4
+    },
+    {
+      "module": "资料库搜题原题判定与诚实化",
+      "id": "M27",
+      "name": "🔴 接口：mode=kb 结果带 match_level；同专题不同题的已有答案不得被冒充",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 5750
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "单编：shared/anon-bootstrap-guard.ts 可独立编译（零依赖纯函数契约）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2061
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "isValidDeviceId：空串 / 超长 / 空白 / 非法字符一律拒绝",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 现存 device_id 格式回归样本一律放行（防把老用户判成非法）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 闸门阈值：窗口内累计新建超阈值 ⇒ 拒绝；窗口滑出后恢复",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "专用错误类型带 reason，且不污染全局 Error",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 闸门只挂在 findOrCreateByDeviceId 的 insert 分支前，find 分支不得过",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 闸门拒绝有专用错误 + controller 如实回报 429（不伪装成缺参数）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 清理脚本：默认 dry-run、--apply 才删、逐表零数据、分批校行数",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 身份契约三处头注释一致（令牌 / openid / device_id 各就位）",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 2
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 完全 lazy 建号本轮不做：令牌仍绑定真实 users 行",
+      "ok": false,
+      "kind": "fail",
+      "detail": "令牌格式被改了 —— 会动信任根，属 L2",
+      "ms": 0
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 隐私清单全篇 7 项、第 7 项用途短句逐字一致",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 10
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 C1 文案在「我的」页：含「换手机前」「无法找回」，不含门槛话术",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "H2 口径：本轮新增文案不含禁用宣称词",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 3
+    },
+    {
+      "module": "身份契约收敛与匿名空壳治理（P-007 / D-010）",
+      "id": "M28",
+      "name": "🔴 接口：陌生 device 仍能建号、同一 device 重复引导幂等",
+      "ok": true,
+      "kind": "pass",
+      "detail": "",
+      "ms": 154
+    }
+  ]
+}

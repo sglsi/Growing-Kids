@@ -9978,3 +9978,43 @@ D-246 让 `gate` 首次全绿，但其边界明确：M18 + M163–M173（12 模�
 - 看到 `SUPABASE_URL` 先别当 supabase：查它指向 `*.supabase.co`（境外、可能已废弃）还是 `127.0.0.1:8080`（自建 Caddy→PostgREST）。
 - `401 Unregistered API key` = **项目被撤销**，不是密码错、不是网络错；`hint` 里也写了 "not registered for this project"。
 - 本地 `.env` / `.env.migrate` 是**本机开发配置**，与现网是两份独立文件，**不得据其推断现网**。
+
+## D-249（2026-12-12）：接口层首次在独立测试库跑通（227/231），4 条失败全归因、0 产品缺陷
+
+### 一、背景
+D-248 确认本地 `.env` 指向的 supabase 云项目已撤销后，接口层 231 条（17 模块）在此前**从未在任何有效环境跑过**。
+思傅要求「接口层那 231 条先建独立测试库」。本轮按 §2.6「生产不得跑写用例」原则，在生产机建库隔离执行。
+
+### 二、做法（可复用）
+生产机建 `gk_qa`（`pg_dump --schema-only -d gk` + `schema_migrations` 数据），起四层回环链路：
+`本地套件 → SSH 隧道 13003 → gk-api(3003) → /rest/v1 代理(3004) → PostgREST(3002) → gk_qa(5432)`。
+套件在**本地**跑而非生产机：生产只装 `server/node_modules`，M15 单编按 `ROOT=cwd/..` 找 `typescript` 会失败并连锁红 7 条（2026-12-11 已实测）。
+OCR 通过「`dist` 硬链接到 `/tmp` + 四个 `ocr-engine` 候选路径落空」实现**不预热常驻**（生产总内存仅 3.7G）。
+
+### 三、结果（单一 run，100.8s）
+**231 条 / 通过 227 / 失败 4**。M01–M10、M17、M26、M27 全绿。
+4 条失败归因（详见 `docs/reports/接口层-独立测试库-231条验证-20261212.md`）：
+1. **M11**：403 已拦住（内容未出机器），用例只认字面 `AI_DISABLED`/`未开启`，实际 `msg` 为新文案 → **判据过时**（动契约属 L2）。
+2. **M14**：健康探针以 `cwd=SERVER` 在**本机**执行、检查 `/var/lib/gk/backups`（生产该目录确实存在）→ **执行位置不匹配**，应标 `requireHost=production`。
+3. **M15**：`buildPayload` 创建即写 `next_review_at`（`timeline.service.js:417`），故加入复习本返回 `scheduled:0`；同用例后续 3 条断言全过 → **用例假设过时**。
+4. **M28**：静态断言用字面正则匹配单形态 payload，源码为三元表达式（`auth-token.ts:54`，已支持版本号）→ **断言过于字面**。
+
+### 四、三处环境坑（都会造成假失败，必须记账）
+1. `systemd-run --setenv` 会被 `EnvironmentFile` 里的同名变量**反覆盖**（`SERVER_PORT=3000` 撞生产端口）⇒ 启动脚本必须 `source` 之后再 `export`。
+2. 裸 PostgREST 不认 `/rest/v1` 前缀（生产由 Caddy 剥离）⇒ 必须有等价代理，否则 `fetch failed` 被中间件包装成「缺少 X-Device-Id」（P-007/D-010 的伪装文案再次误导）。
+3. `ThrottleGuard` 默认 300 次/60s 按 userId/IP 分桶 ⇒ 单 IP 连跑 231 条必然 429。**分模块单跑全绿、全量连跑却红**，只看单模块会误判。测试实例放开 `THROTTLE_LIMIT`，生产仍 300。
+
+### 五、附带运维清理
+排查 429 时发现生产残留 **19 个历史探针进程**（`probe-edge-gap` 挂了 9.4 天等），连同 `persistent-ocr` 子进程占 **796MB**。
+清理后可用内存 **990MB → 2480MB**，`gk-api`/`caddy`/`postgrest` 全程 active、`gk` 库 52 users 未变、OCR 常驻仅剩生产那 1 个。
+⇒ 同时**坐实** 2026-12-11「资源耗尽」判断是错的：内存吃紧来自调查残留，不是服务器故障。
+
+### 六、边界（不得越过）
+- **本地 `src` 与生产 `dist` 混载**：接口打生产 dist（12-09 构建），单编用本地较新 `src`，两者若分叉会让纯函数断言漂移。⛔ 本次结果 ≠ 当前 HEAD 的接口验证。
+- `verify-results.json` **仍无 `git_sha`/`env`** ⇒ QA-15 §4.7 的 P1-2 缺口未修，跨轮不可比。
+- teardown 仍未实现（§2.7），本次靠整库丢弃代替。
+- 未使用思傅的 iOS 真实账号（写用例会污染真实数据）。
+- ⛔ 仍不可上线：真机 0、B0 0、`api-core` CI 仍跳过、生产 dist 未换、未提审。
+
+### 七、落盘
+`docs/reports/接口层-独立测试库-231条验证-20261212.md`（正文）、同名 `-verify-summary.md` / `-verify-results.json`（证据，`base` 字段可反证未打生产）、本台账、今日日志。
