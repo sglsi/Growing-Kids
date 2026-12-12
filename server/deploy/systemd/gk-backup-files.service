@@ -1,0 +1,23 @@
+[Unit]
+Description=Growing-Kids 对象文件每周备份（本地 + 百度网盘异地）
+After=network-online.target
+Wants=network-online.target
+# 🔴 D-154：同 db 备份，失败必须由 systemd 兜底留痕（脚本日志写不出来时唯一证据）
+OnFailure=gk-backup-alert@%n.service
+
+[Service]
+Type=oneshot
+User=gk
+Group=gk
+WorkingDirectory=/opt/gk/server
+# 🔴 D-154：tar 已压缩 + 全流式，去掉 --quiet 让 journal 有记录
+ExecStart=/usr/bin/node scripts/files-backup.mjs --out /var/lib/gk/backups --keep-local 2 --keep-remote 6
+# 打包 3.5G 对象文件 + 加密 + 分片上传，给足 40 分钟
+# D-253（2026-12-12）：2400s 不够。对象文件备份 3.34GB（170,155 文件）在百度 4MB 分片下上传超 40min，
+#   会踩 2400s 被 systemd 杀掉（本地已写、网盘未传完）。实测 2356s 仍在传（3.34GB≈835 片），2400/3600 都不够 ⇒ 放宽到 5400s（周备份，跑久无妨；被杀则异地缺一份）。
+TimeoutStartSec=5400
+# 流式后不再整包进内存，上限从 1200M 收紧到 1000M（仍留足余量）
+MemoryMax=1000M
+
+[Install]
+WantedBy=multi-user.target
