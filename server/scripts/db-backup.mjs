@@ -96,9 +96,13 @@ export const FILE_RE = /^gk-db-(\d{8})-(\d{6})(?:-[0-9a-f]{12})?\.gkbk$/
 //    ⛔ 不要再退回「全量读三表算多重集摘要」：那是 144~190 秒的顺序扫描
 //       （单页 2000 行 3.45s、读 800MB），撞上 pgConfig 的 statement_timeout=120000
 //       就会像 2026-12-12 04:27 那次一样整次备份 failed（D-252）。
-//    判据来源：migrations/0046 给三表挂的语句级触发器，任何写入都刷新 build_batch；
+//    判据来源：migrations/0046 建标记表 + 0047 把触发器改成**行级**
+//       （只有真正影响到行才刷新 build_batch；0 行 DML 与「UPDATE 成同样的值」都不刷）。
 //       本脚本只读三行比对，毫秒级。⛔ 不能只按 count(*) 判「没变」——内容变而
 //       行数不变（update 改正文/图形）会漏判，让备份里派生表变旧而 manifest 写「一致」。
+//    ⚠️ 0046 的语句级触发器有过「0 行 DELETE 也刷标记」的缺陷：周 GC（每周日 06:00
+//       无条件跑三条 DELETE）会让 06:35 的备份误判「派生表变了」，白备 466MB/18min
+//       （D-254，2026-12-13 实证）。行级化后该情形已消除。
 const DERIVED_TABLES = ['question_objects', 'question_figures', 'question_inline_figures']
 const DERIVED_STATE_FILE = 'DERIVED-SNAPSHOT.json'
 const DERIVED_MARKS_TABLE = 'derived_change_marks'

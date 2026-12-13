@@ -10214,3 +10214,52 @@ A＝派生表判定改 O(1)（不再全量扫三表算摘要）；C＝备份窗�
 ### 八、落盘
 `docs/reports/备份根因修复-D252-AC-20261212.md`（正文与回滚步骤）、本台账、`rules/02`、`rules/06`、今日日志、
 `migrations/0046_derived_change_marks.sql`、`server/scripts/db-backup.mjs`、`server/deploy/systemd/*`。
+
+## D-254（2026-12-13）：派生表标记改行级（0 行 DML 不再误标）+ 周 GC 空跑保护——修复「没变化也备了一次」
+
+### 一、背景
+D-253 把派生表判定降到 49ms 后，当天就暴露副作用：2026-12-13 06:36 的定时备份**误纳派生表**，白备 466MB / 1086s。
+思傅问「没变化还进行备份了吗」，实查确认是，并给了修法选项；思傅拍板 **C = A + B**。
+
+### 二、根因（我的设计缺陷，非运行环境）
+- 06:00:02 `maintenance.service [weekly-gc]` 调 `gk_gc_orphan_derived()`，里面三条 DELETE **无条件执行**，
+  本次 `orphan={question_objects:0, question_inline_figures:0, question_figures:0}` —— **一行孤儿都没有**。
+- 0046 挂的是**语句级**触发器（`FOR EACH STATEMENT`），语义「执行过这条 DML 就算变」⇒「删 0 行」被记成「变了」。
+- 备份窗口 06:35 紧跟周 GC（每周日 06:00）⇒ **每周日必白备一次**。
+- ⚠️ 更早在 `gk_qa` 验证 0046 时，我把「0 行 UPDATE 也会刷新标记」写成**通过项**，那恰恰是病根。
+
+### 三、A：触发器改行级（`migrations/0047_derived_marks_rowlevel.sql`）
+- 每表 3 个 `FOR EACH ROW` 触发器（ins/del/upd）+ 1 个 `AFTER TRUNCATE FOR EACH STATEMENT`（TRUNCATE 不支持行级，且必然全变）。
+  共 **9 行级 + 3 语句级 = 12 个**。
+- UPDATE 触发器带 `WHEN (OLD.* IS DISTINCT FROM NEW.*)`：「改成同样的值」不算变。
+- **事务级 GUC 短路**：`gk_dcm.<表名>` + `set_config(..., is_local=true)`，同一事务每表只写一次标记，
+  批量重建（92 万行）不会逐行 upsert；事务结束自动清除，⛔ 不会「一次标记永久短路」。
+- 函数仍 `security definer`（owner `gk_owner`、锁 `search_path`）、**不吞异常**。
+- ⛔ 迁移**故意不刷存量标记**：本次只换触发器实现、表内容一行没动，标记保持原值 ⇒ 部署后下一次备份直接「跳过」，正好是验证点。
+
+### 四、B：周 GC 空跑保护（`gk_gc_orphan_derived()` 重写）
+「先 count 再决定删不删」：没有孤儿就**连 DELETE 都不执行**；有孤儿时照旧删除并按 `row_count` 返回。
+双保险 + 省掉一次对 61 万行表的多余 DELETE 计划开销。
+
+### 五、验证
+- `gk_qa` **17/17 PASS**：0 行 UPDATE/DELETE/INSERT 均不刷；UPDATE 同值不刷；真 insert/delete/改值照刷；
+  同事务插 2 行只写一次标记；ROLLBACK 不产生假变更；TRUNCATE 照刷；周 GC 空跑返回 0/0/0 且不刷；有 2 个孤儿时删干净并标记。
+- **改前对照**（0047 未生效时同脚本）：0 行 UPDATE / DELETE / INSERT **三次全部刷标记** —— 与 06:36 误纳完全对得上。
+- 生产现场对照：装 0047 前手动跑旧 GC（0 孤儿）⇒ 三行标记被刷（16:53:29）；装完再跑新 GC ⇒ **标记一行未动**。
+- 端到端（生产真库、隔离目录 `/tmp/gk-d254-skip --no-upload`）：
+  新目录首跑 30 表/459MB/203.8s（建基线，符合设计）；同目录二跑 **27 表/97,428 行/215MB/51.3s**，
+  日志 `派生表决策：跳过（三表变更标记与行数均未变（O(1 判定））；判定耗时 78ms）`。
+
+### 六、性能
+30 万行 INSERT：有行级触发器 6953ms vs 禁用 6730ms ⇒ **+223ms（+3.3%，0.74µs/行）**；
+重建 92 万行预计多 0.7 秒。⛔ 不能为此退回语句级。
+
+### 七、剩余风险 / 边界
+- 「改成同样的值」被判为没变（刻意）。若将来需要靠空 update 触发备份，必须改判据本身。
+- 同一事务多次 DML 只记第一次的 `last_op`（标记是信号不是流水）。
+- 人工 `disable trigger` 后改派生表仍会漏「行数不变的内容改」⇒ 必须手工 bump（rules/02 已列）。
+- 生产操作中我自己制造过一次假变更（16:53 跑旧 GC），已用 `RESTORE` 把三行 batch 对齐 `DERIVED-SNAPSHOT.json` 基准，`last_by=d254:restore-baseline` 留痕。
+
+### 八、落盘
+`docs/reports/派生表标记-行级化-D254-20261213.md`（正文/验证/回滚）、本台账、`rules/02`、`rules/06`、
+`MEMORY.md`、`2026-12-13.md`、`migrations/0047_derived_marks_rowlevel.sql`、`server/scripts/db-backup.mjs`（注释）。
