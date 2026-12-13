@@ -74,7 +74,7 @@ m.test('B1 前端生成副本必须同步（手机预览与后端同一力度）
   const s = stripComments(read(FRONT))
   c.ok(/const illumStrength = 0\.65\b/.test(s),
     '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 预览与成品分裂')
-  c.ok(/normalizeIllumination\(d, w, h, illumStrength\)/.test(s), '调用点必须吃该变量')
+  c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s), '调用点必须吃该变量')
 })
 
 m.test('C1 决策台账 D-234 在场且记录 0.8 掉段实测', (c) => {

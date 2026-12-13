@@ -142,8 +142,18 @@ for (const f of ['tsconfig.build.tsbuildinfo', 'tsconfig.tsbuildinfo']) {
   const p = path.join(DIST, f)
   if (fs.existsSync(p)) fs.rmSync(p, { force: true })
 }
-fs.rmSync(DIST, { recursive: true, force: true })
-log('  dist 已清空')
+if (process.env.GK_BUILD_KEEP_OLD_DIST === '1') {
+  // 本机（WorkBuddy 沙箱）删除守卫会拦 rmSync(recursive)（ETIMEDOUT on trash binary）。
+  // 改为改名保留，由人工确认后清理；只影响本地产物重建，不改产物内容与指纹口径。
+  if (fs.existsSync(DIST)) {
+    const bak = `${DIST}.bak-${Date.now()}`
+    fs.renameSync(DIST, bak)
+    log(`  旧 dist 已改名 ${path.basename(bak)}（删除守卫拦截，人工清理）`)
+  }
+} else {
+  fs.rmSync(DIST, { recursive: true, force: true })
+  log('  dist 已清空')
+}
 
 const t0 = Date.now()
 // 直接跑 nest CLI 的入口 js，而不是 `npx nest`：Windows 上 npx 是 .cmd，

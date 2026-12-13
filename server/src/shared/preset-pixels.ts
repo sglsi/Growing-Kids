@@ -17,6 +17,23 @@
 /** 滑杆默认值（0~1，0.5 为基准） */
 export const PRESET_SLIDER_DEFAULT = 0.5
 
+/**
+ * 🔴 D-255（2026-12-13）保守版：平坦暗区自适应强度参数（见 normalizeIllumination 的 adaptive）。
+ *
+ * 取值依据（D-232/D-234 参数网格 + 本次 5 页实图 8×8 极差）：
+ *   · maxStrength 0.78 —— 卡在 0.8 以下（0.8 实测让 enhance 掉整段），仍在已验证 0.5~0.85 区间内
+ *   · darkRatio  0.60 —— 该处背景不到全图中位数 60% 才算阴影，亮区一律不动（护浅色笔迹）
+ *   · flatLimit  0.40 —— (dil-small)/small ≤ 0.4 才算平坦，暗区里的笔迹细结构不动
+ *   · gainMax    2.6  —— 够 255/106≈2.41 用；不放到 3.5（会把真实暗背景整体洗白，D-48）
+ * ⛔ 不许把 maxStrength 提到 0.8 以上；⛔ 不许给 enhance 档传本参数（D-234 已证饱和截断）。
+ */
+const ILLUM_ADAPTIVE: IllumAdaptiveOpts = {
+  maxStrength: 0.78,
+  darkRatio: 0.60,
+  flatLimit: 0.40,
+  gainMax: 2.6,
+}
+
 // 智能高清·基础画面模式：前端像素级滤镜（对标扫描王/夸克的即时预览）
 // 这些运算在客户端 Canvas 完成，点击即出预览，不依赖后端推理与网络往返。
 // 仅「高清扩展」(x2/x3/x4 超分) 才走后端模型。
@@ -144,10 +161,34 @@ export function boxBlur(src: Float32Array, w: number, h: number, k: number, tmp:
 }
 
 /**
+ * 🔴 D-255（2026-12-13）：平坦暗区自适应强度参数。**不传 = 与 D-234 逐像素一致**（向后兼容）。
+ *
+ * 为什么不是「提高全局 strength」：D-232/D-234 的参数网格证明 0.7/0.8 会让 enhance 掉整段、
+ * 浅色铅笔笔迹被洗 —— 全局抬强度是把整页一起推入饱和截断区。自适应只抬「阴影处」。
+ */
+export interface IllumAdaptiveOpts {
+  /** 平坦暗区的强度上限（0~1）。上界取 0.78：D-234 实测 0.8 稳定掉整段 */
+  maxStrength: number
+  /** 触发暗度：该处背景 / 全图背景中位数 ≤ 此值才算阴影（拦亮区 ⇒ 护浅色笔迹） */
+  darkRatio: number
+  /** 触发平坦度：(dil - small) / small ≤ 此值才算平坦（拦暗区里的笔迹细结构） */
+  flatLimit: number
+  /** 自适应开启时的增益上限；未开启沿用历史的 2.0（D-48 破坏性参数收敛） */
+  gainMax: number
+}
+
+/**
  * 光照归一化主入口：估计纸面背景并按除法拉平光照（去阴影 / 光照不均）。
  * @param strength 0=不处理，1=完全归一化；中间值按比例混合，避免过度抹掉纸纹与淡印
+ * @param adaptive 可选：平坦暗区自适应抬强度（D-255）。不传则行为与 D-234 完全相同
  */
-export function normalizeIllumination(d: Uint8ClampedArray, w: number, h: number, strength = 1) {
+export function normalizeIllumination(
+  d: Uint8ClampedArray,
+  w: number,
+  h: number,
+  strength = 1,
+  adaptive?: IllumAdaptiveOpts,
+) {
   if (strength <= 0 || w < 32 || h < 32) return
   const DS = 4
   const gw = Math.max(6, Math.ceil(w / DS))
@@ -185,12 +226,46 @@ export function normalizeIllumination(d: Uint8ClampedArray, w: number, h: number
   maxFilter(small, gw, gh, kDil, t1, dil)
   boxBlur(dil, gw, gh, kBlur, t1, bg)
 
-  // ③ 双线性插回全图，逐像素乘增益（三通道同一标量 ⇒ 不偏色）
+  // ③ 可选：平坦暗区自适应强度图（D-255）──────────────────────────────────
+  //    只在「该处背景明显低于全图背景中位数」且「该处平坦、无细结构」的格上，
+  //    把强度从 strength 抬到 adaptive.maxStrength。两个闸门缺一不可：
+  //      · darkRatio 拦亮区 —— 浅色铅笔/极浅印刷多在亮区，纹丝不动（D-234 已证 0.8 吃平它们）
+  //      · flatLimit 拦暗区笔迹 —— 阴影成片平坦（dil≈small）；笔迹使 dil 明显高于 small
+  //    强度图必须再平滑一遍：格子间硬跳变会自己造出新的块状边界，等于换个位置复发。
+  let sMap: Float32Array | null = null
+  if (adaptive) {
+    const gn = gw * gh
+    // 全图背景中位数（直方图取半，O(256)，不排序 12 万个数）
+    const hist = new Uint32Array(256)
+    for (let i = 0; i < gn; i++) {
+      const v = bg[i] | 0
+      hist[v < 0 ? 0 : v > 255 ? 255 : v]++
+    }
+    let medBg = 1
+    let acc = 0
+    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc * 2 >= gn) { medBg = v; break } }
+    if (medBg < 1) medBg = 1
+    const raw = new Float32Array(gn)
+    for (let i = 0; i < gn; i++) {
+      const ratio = bg[i] / medBg
+      const flat = (dil[i] - small[i]) / (small[i] + 1)
+      raw[i] = ratio <= adaptive.darkRatio && flat <= adaptive.flatLimit
+        ? adaptive.maxStrength
+        : strength
+    }
+    sMap = new Float32Array(gn)
+    boxBlur(raw, gw, gh, kDil, t1, sMap)
+  }
+
+  // ④ 双线性插回全图，逐像素乘增益（三通道同一标量 ⇒ 不偏色）
   // 🔴 D-233 性能优化（等价实现，非近似）：列坐标只依赖 x（w 固定），原本在内层循环
   //    每像素重算 `sx/x0/tx` 含 Math.floor + 除法 —— w×h 次。改为循环外预计算 w 项 LUT；
   //    行坐标 y0/ty 本来就每行算一次，保持原位。clamp 内联避免上千万次函数调用
   //    （JSC 无 JIT 时函数调用开销被放大，是 GK_PERF 21~28s 的主因之一）。
-  const GAIN_MAX = 2.0 // 原 3.5：暗背景/大面积中间调被整体洗白、层次压平
+  // D-255：自适应开启时放宽到 adaptive.gainMax（2.6）—— 第 1 页暗角 bgv≈106 需要 2.41 倍，
+  // 历史 2.0 的夹子把它削成 2.0，再乘 strength 后永远够不到文档曲线的 214 压白线。
+  // ⛔ 不许无上限放开：bgv 很低的真实暗背景会被整体洗白（原 3.5 就是这么收回 2.0 的，D-48）。
+  const GAIN_MAX = adaptive ? adaptive.gainMax : 2.0
   const GAIN_MIN = 0.5
   const colX0 = new Int32Array(w)
   const colTx = new Float32Array(w)
@@ -227,7 +302,17 @@ export function normalizeIllumination(d: Uint8ClampedArray, w: number, h: number
       let a = 255 / (bgv > 1 ? bgv : 1)
       if (a > GAIN_MAX) a = GAIN_MAX
       else if (a < GAIN_MIN) a = GAIN_MIN
-      const gain = 1 + (a - 1) * strength
+      // D-255：强度按格双线性插值（已平滑）⇒ 过渡是渐变而非硬边；
+      // 未开自适应时 ls 恒等于 strength，逐像素与 D-234 完全一致。
+      let ls = strength
+      if (sMap) {
+        const s00 = sMap[rowA + x0]
+        const s01 = sMap[rowA + x0 + 1]
+        const s10 = sMap[rowB + x0]
+        const s11 = sMap[rowB + x0 + 1]
+        ls = s00 * itx * ity + s01 * tx * ity + s10 * itx * ty + s11 * tx * ty
+      }
+      const gain = 1 + (a - 1) * ls
       const j = 4 * (rowBase + x)
       let v = d[j] * gain
       d[j] = v < 0 ? 0 : v > 255 ? 255 : v
@@ -335,7 +420,13 @@ export function applyPresetPixels(
   // ⛔ enhance 单独抬到 0.8/0.85 会被饱和吃掉极浅印刷行：实测 0.8 稳定漏
   //    「面积/1600/1200」整段（23/26，3 次重复一致）⇒ 不许为「更白」单独再抬 enhance。
   const illumStrength = 0.65
-  normalizeIllumination(d, w, h, illumStrength)
+  // 🔴 D-255（2026-12-13）保守版：平坦暗区自适应抬强度，上界 0.78。
+  //    ⛔ enhance 不参与 —— 该档没有「把背景压白」的文档曲线，增益一大高亮先饱和截断：
+  //       D-234 实测 0.8 稳定漏「面积/1600/1200」整段（23/26，3 次重复一致）。
+  //       它的残留淡灰是已知取舍边界，要彻底白必须另做「高位软压缩」，不是调参能解决的。
+  //    brighten/gray/bw 有压白曲线兜底（214 / 205 / 二值），才允许局部抬。
+  const illumAdaptive = preset === 'enhance' ? undefined : ILLUM_ADAPTIVE
+  normalizeIllumination(d, w, h, illumStrength, illumAdaptive)
 
   if (preset === 'gray') {
     // 灰度 + 文档曲线（背景白化 + 中间调对比扩展），滑杆再叠一层用户对比
