@@ -145,10 +145,14 @@ for (const f of ['tsconfig.build.tsbuildinfo', 'tsconfig.tsbuildinfo']) {
 if (process.env.GK_BUILD_KEEP_OLD_DIST === '1') {
   // 本机（WorkBuddy 沙箱）删除守卫会拦 rmSync(recursive)（ETIMEDOUT on trash binary）。
   // 改为改名保留，由人工确认后清理；只影响本地产物重建，不改产物内容与指纹口径。
+  // ⚠️ 必须放到 `.tmp/`：`dist.bak-*` 不被 .gitignore 的 `dist` 规则覆盖，
+  //    留在 server/ 下会让工作区变 dirty ⇒ 产物无法对应 commit（D-251 口径失效）。
   if (fs.existsSync(DIST)) {
-    const bak = `${DIST}.bak-${Date.now()}`
+    const bakDir = path.join(REPO, '.tmp')
+    fs.mkdirSync(bakDir, { recursive: true })
+    const bak = path.join(bakDir, `dist.bak-${Date.now()}`)
     fs.renameSync(DIST, bak)
-    log(`  旧 dist 已改名 ${path.basename(bak)}（删除守卫拦截，人工清理）`)
+    log(`  旧 dist 已改名 .tmp/${path.basename(bak)}（删除守卫拦截，人工清理）`)
   }
 } else {
   fs.rmSync(DIST, { recursive: true, force: true })
