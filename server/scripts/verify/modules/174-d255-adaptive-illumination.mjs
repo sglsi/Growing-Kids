@@ -30,8 +30,21 @@
 //   A 上界：maxStrength ≤ 0.78（⛔ ≥0.8，D-234 实测掉段）；gainMax ≤ 2.6（⛔ 回 3.5）
 //   B 双闸门必须在：darkRatio 拦亮区、flatLimit 拦暗区笔迹（缺一即伤浅字）
 //   C 强度图必须平滑：不平滑 = 自己造出新的块状边界
-//   D enhance 必须不参与
+//   D enhance 必须不参与  ← ⚠️ D-258 已推翻，见下
 //   E 前端副本同步 + 台账/报告在场
+//
+// ── D-258（2026-12-14）推翻 D 条：enhance 改为参与（但必须与文档曲线成对）──────
+//   起因：思傅把整页照套 enhance 存档，第 2 页右下 1/4 页的大面积手影被压成**死黑**
+//   （8×8 最暗块 7、右下 p5=0，比原图还黑），而 brighten/gray/bw 同期 255/0、250/5、252/3。
+//   定因：`stretchPercentileGray(g,n,0.02,0.98)` 的黑点 lo 取自**全图最暗 2%**，
+//        而这块手影本身就占了最暗 2% ⇒ 把要治的对象当黑场做拉伸（130→68）。
+//   修法（方案 C = A+B 一起）：enhance ① 接 D-255 自适应 ② 用文档曲线替代百分位拉伸。
+//   ⛔ 只做 A 不做 B 无效（p5 仍 0，召回只 78.6→85.7%）；⛔ 二遍归一化更差（71.4%）；
+//   ⛔ thetaHigh≤208/232 强曲线把字洗白（ink2 86~102）。
+//   实测（720×1280 整页）：右下区均值/p5 191/44（原）→ 152.6/0（旧）→ **225.9/67**（新）；
+//        OCR 字符 373→**421**（原图 422）、行召回 78.6%→**85.7%**；
+//        干净页（923×1280）零回归：召回 92.9% 不变、字符 777→776、区域均分 0.709→0.793。
+//   ⚠️ D-234 的「enhance 全局抬到 0.8 会漏整段」仍成立：这里走 0.78 上界 + 平坦闸门。
 
 import fs from 'fs'
 import path from 'path'
@@ -101,18 +114,27 @@ m.test('C1 强度图必须平滑（否则自己造出新的块边界）', (c) =>
     '强度必须双线性插值到像素（最近邻会留下阶梯状接缝）')
 })
 
-m.test('D1 enhance 必须不参与（该档无压白曲线，抬强度必饱和截断）', (c) => {
+m.test('D1 enhance 参与自适应，但必须与文档曲线成对（D-258 推翻 D-255 的排除）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const illumAdaptive = preset === 'enhance' \? undefined : ILLUM_ADAPTIVE/.test(s),
-    '🔴 D-234：enhance 没有文档曲线兜底，增益一大高亮先饱和，极浅印刷行对比被吃平。' +
-    '它的残留淡灰是已知取舍边界，要彻底白必须另做「高位软压缩」，⛔ 不是调参能补的')
+  c.ok(/const illumAdaptive = ILLUM_ADAPTIVE/.test(s),
+    '🔴 D-258：enhance 也走自适应（旧写法 `preset === \'enhance\' ? undefined : ...` 已废）')
+  const i = s.indexOf("if (preset === 'enhance')")
+  const j = s.indexOf("if (preset === 'bw')", i)
+  const fn = s.slice(i, j)
+  c.ok(/applyDocumentCurve\(g, n, 222, 60, 0\.75, 20\)/.test(fn),
+    '🔴 必须有文档曲线兜高亮：只开自适应时右下阴影 p5 仍为 0（纯黑），黑块只是变浅')
+  c.ok(!/stretchPercentileGray/.test(fn),
+    '🔴 百分位拉伸必须移除：黑点取全图最暗 2%，而大面积手影本身就是最暗 2% ⇒ 把要治的当黑场')
+  c.ok(/Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24\)/.test(fn),
+    '锐化斜率 0.24（s=0.5 → 0.22）；D-231 的克制原则不变，⛔ 不要回 0.30')
   c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
     '调用点必须把该变量传进前置归一化')
 })
 
 m.test('E1 前端生成副本同步（手机预览与后端同一算法）', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/const illumAdaptive = preset === 'enhance' \? undefined : ILLUM_ADAPTIVE/.test(s) &&
+  c.ok(/const illumAdaptive = ILLUM_ADAPTIVE/.test(s) &&
+    /applyDocumentCurve\(g, n, 222, 60, 0\.75, 20\)/.test(s) &&
     /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
     '🔴 D-200：副本由 sync-preset-pixels.mjs 生成；落后 = 预览与成品又一次分裂')
 })
