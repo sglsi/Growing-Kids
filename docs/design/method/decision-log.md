@@ -10337,3 +10337,40 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 `docs/reports/平坦暗区自适应归一化-D255-20261213.md`、本台账、`migrations` 无变更、
 `server/src/shared/preset-pixels.ts`、`src/lib/preset-pixels.ts`（生成）、
 `server/scripts/verify/modules/174-d255-adaptive-illumination.mjs`。
+
+## D-256（2026-12-14）：上传开发版失败＝压缩产物「三元+小数」被 IDE 当可选链
+
+### 一、触发
+思傅说「上传到开发版」。连续 5 次失败，报错依次是「需要重新登录(code 10)」→
+「卡在 - Upload」→「code 10 undefined」→「-38 当前还有任务在编译中」→
+第 5 次换传参后打出真错：`× compilejs / Error: dist/pages/recognize/index.js: undefined`。
+
+### 二、根因
+`opacity: busy ? 0.6 : 1` 压缩后成为 `busy?.6:1`：
+- `esbuild` 与 `terser` **都会**省略小数点前 0（实测 `terser.minify('c?0.6:1')` → `o?.6:1`）
+  ⇒ 换 `jsMinimizer:'terser'` **无效**，已排除该路。
+- V8 解析正常（`?.` 后接 `.6` 走三元）⇒ `node --check` 全过，本地无感。
+- 微信开发者工具内置解析器当**可选链**，`.6` 非法 ⇒ compilejs 抛异常且 message 丢失成 `undefined`。
+- 全包 **17 处 / 5 文件**：common 3、detail 2、doc-editor 1、library 4、recognize 7。
+
+### 三、修法
+1. `scripts/fix-minified-optional-chain.mjs`：只在**代码态**把 `?.`+数字 改成 `? .`+数字
+   （插空格，语义零变化）。状态机跳过字符串/模板串/注释/正则（含 `[...]` 字符类）。
+   已挂进 `build:weapp` 末尾，每次构建自动执行；`--check` 供门禁。
+2. `release-check.mjs` 新增「产物语法歧义」**阻断**项：该类失败只在上传时暴露且伪装成
+   登录/队列问题，开发期完全无感，必须发版前拦。
+
+### 四、验证
+修复 17 处 → `--check` 0；全部产物 `node --check` 通过；`pnpm build:weapp` 自动修复 17 处；
+`release-check --dev` **通过 13 / 警告 2 / 阻断 0**，主包 1057KB；
+上传 `√ upload`、TOTAL **1,225,086 B**、版本 **2026.12.14.1**。
+
+### 五、IDE 侧三个坑（已进 rules/06）
+- **重启 IDE 会清上传 token**：`islogin` 仍 true（本地标记），上传报 code 10 ⇒ 登录与上传须同实例连续完成。
+- **端口缓存僵死**：`User Data/Default/.ide` 留旧端口（本次 19071）⇒ `wait IDE port timeout`；
+  删 `.ide` 不够，需全杀后让 **CLI 自己拉起 IDE**（`upload --port 42561`）。
+- Git Bash 下 `taskkill /F` 要 `MSYS_NO_PATHCONV=1`，否则 `/F` 被当路径改写成 `F:/`。
+
+### 六、边界
+不改业务逻辑，与 D-255 无关（同批上传而已）。⛔ 不得因「本地 node --check 通过」断言产物健康：
+**V8 能解析 ≠ 微信 IDE 能解析**。若工具升级修复该缺陷，可移除修复步骤，门禁保留。

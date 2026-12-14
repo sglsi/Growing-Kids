@@ -412,6 +412,22 @@ try {
   )
 }
 
+// ── D-256：压缩产物「三元 + 小数」歧义（?.数字） ────────────
+// 构建压缩会把 `cond ? 0.6 : 1` 输出成 `cond?.6:1`（esbuild 与 terser 都会）。
+// V8 能解析，但**微信开发者工具的内置解析器会当成可选链**，上传时
+// compilejs 抛 `Error: dist/.../index.js: undefined` ⇒ 上传失败且报错像「登录问题」，
+// 极易误判。必须在发版前拦住（构建脚本末尾已自动修）。
+try {
+  execSync('node scripts/fix-minified-optional-chain.mjs --check', { cwd: ROOT, stdio: 'pipe' })
+  ok('产物语法歧义', '无「三元+小数」（?.数字）')
+} catch {
+  block(
+    '产物含「三元+小数」歧义',
+    'dist 里存在 `cond?.6:1` 这类写法，微信 IDE 会当可选链而 compilejs 失败',
+    'node scripts/fix-minified-optional-chain.mjs（或重跑 pnpm build:weapp，已内置该步骤）',
+  )
+}
+
 // ── 输出 ────────────────────────────────────────────────────
 console.log('\n发布前置校验' + (MODE_DEV ? '（开发态）' : '（发布态）') + ' — ' + new Date().toISOString().slice(0, 19).replace('T', ' '))
 console.log('─'.repeat(72))
