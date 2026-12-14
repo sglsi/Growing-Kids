@@ -1,4 +1,4 @@
-# Growing-Kids 长期约定（r84 · 索引＋红线）
+# Growing-Kids 长期约定（r86 · 索引＋红线）
 > 自动注入索引＋最毒红线；**明细在 `rules/NN-*.md`，动前必读全文**；证据在 `decision-log.md`（D-NNN）/`proposals`/`docs/reports/`。新规则先写 `rules/`；🔴/⛔ 两层不得同时丢。
 
 ## 导航
@@ -6,6 +6,7 @@
 
 ## 🔴 环境与发货（01）
 - 生产＝L3 `42.192.36.120`，SSH `ubuntu@`（非 root）；查删必 ssh、删前备份。IDE 唯一目录 `D:\AI\Growing-Kids`。**commit ≠ 发货 ≠ 生产有代码**。
+- 🔴 **D-257 生产 lag（12-14）**：`dist/shared/preset-pixels.js` 曾停在 12-01、`grep -c ILLUM_ADAPTIVE`=0 ⇒ D-232/234/255 全没上线，用户「新算法更差」实为旧引擎（前端包是新的）。已单文件覆盖（备份 `backup-dist-20261214/`）+重启，生产实测 brighten/bw 255/0、gray 233、enhance 198。**成品效果异常先查生产 dist mtime＋特征串**；⛔ 拿预览代表成品。
 - 🔴 **D-248 不是 supabase 云**：同机 PG 17.11 库 `gk`（29 表/45 迁移）→ PostgREST:3001 → Caddy:8080 → gk-api:3000；`SUPABASE_*` 只是历史变量名。本地 `.env` 指的 supabase.co 项目 12-12 已撤销 ⇒ 本地后端连不上库**不是代码 bug**。⛔ 只看单行赋值断言用什么库（连错三次）；⛔ trivial 配置差异标"关键发现"。
 - **换 dist 六步**：删 `tsbuildinfo` 全量 build → sha256 → 备份旧 → `install -o gk -g gk -m 644` 只覆盖点名文件 → 复比零差异 → 才重启（漏 `ocr-engine/*.py` ⇒ 静默降级）。签 token：`sudo -u gk bash -c 'set -a; . .env.secrets; node gen-token.cjs <uid>'`。
 - `STORAGE_PUBLIC_BASE_URL=https://deep-root.cn`；`:8080` 是 Caddy，真健康打 `:3000/api/health`。侧车 `gk-ppsv3`(:9301) 空闲 15min stop；`/healthz` 200≠能用。
@@ -29,7 +30,7 @@
 - **60s 硬顶（D-198/199）**：`Network.request` 必显式 timeout ≤55s；`auto`＋`enhance+x2` 走 `POST /api/jobs`（`shouldUseImageJob()` 单一判据）；⛔ 全局关 OCR／拆 x2 守门；发货后端先前端后；⛔ 未真机不说「已解决」。
 - **令牌/隐私（D-135/145/146）**：未登录可用≠无鉴权；401 无条件清牌＋`ensureAuthToken(true)`；正式号一律 `silentRelogin()`（⛔ 换匿名牌）；首发前必 `tokenForRequest()`；`guardPolicy`＋`guardPrivacy` 串行；失败禁 `catch {}`；面客说「资料库」；tab 只能 `switchTab`。
 - **输入框一条路（D-226~228）**：⛔ iOS 特判；框高只由内容决定；键盘避让只走 `reveal(measureSelector)`；`value` 永远下发＋`onInput` 里 `flushSync()`；插符号＝`hideKeyboard→60ms→write+focusAt`；⛔ `selection-*`／反算行高。
-- **图片/像素（D-229/231~234）**：`getImageInfo` 对 WebP `fail invalid` ⇒ 唯一 `lib/image-measure.ts`（⛔ 裸调／按扩展名猜；失败先 `hideLoadingSafe()`）；想像扫描王要**降**锐化（0.375→0.25），⛔ 墨迹曲线/二值化；`illumStrength=0.65` 四档统一，⛔ 按档回 0.5／抬 enhance 0.8（漏整段 23/26）；**D-255 平坦暗区自适应**（`maxStrength≤0.78`＋双闸门 `darkRatio0.6`/`flatLimit0.4`＋`gainMax2.6`，强度图必 blur，enhance 不参与；灰块真因是 `GAIN_MAX=2.0`＋`×0.65` 两重截断，只提 strength 永远到不了 214 压白线；与 D-234「⛔ 按图自适应」不冲突——那是整图级、这是逐格级）；gamma LUT **2048**（⛔ 256／漏 v=255；思傅拍板保持）；`ocr-page` 默认 `rectify=true`，`curved:false` 只跳自研曲面**不跳 UVDoc**，弯曲图只有 UVDoc 能治。OCR 零劣化，⛔ 宣称识别提升。
+- **图片/像素（D-229/231~234）**：`getImageInfo` 对 WebP `fail invalid` ⇒ 唯一 `lib/image-measure.ts`（⛔ 裸调／按扩展名猜；失败先 `hideLoadingSafe()`）；想像扫描王要**降**锐化（0.375→0.25），⛔ 墨迹曲线/二值化；`illumStrength=0.65` 四档统一，⛔ 按档回 0.5／抬 enhance 0.8（漏整段 23/26）；**D-255 平坦暗区自适应**（`maxStrength≤0.78`＋双闸门 `darkRatio0.6`/`flatLimit0.4`＋`gainMax2.6`，强度图必 blur；灰块真因是 `GAIN_MAX=2.0`＋`×0.65` 两重截断，只提 strength 永远到不了 214 压白线；与 D-234「⛔ 按图自适应」不冲突——那是整图级、这是逐格级）；**D-258 enhance 也参与且必须与文档曲线成对**（`applyDocumentCurve(222/60/0.75/20)` 替 `stretchPercentileGray`——后者的 lo 取全图最暗 2%，大面积手影本身就占最暗 2% ⇒ 把要治的当黑场，130→68 死黑；⛔ 只开自适应无效，⛔ 二遍归一化/粗尺度压平/thetaHigh≤208 全是错路）；gamma LUT **2048**（⛔ 256／漏 v=255；思傅拍板保持）；`ocr-page` 默认 `rectify=true`，`curved:false` 只跳自研曲面**不跳 UVDoc**，弯曲图只有 UVDoc 能治。OCR 零劣化，⛔ 宣称识别提升。
 - 其它易犯：页码后端 0 基⇒唯一 `+1`；`avatarUrl` 存 key⇒先 `downloadFile`；⛔ 裸 `new Date('yyyy-MM-ddTHH:mm')`；chip 必 `nowrap`；`ocr_text` 不进判定层；LaTeX 过 `latexToReadable()`。
 
 ## 🔴 侧车与 OCR 自检（04）
@@ -38,6 +39,7 @@
 - 🔴 **P1 自检已冻结（D-236~238）**：两批实验**无可行 ROC 工作点**，根因是判据设计非样本量；**只写日志、⛔ 下发前端/弹提示**；⛔ 调阈值蒙混（改判据需新 D 号）。
 
 ## 🔴 发布与验证（06）
+- 🔴 **真机调试断开＝IDE 锁死基础库（D-259）**：预览能开、真机扫码即断开，且「之前一直能开」⇒ 查 `project.config.json` 的 `libVersion` 是否被 IDE 从 3.17.4 改成 **3.18.2**（要求微信 8.0.81+）。**改文件/提交/私有配置都会被 IDE 20~30s 回写**，唯一有效＝IDE 内「详情→本地设置→调试基础库」选基线 3.17.4。⛔ 别当网络/AP 隔离。
 - 🔴 **上传开发版（D-256）**：`opacity:c?0.6:1` 压成 `c?.6:1`（esbuild/terser 都会，换 jsMinimizer 无效）⇒ 微信 IDE 当可选链、`compilejs` 报 `undefined`。修=`scripts/fix-minified-optional-chain.mjs`，**已挂 `build:weapp` 末尾**，`release-check` 阻断。⛔ 用 `node --check` 通过断言产物健康。报错会伪装成「需要重新登录/-38 编译中」⇒ 早改传参换真错。重启 IDE 清 token（登录与上传须同实例）；`.ide` 端口僵死要全杀后让 CLI `--port` 自启。✅ 已传 `2026.12.14.2`（1,226,366 B＝仓库产物）；`.1` 是 terser 试版。
 - ⛔ 个人主体不得共享题库/UGC；AI 助手对用户不可用（`AI_PUBLIC_ENTRY=false`）；禁教育培训文案。发布门两阻断＝`urlCheck`／`__usePrivacyCheck__`（**只发布态写 true**，否则「无效 app.json」）。验证 `ide-verify.mjs --launch --marker`；冷启动唯一解＝纯 Node 写 UTF-8 `.cmd` 交 `explorer.exe`（只认 9222＋哨兵）；⛔ Start-Process/WMI/schtasks；测试期禁真登录。
 - 🔴 **CI/记账（D-245~247）**：`gate` 27/27；`static-lock` 单独作业 12 模块/89 条已生效（run `48807085198`）⇒ ✅「静态红线已在 CI 阻断」。记账固定分层：`17 接口/231 + 32 命令门/382 + 115 静态/709 + 0 真机 + 0 指标`。⛔ `api-core` 无密钥跳过⇒别说「接口已阻断」；⛔ `continue-on-error` 凑绿；⛔ 报「164/1322」当质量；存活审计未跑≠断言会变红；**CI 绿≠可上线**。

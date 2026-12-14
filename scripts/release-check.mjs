@@ -36,6 +36,10 @@ const MODE_DEV = argv.includes('--dev')
 const MAIN_PACK_LIMIT = 2 * 1024 * 1024 // 微信小程序主包 2MB（硬限制，超限无法上传）
 const MAIN_PACK_WARN = 1.5 * 1024 * 1024
 
+// 🔴 D-259：基础库基线。开发者工具打开项目会静默改写（3.17.4 → 3.18.2），
+//    所有真机/预览验证都是在「某个基础库」上做的，版本漂移 = 验证基线失效。
+const LIB_VERSION_BASELINE = '3.17.4'
+
 const results = []
 const block = (name, detail, how) => results.push({ level: 'block', name, detail, how })
 const warn = (name, detail, how) => results.push({ level: 'warn', name, detail, how })
@@ -255,6 +259,20 @@ if (!pconfig?.setting) {
   }
   if (pconfig.description === 'test' || !pconfig.description) {
     warn('项目描述', `description="${pconfig.description ?? ''}"`, '--prepare 会改成正式描述')
+  }
+  // 🔴 D-259：开发者工具打开项目时会**静默改写** libVersion（实测 3.17.4 → 3.18.2，
+  //    2026-12-14 且未提示）。基础库一变，真机调试/预览拿到的是另一套调试基础库，
+  //    手机端没有对应版本就会「扫码后立即断开连接」，极易被误判成网络/AP 隔离。
+  //    ⛔ 别把「IDE 能编译」当作「手机能跑」。
+  if (LIB_VERSION_BASELINE) {
+    const lib = pconfig.libVersion
+    if (lib === LIB_VERSION_BASELINE) ok('基础库版本', `libVersion = ${LIB_VERSION_BASELINE}`)
+    else
+      warn(
+        '基础库版本',
+        `libVersion = ${String(lib)}（仓库基线 ${LIB_VERSION_BASELINE}）`,
+        '开发者工具静默改写；改回基线后重开项目，并重测真机调试/预览（扫码即断开多为此因）',
+      )
   }
 }
 
