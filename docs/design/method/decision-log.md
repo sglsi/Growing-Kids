@@ -10574,3 +10574,48 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - `npm run build:weapp` 成功（`dist/pages/library/index.js` 重新产出）；
 - `node scripts/release-check.mjs --dev` → **13 通过 / 3 警告 / 0 阻断**；
 - 生产库未做任何写操作；需重新上传开发版才在真机生效。
+
+---
+
+## D-261（2026-12-15）：资料库批量图片处理——多选图片合成 PDF / 整份 PDF 逐页套预设（默认增亮）
+
+### 一、需求与拍板（思傅 2026-12-15）
+
+> 「当前的图片处理功能是一张一张进行处理，很多时候可能会批量处理一批图片，能不能对资料库中的多张图片合成为一份 pdf 文件，或者用户上传的一份 pdf 文件，即直接对一份文档中的多张图片统一进行处理（默认为选增亮）」
+
+思傅拍板 **1B / 2B / 3A / 4A**：
+1. **1B**：新 PDF 入资料库，**替换**原图或原文件；
+2. **2B**：默认「增亮」，提交前可改「增强并锐化 / 灰度 / 黑白」；
+3. **3A**：一次上限 **20** 张 / 页；
+4. **4A**：接受成品为图片 PDF、**不保留原文字层**（需要搜索时走 OCR 索引）。
+
+### 二、实现（P-106；复用既有真源，不另写算法）
+
+| 环节 | 做法 | 文件 |
+|---|---|---|
+| 像素引擎 | `applyPresetPixels(px, n, w, h, preset, 'medium', PRESET_SLIDER_DEFAULT)`，与图片编辑器默认档同源（D-200 单一真源） | 复用 `server/src/shared/preset-pixels.ts` |
+| 合成 PDF | 复用 `buildOneImagePerPagePdf`（一图一页 A4，严格按入参顺序） | 复用 `server/src/pdf/one-image-per-page.ts` |
+| PDF 整页渲染 | `pdf_tool.py` 新增 `--render-all / --render-dir / --image-format / --image-quality`：每页渲染落临时文件（jpeg q95），只回 `image_path`（⛔ 多页 base64 塞 stdout）；默认路径输出与旧版完全一致 | `ocr-engine/pdf_tool.py`、`server/src/ocr/pdf-tool.ts` |
+| 批处理服务 | 新增 `LibraryBatchProcessService`：`kind=pdf` 逐页处理→原位替换（id/名称/学科/文件夹不变）；`kind=images` 多选图片→处理→新 PDF 入库→删除原图 | `server/src/library/library-batch-process.service.ts` |
+| 索引复位 | `replaceProcessedFile`：`text_status='none'`、`text_content=null`、`ocr_text=null`、`ocr_source=null`、`ocr_status='pending'`，替换后 `enqueueOcrIfEnabled`（4A） | `server/src/library/library.service.ts` |
+| 异步化 | 新 job type `library-process`（TTL 300s；前端轮询上限 310s）；不新增 HTTP 路由 | `server/src/jobs/*`、`src/services/jobs.ts` |
+| 前端入口 | ① 多选含图片时底部栏上方出现「处理选中的 N 张图片并合成 PDF」；② PDF 卡片「⋯ → 逐页处理」；弹层默认增亮、四档可选、明确警告替换原图/原文字层丢失、显示阶段文案 | `src/components/batch-process-sheet.tsx`、`src/pages/library/index.tsx` |
+
+硬约束：❌ 跳图（任一图读不到/解不了/渲染失败 ⇒ 整体失败，原图原文一个不动，fail-closed）；先 `create` 成功才 `removeMany` 原图；⛔ 另写像素算法；⛔ 同步挂 HTTP（20 张/页可能超 60s）；⛔ 放行 `original` 档。
+页序约定：前端按名称自然序（次键 `created_at` 升序）排好 `doc_ids`，后端绝不重排（与多图合成 `keys` 同口径）。
+
+### 三、实测（本地，2026-12-15；真实生产文件）
+
+- **PDF 整页渲染**（`三中 九上 数学 月考 202612 试卷及答案.pdf` 7 页，scale 2.5 / jpeg q95）：**1785ms**，页图尺寸 2107×1455、2112×1399、3225×4135 ……（大页被 `MAX_RENDER_EDGE=4200` 钳制）。
+- **四档处理 3 页（含 3225×4135 大页）**：brighten 1065ms / gray 928ms / bw 858ms / enhance 1081ms；PDF 合成 14~1039ms。
+- **20 张最坏量级**（同一 3225×4135 大页 ×20，brighten）：处理 **10044ms** + 合成 PDF **41ms** → 成品 **10,308,934B（≈9.8MB）** ⇒ 全流程约 12s，异步任务有充分余量。
+- **像素指标**（数学答案第 1 页，800 宽灰度抽样）：原图 mean 247 / p5 189 / ≥240 亮像素 88.3%；**增亮后 mean 249.4 / p5 207 / 亮像素 91.0%**；灰度后 mean 242.2 / p5 133 / 白 88.6% / 暗 2.8%。肉眼核对四档预览：增亮页底更白、公式细线/小字完整；黑白档细线与小字未断笔。
+- **真实 webp 图片**（历史 参考答案 1143×1600）：四档各 142~159ms，输出 375~458KB（gray/bw 走 PNG，brighten/enhance 走 JPEG q90）。
+- **旧口径回归**：`--text-only` 10 页 0 字符（数学答案无文字层），`keys` 仍为 `height/image_base64/index/text/width`；默认扫描页仍返回 base64（1,807,464 字符）；JSON 不含 `image_path`（仅 `--render-all` 才加）。
+
+### 四、边界与待办
+
+- ⛔ 未真机验收不宣称「已上线可用」；需重新上传开发版（前端 dist）并在真机复测两条入口（多选图片处理 / PDF 逐页处理）。
+- PDF 页数 >20：明确拒绝并给出原因（不自动拆分）；`kind=images` 非图片资料：明确拒绝。
+- PDF 逐页处理后原文字层按 4A 丢弃；前端提示会变为「扫描件没有文字层，建立索引后可识别出文字供搜索」，夜间队列若开启会自动补 OCR。
+- 生产部署：需同时覆盖新增/改动的 `dist` 文件**与 `/opt/gk/ocr-engine/pdf_tool.py`**（漏引擎脚本 ⇒ 批处理降级失败）；详见 §五。
