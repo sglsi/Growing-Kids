@@ -39,17 +39,18 @@ const stripComments = (src) =>
     })
     .join('\n')
 
-m.test('A1 更名：用户可见文案统一为「统一编辑」（不再出现「逐页处理」）', (c) => {
+m.test('A1 更名：D-263 起旧称「逐页处理/统一编辑」不再出现，改为「批量编辑」', (c) => {
   const sheet = stripComments(read(FE_SHEET))
   const lib = stripComments(read(FE_LIB))
   const jt = stripComments(read(JTYPES))
   const batch = stripComments(read(SVC_BATCH))
-  c.ok(/统一编辑 PDF/.test(sheet), '弹层标题须为「统一编辑 PDF」')
-  c.ok(/'统一编辑'/.test(lib), '资料库 PDF 卡片菜单须为「统一编辑」')
-  c.ok(!/逐页处理/.test(sheet), '弹层不得再出现「逐页处理」')
-  c.ok(!/逐页处理/.test(lib), '资料库页面不得再出现「逐页处理」')
-  c.ok(/正在统一编辑 PDF/.test(jt), 'jobRunStage 中文案须改为「正在统一编辑 PDF」')
-  c.ok(!/逐页处理/.test(batch), '批处理服务文案不得再出现「逐页处理」')
+  const ed = stripComments(read(FE_EDITOR))
+  for (const [name, src] of [['弹层', sheet], ['资料库', lib], ['任务文案', jt], ['批处理服务', batch], ['编辑页', ed]]) {
+    c.ok(!/逐页处理/.test(src), `${name}不得再出现「逐页处理」`)
+    c.ok(!/统一编辑/.test(src), `${name}不得再出现「统一编辑」（D-263 更名为批量编辑）`)
+  }
+  c.ok(/批量编辑<\/Text>/.test(ed), '编辑页须有「批量编辑」区块标题')
+  c.ok(/正在批量编辑 PDF/.test(jt), 'jobRunStage 中文案须为「正在批量编辑 PDF」')
 })
 
 m.test('B1 后端缩略图端点：隔离读取 + 只读渲染 + 1 基页码 + 单次 ≤10', (c) => {
@@ -59,7 +60,7 @@ m.test('B1 后端缩略图端点：隔离读取 + 只读渲染 + 1 基页码 + �
   c.ok(/fileEditService\.pdfPageThumbs\(userId, body\)/.test(ctl), '端点必须调用 pdfPageThumbs')
   c.ok(/async pdfPageThumbs\(/.test(svc), 'LibraryFileEditService 缺少 pdfPageThumbs')
   const i = svc.indexOf('async pdfPageThumbs(')
-  const fn = svc.slice(i, i + 4200)
+  const fn = svc.slice(i, i + 9000)
   c.ok(/this\.loadOwner\(userId, source, body\.doc_id\)/.test(fn), '必须经 loadOwner 走 user_id 隔离读原文件')
   c.ok(/extractDocContent\(\{[\s\S]*renderAll: true/.test(fn), '必须用 pdf_tool 的 renderAll 渲染页面')
   c.ok(/renderDir: tmpDir/.test(fn) && /imageFormat: 'jpeg'/.test(fn), '渲染图应落盘临时目录 + JPEG 缩略图')

@@ -32,6 +32,7 @@ const JMOD = 'server/src/jobs/jobs.module.ts'
 const LMOD = 'server/src/library/library.module.ts'
 const FE_JOBS = 'src/services/jobs.ts'
 const FE_SHEET = 'src/components/batch-process-sheet.tsx'
+const FE_EDITOR = 'src/pages/doc-editor/index.tsx'
 const FE_LIB = 'src/pages/library/index.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
 const PROPOSAL = 'docs/design/method/proposals/P-106-资料库批量图片处理-多图与PDF逐页套预设-D261.md'
@@ -164,14 +165,15 @@ m.test('E2 前端 job 类型与轮询上限同步（比后端 TTL 宽 10s）', (
 
 m.test('F1 弹层：默认增亮 + 四档标签 + 替换警告 + 无假百分比', (c) => {
   const s = stripComments(read(FE_SHEET))
+  const ed = stripComments(read(FE_EDITOR))
   c.ok(/export const DEFAULT_PROCESS_PRESET: ProcessPreset = 'brighten'/.test(s), '弹层默认档必须是增亮（2B）')
   for (const label of ['增亮', '增强并锐化', '灰度', '黑白']) {
     c.ok(s.includes(label), `弹层缺档位标签「${label}」`)
   }
-  c.ok(/原图不再保留/.test(s), '图片模式必须明确警告「替换所选图片、原图不再保留」（1B）')
-  c.ok(/原文字层不再保留/.test(s), 'PDF 模式必须明确警告「成品是图片页、原文字层不再保留」（4A）')
+  c.ok(/原图不再保留/.test(s), '图片合成必须明确警告「替换所选图片、原图不再保留」（1B）')
+  c.ok(/原文字层不再保留/.test(ed), 'PDF 批量编辑必须明确警告「成品是图片页、原文字层不再保留」（4A）')
   c.ok(/useState<ProcessPreset>\(DEFAULT_PROCESS_PRESET\)/.test(s), '档位 state 初值必须取默认档常量')
-  c.ok(!/%/.test(s.replace(/width: '100%'|100%/g, '')), '⛔ 不得显示假进度百分比')
+  c.ok(!/%/.test(s.replace(/['"]100%['"]|(?:width|height): '[^']*%'/g, '')), '⛔ 不得显示假进度百分比')
 })
 
 m.test('F2 资料库入口：多选图片处理 + PDF 逐页处理 + 异步 job + 页序约定', (c) => {
@@ -183,7 +185,9 @@ m.test('F2 资料库入口：多选图片处理 + PDF 逐页处理 + 异步 job 
   c.ok(/label="批量命名"/.test(s) && /label="移动到…"/.test(s) && /label="删除选中"/.test(s),
     '⛔ 原有底部三按钮文案不得改动（既有门禁 M58/M124 锁定）')
   c.ok(/处理选中的 \{docs\.filter/.test(s) && /并合成 PDF/.test(s), '多选图片时须有可见的「处理并合成 PDF」入口')
-  c.ok(/'统一编辑'/.test(s), 'PDF 卡片 ⋯ 菜单须有「统一编辑」入口（旧称逐页处理已更名）')
+  c.ok(!/'统一编辑'|逐页处理/.test(s), 'D-263：PDF 统一编辑入口已并入「编辑内容」，菜单不得再出现独立「统一编辑」')
+  c.ok(/'编辑内容'/.test(s), '卡片菜单须保留「编辑内容」（PDF 批量编辑在内）')
+  c.ok(!/setProcessTarget\(\{ kind: 'pdf'/.test(s), 'D-263：PDF 不再从卡片菜单直接进入批量处理弹层（已并入编辑内容）')
   c.ok(/naturalCompare\(a\.name, b\.name\)/.test(s), '页序必须按名称自然序（次键创建时间）先排好再传 doc_ids')
   c.ok(/if \(picked\.some\(\(d\) => !isImageDoc\(d\.mime_type\)\)\)/.test(s),
     '多选里含非图片必须拦截并提示（PDF 走 ⋯ 菜单）')

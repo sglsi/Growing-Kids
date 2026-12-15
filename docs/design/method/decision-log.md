@@ -10653,3 +10653,39 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 
 - 真机验收（**已上传开发版 `2026.12.15.2`（1,205,504 B，exit 0）**）：点「删除页」出缩略图、勾选删除、加载后续页、保存后页数/缩略图刷新；资料库 PDF 菜单显示「统一编辑」。
 - 生产后端已更新 4 个 dist 文件（备份 `/opt/gk/server/backup-dist-20261215-d262/`，sha256 一致；`/api/library/pdf-page-thumbs` 已映射，health 200）。
+- 后续（D-263）：资料库 PDF 菜单不再有独立「统一编辑」入口（并入「编辑内容」页并更名「批量编辑」），本节「菜单显示统一编辑」已被 D-263 取代。
+
+## D-263（2026-12-15）：批量编辑改版——多图合成后页内预览/回退；统一编辑并入编辑内容改名批量编辑
+
+### 一、触发（思傅 2026-12-15）
+
+- 「同时对多幅图片进行合成后，**不退出合成页面**，可显示合成后的**前 5 张页面**，在下面有批量编辑（增强并锐化、增亮、灰度、黑白供用户选择）选项，完成编辑后可以**预览效果**，如果效果不满意可将相关操作**回退**」。
+- 「将统一编辑功能**合并到编辑内容中**，点击进入后依次有『**批量编辑、添加图片到末尾、删除页**』三个功能，统一编辑**更名为批量编辑**，功能包括增强并锐化、增亮、灰度、黑白等。」
+
+### 二、实现
+
+| 环节 | 做法 | 文件 |
+|---|---|---|
+| 多图合成预览（只读） | 新 `POST /api/library/batch-preview`：`previewImages(userId, doc_ids, preset)` 经 `getManyForProcess`（user_id 隔离、缺条不补位）校验选中的全部图片；只取**前 5 张** `processOneImage` → `buildOneImagePerPagePdf` → `extractDocContent(renderAll, renderDir, jpeg q86, scale1.4, maxPages=5)` 渲染落盘 → 上传缩略图；返回 `{page_count: 选中张数, pages: 1 基页码 + URL + 宽高}`。**不落库、不删原图、不替换文件**；临时目录逐文件清理 | `server/src/library/library-batch-process.service.ts`、`library.controller.ts`、`src/services/api.ts`（`fetchBatchImagesPreview`，timeout 55s） |
+| 合成弹层改版 | 弹层分两步：①「开始合成」→ 留在弹层显示「合成预览（前 5 页）」缩略图 + 总页数（默认增亮 `DEFAULT_PROCESS_PRESET`）；②下方「批量编辑」四档选项 +「预览效果」（重新拉预览、同档刷新栈顶、异档压入快照栈）+「回退」（撤销未预览选择 / 弹出上一个快照；只剩初始快照时回到「开始合成」前，原图未动）+「完成并替换原图」（带当前所选预设走既有异步 `library-process`，成功后关闭并替换原图）。弹层自身不再关闭页面；取消/回退无任何副作用 | `src/components/batch-process-sheet.tsx`、`src/pages/library/index.tsx` |
+| PDF 批量编辑预览 | `POST /api/library/pdf-page-thumbs` 新增可选 `preset`：带 preset 时对渲染页调用同一 `processOneImage` 后再上传缩略图（仍只读、不改原文件）；前端编辑页「批量编辑」用它拉前 5 页预览并带 `page_count` 回填当前页数 | `server/src/library/library-file-edit.service.ts`、`src/services/api.ts`、`src/pages/doc-editor/index.tsx` |
+| PDF 批量编辑保存 | `POST /api/library/edit-pdf` 新增 `op='preset'`（`preset` 必填、四档白名单）：`pdf-lib` 取页数 → ≤20 页才渲染 → `buildPresetPdfFromSource`（renderAll jpeg q95 scale2.5 → 逐页 `processOneImage` → `buildOneImagePerPagePdf`）→ 上传新 PDF；`source=library` 走 `replaceProcessedFile`（清旧文字层/OCR 层）并 `enqueueOcrIfEnabled`，`source=document` 走既有写回。保存顺序：追加图片 → 删页 → 批量预设（最终成品整体套预设） | `server/src/library/library-file-edit.service.ts`、`library-batch-process.service.ts` |
+| 编辑内容页合并 | 资料库 PDF 卡片「⋯」移除独立「统一编辑」项（仅保留「编辑内容」）；编辑页从上到下三个功能：**① 批量编辑**（四档选项 + 预览效果/回退 + 前 5 页预览 + 原文字层警告）→ **② 添加图片到末尾** → **③ 删除页**（D-262 缩略图勾选 + 加载后续页）；保存时预判最终页数 ≤20 后再提交 | `src/pages/library/index.tsx`、`src/pages/doc-editor/index.tsx` |
+| 文案 | 「统一编辑 / 逐页处理」全部退出用户可见文案；`jobRunStage('library-process', kind:'pdf')` 改「正在批量编辑 PDF（最多 20 页，请稍等）」；批处理服务错误文案改「不能批量编辑」 | `server/src/jobs/jobs.types.ts`、`server/src/library/library-batch-process.service.ts` |
+| 验证 | 新增 M177（A1 预览只读/前 5 页/隔离；A2 PDF 预设预览+写回；B1 弹层流程；C1 编辑页三块顺序与提交；D1 资料库入口；E1 台账）；同步修订 M175 F1/F2 与 M176 A1（新文案与入口事实） | `server/scripts/verify/modules/177-d263-batch-edit-redesign.mjs`、`175-*.mjs`、`176-*.mjs` |
+
+### 三、约束
+
+- **预览是只读的**：`batch-preview` 与带 `preset` 的 `pdf-page-thumbs` 都不允写入资料库记录/删原图/替换原文件（M177 静态锁定）；只有点「完成并替换原图」或编辑页「保存编辑」才真正写。
+- **回退在前端**：预览快照栈只保存缩略图 URL/预设，不产生服务端中间文件；「回退」不依赖任何写接口。
+- **默认档仍为增亮（思傅 2B）**；四档白名单仍为 `brighten/enhance/gray/bw`，⛔ 放行 `original`。
+- **上限仍为 20 张/页（思傅 3A）**：预览只看前 5 页（`MAX_PREVIEW_PAGES=5`），最终替换/批量编辑保存仍处理全部且 ≤20 页。
+- **4A 语义不变**：成品为图片页，PDF 批量编辑保存后清旧文字层/OCR 层并重新排队索引。
+- 编辑页三块顺序静态锁定：批量编辑 → 添加图片到末尾 → 删除页（M177 C1）。
+- ⛔ 未真机验收不宣称「已上线可用」。
+
+### 四、待办
+
+- 本地门禁：M177 待跑；M175/M176 已改断言（见本轮验证记录）。
+- 生产部署：需覆盖 `library.controller.js`、`library-file-edit.service.js`、`library-batch-process.service.js`、`jobs.types.js`；`pdf_tool.py` 本轮无须再改（D-261 已部署）。
+- 上传新开发版（2026.12.15.3+）真机复测：多图合成 → 弹层内前 5 页预览 → 切档预览效果 / 回退 → 完成替换原图；资料库 PDF 卡片「⋯」只有「编辑内容」；编辑内容页依次出现批量编辑 / 添加图片到末尾 / 删除页，批量编辑预览前 5 页、回退、保存后页数与缩略图刷新。
