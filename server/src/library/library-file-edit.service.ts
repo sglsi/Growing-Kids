@@ -7,7 +7,15 @@ import { LibraryService } from './library.service'
 import { DocumentsService } from '../documents/documents.service'
 import { normalizeImageSource, type NormalizedImage } from '../pdf/image-normalize'
 import { appendImagesToPdf, removePdfPages } from '../pdf/edit-pdf'
+import { PDFDocument } from 'pdf-lib'
 import { extractDocContent } from '../ocr/pdf-tool'
+import {
+  PROCESS_PRESETS,
+  MAX_PROCESS_PAGES,
+  buildPresetPdfFromSource,
+  processOneImage,
+  type ProcessPreset,
+} from './library-batch-process.service'
 
 /**
  * P-042：资料库 / 导出产物的文件内容编辑写回（PDF 加删页）。
@@ -21,6 +29,14 @@ import { extractDocContent } from '../ocr/pdf-tool'
 const OBJECT_KEY_RE = /^(?:tmp|blobs|raw)\/[A-Za-z0-9._/-]+$/
 
 type Source = 'library' | 'document'
+
+/** D-263：批量编辑档位校验（与 D-261 四档白名单同源；⛔ 不接受 original） */
+function requireBatchPreset(raw: unknown): ProcessPreset {
+  if (typeof raw !== 'string' || !(PROCESS_PRESETS as readonly string[]).includes(raw)) {
+    throw new BadRequestException('不支持的批量编辑效果（可选：增强并锐化 / 增亮 / 灰度 / 黑白）')
+  }
+  return raw as ProcessPreset
+}
 
 @Injectable()
 export class LibraryFileEditService {
@@ -46,15 +62,17 @@ export class LibraryFileEditService {
     return this.library.updateFile(userId, id, { file_key: fileKey, size_bytes: size })
   }
 
-  /** PDF 加图（追加末尾）/ 删页。返回新页数与写回后的记录 id；URL 由 controller 统一注入。 */
+  /** PDF 加图（追加末尾）/ 删页 / D-263 批量编辑（整份套预设）。返回新页数与写回后的记录 id。 */
   async editPdf(
     userId: string,
-    body: { source?: Source; doc_id?: string; op?: string; keys?: string[]; page_indexes?: number[] },
+    body: { source?: Source; doc_id?: string; op?: string; keys?: string[]; page_indexes?: number[]; preset?: string },
   ): Promise<{ id: string; before: number; after: number }> {
     const source: Source = body?.source === 'document' ? 'document' : 'library'
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
     const op = body.op
-    if (op !== 'append' && op !== 'remove') throw new BadRequestException('op 必须是 append 或 remove')
+    if (op !== 'append' && op !== 'remove' && op !== 'preset') {
+      throw new BadRequestException('op 必须是 append、remove 或 preset')
+    }
 
     const owner = await this.loadOwner(userId, source, body.doc_id)
     if (!/\.pdf$/i.test(owner.name) && !/pdf/.test(owner.mime)) {
@@ -64,7 +82,25 @@ export class LibraryFileEditService {
     if (!original || original.length === 0) throw new BadRequestException('原文件读取失败')
 
     let result: { bytes: Buffer; beforePages: number; afterPages: number }
-    if (op === 'append') {
+    if (op === 'preset') {
+      // D-263：编辑页「批量编辑」保存——整份 PDF 逐页套同一预设，上限 20 页（D-261 3A 同口径）
+      const preset = requireBatchPreset(body.preset)
+      let totalPages = 0
+      try {
+        const pdf = await PDFDocument.load(original, { ignoreEncryption: true })
+        totalPages = pdf.getPageCount()
+      } catch (e) {
+        throw new BadRequestException(`PDF 解析失败，无法批量编辑：${e instanceof Error ? e.message : String(e)}`)
+      }
+      if (totalPages < 1) throw new BadRequestException('PDF 没有可编辑的页')
+      if (totalPages > MAX_PROCESS_PAGES) {
+        throw new BadRequestException(
+          `这份 PDF 共 ${totalPages} 页，超过批量编辑一次最多处理的 ${MAX_PROCESS_PAGES} 页，请先减少页数`,
+        )
+      }
+      const bytes = await buildPresetPdfFromSource(original, preset, totalPages)
+      result = { bytes, beforePages: totalPages, afterPages: totalPages }
+    } else if (op === 'append') {
       const keys = Array.isArray(body.keys) ? body.keys : []
       if (!keys.length) throw new BadRequestException('请至少选择一张图片')
       if (keys.length > 20) throw new BadRequestException('一次最多追加 20 张')
@@ -86,7 +122,16 @@ export class LibraryFileEditService {
 
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const newKey = await this.storage.uploadBuffer(result.bytes, `pdf-edit-${stamp}.pdf`, 'application/pdf')
-    await this.writeBack(userId, source, body.doc_id, newKey, result.bytes.length)
+    if (op === 'preset' && source === 'library') {
+      // D-263 / 4A：成品是图片页，旧文字层与旧 OCR 层必须清空，再重新入低峰 OCR 索引队列
+      await this.library.replaceProcessedFile(userId, body.doc_id, {
+        file_key: newKey,
+        size_bytes: result.bytes.length,
+      })
+      await this.library.enqueueOcrIfEnabled(userId, body.doc_id)
+    } else {
+      await this.writeBack(userId, source, body.doc_id, newKey, result.bytes.length)
+    }
     this.logger.log(`[pdf-edit] ${source}/${body.doc_id} ${op}: ${result.beforePages}→${result.afterPages} 页`)
 
     return { id: body.doc_id, before: result.beforePages, after: result.afterPages }
@@ -102,7 +147,7 @@ export class LibraryFileEditService {
    */
   async pdfPageThumbs(
     userId: string,
-    body: { source?: Source; doc_id?: string; start_page?: number; max_pages?: number },
+    body: { source?: Source; doc_id?: string; start_page?: number; max_pages?: number; preset?: string },
   ): Promise<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }> {
     const source: Source = body?.source === 'document' ? 'document' : 'library'
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
@@ -113,6 +158,10 @@ export class LibraryFileEditService {
     const original = await this.storage.readObject(owner.fileKey)
     if (!original || original.length === 0) throw new BadRequestException('原文件读取失败')
 
+    // D-263：带 preset 时作为「批量编辑」预览——对渲染出的页套同一预设再返回缩略图（仍只读）
+    const preset = body.preset === undefined || body.preset === null || body.preset === ''
+      ? null
+      : requireBatchPreset(body.preset)
     const startPage = Math.max(0, Math.floor(Number(body.start_page ?? 0) || 0))
     // 单次最多 10 页（与 /api/ocr/doc-pages 同口径）；缩略图只需看清版式，scale 1.4 足够
     const maxPages = Math.min(Math.max(Math.floor(Number(body.max_pages ?? 6) || 6), 1), 10)
@@ -140,13 +189,28 @@ export class LibraryFileEditService {
       for (const p of [...rendered.data.pages].sort((a, b) => a.index - b.index)) {
         if (!p.image_path) continue
         const buf = fs.readFileSync(p.image_path)
-        const key = await this.storage.uploadBuffer(buf, `pdf-thumb-${stamp}-${p.index + 1}.jpg`, 'image/jpeg')
-        pages.push({
-          page: p.index + 1,
-          url: await this.storage.getPublicUrl(key),
-          width: p.width,
-          height: p.height,
-        })
+        if (preset) {
+          const norm = await processOneImage(buf, preset, `第${p.index + 1}页`)
+          const key = await this.storage.uploadBuffer(
+            norm.buffer,
+            `pdf-thumb-${stamp}-${p.index + 1}.${norm.isPng ? 'png' : 'jpg'}`,
+            norm.isPng ? 'image/png' : 'image/jpeg',
+          )
+          pages.push({
+            page: p.index + 1,
+            url: await this.storage.getPublicUrl(key),
+            width: norm.width,
+            height: norm.height,
+          })
+        } else {
+          const key = await this.storage.uploadBuffer(buf, `pdf-thumb-${stamp}-${p.index + 1}.jpg`, 'image/jpeg')
+          pages.push({
+            page: p.index + 1,
+            url: await this.storage.getPublicUrl(key),
+            width: p.width,
+            height: p.height,
+          })
+        }
       }
       if (!pages.length) throw new BadRequestException('未能渲染出任何页图，请确认 PDF 未损坏')
       return { page_count: rendered.data.page_count, pages }

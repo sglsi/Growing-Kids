@@ -94,7 +94,7 @@ export function jobRunStage(type: JobType, params?: Record<string, unknown> | nu
   }
   if (type === 'library-process') {
     return params?.kind === 'pdf'
-      ? '正在统一编辑 PDF（最多 20 页，请稍等）'
+      ? '正在批量编辑 PDF（最多 20 页，请稍等）'
       : '正在处理图片并合成 PDF（最多 20 张，请稍等）'
   }
   return JOB_STAGE[type].run

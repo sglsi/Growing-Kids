@@ -34,6 +34,12 @@ import type { LibraryProcessJobParams } from '../jobs/jobs.types'
  */
 export const MAX_PROCESS_PAGES = 20
 
+/**
+ * D-263（思傅 2026-12-15）：合成后在弹层内先预览**前 5 页**，
+ * 下方再选批量编辑效果、预览/回退；预览只渲染前 5 页（读取前 5 张图）。
+ */
+export const MAX_PREVIEW_PAGES = 5
+
 export type ProcessPreset = 'brighten' | 'enhance' | 'gray' | 'bw'
 
 /** 可选档位（顺序即前端展示顺序；默认见 DEFAULT_PROCESS_PRESET） */
@@ -172,7 +178,7 @@ export class LibraryBatchProcessService {
   private async processPdf(userId: string, docId: string, preset: ProcessPreset): Promise<LibraryProcessResult> {
     if (!docId) throw new BadRequestException('doc_id 必填')
     const owner = await this.library.getForEdit(userId, docId)
-    if (!isPdfDoc(owner.name, owner.mime_type)) throw new BadRequestException('该资料不是 PDF，不能统一编辑')
+    if (!isPdfDoc(owner.name, owner.mime_type)) throw new BadRequestException('该资料不是 PDF，不能批量编辑')
 
     const source = await this.storage.readObject(owner.file_key)
     if (!source || source.length === 0) throw new BadRequestException('原文件读取失败')
@@ -334,6 +340,90 @@ export class LibraryBatchProcessService {
     }
   }
 
+  /**
+   * D-263：多选图片 → 合成预览（只读，不落库、不改原图）。
+   *
+   * 只处理并渲染**前 5 张**图片（`MAX_PREVIEW_PAGES`），返回合成后的前 5 页缩略图
+   * 与总页数（=选中张数，一图一页）。每次预览都是一次独立请求，不保存中间状态；
+   * 「回退」由前端切换自己缓存的预览快照，不需要服务端写任何东西。
+   *
+   * 归属隔离与 `processImages` 同口径：`getManyForProcess` 带 user_id；
+   * 缺条不补位（返回条数不符即失败），避免预览页序/张数和最终结果不一致。
+   */
+  async previewImages(
+    userId: string,
+    rawIds: unknown,
+    rawPreset: unknown,
+  ): Promise<{ page_count: number; pages: Array<{ page: number; url: string; width: number; height: number }> }> {
+    const preset = normalizePreset(rawPreset)
+    const ids = Array.isArray(rawIds) ? rawIds.map((x) => String(x || '').trim()).filter(Boolean) : []
+    if (!ids.length) throw new BadRequestException('请先选择要预览的图片')
+    if (ids.length > MAX_PROCESS_PAGES) {
+      throw new BadRequestException(`一次最多处理 ${MAX_PROCESS_PAGES} 张图片，请分次选择`)
+    }
+    if (new Set(ids).size !== ids.length) throw new BadRequestException('所选图片有重复，请重新选择')
+
+    const docs = await this.library.getManyForProcess(userId, ids)
+    if (docs.length !== ids.length) throw new NotFoundException('部分图片不存在或已删除，请刷新后重试')
+    for (const d of docs) {
+      if (!isImageMime(d.mime_type)) {
+        throw new BadRequestException(`「${d.name}」不是图片，只有图片可以处理并合成 PDF`)
+      }
+    }
+
+    // 预览只看前 5 页：只读前 5 张图并处理，避免 20 张白等；最终提交仍会处理全部
+    const head = docs.slice(0, MAX_PREVIEW_PAGES)
+    const previewImagesList: NormalizedImage[] = []
+    for (let i = 0; i < head.length; i++) {
+      const buf = await this.storage.readObject(head[i].file_key)
+      if (!buf || buf.length === 0) throw new Error(`第 ${i + 1} 张图片读取失败：${head[i].name}`)
+      previewImagesList.push(await processOneImage(buf, preset, head[i].name))
+      await new Promise<void>((r) => setImmediate(r))
+    }
+
+    const previewPdf = await buildOneImagePerPagePdf(previewImagesList)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-batch-preview-'))
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    try {
+      const rendered = await extractDocContent({
+        kind: 'pdf',
+        content: previewPdf,
+        renderAll: true,
+        renderDir: tmpDir,
+        imageFormat: 'jpeg',
+        imageQuality: 86,
+        scale: 1.4,
+        maxPages: MAX_PREVIEW_PAGES,
+        timeoutMs: 90_000,
+      })
+      if (!rendered.ok || !rendered.data) {
+        throw new Error(
+          `合成预览渲染失败（${rendered.reason || 'unknown'}）${rendered.detail ? `：${rendered.detail}` : ''}`,
+        )
+      }
+      const pages: Array<{ page: number; url: string; width: number; height: number }> = []
+      for (const p of [...rendered.data.pages].sort((a, b) => a.index - b.index)) {
+        if (!p.image_path) continue
+        const thumbBuf = fs.readFileSync(p.image_path)
+        const key = await this.storage.uploadBuffer(
+          thumbBuf,
+          `batch-preview-${stamp}-${p.index + 1}.jpg`,
+          'image/jpeg',
+        )
+        pages.push({
+          page: p.index + 1,
+          url: await this.storage.getPublicUrl(key),
+          width: p.width,
+          height: p.height,
+        })
+      }
+      if (!pages.length) throw new Error('合成预览没有渲染出任何页面')
+      return { page_count: docs.length, pages }
+    } finally {
+      cleanupTempDir(tmpDir)
+    }
+  }
+
   /** 封面缩略图（取第一页成品图）；失败不影响成品入库 */
   private async makeThumb(first: NormalizedImage | undefined, stamp: string): Promise<string | undefined> {
     if (!first) return undefined
@@ -347,5 +437,53 @@ export class LibraryBatchProcessService {
       this.logger.warn(`[batch-process] 封面缩略图生成失败（不影响成品）：${e instanceof Error ? e.message : e}`)
       return undefined
     }
+  }
+}
+
+/**
+ * D-263：把一份 ≤20 页 PDF 逐页渲染 → 逐页套预设 → 重建 A4 一图一页 PDF。
+ * 供编辑页的「批量编辑」保存使用（`editPdf({op:'preset'})`）：
+ * 由调用方先校验页数（≤ MAX_PROCESS_PAGES）再调用；失败整体抛错，不产生任何写回。
+ *
+ * 与 processPdf 共用 `extractDocContent({renderAll})` + `processOneImage` + `buildOneImagePerPagePdf`，
+ * 不另写像素算法或拼版逻辑。
+ */
+export async function buildPresetPdfFromSource(
+  source: Buffer,
+  preset: ProcessPreset,
+  totalPages: number,
+): Promise<Buffer> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-pdf-preset-'))
+  try {
+    const rendered = await extractDocContent({
+      kind: 'pdf',
+      content: source,
+      renderAll: true,
+      renderDir: tmpDir,
+      imageFormat: 'jpeg',
+      imageQuality: 95,
+      scale: PDF_RENDER_SCALE,
+      maxPages: MAX_PROCESS_PAGES,
+      timeoutMs: PDF_RENDER_TIMEOUT_MS,
+    })
+    if (!rendered.ok || !rendered.data) {
+      throw new Error(
+        `PDF 页面渲染失败（${rendered.reason || 'unknown'}）${rendered.detail ? `：${rendered.detail}` : ''}`,
+      )
+    }
+    const pageRows = [...rendered.data.pages].sort((a, b) => a.index - b.index)
+    const images: NormalizedImage[] = []
+    for (const p of pageRows) {
+      if (!p.image_path) throw new Error(`第 ${p.index + 1} 页没有渲染出图片`)
+      const rawPage = fs.readFileSync(p.image_path)
+      images.push(await processOneImage(rawPage, preset, `第${p.index + 1}页`))
+      await new Promise<void>((r) => setImmediate(r))
+    }
+    if (images.length !== totalPages) {
+      throw new Error(`渲染页数不一致（应为 ${totalPages} 页，实际 ${images.length} 页）`)
+    }
+    return await buildOneImagePerPagePdf(images)
+  } finally {
+    cleanupTempDir(tmpDir)
   }
 }

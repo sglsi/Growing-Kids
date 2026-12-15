@@ -5,6 +5,7 @@ import { LibraryService } from './library.service'
 import { LibraryImageCombineService } from './library-image-combine.service'
 import { LibraryFileEditService } from './library-file-edit.service'
 import { LibraryDocxEditService } from './library-docx-edit.service'
+import { LibraryBatchProcessService } from './library-batch-process.service'
 import { requireUserId, type RequestWithUser } from '../shared/user-context'
 import type { CreateLibraryDocDto } from './library.types'
 import type { DocEditOp } from '../document/ooxml-docx-edit'
@@ -18,6 +19,7 @@ export class LibraryController {
     private readonly imageCombineService: LibraryImageCombineService,
     private readonly fileEditService: LibraryFileEditService,
     private readonly docxEditService: LibraryDocxEditService,
+    private readonly batchProcessService: LibraryBatchProcessService,
   ) {}
 
   @Get()
@@ -87,14 +89,30 @@ export class LibraryController {
   }
 
   /**
+   * D-263：多选图片合成预览（只读）：处理并渲染前 5 页，返回总页数与前 5 页缩略图 URL。
+   * 不落库、不改原图、不删原图；最终替换仍走异步任务 `library-process`。
+   */
+  @Post('batch-preview')
+  @HttpCode(200)
+  async batchPreview(
+    @Req() req: RequestWithUser,
+    @Body() body: { doc_ids?: string[]; preset?: string },
+  ) {
+    const userId = requireUserId(req)
+    const data = await this.batchProcessService.previewImages(userId, body?.doc_ids, body?.preset)
+    return { code: 200, msg: 'success', data }
+  }
+
+  /**
    * D-262：PDF 删除页缩略图（只读）。按 source + doc_id 取原文件渲染指定页范围，
    * 返回 1 基页码 + 公网 URL；start_page 为 0 基起点，供「加载后续页面」增量拉取。
+   * D-263：可选 `preset` 时对渲染页套同一批量预设再返回（编辑页「批量编辑」预览）。
    */
   @Post('pdf-page-thumbs')
   @HttpCode(200)
   async pdfPageThumbs(
     @Req() req: RequestWithUser,
-    @Body() body: { source?: 'library' | 'document'; doc_id?: string; start_page?: number; max_pages?: number },
+    @Body() body: { source?: 'library' | 'document'; doc_id?: string; start_page?: number; max_pages?: number; preset?: string },
   ) {
     const userId = requireUserId(req)
     const data = await this.fileEditService.pdfPageThumbs(userId, body)
