@@ -10689,6 +10689,6 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **本地门禁（已通过）**：`M175` 12/12、`M176` 4/4、`M177` 6/6（合计 22 用例；`GK_ARTIFACT_META` 指向不存在路径以绕开脏工作区指纹拦截，只作本地静态验证、不作发布指纹结论）；`method-gates` H1/H2/H3 三条硬门通过；后端 `npm run build` 全量通过；前端 `npx tsc --noEmit --skipLibCheck`、`eslint --max-warnings=0`、`build:weapp` 通过；`release-check --dev` 13 通过 / 3 警告 / 0 阻断（角标 `5f76682` = HEAD）。本地真实管线实测（stub storage + 7 图 / 3 页 PDF）：`previewImages` 返回 `page_count=7, pages 1..5`；`pdfPageThumbs(preset)` 3 页；`editPdf(op:'preset')` 3→3 页并触发 `replaceProcessedFile`+`enqueueOcrIfEnabled`；`buildPresetPdfFromSource` 3 页可产 PDF。
 - **提交与推送**：三笔提交已推送 `origin/main`（`e764029` 后端 → `e9030bd` 前端 → `5f76682` 台账/验证/记忆），`ahead=0 behind=0`。
 - **生产后端已更新**：覆盖 4 个 dist 文件（`library-batch-process.service.js`、`library-file-edit.service.js`、`library.controller.js`、`jobs.types.js`），旧文件备份 `/opt/gk/server/backup-dist-20261215-d263/`；双向 sha256 一致；`gk-api` 重启后 health 200，`/api/library/batch-preview` 已映射（未带令牌探测返回 401，路由存在）；Caddy `https://deep-root.cn/api/health` 200。
-- **开发版已上传**：`2026.12.15.3`（1,213,628 B，`√ upload`，AppID `wx48bf5ba9bae0bf39`，IDE 服务端口 48969）。⚠️ 仅开发版，未提审/未发正式版。
+- **开发版已上传**：`2026.12.15.3`（1,213,628 B，角标 `5f76682`）与角标对齐版 `2026.12.15.4`（1,213,624 B，角标 `e61edb8`，代码相同），AppID `wx48bf5ba9bae0bf39`，IDE 服务端口 48969，均 `√ upload`。⚠️ 仅开发版，未提审/未发正式版。
 - **待真机复测（未真机验收前不宣称「已上线可用」）**：多图合成 → 弹层内前 5 页预览 → 切档预览效果 / 回退 → 完成替换原图；资料库 PDF 卡片「⋯」只有「编辑内容」；编辑内容页依次出现批量编辑 / 添加图片到末尾 / 删除页，批量编辑预览前 5 页、回退、保存后页数与缩略图刷新。
 - 清理：`.tmp/d263/`（1 文件）与 `.tmp/pylib/`（357 文件）已逐文件删除。
