@@ -14,7 +14,9 @@ import { confirmDelete, useSelection } from '@/lib/use-selection'
 import RenameDialog from '@/components/rename-dialog'
 import BatchRenameDialog from '@/components/batch-rename-dialog'
 import SubjectPickerSheet from '@/components/subject-picker-sheet'
+import BatchProcessSheet, { type ProcessPreset } from '@/components/batch-process-sheet'
 import { openStorageFile, isPdfFile } from '@/services/net'
+import { runJob } from '@/services/jobs'
 import {
   fetchLibrary, deleteLibraryDoc, batchDeleteLibrary, fetchSubjects, uploadFile, renameLibraryDoc, updateLibraryDoc,
   reindexLibraryDoc,
@@ -25,7 +27,7 @@ import {
 } from '@/services/api'
 import { rotateImageFile } from '@/lib/rotate-image'
 import { gradeLabel } from '@/constants/grades'
-import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
+import { cacheGet, cacheSet, cacheListKey, invalidateDomain } from '@/services/cache'
 import { getSubjectColor, formatTime } from '@/types'
 // P-063 P3（D-171）：只记「显示全部年级」这一条容器类口径
 import { FILTER_KEYS, recallFlag, rememberFilter } from '@/lib/filter-memory'
@@ -94,6 +96,9 @@ function genImageName(): string {
 /** D-063：一次最多合成多少张，与后端 MAX_COMBINE_IMAGES 保持一致 */
 const MAX_COMBINE_IMAGES = 20
 
+/** D-261：批量处理一次最多多少张图片 / 多少页 PDF，与后端 MAX_PROCESS_PAGES 保持一致（思傅 3A） */
+const MAX_PROCESS_PAGES = 20
+
 /** D-068：预览页旋转烘焙用的离屏 Canvas（CSS 尺寸必须与缓冲 1:1，见 rotate-image.ts） */
 const ROTATE_CANVAS_ID = 'compose-rotate-canvas'
 
@@ -138,6 +143,13 @@ function genCombineName(): string {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
   return `图片合成_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.pdf`
+}
+
+/** D-261：多选图片批量处理后的默认成品名（可改） */
+function genProcessedName(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `图片处理_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.pdf`
 }
 
 /** 自然数字序：1、2、10 而不是 1、10、2 */
@@ -354,6 +366,19 @@ export default function LibraryPage() {
   const [folderDialog, setFolderDialog] = useState<{ mode: 'create' | 'rename'; id?: string; initial?: string } | null>(null)
   /** 移动选择器：资料 / 文件夹 / 批量资料（kind=batch，id 不用）的目标目录 */
   const [folderPicker, setFolderPicker] = useState<{ kind: 'doc' | 'folder' | 'batch'; id: string; name: string; ids?: string[] } | null>(null)
+  /**
+   * D-261 / P-106：批量图片处理弹层（多选图片合成 / 单份 PDF 逐页处理）。
+   * docIds 的顺序就是后端 PDF 页序（前端按名称自然序排好，服务端绝不重排）。
+   */
+  const [processTarget, setProcessTarget] = useState<
+    | { kind: 'images'; docIds: string[]; folderId?: string }
+    | { kind: 'pdf'; docId: string; docName: string }
+    | null
+  >(null)
+  const [processName, setProcessName] = useState('')
+  const [processBusy, setProcessBusy] = useState(false)
+  const [processStage, setProcessStage] = useState('')
+  const [processError, setProcessError] = useState('')
   /** ref 与 state 同步：useDidShow / 异步回调里拿到的闭包不能是旧的文件夹口径 */
   const folderSupportedRef = useRef(true)
   const currentFolderRef = useRef<string | null>(null)
@@ -865,16 +890,91 @@ export default function LibraryPage() {
   /** D3：把这个闭包交给 useDidShow 消费「从首页带着存资料意图跳过来」的一次性标记 */
   importOpenerRef.current = handleUpload
 
-  /** 卡片「⋯」→ 编辑内容 / 重命名 / 归属学科 / 删除 */
+  /**
+   * D-261：多选图片 → 处理并合成 PDF。
+   * 页序约定：名称自然序（同前缀时间戳 / IMG_数字），同名再按加入时间升序；
+   * 排好后作为 doc_ids 传给后端，后端严格按数组顺序排页（与多图合成 keys 同口径）。
+   */
+  const openProcessForSelection = () => {
+    if (sel.isEmpty) return
+    const picked = docs.filter((d) => sel.selected.has(d.id))
+    if (!picked.length) return
+    if (picked.some((d) => !isImageDoc(d.mime_type))) {
+      Taro.showToast({ title: '只有图片可处理并合成 PDF；PDF 请在卡片「⋯」里选「逐页处理」', icon: 'none' })
+      return
+    }
+    if (picked.length > MAX_PROCESS_PAGES) {
+      Taro.showToast({ title: `一次最多处理 ${MAX_PROCESS_PAGES} 张图片，请分次选择`, icon: 'none' })
+      return
+    }
+    const ordered = [...picked].sort((a, b) =>
+      naturalCompare(a.name, b.name) || String(a.created_at || '').localeCompare(String(b.created_at || '')))
+    setProcessName(genProcessedName())
+    setProcessStage('')
+    setProcessError('')
+    setProcessTarget({ kind: 'images', docIds: ordered.map((d) => d.id), folderId: folderQuery() })
+  }
+
+  /**
+   * D-261：确认开始处理 → 异步任务（POST /api/jobs type=library-process）+ 轮询。
+   * 结果落库后失效 lib 缓存并静默重拉；失败留在弹层里显示原因（原图/原文件未被改动，可重试）。
+   */
+  const runBatchProcess = async (preset: ProcessPreset) => {
+    const t = processTarget
+    if (!t || processBusy) return
+    setProcessBusy(true)
+    setProcessError('')
+    setProcessStage(t.kind === 'pdf' ? '正在提交逐页处理任务…' : '正在提交图片处理任务…')
+    try {
+      const params = t.kind === 'images'
+        ? {
+            kind: 'images', preset, doc_ids: t.docIds, name: processName.trim(),
+            ...(t.folderId ? { folder_id: t.folderId } : {}),
+          }
+        : { kind: 'pdf', preset, doc_id: t.docId }
+      const result = await runJob<{ doc_id: string; name: string; pages: number; images: number; preset: string }>(
+        'library-process',
+        params,
+        {
+          onProgress: ({ stage, waitedMs }) => {
+            setProcessStage(`${stage}（已等待 ${Math.round(waitedMs / 1000)} 秒）`)
+          },
+        },
+      )
+      invalidateDomain('lib')
+      setProcessTarget(null)
+      sel.exit()
+      Taro.showToast({
+        title: t.kind === 'pdf'
+          ? `已逐页处理并替换（${result.pages} 页）`
+          : `已处理 ${result.images} 张并合成 PDF`,
+        icon: 'success',
+      })
+      load({ silent: true })
+    } catch (e) {
+      console.error('[library] 批量处理失败', e)
+      const msg = e instanceof Error ? e.message : '请重试'
+      setProcessError(msg.slice(0, 100))
+      Taro.showToast({ title: `处理失败：${msg.slice(0, 20)}`, icon: 'none' })
+    } finally {
+      setProcessBusy(false)
+      setProcessStage('')
+    }
+  }
+
+  /** 卡片「⋯」→ 编辑内容 / 逐页处理（PDF） / 重命名 / 归属学科 / 删除 */
   const handleMore = (d: LibraryDoc) => {
     if (sel.selecting) return
     // P-042：只有 PDF/Word 能编辑内容（图片/TXT 走原流程）
     const mime = (d.mime_type || '').toLowerCase()
-    const editable = isPdfFile(mime || d.name) || mime.includes('word') || /\.docx?$/i.test(d.name)
-    const editKind: 'pdf' | 'docx' = isPdfFile(mime || d.name) ? 'pdf' : 'docx'
+    const pdf = isPdfFile(mime || d.name)
+    const editable = pdf || mime.includes('word') || /\.docx?$/i.test(d.name)
+    const editKind: 'pdf' | 'docx' = pdf ? 'pdf' : 'docx'
     // D-068：旧后端没有文件夹能力时不显示这一项（能力探测见 useDidShow）
     const items = [
       ...(editable ? ['编辑内容'] : []),
+      // D-261：PDF 才提供逐页处理（最多 20 页，原位替换原文件）
+      ...(pdf ? ['逐页处理'] : []),
       '重命名', '归属学科', ...(folderSupported ? ['移动到文件夹…'] : []), '删除',
     ]
     Taro.showActionSheet({ itemList: items })
@@ -884,6 +984,11 @@ export default function LibraryPage() {
           void Taro.navigateTo({
             url: `/pages/doc-editor/index?source=library&doc_id=${d.id}&kind=${editKind}&name=${encodeURIComponent(d.name)}`,
           })
+        } else if (name === '逐页处理') {
+          setProcessName('')
+          setProcessStage('')
+          setProcessError('')
+          setProcessTarget({ kind: 'pdf', docId: d.id, docName: d.name })
         } else if (name === '重命名') setRenameTarget(d)
         else if (name === '归属学科') setAssignTarget(d)
         else if (name === '移动到文件夹…') setFolderPicker({ kind: 'doc', id: d.id, name: d.name })
@@ -1440,6 +1545,21 @@ export default function LibraryPage() {
         </View>
       </ScrollView>
 
+      {/* D-261：多选里含图片时，在底部操作栏上方给出批量处理入口（不改动原三按钮的图标/文案口径） */}
+      {sel.selecting && docs.some((d) => sel.selected.has(d.id) && isImageDoc(d.mime_type)) && (
+        <View style={{ position: 'fixed', bottom: 126, left: 0, right: 0, padding: '0 16px', zIndex: 99 }}>
+          <View
+            className="flex flex-row items-center justify-center h-10 rounded-xl bg-brand-soft border border-brand-line"
+            style={{ opacity: busy ? 0.5 : 1 }}
+            onClick={() => { if (!busy) openProcessForSelection() }}
+          >
+            <Text className="block text-sm text-brand-text">
+              处理选中的 {docs.filter((d) => sel.selected.has(d.id) && isImageDoc(d.mime_type)).length} 张图片并合成 PDF
+            </Text>
+          </View>
+        </View>
+      )}
+
       {sel.selecting && (
         <BottomActionBar>
           {folderSupported && (
@@ -1501,6 +1621,22 @@ export default function LibraryPage() {
         onCancel={() => setAssignTarget(null)}
         onSelect={handleSubjectPicked}
       />
+
+      {/* D-261：批量图片处理弹层（默认增亮，可改档；显示替换原件的警告与处理进度） */}
+      {processTarget && (
+        <BatchProcessSheet
+          mode={processTarget.kind}
+          count={processTarget.kind === 'images' ? processTarget.docIds.length : 0}
+          pdfName={processTarget.kind === 'pdf' ? processTarget.docName : undefined}
+          name={processName}
+          onNameChange={setProcessName}
+          busy={processBusy}
+          stage={processStage}
+          error={processError}
+          onCancel={() => { if (!processBusy) setProcessTarget(null) }}
+          onConfirm={runBatchProcess}
+        />
+      )}
 
       {/* D-063/D-064 多图合成：全屏排序页。序号就是 PDF 页序，一图一页。
           D-068：手势收在稳定的根 View 上（不再只依赖 ScrollView），touchstart 提前量矩形，

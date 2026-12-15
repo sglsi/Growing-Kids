@@ -22,7 +22,7 @@ import { ApiError } from '@/services/api'
  * 因此本文件里**没有任何一个 timeout 大于 15s**——这是设计约束，不是懒。
  */
 
-export type JobType = 'ocr-page' | 'doc-recognize' | 'answer-search' | 'search-solve' | 'image-enhance'
+export type JobType = 'ocr-page' | 'doc-recognize' | 'answer-search' | 'search-solve' | 'image-enhance' | 'library-process'
 export type JobStatus = 'pending' | 'running' | 'done' | 'failed'
 
 export interface JobView {
@@ -52,6 +52,11 @@ const POLL_MAX_MS: Record<JobType, number> = {
    * ⚠️ 这个值大不代表用户真的要等 250s：正常 x2 热态 ~20s、冷态 ~37s（P-074）。
    */
   'image-enhance': 250_000,
+  /**
+   * D-261 / P-106：资料库批量图片处理（最多 20 张/页）。
+   * 比后端 `JOB_TTL_MS['library-process']`（300s）宽 10s，让后端先判超时并给出可读原因。
+   */
+  'library-process': 310_000,
 }
 
 /** 单次轮询请求的超时（毫秒级任务，15s 绰绰有余） */
