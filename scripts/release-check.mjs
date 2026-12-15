@@ -38,7 +38,10 @@ const MAIN_PACK_WARN = 1.5 * 1024 * 1024
 
 // 🔴 D-259：基础库基线。开发者工具打开项目会静默改写（3.17.4 → 3.18.2），
 //    所有真机/预览验证都是在「某个基础库」上做的，版本漂移 = 验证基线失效。
-const LIB_VERSION_BASELINE = '3.17.4'
+//    基线取 **3.17.6**：官方清单（User Data/WeappVendor/vendorinfo.json）里
+//    「3.17.2 / 3.17.4 已被撤下」，下拉勾不到 ⇒ 旧常量 3.17.4 无法落地、只会一直告警。
+//    ⚠️ 3.17.x 与 3.18.x 的客户端窗口分别是 8.0.76+ / 8.0.80+，换档前先确认手机微信版本。
+const LIB_VERSION_BASELINE = '3.17.6'
 
 const results = []
 const block = (name, detail, how) => results.push({ level: 'block', name, detail, how })
