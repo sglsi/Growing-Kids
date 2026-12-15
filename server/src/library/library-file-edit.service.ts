@@ -1,9 +1,13 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common'
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import { StorageService } from '../storage/storage.service'
 import { LibraryService } from './library.service'
 import { DocumentsService } from '../documents/documents.service'
 import { normalizeImageSource, type NormalizedImage } from '../pdf/image-normalize'
 import { appendImagesToPdf, removePdfPages } from '../pdf/edit-pdf'
+import { extractDocContent } from '../ocr/pdf-tool'
 
 /**
  * P-042：资料库 / 导出产物的文件内容编辑写回（PDF 加删页）。
@@ -86,5 +90,84 @@ export class LibraryFileEditService {
     this.logger.log(`[pdf-edit] ${source}/${body.doc_id} ${op}: ${result.beforePages}→${result.afterPages} 页`)
 
     return { id: body.doc_id, before: result.beforePages, after: result.afterPages }
+  }
+
+  /**
+   * D-262：PDF 删除页用的页面缩略图（只读，不改文件）。
+   *
+   * 旧流程要先保存一次追加才知道页数、再用纯文字页码勾选，用户看不到页面内容。
+   * 这里按 source + doc_id + user_id 取原文件，渲染指定页范围（默认前 6 页，单次最多 10 页），
+   * 上传为 JPEG 缩略图并返回 1 基页码 + 公网 URL；后续页由前端带 start_page 增量拉取。
+   * 仅读文件、写派生缩略图对象，绝不改原 PDF（fail-closed：失败不产生任何写回）。
+   */
+  async pdfPageThumbs(
+    userId: string,
+    body: { source?: Source; doc_id?: string; start_page?: number; max_pages?: number },
+  ): Promise<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }> {
+    const source: Source = body?.source === 'document' ? 'document' : 'library'
+    if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
+    const owner = await this.loadOwner(userId, source, body.doc_id)
+    if (!/\.pdf$/i.test(owner.name) && !/pdf/.test(owner.mime)) {
+      throw new BadRequestException('该资料不是 PDF，不能查看页面缩略图')
+    }
+    const original = await this.storage.readObject(owner.fileKey)
+    if (!original || original.length === 0) throw new BadRequestException('原文件读取失败')
+
+    const startPage = Math.max(0, Math.floor(Number(body.start_page ?? 0) || 0))
+    // 单次最多 10 页（与 /api/ocr/doc-pages 同口径）；缩略图只需看清版式，scale 1.4 足够
+    const maxPages = Math.min(Math.max(Math.floor(Number(body.max_pages ?? 6) || 6), 1), 10)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-pdf-thumb-'))
+    try {
+      const rendered = await extractDocContent({
+        kind: 'pdf',
+        content: original,
+        renderAll: true,
+        renderDir: tmpDir,
+        imageFormat: 'jpeg',
+        imageQuality: 82,
+        scale: 1.4,
+        maxPages,
+        startPage,
+        timeoutMs: 120_000,
+      })
+      if (!rendered.ok || !rendered.data) {
+        throw new BadRequestException(
+          `PDF 页面缩略图生成失败${rendered.detail ? `：${rendered.detail}` : ''}`,
+        )
+      }
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const pages: { page: number; url: string; width: number; height: number }[] = []
+      for (const p of [...rendered.data.pages].sort((a, b) => a.index - b.index)) {
+        if (!p.image_path) continue
+        const buf = fs.readFileSync(p.image_path)
+        const key = await this.storage.uploadBuffer(buf, `pdf-thumb-${stamp}-${p.index + 1}.jpg`, 'image/jpeg')
+        pages.push({
+          page: p.index + 1,
+          url: await this.storage.getPublicUrl(key),
+          width: p.width,
+          height: p.height,
+        })
+      }
+      if (!pages.length) throw new BadRequestException('未能渲染出任何页图，请确认 PDF 未损坏')
+      return { page_count: rendered.data.page_count, pages }
+    } finally {
+      cleanupTempDir(tmpDir)
+    }
+  }
+}
+
+/** 逐文件删除 + 移除空目录（删除守卫禁递归 rmSync） */
+function cleanupTempDir(dir: string): void {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      try {
+        fs.unlinkSync(path.join(dir, name))
+      } catch (e) {
+        console.warn('[pdf-thumb] 临时文件删除失败', path.join(dir, name), e)
+      }
+    }
+    fs.rmdirSync(dir)
+  } catch (e) {
+    console.warn('[pdf-thumb] 临时目录清理失败', dir, e)
   }
 }

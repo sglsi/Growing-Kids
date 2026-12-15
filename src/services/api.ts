@@ -1079,6 +1079,26 @@ export function editPdfFile(payload: {
   )
 }
 
+/**
+ * D-262：PDF 删除页缩略图（只读）。返回 1 基页码 + 公网 URL；
+ * start_page 是 0 基起始页（「加载后续页面」时传已加载的最大页码）。
+ */
+export function fetchPdfPageThumbs(payload: {
+  source: EditSource
+  doc_id: string
+  start_page?: number
+  max_pages?: number
+}) {
+  return unwrap<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }>(
+    Network.request({
+      url: '/api/library/pdf-page-thumbs',
+      method: 'POST',
+      data: payload,
+      header: authHeaders(),
+    }),
+  )
+}
+
 export interface DocStructurePayload {
   paragraphs: Array<{ id: string; text: string; imageIds: string[] }>
   images: Array<{ id: string; rId: string; target: string; ext: string }>

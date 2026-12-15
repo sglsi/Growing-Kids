@@ -367,7 +367,7 @@ export default function LibraryPage() {
   /** 移动选择器：资料 / 文件夹 / 批量资料（kind=batch，id 不用）的目标目录 */
   const [folderPicker, setFolderPicker] = useState<{ kind: 'doc' | 'folder' | 'batch'; id: string; name: string; ids?: string[] } | null>(null)
   /**
-   * D-261 / P-106：批量图片处理弹层（多选图片合成 / 单份 PDF 逐页处理）。
+   * D-261 / P-106：批量图片处理弹层（多选图片合成 / 单份 PDF 统一编辑）。
    * docIds 的顺序就是后端 PDF 页序（前端按名称自然序排好，服务端绝不重排）。
    */
   const [processTarget, setProcessTarget] = useState<
@@ -900,7 +900,7 @@ export default function LibraryPage() {
     const picked = docs.filter((d) => sel.selected.has(d.id))
     if (!picked.length) return
     if (picked.some((d) => !isImageDoc(d.mime_type))) {
-      Taro.showToast({ title: '只有图片可处理并合成 PDF；PDF 请在卡片「⋯」里选「逐页处理」', icon: 'none' })
+      Taro.showToast({ title: '只有图片可处理并合成 PDF；PDF 请在卡片「⋯」里选「统一编辑」', icon: 'none' })
       return
     }
     if (picked.length > MAX_PROCESS_PAGES) {
@@ -924,7 +924,7 @@ export default function LibraryPage() {
     if (!t || processBusy) return
     setProcessBusy(true)
     setProcessError('')
-    setProcessStage(t.kind === 'pdf' ? '正在提交逐页处理任务…' : '正在提交图片处理任务…')
+    setProcessStage(t.kind === 'pdf' ? '正在提交统一编辑任务…' : '正在提交图片处理任务…')
     try {
       const params = t.kind === 'images'
         ? {
@@ -946,7 +946,7 @@ export default function LibraryPage() {
       sel.exit()
       Taro.showToast({
         title: t.kind === 'pdf'
-          ? `已逐页处理并替换（${result.pages} 页）`
+          ? `已统一编辑并替换（${result.pages} 页）`
           : `已处理 ${result.images} 张并合成 PDF`,
         icon: 'success',
       })
@@ -962,7 +962,7 @@ export default function LibraryPage() {
     }
   }
 
-  /** 卡片「⋯」→ 编辑内容 / 逐页处理（PDF） / 重命名 / 归属学科 / 删除 */
+  /** 卡片「⋯」→ 编辑内容 / 统一编辑（PDF） / 重命名 / 归属学科 / 删除 */
   const handleMore = (d: LibraryDoc) => {
     if (sel.selecting) return
     // P-042：只有 PDF/Word 能编辑内容（图片/TXT 走原流程）
@@ -973,8 +973,8 @@ export default function LibraryPage() {
     // D-068：旧后端没有文件夹能力时不显示这一项（能力探测见 useDidShow）
     const items = [
       ...(editable ? ['编辑内容'] : []),
-      // D-261：PDF 才提供逐页处理（最多 20 页，原位替换原文件）
-      ...(pdf ? ['逐页处理'] : []),
+      // D-261：PDF 才提供统一编辑（最多 20 页，原位替换原文件）
+      ...(pdf ? ['统一编辑'] : []),
       '重命名', '归属学科', ...(folderSupported ? ['移动到文件夹…'] : []), '删除',
     ]
     Taro.showActionSheet({ itemList: items })
@@ -984,7 +984,7 @@ export default function LibraryPage() {
           void Taro.navigateTo({
             url: `/pages/doc-editor/index?source=library&doc_id=${d.id}&kind=${editKind}&name=${encodeURIComponent(d.name)}`,
           })
-        } else if (name === '逐页处理') {
+        } else if (name === '统一编辑') {
           setProcessName('')
           setProcessStage('')
           setProcessError('')

@@ -87,6 +87,21 @@ export class LibraryController {
   }
 
   /**
+   * D-262：PDF 删除页缩略图（只读）。按 source + doc_id 取原文件渲染指定页范围，
+   * 返回 1 基页码 + 公网 URL；start_page 为 0 基起点，供「加载后续页面」增量拉取。
+   */
+  @Post('pdf-page-thumbs')
+  @HttpCode(200)
+  async pdfPageThumbs(
+    @Req() req: RequestWithUser,
+    @Body() body: { source?: 'library' | 'document'; doc_id?: string; start_page?: number; max_pages?: number },
+  ) {
+    const userId = requireUserId(req)
+    const data = await this.fileEditService.pdfPageThumbs(userId, body)
+    return { code: 200, msg: 'success', data }
+  }
+
+  /**
    * P-042：Word(docx) 保真编辑——只读解析段落与图片结构。
    */
   @Post('docx-structure')

@@ -19,7 +19,7 @@ export const PROCESS_PRESET_OPTIONS: Array<{ value: ProcessPreset; label: string
 export const DEFAULT_PROCESS_PRESET: ProcessPreset = 'brighten'
 
 interface Props {
-  /** images=资料库多选图片合成；pdf=单份 PDF 逐页处理 */
+  /** images=资料库多选图片合成；pdf=单份 PDF 统一编辑 */
   mode: 'images' | 'pdf'
   /** images：选中张数；pdf：忽略 */
   count: number
@@ -52,10 +52,10 @@ export default function BatchProcessSheet({
   // 默认档固定增亮（思傅 2B）；组件每次打开重新挂载 ⇒ 初值即默认档
   const [preset, setPreset] = useState<ProcessPreset>(DEFAULT_PROCESS_PRESET)
 
-  const title = mode === 'images' ? '处理并合成 PDF' : '逐页处理 PDF'
+  const title = mode === 'images' ? '处理并合成 PDF' : '统一编辑 PDF'
   const summary = mode === 'images'
     ? `选中 ${count} 张图片，按名称顺序一图一页合成一份 PDF`
-    : `「${pdfName || '当前 PDF'}」逐页套用所选效果（一次最多 20 页）`
+    : `「${pdfName || '当前 PDF'}」统一套用所选效果（一次最多 20 页）`
   const warning = mode === 'images'
     ? `处理后会生成一份新 PDF，并替换所选的 ${count} 张图片——原图不再保留。`
     : '处理后原 PDF 会被新文件替换；成品是图片页，原文字层不再保留，之后按内容搜索需要重新建立索引。'

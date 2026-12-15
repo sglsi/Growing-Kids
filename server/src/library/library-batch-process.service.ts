@@ -172,7 +172,7 @@ export class LibraryBatchProcessService {
   private async processPdf(userId: string, docId: string, preset: ProcessPreset): Promise<LibraryProcessResult> {
     if (!docId) throw new BadRequestException('doc_id 必填')
     const owner = await this.library.getForEdit(userId, docId)
-    if (!isPdfDoc(owner.name, owner.mime_type)) throw new BadRequestException('该资料不是 PDF，不能逐页处理')
+    if (!isPdfDoc(owner.name, owner.mime_type)) throw new BadRequestException('该资料不是 PDF，不能统一编辑')
 
     const source = await this.storage.readObject(owner.file_key)
     if (!source || source.length === 0) throw new BadRequestException('原文件读取失败')

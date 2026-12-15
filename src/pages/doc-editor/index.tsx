@@ -4,12 +4,13 @@ import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useCaret, type Caret } from '@/utils/use-caret'
-import { BRAND, BRAND_FOREGROUND, BRAND_TEXT, DANGER, INK } from '@/lib/theme'
+import { BRAND_TEXT, DANGER, INK } from '@/lib/theme'
 import { guardPolicy } from '@/services/policy-gate'
 import { guardPrivacy } from '@/utils/privacy'
 import {
   uploadFile,
   editPdfFile,
+  fetchPdfPageThumbs,
   fetchDocxStructure,
   editDocxFile,
   type EditSource,
@@ -39,6 +40,9 @@ interface AddedImage {
   path: string
 }
 
+/** D-262：删除页每次加载的缩略图张数（3 列 × 2 行） */
+const PDF_THUMB_BATCH = 6
+
 export default function DocEditorPage() {
   // P-063 P2：文档编辑页也挂大字模式（此前漏挂，年长家长在这里看正文最小）
   const fontClass = useFontScaleClass()
@@ -55,6 +59,10 @@ export default function DocEditorPage() {
   const [pdfPages, setPdfPages] = useState(0)
   const [removedPages, setRemovedPages] = useState<number[]>([])
   const [addedImages, setAddedImages] = useState<AddedImage[]>([])
+  // D-262：删除页缩略图（点「删除页」后加载前 6 页，可继续加载后续页）
+  const [thumbs, setThumbs] = useState<Array<{ page: number; url: string }>>([])
+  const [thumbsOpen, setThumbsOpen] = useState(false)
+  const [thumbsLoading, setThumbsLoading] = useState(false)
   // Word 态
   const [paras, setParas] = useState<ParaState[]>([])
   const [images, setImages] = useState<DocStructurePayload['images']>([])
@@ -117,6 +125,36 @@ export default function DocEditorPage() {
     }
   }
 
+  /**
+   * D-262：加载 PDF 页面缩略图。startPage 为 0 基起点；append=true 时接在已有列表后。
+   * 后端按 source + doc_id 自行取文件（user_id 隔离），只读不改原 PDF。
+   */
+  const loadPdfThumbs = async (startPage: number, append: boolean) => {
+    if (thumbsLoading) return
+    setThumbsLoading(true); setError('')
+    try {
+      const r = await fetchPdfPageThumbs({
+        source, doc_id: docId, start_page: startPage, max_pages: PDF_THUMB_BATCH,
+      })
+      setPdfPages(r.page_count)
+      setThumbs((prev) => {
+        if (!append) return r.pages.map((p) => ({ page: p.page, url: p.url }))
+        const seen = new Set(prev.map((p) => p.page))
+        return [...prev, ...r.pages.filter((p) => !seen.has(p.page)).map((p) => ({ page: p.page, url: p.url }))]
+      })
+      setThumbsOpen(true)
+    } catch (e) {
+      setError((e as Error).message || '页面缩略图加载失败')
+    } finally {
+      setThumbsLoading(false)
+    }
+  }
+
+  const toggleRemovePage = (page: number) => {
+    const idx = page - 1
+    setRemovedPages((prev) => (prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx]))
+  }
+
   /** PDF 保存：一次性提交 append(keys) + remove(pages) */
   const savePdf = async () => {
     if (!addedImages.length && !removedPages.length) { flash('没有改动'); return }
@@ -132,6 +170,8 @@ export default function DocEditorPage() {
       }
       setPdfPages(last.after)
       setAddedImages([]); setRemovedPages([])
+      // D-262：页数/页序已变，已展开的缩略图重拉第一页起（旧缩略图对应的页序已失效）
+      if (thumbsOpen) void loadPdfThumbs(0, false)
       flash('已保存（覆盖原文件）')
     } catch (e) {
       setError((e as Error).message || '保存失败，原文件未改动')
@@ -225,8 +265,8 @@ export default function DocEditorPage() {
         {kind === 'pdf' ? (
           <View>
             <View className="rounded-xl border border-border p-4 mb-4">
-              <Text className="block text-sm text-foreground mb-2">当前页数：{pdfPages || '读取中/编辑后显示'}</Text>
-              <Text className="block text-sm text-muted-foreground mb-3">图片会追加到末尾，删除页按下方页码勾选；保存后覆盖原文件。</Text>
+              <Text className="block text-sm text-foreground mb-2">当前页数：{pdfPages || '—'}</Text>
+              <Text className="block text-sm text-muted-foreground mb-3">图片会追加到末尾；删除页在下方点缩略图勾选；保存后覆盖原文件。</Text>
               <Button className="h-10 rounded-xl mb-2" disabled={busy} onClick={() => void chooseImages('pdf')}>
                 <Text className="block text-sm text-brand-foreground">＋ 添加图片到末尾</Text>
               </Button>
@@ -243,24 +283,56 @@ export default function DocEditorPage() {
             </View>
 
             <View className="rounded-xl border border-border p-4 mb-4">
-              <Text className="block text-sm text-foreground mb-2">删除页（点页码切换勾选）</Text>
-              {pdfPages > 0 ? (
-                <View className="flex flex-row flex-wrap gap-2">
-                  {Array.from({ length: pdfPages }, (_, i) => (
-                    <View
-                      key={i}
-                      className="rounded-lg px-3 py-2"
-                      style={{ backgroundColor: removedPages.includes(i) ? BRAND : '#f3f4f0' }}
-                      onClick={() => setRemovedPages((prev) => (prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]))}
-                    >
-                      <Text className="block text-sm" style={{ color: removedPages.includes(i) ? BRAND_FOREGROUND : INK }}>第 {i + 1} 页</Text>
-                    </View>
-                  ))}
-                </View>
+              <Text className="block text-sm text-foreground mb-2">删除页</Text>
+              {!thumbsOpen ? (
+                <>
+                  <Text className="block text-sm text-muted-foreground mb-3">点击下方查看页面缩略图，再点缩略图选择要删除的页。</Text>
+                  <Button className="h-10 rounded-xl" disabled={busy || thumbsLoading} onClick={() => void loadPdfThumbs(0, false)}>
+                    <Text className="block text-sm text-brand-foreground">{thumbsLoading ? '正在加载页面…' : '删除页'}</Text>
+                  </Button>
+                </>
               ) : (
-                <Text className="block text-sm text-muted-foreground">先保存一次追加，页数会显示在这里，之后可勾选删除。</Text>
+                <>
+                  <Text className="block text-sm text-muted-foreground mb-2">点缩略图勾选要删除的页（再点一次取消）</Text>
+                  <View className="flex flex-row flex-wrap">
+                    {thumbs.map((t) => {
+                      const selected = removedPages.includes(t.page - 1)
+                      return (
+                        <View
+                          key={t.page}
+                          style={{ width: '33.33%', paddingRight: 6, paddingBottom: 8 }}
+                          onClick={() => toggleRemovePage(t.page)}
+                        >
+                          <View
+                            className="rounded-lg overflow-hidden"
+                            style={{ border: `2px solid ${selected ? DANGER : '#ece8e0'}`, backgroundColor: '#f3f4f0', position: 'relative' }}
+                          >
+                            <TaroImage src={t.url} mode="aspectFit" style={{ width: '100%', height: 120 }} />
+                            {selected ? (
+                              <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(192,57,43,0.35)', alignItems: 'center', justifyContent: 'center' }}>
+                                <Text className="block text-xs" style={{ color: '#fff' }}>待删除</Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Text className="block text-xs text-center mt-1" style={{ color: selected ? DANGER : INK }}>第 {t.page} 页</Text>
+                        </View>
+                      )
+                    })}
+                  </View>
+                  {thumbs.length > 0 && thumbs[thumbs.length - 1].page < pdfPages ? (
+                    <Button
+                      className="h-10 rounded-xl mt-1"
+                      disabled={busy || thumbsLoading}
+                      onClick={() => void loadPdfThumbs(thumbs[thumbs.length - 1].page, true)}
+                    >
+                      <Text className="block text-sm text-brand-foreground">
+                        {thumbsLoading ? '正在加载…' : `加载后续页面（还有 ${pdfPages - thumbs[thumbs.length - 1].page} 页）`}
+                      </Text>
+                    </Button>
+                  ) : null}
+                  <Text className="block text-sm text-muted-foreground mt-2">已勾选删除 {removedPages.length} 页 · 至少保留 1 页</Text>
+                </>
               )}
-              <Text className="block text-sm text-muted-foreground mt-2">已勾选删除 {removedPages.length} 页 · 至少保留 1 页</Text>
             </View>
           </View>
         ) : (

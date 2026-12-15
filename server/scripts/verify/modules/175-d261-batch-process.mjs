@@ -183,7 +183,7 @@ m.test('F2 资料库入口：多选图片处理 + PDF 逐页处理 + 异步 job 
   c.ok(/label="批量命名"/.test(s) && /label="移动到…"/.test(s) && /label="删除选中"/.test(s),
     '⛔ 原有底部三按钮文案不得改动（既有门禁 M58/M124 锁定）')
   c.ok(/处理选中的 \{docs\.filter/.test(s) && /并合成 PDF/.test(s), '多选图片时须有可见的「处理并合成 PDF」入口')
-  c.ok(/'逐页处理'/.test(s), 'PDF 卡片 ⋯ 菜单须有「逐页处理」入口')
+  c.ok(/'统一编辑'/.test(s), 'PDF 卡片 ⋯ 菜单须有「统一编辑」入口（旧称逐页处理已更名）')
   c.ok(/naturalCompare\(a\.name, b\.name\)/.test(s), '页序必须按名称自然序（次键创建时间）先排好再传 doc_ids')
   c.ok(/if \(picked\.some\(\(d\) => !isImageDoc\(d\.mime_type\)\)\)/.test(s),
     '多选里含非图片必须拦截并提示（PDF 走 ⋯ 菜单）')
