@@ -122,32 +122,143 @@ function cleanupTempDir(dir: string): void {
  * 自动按 EXIF 旋正（`.rotate()`）：手机照片常带 Orientation，浏览器预览会自动转正，服务端必须同样转，
  * 否则 PDF 页会横躺。
  */
+async function decodeToRgba(input: Buffer): Promise<{ px: Uint8ClampedArray; w: number; h: number }> {
+  const meta = await sharp(input).metadata()
+  if (!meta.width || !meta.height) throw new Error('图片尺寸无效')
+  const { data, info } = await sharp(input)
+    .rotate()
+    .resize({ width: MAX_PROCESS_EDGE, height: MAX_PROCESS_EDGE, fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#ffffff' })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  const px = new Uint8ClampedArray(info.width * info.height * 4)
+  px.set(data.subarray(0, px.length))
+  return { px, w: info.width, h: info.height }
+}
+
+/** 与 processOneImage 同一编码口径：gray/bw 无损 PNG，brighten/enhance JPEG q90 */
+async function encodePresetRgba(
+  px: Uint8ClampedArray,
+  w: number,
+  h: number,
+  preset: ProcessPreset,
+): Promise<NormalizedImage> {
+  const raw = sharp(Buffer.from(px), {
+    raw: { width: w, height: h, channels: 4 },
+  })
+  const lossless = preset === 'gray' || preset === 'bw'
+  const buffer = lossless
+    ? await raw.removeAlpha().png({ compressionLevel: 6 }).toBuffer()
+    : await raw.removeAlpha().jpeg({ quality: 90 }).toBuffer()
+  return { buffer, isPng: lossless, width: w, height: h }
+}
+
 export async function processOneImage(
   input: Buffer,
   preset: ProcessPreset,
   tag: string,
 ): Promise<NormalizedImage> {
   try {
-    const meta = await sharp(input).metadata()
-    if (!meta.width || !meta.height) throw new Error('图片尺寸无效')
-    const { data, info } = await sharp(input)
-      .rotate()
-      .resize({ width: MAX_PROCESS_EDGE, height: MAX_PROCESS_EDGE, fit: 'inside', withoutEnlargement: true })
-      .flatten({ background: '#ffffff' })
-      .ensureAlpha()
-      .raw()
-      .toBuffer({ resolveWithObject: true })
-    const px = new Uint8ClampedArray(info.width * info.height * 4)
-    px.set(data.subarray(0, px.length))
-    applyPresetPixels(px, info.width * info.height, info.width, info.height, preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT)
-    const raw = sharp(Buffer.from(px), {
-      raw: { width: info.width, height: info.height, channels: 4 },
-    })
-    const lossless = preset === 'gray' || preset === 'bw'
-    const buffer = lossless
-      ? await raw.removeAlpha().png({ compressionLevel: 6 }).toBuffer()
-      : await raw.removeAlpha().jpeg({ quality: 90 }).toBuffer()
-    return { buffer, isPng: lossless, width: info.width, height: info.height }
+    const { px, w, h } = await decodeToRgba(input)
+    applyPresetPixels(px, w * h, w, h, preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT)
+    return await encodePresetRgba(px, w, h, preset)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    throw new Error(`「${tag}」处理失败：${msg}`)
+  }
+}
+
+/**
+ * D-264（2026-12-15）：PDF 渲染页的内容包围盒 + 只对内容区套预设。
+ *
+ * 根因：`processPdf` / `buildPresetPdfFromSource` / `pdfPageThumbs(preset)` 都是先把 PDF 页
+ * 整页渲染成位图（`buildOneImagePerPagePdf` 的 A4 页四周自带 34pt 白边）再交给
+ * `processOneImage`。白边被 `normalizeIllumination` 的 `maxFilter/boxBlur` 与全图背景中位数
+ * 一并纳入估计 ⇒ 角部阴影的局部增益被压低、D-255 自适应闸门失效，反而残留黑块
+ * （同一张图走图片路径直接处理没有该问题）。
+ *
+ * 方案 A（思傅 2026-12-15 拍板）：**只处理图片内容区域**——按像素找出非空白包围盒
+ * （三通道均 ≥ PAGE_BLANK_CHANNEL 视为页面白底；行/列至少命中 PAGE_CONTENT_MIN_PIXELS 个
+ * 非空白像素才算内容，防 JPEG 孤立噪点撑大框），仅把包围盒内像素交给同一
+ * `applyPresetPixels`，再贴回原页；页边保持原像素，不参与光照估计。
+ *
+ * ⛔ 不动共享像素引擎 `preset-pixels.ts`（单一真源、双端同步、多轮取证）；⛔ 不改图片路径。
+ * 输出尺寸 = 原渲染页尺寸（版式、页序、一图一页 A4 重建逻辑都不变）。
+ */
+export const PAGE_BLANK_CHANNEL = 250
+export const PAGE_CONTENT_MIN_PIXELS = 2
+
+export interface PageContentBox {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+/** 找出页面内容包围盒（含边界；全空白返回 null） */
+export function detectPageContentBox(px: Uint8ClampedArray, w: number, h: number): PageContentBox | null {
+  if (w < 1 || h < 1) return null
+  const rowHits = new Uint32Array(h)
+  const colHits = new Uint32Array(w)
+  for (let y = 0; y < h; y++) {
+    const base = y * w
+    for (let x = 0; x < w; x++) {
+      const j = 4 * (base + x)
+      if (px[j] < PAGE_BLANK_CHANNEL || px[j + 1] < PAGE_BLANK_CHANNEL || px[j + 2] < PAGE_BLANK_CHANNEL) {
+        rowHits[y]++
+        colHits[x]++
+      }
+    }
+  }
+  const minRowHits = Math.max(PAGE_CONTENT_MIN_PIXELS, Math.round(w * 0.002))
+  const minColHits = Math.max(PAGE_CONTENT_MIN_PIXELS, Math.round(h * 0.002))
+  let y0 = 0
+  while (y0 < h && rowHits[y0] < minRowHits) y0++
+  if (y0 >= h) return null
+  let y1 = h - 1
+  while (y1 > y0 && rowHits[y1] < minRowHits) y1--
+  let x0 = 0
+  while (x0 < w && colHits[x0] < minColHits) x0++
+  if (x0 >= w) return null
+  let x1 = w - 1
+  while (x1 > x0 && colHits[x1] < minColHits) x1--
+  return { x0, y0, x1, y1 }
+}
+
+/**
+ * PDF 渲染页套预设（D-264 方案 A）：只对内容包围盒内像素套同一 `applyPresetPixels`，
+ * 处理结果贴回原页、页边像素原样保留。整页无内容或内容铺满整页时与旧口径（整页处理）一致。
+ */
+export async function processRenderedPage(
+  input: Buffer,
+  preset: ProcessPreset,
+  tag: string,
+): Promise<NormalizedImage> {
+  try {
+    const { px, w, h } = await decodeToRgba(input)
+    const box = detectPageContentBox(px, w, h)
+    if (!box) {
+      applyPresetPixels(px, w * h, w, h, preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT)
+      return await encodePresetRgba(px, w, h, preset)
+    }
+    const bw = box.x1 - box.x0 + 1
+    const bh = box.y1 - box.y0 + 1
+    if (bw === w && bh === h) {
+      applyPresetPixels(px, w * h, w, h, preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT)
+      return await encodePresetRgba(px, w, h, preset)
+    }
+    const crop = new Uint8ClampedArray(bw * bh * 4)
+    for (let y = 0; y < bh; y++) {
+      const src = 4 * ((box.y0 + y) * w + box.x0)
+      crop.set(px.subarray(src, src + bw * 4), y * bw * 4)
+    }
+    applyPresetPixels(crop, bw * bh, bw, bh, preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT)
+    for (let y = 0; y < bh; y++) {
+      const dst = 4 * ((box.y0 + y) * w + box.x0)
+      px.set(crop.subarray(y * bw * 4, (y + 1) * bw * 4), dst)
+    }
+    return await encodePresetRgba(px, w, h, preset)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     throw new Error(`「${tag}」处理失败：${msg}`)
@@ -219,7 +330,7 @@ export class LibraryBatchProcessService {
       for (const p of pageRows) {
         if (!p.image_path) throw new Error(`第 ${p.index + 1} 页没有渲染出图片`)
         const rawPage = fs.readFileSync(p.image_path)
-        images.push(await processOneImage(rawPage, preset, `第${p.index + 1}页`))
+        images.push(await processRenderedPage(rawPage, preset, `第${p.index + 1}页`))
         await new Promise<void>((r) => setImmediate(r))
       }
       if (images.length !== totalPages) {
@@ -445,7 +556,7 @@ export class LibraryBatchProcessService {
  * 供编辑页的「批量编辑」保存使用（`editPdf({op:'preset'})`）：
  * 由调用方先校验页数（≤ MAX_PROCESS_PAGES）再调用；失败整体抛错，不产生任何写回。
  *
- * 与 processPdf 共用 `extractDocContent({renderAll})` + `processOneImage` + `buildOneImagePerPagePdf`，
+ * 与 processPdf 共用 `extractDocContent({renderAll})` + `processRenderedPage`（D-264 只处理内容区）+ `buildOneImagePerPagePdf`，
  * 不另写像素算法或拼版逻辑。
  */
 export async function buildPresetPdfFromSource(
@@ -476,7 +587,7 @@ export async function buildPresetPdfFromSource(
     for (const p of pageRows) {
       if (!p.image_path) throw new Error(`第 ${p.index + 1} 页没有渲染出图片`)
       const rawPage = fs.readFileSync(p.image_path)
-      images.push(await processOneImage(rawPage, preset, `第${p.index + 1}页`))
+      images.push(await processRenderedPage(rawPage, preset, `第${p.index + 1}页`))
       await new Promise<void>((r) => setImmediate(r))
     }
     if (images.length !== totalPages) {

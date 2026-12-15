@@ -13,7 +13,7 @@ import {
   PROCESS_PRESETS,
   MAX_PROCESS_PAGES,
   buildPresetPdfFromSource,
-  processOneImage,
+  processRenderedPage,
   type ProcessPreset,
 } from './library-batch-process.service'
 
@@ -190,7 +190,7 @@ export class LibraryFileEditService {
         if (!p.image_path) continue
         const buf = fs.readFileSync(p.image_path)
         if (preset) {
-          const norm = await processOneImage(buf, preset, `第${p.index + 1}页`)
+          const norm = await processRenderedPage(buf, preset, `第${p.index + 1}页`)
           const key = await this.storage.uploadBuffer(
             norm.buffer,
             `pdf-thumb-${stamp}-${p.index + 1}.${norm.isPng ? 'png' : 'jpg'}`,
