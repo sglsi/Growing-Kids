@@ -573,6 +573,12 @@ export default function LibraryPage() {
         Taro.showToast({ title: '已归档到资料库', icon: 'success' })
       }
       load({ silent: true })
+      // 2026-12-15：上传接口是「先落库、后台异步抽正文」（server create() 里 void indexText），
+      // 这一次重拉到的 text_status 还是默认 pending ⇒ 卡片显示「内容还没有文字索引」，
+      // 而实测 PDF 文字层 0.3~0.6s 就抽完了（四份月考卷 text_updated_at-created_at = 0~0.5s）。
+      // 不补静默重拉的话提示会一直挂到手动刷新，看起来像「没建索引、要重复建」。
+      setTimeout(() => { void load({ silent: true }) }, 1500)
+      setTimeout(() => { void load({ silent: true }) }, 4500)
     } catch (e) {
       hideLoadingSafe()
       console.error('上传失败', e)

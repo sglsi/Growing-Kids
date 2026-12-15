@@ -10535,3 +10535,42 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 4. 判据：改完在**手机浏览器**打开 `http://192.168.3.242:8001`，返回 `426` 或任何响应＝局域网通；超时＝防火墙/AP 隔离。
 
 ⛔ 不要再说「选 3.17.4」；⛔ 不要用「3.17.6 也不行」推断「与版本无关」——三者窗口重叠，本就不构成反证。
+
+### 七、补记（12-15 08:00：已闭环）
+
+- 思傅已把微信开发者工具升级到 **2.02.2612010**（`微信开发者工具.exe` 2026-12-10；`resources/app.asar` 热更 12-14 23:22，`code/package.nw` 结构已不存在）。
+- 真机调试**已连上**：**3.17.5 与 3.17.3 都能连**（此前「选 3.17.6 / 3.17.3 都不行」是旧 IDE 所致，不是版本档位问题）。
+- 另注：`project.private.config.json`（IDE 写的）里 `libVersion: 3.17.3` **优先于** `project.config.json` 的 `3.17.4` ⇒ 查实际生效档位必须看 private 配置。
+- 防火墙规则才是在「IDE 运行并开真机调试」之后才需要的一层：未开真机调试时 8001 根本无监听，手机必然打不开。
+
+---
+
+## D-260（2026-12-15）：PDF 已带文字层仍显示「内容还没有文字索引」——上传响应竞态，并非要重复建索引
+
+### 一、事实（生产库 + 文件实测，2026-12-15 08:10）
+
+| 文件 | text_status | text_content 字数 | text_updated_at − created_at | ocr_status | ocr_text |
+|---|---|---|---|---|---|
+| 三中 九上 英语 月考 202612 试卷及答案.pdf | **ok** | 16858 | **0s** | pending | 0 |
+| 三中 九上 数学 月考 202612 试卷及答案.pdf | **ok** | 9381 | **0s** | pending | 0 |
+| 三中 九上 物理 月考 202612 试卷及答案.pdf | **ok** | 7470 | **0s** | pending | 0 |
+| 三中 九上 语文 月考 202612 试卷及答案.pdf | **ok** | 7565 | **0s** | pending | 0 |
+| 三中 九上 数学 月考 202612 答案.pdf | none | 0 | — | **indexed** | 6236 |
+
+- 四份带文字层的 PDF **本来就被直接读文字层**（`pypdfium2 get_text_range`，`server/src/library/library.service.ts` → `extractDocContent({ textOnly: true })`），**0.3~0.6 秒**抽完，**没走 OCR**（`ocr_status` 仍 pending、`ocr_text` 为 0）。
+- `library_ocr_jobs` 里这四份 job 为 `done`，因 `library-ocr-index.service.ts` 见 `text_status === 'ok'` 直接 `finish('done')` ⇒ **没有重复 OCR**。
+- 答案.pdf 是真无文字层（`text_status = none`），走了 OCR 队列，已有 `ocr_text` 6236 字 ⇒ 现在可按内容搜。
+
+### 二、根因
+
+`LibraryService.create()` 里正文抽取是 `void this.indexText(...)`（不 await），上传响应/随后列表拿到的 `text_status` 还是库默认值 **`pending`**；前端 `doUpload` 成功后只 `load({ silent: true })` 一次，正好落在 0.3 秒窗口内 ⇒ `contentIndexHint` 落到兜底文案「内容还没有文字索引，建立索引后可按内容搜」，且**之后不再自动刷新**，提示常驻到用户手动刷新/重进。用户看到的样子＝「没建索引、要再建一次」。
+
+### 三、改动（仅前端一处）
+
+`src/pages/library/index.tsx` `doUpload` 成功分支：在 `load({ silent: true })` 后补两次静默重拉（`setTimeout` 1500ms / 4500ms）。不走后端、不改文案、不碰判定层。
+
+### 四、验证
+
+- `npm run build:weapp` 成功（`dist/pages/library/index.js` 重新产出）；
+- `node scripts/release-check.mjs --dev` → **13 通过 / 3 警告 / 0 阻断**；
+- 生产库未做任何写操作；需重新上传开发版才在真机生效。
