@@ -62,7 +62,7 @@ m.test('A2 像素引擎必须同源（D-200 单一真源，⛔ 另写算法）',
   const s = stripComments(read(SVC))
   c.ok(/import \{ applyPresetPixels, PRESET_SLIDER_DEFAULT \} from '\.\.\/shared\/preset-pixels'/.test(s),
     '🔴 必须 import shared/preset-pixels：前端预览、单图后端处理、批量处理同一份引擎')
-  c.ok(/applyPresetPixels\(px, info\.width \* info\.height, info\.width, info\.height, preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT\)/.test(s),
+  c.ok(/applyPresetPixels\(px, (?:info\.width \* info\.height, info\.width, info\.height|w \* h, w, h), preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT\)/.test(s),
     '调用必须与图片编辑器默认参数同口径（medium + PRESET_SLIDER_DEFAULT）')
   c.ok(/const PROCESS_STRENGTH = 'medium' as const/.test(s), '默认强度必须是 medium')
   c.ok(!/makeGammaLut|normalizeIllumination\(/.test(s),

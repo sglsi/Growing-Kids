@@ -82,15 +82,15 @@ m.test('A2 PDF 预设预览与保存写回：pdf-page-thumbs 带 preset + edit-p
   c.ok(i > 0, '缺少 pdfPageThumbs')
   const fn = fe.slice(i, i + 9000)
   c.ok(/preset\?: string/.test(fn) && /body\.preset/.test(fn), 'pdfPageThumbs 必须支持可选 preset')
-  c.ok(/await processOneImage\(buf, preset/.test(fn), '带 preset 时须对渲染页套同一像素引擎')
+  c.ok(/await processRenderedPage\(buf, preset/.test(fn), '带 preset 时须对渲染页套同一像素引擎（D-264 只处理内容区）')
   c.ok(!/writeBack|updateFile/.test(fn), '带 preset 的预览仍必须只读（不写回原文件）')
 
   const batch = stripComments(read(SVC_BATCH))
   const hi = batch.indexOf('export async function buildPresetPdfFromSource(')
   c.ok(hi > 0, '缺少导出的 buildPresetPdfFromSource')
   const hfn = batch.slice(hi)
-  c.ok(/await processOneImage\(rawPage, preset/.test(hfn) && /await buildOneImagePerPagePdf\(images\)/.test(hfn),
-    'buildPresetPdfFromSource 必须复用 processOneImage 与 buildOneImagePerPagePdf')
+  c.ok(/await processRenderedPage\(rawPage, preset/.test(hfn) && /await buildOneImagePerPagePdf\(images\)/.test(hfn),
+    'buildPresetPdfFromSource 必须复用 processRenderedPage（D-264 内容区）与 buildOneImagePerPagePdf')
   c.ok(/cleanupTempDir\(tmpDir\)/.test(hfn), 'buildPresetPdfFromSource 必须清理临时目录')
 })
 

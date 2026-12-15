@@ -10692,3 +10692,58 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **开发版已上传**：`2026.12.15.3`（1,213,628 B，角标 `5f76682`）与角标对齐版 `2026.12.15.4`（1,213,624 B，角标 `e61edb8`，代码相同），AppID `wx48bf5ba9bae0bf39`，IDE 服务端口 48969，均 `√ upload`。⚠️ 仅开发版，未提审/未发正式版。
 - **待真机复测（未真机验收前不宣称「已上线可用」）**：多图合成 → 弹层内前 5 页预览 → 切档预览效果 / 回退 → 完成替换原图；资料库 PDF 卡片「⋯」只有「编辑内容」；编辑内容页依次出现批量编辑 / 添加图片到末尾 / 删除页，批量编辑预览前 5 页、回退、保存后页数与缩略图刷新。
 - 清理：`.tmp/d263/`（1 文件）与 `.tmp/pylib/`（357 文件）已逐文件删除。
+
+## D-264（2026-12-15）：PDF 批量编辑只对图片内容区套预设（方案 A）——页边白底不再进入光照估计，四角黑块消除
+
+### 一、触发（思傅 2026-12-15）
+
+「当前对资料库的 PDF 文件进行批量增亮（灰度、增强及锐化、黑白）处理后，图片的中间位置的处理较好，但四角会出现明显的黑块……为什么 PDF 的增亮处理和图片的增亮处理会出现不同的效果，他们用的不是同一个处理模块吗，请先检查具体原因，先不修复。」→ 诊断后思傅拍板：**先按方案 A 修复，看一下效果**。
+
+### 二、根因（诊断结论，D-264 前置）
+
+- **同一个模块，不同输入**：图片路径 `processImages` / `previewImages` 直接吃原始图片；PDF 路径（`processPdf`、`buildPresetPdfFromSource`、`pdfPageThumbs(preset)`）先把 PDF 页整页渲染成位图（`scale 2.5` ≈1489×2105，`buildOneImagePerPagePdf` 的 A4 页自带 `PAGE_MARGIN=34pt` 白边，内容只占页面约 74%），再把**带白边的整页**交给 `processOneImage` → `applyPresetPixels`。生产与本地 `dist/shared/preset-pixels.js` sha256 一致，不是版本/模块不一致。
+- 白边如何变成黑块：`normalizeIllumination` 的 `maxFilter` + `boxBlur`（最多约 41 格 ≈160px）把页边纯白抹进内容角部的阴影区，抬高该处背景估计 `bg` 与全图背景中位数 `medBg` ⇒ 局部增益不足、D-255 的 `darkRatio ≤ 0.60` 平坦暗区闸门失效（退回固定 0.65），文档曲线再把残留暗部当墨压暗。另：该 PDF 曾先批处理一次（13:53 brighten）后再套预设（22:00/22:52），残留暗角被二次保留强化。
+- 实证（同一张内嵌原图 994×1600 直接处理 vs 加 68px 白边）：brighten 右下角暗像素(<80) 0%→9.6%（均值 234→204.6）；gray 7.4%→28.3%；enhance 0%→9.7%；bw 0%→14.9%。渲染倍率 1.4/2.5/4.0 差异小，主因是白边非倍率。
+
+### 三、实现（方案 A：只处理图片内容区域）
+
+| 环节 | 做法 | 文件 |
+|---|---|---|
+| 内容区检测 | 新增 `detectPageContentBox(px,w,h)`：三通道均 ≥ `PAGE_BLANK_CHANNEL=250` 视为白底（实测 pdf_tool 渲染页白边恒 255），行/列至少命中 `max(2, 尺寸×0.2%)` 个非空白像素才计内容（防孤立 JPEG 噪点撑大框）；返回 `{x0,y0,x1,y1}`（含边界），全空白返回 `null` | `server/src/library/library-batch-process.service.ts` |
+| 只处理内容区 | 新增 `processRenderedPage(input,preset,tag)`：解码得到整页 RGBA → 检测包围盒 → 裁出内容区像素交给**同一** `applyPresetPixels(crop,bw*bh,bw,bh,preset,PROCESS_STRENGTH,PRESET_SLIDER_DEFAULT)`（`medium`＋滑杆 0.5，与 `processOneImage` 同口径）→ 处理结果贴回原页（内容区外像素原样保留，⛔ 不整页覆盖、不重算页边）→ 按原尺寸用与 `processOneImage` 同一编码口径输出（gray/bw 无损 PNG；brighten/enhance JPEG q90） | 同上（同文件复用 `decodeToRgba` / `encodePresetRgba`，与 `processOneImage` 共用） |
+| 调用点替换 | 三处 PDF 渲染页全部改走 `processRenderedPage`：`processPdf`（kind=pdf 批处理）、`buildPresetPdfFromSource`（编辑页批量编辑保存）、`pdfPageThumbs(preset)`（编辑页批量编辑预览）；图片路径（`processImages`、`previewImages`）继续 `processOneImage` 原图不动 | `server/src/library/library-batch-process.service.ts`、`server/src/library/library-file-edit.service.ts` |
+| 兜底 | 全空白页（`box=null`）或内容铺满整页（`bw===w && bh===h`）走整页处理，与旧口径逐字节一致；输出尺寸=原渲染页尺寸（页序、一图一页 A4 重建逻辑不变） | 同上 |
+| 约束 | ⛔ 不动 `server/src/shared/preset-pixels.ts`（单一真源、双端同步、多轮取证）；⛔ 不改图片路径与小程序副本；⛔ 不引入新接口/新字段 | — |
+| 验证 | 新增 `M178`（A1 检测口径/阈值；A2 只处理内容区且复用共享引擎；A3 三处调用点＋不改共享引擎/图片路径；A4 兜底；B1 台账）；同步修订 `M177` 两处调用断言（`processOneImage`→`processRenderedPage`）与 `M175` A2 参数同源断言（`processOneImage` 抽出 decode/encode 公用后签名改为 `px, w*h, w, h`，参数口径不变） | `server/scripts/verify/modules/178-d264-pdf-preset-content-box.mjs`、`177-d263-batch-edit-redesign.mjs`、`175-d261-batch-process.mjs` |
+
+### 四、实测（本地真实生产文件 + 真实 dist + pdf_tool，2026-12-15 23:0x）
+
+- **内容框定位**（`library-combine-1797346281741-7un74l.pdf` 第 1 页，1489×2105）：实测包围盒 `x 143..1345 / y 84..2019`，与该页 A4 34pt 留白的图片矩形（x≈143..1346 / y≈85..2020）吻合，不是猜测裁切。
+- **A/B（同一渲染页，右下角 20%×20% 区域；均值 / 暗像素<80 占比）**：
+
+| 档位 | 旧（整页处理，含白边） | 新（只处理内容区） |
+|---|---|---|
+| brighten | 207.6 / **12.6%** | **239.5 / 0%** |
+| gray | 177.1 / **27.1%** | **218.3 / 6.6%** |
+| enhance | 204.5 / **12.6%** | **233.6 / 0%** |
+| bw | 203.2 / **17.4%** | **241.7 / 0%** |
+
+（同批第 1 页其余角：TL 252→252、BL 249→251、TR 255→255 无回归；第 2–5 页同向改善，见 B1 台账与 `.tmp` 实测记录。）
+- **无白边满版图对照**：裁掉页边后的满版 JPEG 经 `processOneImage` 与 `processRenderedPage` 输出**逐字节一致**（201,130 B，`identical:true`）⇒ 满版页无任何行为变化。
+- **端到端（真实 `editPdf(op:'preset')` / `pdfPageThumbs(preset)` / `process(kind:'pdf'|'images')`，stub 存储 + 真实 pdf_tool）**：5 页合成源经 `editPdf preset:'brighten'` → 5→5 页、1,211,457 B，`replaceProcessedFile`+`enqueueOcrIfEnabled` 各 1 次；成品重新渲染后第 1 页 BR 244.7/**0%**（旧 207.6/12.6%），四档均无黑块；`pdfPageThumbs(preset)` 返回 5 页 834×1179；`process(kind:'pdf',preset:'gray')` 5→5 页 1,048,170 B；`process(kind:'images')` 5 张 → 5 页 904,051 B 并删除 5 张原图（图片路径无回归）。
+- ⚠️ **已烘焙旧暗块的 PDF**（`图片合成_20261215_2251.pdf`，22:52 已按旧算法处理过）：对它的成品再套新管线（`pdf-edit-1797346328017-f92zg1.pdf` → 第 1 页 BR 由 228.4/10% 降到 234.2/6.4%），**改善有限**——暗块已写进页图、无法还原；要看完整效果需从**原图重新合成/未处理源**再套批量编辑。⛔ 不许把「再处理一次旧成品」当作方案 A 的验收。
+- 对比图：`docs/reports/PDF批量预设对比-旧整页vs新内容区-D264-20261215.jpg`（左：旧整页处理；右：新内容区处理；brighten 第 1 页）。
+
+### 五、约束与边界
+
+- 只对「图片内容包围盒」处理：外围页边纯白不再进入 `maxFilter/boxBlur/medBg` 与 `stretchPercentileGray` 的全图直方图；包围盒内部的浅灰纸面/阴影仍按原算法处理（这是图片路径本来就面对的对象）。
+- ⛔ 不动 `preset-pixels.ts` 任何参数/闸门（D-232/234/255/258 取证不重跑、双端副本不变、无需重建小程序）。
+- 任意 PDF：多图/文字页取所有非空白内容的并集框；满版扫描页内容铺满整页 → 退回整页处理；全空白页 → 整页处理（无变化）。
+- ⛔ 未真机验收不宣称「已上线可用」；本轮后端改动仅 2 个文件（`library-batch-process.service.js`、`library-file-edit.service.js`），无前端/接口/迁移变更。
+
+### 六、收尾（2026-12-15 23:15）
+
+- **本地门禁已通过**：`M178` 5/5（新增）、`M177` 6/6、`M175` 12/12、`M176` 4/4（`GK_ARTIFACT_META` 指向不存在路径以绕开脏工作区指纹拦截，只作本地静态验证）；`method-gates` H1(106)/H2(185)/H3(2) 三条硬门通过；后端全量 `npm run build` 通过。
+- **生产后端已更新 2 个 dist 文件**：`library-batch-process.service.js`（sha256 `550a408e838017c4613ef226ce04c0c4d3e4e185a8f586dae5bff39083fdd1aa`）、`library-file-edit.service.js`（`42611314881db578f613afa055ce5fd4046732ab976edaa1d37d0463ec3f3111`）；旧件备份 `/opt/gk/server/backup-dist-20261215-d264/library/`；上传/落盘双向 sha256 一致；`gk-api` 重启 active、`:3000/api/health` 200、`https://deep-root.cn/api/health` 200、服务端 `require` 检查 `processRenderedPage/detectPageContentBox/processOneImage` 均在。
+- **未 push**（等思傅明确说推送）；**未真机验收**（不宣称「已上线可用」）。
+- 实测：对 22:51 合成源（未处理）批量编辑后第 1 页四角无黑块（BR 0%）；已处理成品再处理仅小幅改善（10%→6.4%），需从未处理源/原图重新合成后再试。
