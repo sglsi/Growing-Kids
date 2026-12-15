@@ -10621,3 +10621,34 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - PDF 页数 >20：明确拒绝并给出原因（不自动拆分）；`kind=images` 非图片资料：明确拒绝。
 - PDF 逐页处理后原文字层按 4A 丢弃；前端提示会变为「扫描件没有文字层，建立索引后可识别出文字供搜索」，夜间队列若开启会自动补 OCR。
 - 生产部署：需同时覆盖新增/改动的 `dist` 文件**与 `/opt/gk/ocr-engine/pdf_tool.py`**（漏引擎脚本 ⇒ 批处理降级失败）；详见 §五。
+
+## D-262（2026-12-15）：资料库「统一编辑」更名 + PDF 删除页改缩略图选择
+
+### 一、触发（思傅 2026-12-15）
+
+- 「逐页处理」容易被误解成「对各页分别单独编辑」⇒ 改名 **统一编辑**（仍是整份 PDF 统一套同一预设，行为不变）。
+- 编辑 PDF 的「删除页」原流程：页数为 0 时显示「先保存一次追加，页数会显示在这里，之后可勾选删除」——用户必须先保存一次追加才能看到纯文字页码，看不到页面内容、操作绕 ⇒ 改为：
+  1. 点「删除页」加载**前 6 页**缩略图（3 列 × 2 行）；
+  2. 点缩略图切换「待删除」（再点取消），缩略图带红色边框 + 遮罩标识；
+  3. 还有后续页时显示「加载后续页面（还有 N 页）」，按 `start_page` 增量加载（每次 6 页）；
+  4. 保存仍走原 `POST /api/library/edit-pdf`（`op='remove'`），保存成功后自动重拉缩略图。
+
+### 二、实现
+
+| 环节 | 做法 | 文件 |
+|---|---|---|
+| 更名 | 弹层标题「统一编辑 PDF」、菜单「统一编辑」、提示/阶段/成功文案、后端错误文案与 `jobRunStage` 一并改名（行为不变） | `src/components/batch-process-sheet.tsx`、`src/pages/library/index.tsx`、`server/src/jobs/jobs.types.ts`、`server/src/library/library-batch-process.service.ts` |
+| 缩略图端点 | 新 `POST /api/library/pdf-page-thumbs`：`source + doc_id` 经 `loadOwner`（user_id 隔离）取原 PDF，`extractDocContent({renderAll:true, renderDir, imageFormat:'jpeg', quality 82, scale 1.4, maxPages≤10, startPage})` 渲染落盘 → 上传缩略图 → 返回 `{page_count, pages:[{page(1 基), url, width, height}]}`；只读不写回原 PDF | `server/src/library/library-file-edit.service.ts`、`server/src/library/library.controller.ts` |
+| 前端接口 | 新增 `fetchPdfPageThumbs({source, doc_id, start_page, max_pages})` | `src/services/api.ts` |
+| 编辑页交互 | `PDF_THUMB_BATCH = 6`；`loadPdfThumbs(startPage, append)`；`toggleRemovePage(page)`（内部 0 基 `page-1` 传给原 `removedPages`）；删除旧「先保存一次追加…」提示与纯文字页码列表；保存后若已展开则 `loadPdfThumbs(0, false)` 重拉 | `src/pages/doc-editor/index.tsx` |
+| 验证 | 模块 176（A1 更名 / B1 后端隔离与钳制 / C1 前端交互 / D1 台账）；M175 F2 同步改为断言「统一编辑」 | `server/scripts/verify/modules/176-d262-pdf-page-thumbs.mjs`、`175-d261-batch-process.mjs` |
+
+### 三、约束
+
+- ⛔ 缩略图接口写回原 PDF；⛔ 跳过 `user_id` 隔离；⛔ 一次渲染超过 10 页。
+- 页码口径沿用 D-086：接口返回 1 基 `page`，编辑页显示「第 N 页」、传给 `removePdfPages` 时用 0 基 `page - 1`。
+- 移除页后至少保留 1 页（`removePdfPages` 既有守卫不动）。
+
+### 四、待办
+
+- 真机验收（2026.12.15.x 开发版）：点「删除页」出缩略图、勾选删除、加载后续页、保存后页数/缩略图刷新；资料库 PDF 菜单显示「统一编辑」。
