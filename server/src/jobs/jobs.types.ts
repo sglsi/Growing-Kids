@@ -22,7 +22,7 @@
  *   - ⇒ 只适合单机部署。若将来多实例，须把执行器换成真正的队列。
  */
 
-export type JobType = 'ocr-page' | 'doc-recognize' | 'answer-search' | 'search-solve' | 'image-enhance'
+export type JobType = 'ocr-page' | 'doc-recognize' | 'answer-search' | 'search-solve' | 'image-enhance' | 'library-process'
 
 export type JobStatus = 'pending' | 'running' | 'done' | 'failed'
 
@@ -48,6 +48,12 @@ export const JOB_TTL_MS: Record<JobType, number> = {
    * ⛔ 不要因为「用户等不了」把它调小：调小等于在真机上把慢机判失败。
    */
   'image-enhance': 240_000,
+  /**
+   * D-261 / P-106：资料库批量处理（最多 20 张图片或 20 页 PDF）。
+   * 逐张像素处理（百毫秒级/张）+ PDF 逐页渲染 + 合成上传；最坏约十几到几十秒，
+   * 取 300s 作兜底上限（正常远用不到；⛔ 不要调小成「看起来快」——那会在慢机判失败）。
+   */
+  'library-process': 300_000,
 }
 
 /** 提交时的阶段文案（面向用户；只给文字，不做假进度百分比） */
@@ -61,6 +67,11 @@ export const JOB_STAGE: Record<JobType, { queue: string; run: string }> = {
    * ⚠️ 不写具体秒数上限：D-131 禁止向用户暴露内部阈值，且真机耗时未实测。
    */
   'image-enhance': { queue: '排队中', run: '正在处理图片（高清扩展较慢，请稍等）' },
+  /**
+   * D-261 / P-106：资料库批量图片处理。文案由 `jobRunStage` 按 kind 细分（图片 / PDF）。
+   * 只给「在做什么」，不给假百分比。
+   */
+  'library-process': { queue: '排队中', run: '正在处理资料（最多 20 张/页，请稍等）' },
 }
 
 /**
@@ -80,6 +91,11 @@ export function jobRunStage(type: JobType, params?: Record<string, unknown> | nu
     return params?.action === 'auto'
       ? '正在摆正画面（几何压平，不放大）'
       : JOB_STAGE[type].run
+  }
+  if (type === 'library-process') {
+    return params?.kind === 'pdf'
+      ? '正在逐页处理 PDF（最多 20 页，请稍等）'
+      : '正在处理图片并合成 PDF（最多 20 张，请稍等）'
   }
   return JOB_STAGE[type].run
 }
@@ -165,4 +181,23 @@ export interface ImageEnhanceJobParams {
   verify_ocr?: boolean
   manual_corners?: [[number, number], [number, number], [number, number], [number, number]]
   dewarp_curved?: boolean
+}
+
+/**
+ * D-261 / P-106：资料库批量图片处理任务参数。
+ *
+ * - `kind='images'`：`doc_ids` 顺序就是 PDF 页序；生成新 PDF 后删除所选原图（1B）。
+ * - `kind='pdf'`：`doc_id` 指向一份 ≤20 页 PDF；逐页处理并原位替换（1B/4A）。
+ * - `preset` 缺省 `brighten`（2B）；可选 enhance / gray / bw。
+ * 归属由 `LibraryBatchProcessService` 内按 `user_id` 重新读取校验，前端传的 id 只是入口。
+ */
+export interface LibraryProcessJobParams {
+  kind: 'images' | 'pdf'
+  preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
+  doc_ids?: string[]
+  doc_id?: string
+  /** 仅 images：成品名（缺省后端生成「图片处理_时间.pdf」） */
+  name?: string
+  /** 仅 images：成品归档文件夹（缺省根目录） */
+  folder_id?: string | null
 }

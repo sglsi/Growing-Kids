@@ -502,7 +502,7 @@ export class LibraryService {
   }
 
   /** 队列开关关掉时不要给出「已排队」的假承诺——那会让用户白等一夜。 */
-  private async enqueueOcrIfEnabled(userId: string, docId: string): Promise<boolean> {
+  async enqueueOcrIfEnabled(userId: string, docId: string): Promise<boolean> {
     if (!OCR_INDEX_ENABLED) return false
     try {
       return await this.enqueueOcr(userId, docId)
@@ -658,6 +658,84 @@ export class LibraryService {
       .update({ text_status: 'pending' })
       .eq('user_id', userId)
       .eq('id', id)
+    return { id: data.id as string }
+  }
+
+  /**
+   * D-261：批量处理读取多条图片资料（严格按入参 id 顺序返回；缺失的 id 不补位，
+   * 调用方以「返回条数 ≠ 入参条数」判失败——不静默跳图，否则替换原图会丢页）。
+   */
+  async getManyForProcess(userId: string, ids: string[]): Promise<Array<{
+    id: string
+    name: string
+    file_key: string
+    mime_type: string | null
+    subject_id: string | null
+    grade: number | null
+  }>> {
+    if (!ids.length) return []
+    const { data, error } = await getSupabaseClient()
+      .from(TABLE)
+      .select('id, name, file_key, mime_type, subject_id, grade')
+      .eq('user_id', userId)
+      .in('id', ids)
+      .is('deleted_at', null)
+    if (error) throw new Error(error.message)
+    const byId = new Map<string, {
+      id: string; name: string; file_key: string; mime_type: string | null
+      subject_id: string | null; grade: number | null
+    }>()
+    for (const row of (data || []) as Array<Record<string, unknown>>) {
+      if (row.file_key) {
+        byId.set(String(row.id), row as unknown as {
+          id: string; name: string; file_key: string; mime_type: string | null
+          subject_id: string | null; grade: number | null
+        })
+      }
+    }
+    return ids.map((id) => byId.get(id)).filter(Boolean) as Array<{
+      id: string; name: string; file_key: string; mime_type: string | null
+      subject_id: string | null; grade: number | null
+    }>
+  }
+
+  /**
+   * D-261：PDF 逐页处理后的原位替换（文件指针替换 + 索引层复位）。
+   *
+   * 🔴 内容变成纯图片 PDF：原文字层与旧 OCR 层全部失效，必须清空 text_content 与 ocr_*，
+   *    否则「按内容搜」还会命中替换前的旧文字（误导）。text_status 直接记 `none`
+   *    （已确认纯图片页无文字层），前端据此显示「扫描件」并给出建立索引入口（4A）。
+   * 旧对象不立即删（fail-closed，与 updateFile 同口径），交给孤儿 GC。
+   */
+  async replaceProcessedFile(
+    userId: string,
+    id: string,
+    patch: { file_key: string; size_bytes: number; thumb_key?: string | null },
+  ): Promise<{ id: string }> {
+    if (!patch.file_key) throw new BadRequestException('file_key 不能为空')
+    if (!Number.isFinite(patch.size_bytes) || patch.size_bytes < 0) throw new BadRequestException('size_bytes 非法')
+    const now = new Date().toISOString()
+    const { data, error } = await getSupabaseClient()
+      .from(TABLE)
+      .update({
+        file_key: patch.file_key,
+        size_bytes: Math.round(patch.size_bytes),
+        ...(patch.thumb_key !== undefined ? { thumb_key: patch.thumb_key } : {}),
+        text_status: 'none',
+        text_content: null,
+        text_updated_at: now,
+        ocr_status: 'pending',
+        ocr_text: null,
+        ocr_source: null,
+        ocr_updated_at: null,
+      })
+      .eq('user_id', userId)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) throw new NotFoundException('文档不存在或已删除')
     return { id: data.id as string }
   }
 

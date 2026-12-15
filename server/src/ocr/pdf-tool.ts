@@ -100,6 +100,8 @@ export interface PdfToolPage {
   index: number
   text: string
   image_base64: string | null
+  /** D-261：`renderAll + renderDir` 时渲染图落盘路径（相对 image_base64 二选一） */
+  image_path?: string | null
   width: number
   height: number
 }
@@ -132,6 +134,18 @@ export interface PdfToolOpts {
   maxPages?: number
   /** 0 基起始页：答案裁剪「加载后续页」只渲染增量，不重复渲染前 N 页 */
   startPage?: number
+  /**
+   * D-261 批处理：每页都渲染整页图（不取文字层、不按文字层判扫描页）。
+   * 配合 renderDir 时每页落一个文件、只回文件路径——20 页 base64 经 stdout JSON 回传
+   * 会同时撑爆子进程 stdout 与 Node 堆，绝不能让批处理走那条路。
+   */
+  renderAll?: boolean
+  /** D-261：渲染图落盘目录（调用方负责建临时目录并清理） */
+  renderDir?: string
+  /** D-261：渲染图格式（默认 png；批处理用 jpeg 控制临时体积） */
+  imageFormat?: 'png' | 'jpeg'
+  /** D-261：jpeg 质量 1-100（默认 90） */
+  imageQuality?: number
   /** 硬超时（毫秒），默认 120s：pypdfium2 纯 CPU，百页 PDF 一般 <10s */
   timeoutMs?: number
 }
@@ -200,6 +214,12 @@ export function extractDocContent(opts: PdfToolOpts): Promise<PdfToolOutcome> {
         if (opts.textOnly) args.push('--text-only')
         if (opts.maxPages && opts.maxPages > 0) args.push('--max-pages', String(opts.maxPages))
         if (opts.startPage && opts.startPage > 0) args.push('--start-page', String(Math.floor(opts.startPage)))
+        if (opts.renderAll) {
+          args.push('--render-all')
+          if (opts.renderDir) args.push('--render-dir', opts.renderDir)
+          if (opts.imageFormat) args.push('--image-format', opts.imageFormat)
+          if (opts.imageQuality) args.push('--image-quality', String(Math.round(opts.imageQuality)))
+        }
         child = spawn(toGuiPython(python), args, {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,

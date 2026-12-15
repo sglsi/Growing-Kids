@@ -10,11 +10,12 @@ import { ImageService } from '../image/image.service'
 import { OcrService } from '../ocr/ocr.service'
 import { AnswerSearchService } from '../answer-search/answer-search.service'
 import { SearchService } from '../search/search.service'
+import { LibraryBatchProcessService } from '../library/library-batch-process.service'
 import {
   JOB_STAGE, JOB_TTL_MS, jobRunStage,
   type JobRow, type JobStatus, type JobType, type JobView,
   type OcrPageJobParams, type DocRecognizeJobParams, type AnswerSearchJobParams, type SearchSolveJobParams,
-  type ImageEnhanceJobParams,
+  type ImageEnhanceJobParams, type LibraryProcessJobParams,
 } from './jobs.types'
 import type { ProcessImageDto } from '../image/image.types'
 
@@ -30,7 +31,7 @@ const MAX_RUNNING_TOTAL = 3
 /** 单用户并发：防止一人占满全局闸门 */
 const MAX_RUNNING_PER_USER = 2
 
-const JOB_TYPES: ReadonlyArray<JobType> = ['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance']
+const JOB_TYPES: ReadonlyArray<JobType> = ['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance', 'library-process']
 
 /**
  * 异步任务服务
@@ -59,6 +60,7 @@ export class JobsService implements OnModuleInit {
     private readonly ocrService: OcrService,
     private readonly answerSearchService: AnswerSearchService,
     private readonly searchService: SearchService,
+    private readonly libraryBatchProcess: LibraryBatchProcessService,
   ) {}
 
   // ------------------------------------------------------------------
@@ -358,6 +360,10 @@ export class JobsService implements OnModuleInit {
     if (type === 'image-enhance') {
       // P-076 / D-199
       return this.executeImageEnhance(userId, params, forwardHeaders)
+    }
+    if (type === 'library-process') {
+      // D-261 / P-106：资料库批量图片处理（多选图片 / PDF 逐页），归属在服务内按 user_id 重新校验
+      return this.libraryBatchProcess.process(userId, params as unknown as LibraryProcessJobParams)
     }
     // search-solve
     const p = params as unknown as SearchSolveJobParams

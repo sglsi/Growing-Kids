@@ -1,0 +1,351 @@
+import { Injectable, BadRequestException, NotFoundException, Logger } from '@nestjs/common'
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
+import sharp from 'sharp'
+import { PDFDocument } from 'pdf-lib'
+import { StorageService } from '../storage/storage.service'
+import { LibraryService } from './library.service'
+import { extractDocContent } from '../ocr/pdf-tool'
+import type { NormalizedImage } from '../pdf/image-normalize'
+import { buildOneImagePerPagePdf } from '../pdf/one-image-per-page'
+import { applyPresetPixels, PRESET_SLIDER_DEFAULT } from '../shared/preset-pixels'
+import type { LibraryProcessJobParams } from '../jobs/jobs.types'
+
+/**
+ * D-261 / P-106：资料库批量图片处理。
+ *
+ * 两条入口共用一条管线（都只复用既有真源，不另写算法）：
+ *   · `kind='images'`：多选图片资料 → 逐张套预设 → 一图一页 A4 PDF → 新入库一条 PDF，
+ *     成功后删除所选原图（思傅 1B）；
+ *   · `kind='pdf'`：一份 PDF（≤20 页）→ 逐页渲染成图 → 逐页套预设 → 重建 A4 一图一页 PDF
+ *     → **原位替换**同一条资料的文件（id/名称/学科/文件夹不变），旧文字层与 OCR 层清空（4A）。
+ *
+ * 🔴 四条硬约束：
+ *   ① 上限 20（`MAX_PROCESS_PAGES`，思傅 3A）：与既有 `MAX_COMBINE_IMAGES` 一致；
+ *   ② 默认档 `brighten`（2B），可选 enhance/gray/bw；强度固定 medium + 滑杆 PRESET_SLIDER_DEFAULT，
+ *      与图片编辑器默认档逐字节同源（`server/src/shared/preset-pixels.ts` 单一真源，⛔ 不另写像素算法）；
+ *   ③ 先全量处理、后一次性写操作（fail-closed）：任一张读不到/解不了/渲染失败都整体失败，
+ *      原图原文一个不动；⛔ 不许像 combine 那样跳过坏图，否则「替换原图」会丢页；
+ *   ④ 归属：所有资料读取都走 `LibraryService` 带 `user_id` 隔离的方法，绝不信任前端传来的 key。
+ *
+ * 本服务只由异步任务 `library-process`（`POST /api/jobs`）调用：最多 20 张/页的处理耗时
+ * 可能超过微信 60s 硬顶，不能再加同步 HTTP 路由。
+ */
+export const MAX_PROCESS_PAGES = 20
+
+export type ProcessPreset = 'brighten' | 'enhance' | 'gray' | 'bw'
+
+/** 可选档位（顺序即前端展示顺序；默认见 DEFAULT_PROCESS_PRESET） */
+export const PROCESS_PRESETS: ReadonlyArray<ProcessPreset> = ['brighten', 'enhance', 'gray', 'bw']
+
+/** 思傅 2B：默认增亮 */
+export const DEFAULT_PROCESS_PRESET: ProcessPreset = 'brighten'
+
+/** 与图片编辑器默认一致（image-editor.tsx：medium + PRESET_SLIDER_DEFAULT） */
+const PROCESS_STRENGTH = 'medium' as const
+
+/** 单张最长边上限：防超大原图 OOM（与 pdf_tool.py MAX_RENDER_EDGE 同口径） */
+const MAX_PROCESS_EDGE = 4200
+
+/** PDF 整页渲染倍率：A4 ≈ 1488×2105（约 180dpi，打印可读且 20 页内存可控） */
+const PDF_RENDER_SCALE = Number(process.env.LIBRARY_PROCESS_PDF_SCALE ?? 2.5)
+
+/** 20 页纯 CPU 渲染预算，给足余量（正常几秒） */
+const PDF_RENDER_TIMEOUT_MS = Number(process.env.LIBRARY_PROCESS_PDF_TIMEOUT_MS ?? 180_000)
+
+export interface LibraryProcessResult {
+  kind: 'images' | 'pdf'
+  doc_id: string
+  name: string
+  pages: number
+  images: number
+  preset: ProcessPreset
+  replaced: number
+}
+
+function normalizePreset(raw: unknown): ProcessPreset {
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_PROCESS_PRESET
+  const p = String(raw) as ProcessPreset
+  if (!PROCESS_PRESETS.includes(p)) {
+    throw new BadRequestException('不支持的图片处理档位（可选：增亮 / 增强并锐化 / 灰度 / 黑白）')
+  }
+  return p
+}
+
+function defaultProcessedName(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `图片处理_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.pdf`
+}
+
+function normalizeTitle(raw: unknown): string {
+  const title = String(raw ?? '').replace(/\u0000/g, '').trim() || defaultProcessedName()
+  return /\.pdf$/i.test(title) ? title.slice(0, 96) : `${title.slice(0, 92)}.pdf`
+}
+
+function isImageMime(mime: string | null | undefined): boolean {
+  return String(mime || '').toLowerCase().startsWith('image/')
+}
+
+function isPdfDoc(name: string, mime: string | null | undefined): boolean {
+  return /\.pdf$/i.test(name || '') || /pdf/i.test(String(mime || ''))
+}
+
+/** 逐文件删除再删目录（项目删除守卫：不用 rm -rf / rmSync 递归）；失败只告警不影响成品 */
+function cleanupTempDir(dir: string): void {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      try {
+        fs.unlinkSync(path.join(dir, name))
+      } catch (e) {
+        console.warn('[batch-process] 临时文件删除失败', path.join(dir, name), e)
+      }
+    }
+    fs.rmdirSync(dir)
+  } catch (e) {
+    console.warn('[batch-process] 临时目录清理失败（不影响成品）', dir, e)
+  }
+}
+
+/**
+ * 单张图片套预设（D-261）。
+ *
+ * 与前端图片编辑器/后端 `renderPresetShared` 同源：`applyPresetPixels(px, n, w, h, preset, strength, slider)`。
+ * 输出：gray/bw 走 PNG（无损，线稿/灰度图更干净），brighten/enhance 走 JPEG q90（彩色照片控体积）。
+ * 自动按 EXIF 旋正（`.rotate()`）：手机照片常带 Orientation，浏览器预览会自动转正，服务端必须同样转，
+ * 否则 PDF 页会横躺。
+ */
+export async function processOneImage(
+  input: Buffer,
+  preset: ProcessPreset,
+  tag: string,
+): Promise<NormalizedImage> {
+  try {
+    const meta = await sharp(input).metadata()
+    if (!meta.width || !meta.height) throw new Error('图片尺寸无效')
+    const { data, info } = await sharp(input)
+      .rotate()
+      .resize({ width: MAX_PROCESS_EDGE, height: MAX_PROCESS_EDGE, fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: '#ffffff' })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    const px = new Uint8ClampedArray(info.width * info.height * 4)
+    px.set(data.subarray(0, px.length))
+    applyPresetPixels(px, info.width * info.height, info.width, info.height, preset, PROCESS_STRENGTH, PRESET_SLIDER_DEFAULT)
+    const raw = sharp(Buffer.from(px), {
+      raw: { width: info.width, height: info.height, channels: 4 },
+    })
+    const lossless = preset === 'gray' || preset === 'bw'
+    const buffer = lossless
+      ? await raw.removeAlpha().png({ compressionLevel: 6 }).toBuffer()
+      : await raw.removeAlpha().jpeg({ quality: 90 }).toBuffer()
+    return { buffer, isPng: lossless, width: info.width, height: info.height }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    throw new Error(`「${tag}」处理失败：${msg}`)
+  }
+}
+
+@Injectable()
+export class LibraryBatchProcessService {
+  private readonly logger = new Logger(LibraryBatchProcessService.name)
+
+  constructor(
+    private readonly storage: StorageService,
+    private readonly library: LibraryService,
+  ) {}
+
+  /** 异步任务入口（`jobs.service.ts` → execute('library-process')）。 */
+  async process(userId: string, raw: LibraryProcessJobParams): Promise<LibraryProcessResult> {
+    const preset = normalizePreset(raw?.preset)
+    if (raw?.kind === 'pdf') return this.processPdf(userId, String(raw?.doc_id || ''), preset)
+    if (raw?.kind === 'images') return this.processImages(userId, raw?.doc_ids, preset, raw?.name, raw?.folder_id)
+    throw new BadRequestException('kind 只支持 images / pdf')
+  }
+
+  /**
+   * 一份 PDF → 逐页处理并原位替换（1B / 4A）。
+   * 先校验页数 ≤ 20 与整份渲染处理全部成功，再上传新文件、替换指针、清旧索引、重新入 OCR 队列。
+   */
+  private async processPdf(userId: string, docId: string, preset: ProcessPreset): Promise<LibraryProcessResult> {
+    if (!docId) throw new BadRequestException('doc_id 必填')
+    const owner = await this.library.getForEdit(userId, docId)
+    if (!isPdfDoc(owner.name, owner.mime_type)) throw new BadRequestException('该资料不是 PDF，不能逐页处理')
+
+    const source = await this.storage.readObject(owner.file_key)
+    if (!source || source.length === 0) throw new BadRequestException('原文件读取失败')
+
+    // 先用 pdf-lib 取页数：超过 20 页直接拒绝，不做任何渲染与写操作
+    let totalPages = 0
+    try {
+      const pdf = await PDFDocument.load(source, { ignoreEncryption: true })
+      totalPages = pdf.getPageCount()
+    } catch (e) {
+      throw new BadRequestException(`PDF 解析失败，无法处理：${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (totalPages < 1) throw new BadRequestException('PDF 没有可处理的页')
+    if (totalPages > MAX_PROCESS_PAGES) {
+      throw new BadRequestException(`这份 PDF 共 ${totalPages} 页，超过一次最多处理的 ${MAX_PROCESS_PAGES} 页，请先拆分`)
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-batch-'))
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    try {
+      // 整页渲染到临时目录（jpeg q95 输入，避免多页 base64 撑爆内存）
+      const rendered = await extractDocContent({
+        kind: 'pdf',
+        content: source,
+        renderAll: true,
+        renderDir: tmpDir,
+        imageFormat: 'jpeg',
+        imageQuality: 95,
+        scale: PDF_RENDER_SCALE,
+        maxPages: MAX_PROCESS_PAGES,
+        timeoutMs: PDF_RENDER_TIMEOUT_MS,
+      })
+      if (!rendered.ok || !rendered.data) {
+        throw new Error(`PDF 页面渲染失败（${rendered.reason || 'unknown'}）${rendered.detail ? `：${rendered.detail}` : ''}`)
+      }
+      const pageRows = [...rendered.data.pages].sort((a, b) => a.index - b.index)
+      const images: NormalizedImage[] = []
+      for (const p of pageRows) {
+        if (!p.image_path) throw new Error(`第 ${p.index + 1} 页没有渲染出图片`)
+        const rawPage = fs.readFileSync(p.image_path)
+        images.push(await processOneImage(rawPage, preset, `第${p.index + 1}页`))
+        await new Promise<void>((r) => setImmediate(r))
+      }
+      if (images.length !== totalPages) {
+        throw new Error(`渲染页数不一致（应为 ${totalPages} 页，实际 ${images.length} 页）`)
+      }
+
+      const pdfBytes = await buildOneImagePerPagePdf(images)
+      const fileKey = await this.storage.uploadBuffer(
+        pdfBytes,
+        `library-process-${stamp}.pdf`,
+        'application/pdf',
+      )
+      const thumbKey = await this.makeThumb(images[0], stamp)
+
+      await this.library.replaceProcessedFile(userId, docId, {
+        file_key: fileKey,
+        size_bytes: pdfBytes.length,
+        thumb_key: thumbKey,
+      })
+      // 4A：成品是图片页，需要按内容搜索时走 OCR 索引（低峰队列；开关未开则为 no-op）
+      await this.library.enqueueOcrIfEnabled(userId, docId)
+
+      this.logger.log(`[batch-process] PDF ${docId} ${totalPages} 页 → ${preset}，已原位替换（${pdfBytes.length}B）`)
+      return {
+        kind: 'pdf',
+        doc_id: docId,
+        name: owner.name,
+        pages: images.length,
+        images: images.length,
+        preset,
+        replaced: 1,
+      }
+    } finally {
+      cleanupTempDir(tmpDir)
+    }
+  }
+
+  /**
+   * 多选图片 → 处理合成一份 PDF 并替换原图（1B）。
+   * `docIds` 的数组顺序就是 PDF 页序（由前端按约定顺序排好后传入，服务端绝不重排）。
+   */
+  private async processImages(
+    userId: string,
+    rawIds: unknown,
+    preset: ProcessPreset,
+    rawName: unknown,
+    folderId: unknown,
+  ): Promise<LibraryProcessResult> {
+    const ids = Array.isArray(rawIds) ? rawIds.map((x) => String(x || '').trim()).filter(Boolean) : []
+    if (!ids.length) throw new BadRequestException('请先选择要处理的图片')
+    if (ids.length > MAX_PROCESS_PAGES) {
+      throw new BadRequestException(`一次最多处理 ${MAX_PROCESS_PAGES} 张图片，请分次处理`)
+    }
+    if (new Set(ids).size !== ids.length) throw new BadRequestException('所选图片有重复，请重新选择')
+
+    const docs = await this.library.getManyForProcess(userId, ids)
+    if (docs.length !== ids.length) throw new NotFoundException('部分图片不存在或已删除，请刷新后重试')
+    for (const d of docs) {
+      if (!isImageMime(d.mime_type)) throw new BadRequestException(`「${d.name}」不是图片，只有图片可以处理并合成 PDF`)
+    }
+
+    const images: NormalizedImage[] = []
+    for (let i = 0; i < docs.length; i++) {
+      const doc = docs[i]
+      const buf = await this.storage.readObject(doc.file_key)
+      if (!buf || buf.length === 0) throw new Error(`第 ${i + 1} 张图片读取失败：${doc.name}`)
+      images.push(await processOneImage(buf, preset, doc.name))
+      await new Promise<void>((r) => setImmediate(r))
+    }
+
+    const pdfBytes = await buildOneImagePerPagePdf(images)
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const fileKey = await this.storage.uploadBuffer(
+      pdfBytes,
+      `library-process-${stamp}.pdf`,
+      'application/pdf',
+    )
+    const thumbKey = await this.makeThumb(images[0], stamp)
+
+    // 同组图片共有同一学科/年级时继承过去；不一致就不猜（学科留空、年级回落用户当前年级）
+    const subjects = docs.map((d) => d.subject_id ?? null)
+    const commonSubject = subjects.every((s) => s === subjects[0]) ? subjects[0] : null
+    const grades = docs.map((d) => d.grade ?? null)
+    const commonGrade = grades.every((g) => g === grades[0]) ? grades[0] : undefined
+
+    const doc = await this.library.create(userId, {
+      name: normalizeTitle(rawName),
+      file_key: fileKey,
+      thumb_key: thumbKey,
+      mime_type: 'application/pdf',
+      size_bytes: pdfBytes.length,
+      source: 'image-process',
+      tags: ['图片处理'],
+      subject_id: commonSubject,
+      ...(commonGrade !== undefined ? { grade: commonGrade } : {}),
+      ...(typeof folderId === 'string' && folderId.trim() ? { folder_id: folderId.trim() } : {}),
+    })
+
+    // 🔴 新 PDF 已成功入库后才删除原图（1B「替掉原图」）；走既有 removeMany 释放 blob 引用（D-156）
+    let removed = 0
+    try {
+      const r = await this.library.removeMany(userId, ids)
+      removed = r.removed
+    } catch (e) {
+      this.logger.error(`[batch-process] 新 PDF ${doc.id} 已生成，但删除原图失败：${e instanceof Error ? e.message : e}`)
+      throw new Error(`已生成新 PDF「${doc.name}」，但原图移除失败，请到列表里手动删除原图`)
+    }
+
+    this.logger.log(`[batch-process] ${images.length} 张图片 → ${preset} → PDF ${doc.id}，替换原图 ${removed} 张`)
+    return {
+      kind: 'images',
+      doc_id: doc.id,
+      name: doc.name,
+      pages: images.length,
+      images: images.length,
+      preset,
+      replaced: removed,
+    }
+  }
+
+  /** 封面缩略图（取第一页成品图）；失败不影响成品入库 */
+  private async makeThumb(first: NormalizedImage | undefined, stamp: string): Promise<string | undefined> {
+    if (!first) return undefined
+    try {
+      const thumb = await sharp(first.buffer)
+        .resize({ width: 320, height: 320, fit: 'inside' })
+        .jpeg({ quality: 80 })
+        .toBuffer()
+      return await this.storage.uploadBuffer(thumb, `library-process-thumb-${stamp}.jpg`, 'image/jpeg')
+    } catch (e) {
+      this.logger.warn(`[batch-process] 封面缩略图生成失败（不影响成品）：${e instanceof Error ? e.message : e}`)
+      return undefined
+    }
+  }
+}
