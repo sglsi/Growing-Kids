@@ -1067,9 +1067,11 @@ export type EditSource = 'library' | 'document'
 export function editPdfFile(payload: {
   source: EditSource
   doc_id: string
-  op: 'append' | 'remove'
+  /** D-263：`preset` = 批量编辑（整份 PDF 逐页套同一预设，上限 20 页，成品为图片页） */
+  op: 'append' | 'remove' | 'preset'
   keys?: string[]
   page_indexes?: number[]
+  preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
 }) {
   return invalidateAfter(
     unwrap<{ id: string; before: number; after: number }>(
@@ -1082,12 +1084,14 @@ export function editPdfFile(payload: {
 /**
  * D-262：PDF 删除页缩略图（只读）。返回 1 基页码 + 公网 URL；
  * start_page 是 0 基起始页（「加载后续页面」时传已加载的最大页码）。
+ * D-263：带 `preset` 时作为编辑页「批量编辑」预览——服务端把渲染页套同一预设后返回（仍只读）。
  */
 export function fetchPdfPageThumbs(payload: {
   source: EditSource
   doc_id: string
   start_page?: number
   max_pages?: number
+  preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
 }) {
   return unwrap<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }>(
     Network.request({
@@ -1095,6 +1099,26 @@ export function fetchPdfPageThumbs(payload: {
       method: 'POST',
       data: payload,
       header: authHeaders(),
+      timeout: 55000,
+    }),
+  )
+}
+
+/**
+ * D-263：多选图片合成预览（只读，不落库、不改原图）。
+ * 服务端按 `doc_ids` 顺序取前 5 张套预设并渲染前 5 页，返回合成后总页数 `page_count` 与缩略图 URL。
+ */
+export function fetchBatchImagesPreview(payload: {
+  doc_ids: string[]
+  preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
+}) {
+  return unwrap<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }>(
+    Network.request({
+      url: '/api/library/batch-preview',
+      method: 'POST',
+      data: payload,
+      header: authHeaders(),
+      timeout: 55000,
     }),
   )
 }

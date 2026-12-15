@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import Taro, { useRouter, useDidShow } from '@tarojs/taro'
 import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
+import { Check } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { PROCESS_PRESET_OPTIONS, type ProcessPreset } from '@/components/batch-process-sheet'
 import { useCaret, type Caret } from '@/utils/use-caret'
 import { BRAND_TEXT, DANGER, INK } from '@/lib/theme'
 import { guardPolicy } from '@/services/policy-gate'
@@ -43,6 +45,12 @@ interface AddedImage {
 /** D-262：删除页每次加载的缩略图张数（3 列 × 2 行） */
 const PDF_THUMB_BATCH = 6
 
+/** D-263：批量编辑（整份 PDF）一次最多处理 20 页（与 D-261 3A 同口径） */
+const MAX_BATCH_PAGES = 20
+
+/** D-263：批量编辑预览先看前 5 页 */
+const BATCH_PREVIEW_PAGES = 5
+
 export default function DocEditorPage() {
   // P-063 P2：文档编辑页也挂大字模式（此前漏挂，年长家长在这里看正文最小）
   const fontClass = useFontScaleClass()
@@ -63,6 +71,13 @@ export default function DocEditorPage() {
   const [thumbs, setThumbs] = useState<Array<{ page: number; url: string }>>([])
   const [thumbsOpen, setThumbsOpen] = useState(false)
   const [thumbsLoading, setThumbsLoading] = useState(false)
+  // D-263：批量编辑（原「统一编辑」并入编辑内容页）——选择预设 → 预览前 5 页 → 回退 → 保存时应用
+  const [batchPreset, setBatchPreset] = useState<ProcessPreset | null>(null)
+  const [batchHistory, setBatchHistory] = useState<
+    Array<{ preset: ProcessPreset; pages: Array<{ page: number; url: string }> }>
+  >([])
+  const [batchBusy, setBatchBusy] = useState(false)
+  const currentBatch = batchHistory.length ? batchHistory[batchHistory.length - 1] : null
   // Word 态
   const [paras, setParas] = useState<ParaState[]>([])
   const [images, setImages] = useState<DocStructurePayload['images']>([])
@@ -155,9 +170,61 @@ export default function DocEditorPage() {
     setRemovedPages((prev) => (prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx]))
   }
 
-  /** PDF 保存：一次性提交 append(keys) + remove(pages) */
+  /**
+   * D-263：批量编辑预览——只读接口 `pdf-page-thumbs` 带 preset，对渲染页套同一预设后返回前 5 页缩略图。
+   * 不改原文件；每次预览压入快照栈（同档重复预览只刷新栈顶），供「回退」逐步回退。
+   */
+  const batchPreview = async (preset: ProcessPreset) => {
+    if (batchBusy || busy) return
+    setBatchBusy(true); setError('')
+    try {
+      const r = await fetchPdfPageThumbs({
+        source, doc_id: docId, start_page: 0, max_pages: BATCH_PREVIEW_PAGES, preset,
+      })
+      setPdfPages(r.page_count)
+      setBatchHistory((prev) => {
+        const snap = { preset, pages: r.pages.map((p) => ({ page: p.page, url: p.url })) }
+        if (prev.length && prev[prev.length - 1].preset === preset) {
+          const next = [...prev]
+          next[next.length - 1] = snap
+          return next
+        }
+        return [...prev, snap]
+      })
+    } catch (e) {
+      setError((e as Error).message || '预览失败，请重试')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  /** D-263：回退——先撤销未预览的档位选择；再弹出上一个预览快照；没有快照则清空批量编辑 */
+  const handleBatchUndo = () => {
+    if (batchBusy || busy) return
+    if (batchPreset !== null && currentBatch && batchPreset !== currentBatch.preset) {
+      setBatchPreset(currentBatch.preset)
+      return
+    }
+    if (batchHistory.length > 1) {
+      const next = batchHistory.slice(0, -1)
+      setBatchHistory(next)
+      setBatchPreset(next[next.length - 1].preset)
+    } else {
+      setBatchHistory([])
+      setBatchPreset(null)
+    }
+  }
+
+  /** PDF 保存：追加图片 → 删页 →（D-263）批量编辑，顺序提交；全部成功后更新页数/清理状态 */
   const savePdf = async () => {
-    if (!addedImages.length && !removedPages.length) { flash('没有改动'); return }
+    if (!addedImages.length && !removedPages.length && !batchPreset) { flash('没有改动'); return }
+    if (batchPreset && pdfPages > 0) {
+      const predicted = pdfPages + addedImages.length - removedPages.length
+      if (predicted > MAX_BATCH_PAGES) {
+        setError(`批量编辑一次最多 ${MAX_BATCH_PAGES} 页，保存后共 ${predicted} 页，请先减少页数`)
+        return
+      }
+    }
     setBusy(true); setError('')
     try {
       let last = { before: 0, after: 0 }
@@ -168,13 +235,18 @@ export default function DocEditorPage() {
         // 删页索引基于"追加后"的页序：追加在末尾，原页索引不变，可直接用
         last = await editPdfFile({ source, doc_id: docId, op: 'remove', page_indexes: removedPages })
       }
+      if (batchPreset) {
+        // 放在追加/删除之后：整份成品 PDF（含追加页、已删页之后）统一套预设
+        last = await editPdfFile({ source, doc_id: docId, op: 'preset', preset: batchPreset })
+      }
       setPdfPages(last.after)
       setAddedImages([]); setRemovedPages([])
+      setBatchPreset(null); setBatchHistory([])
       // D-262：页数/页序已变，已展开的缩略图重拉第一页起（旧缩略图对应的页序已失效）
       if (thumbsOpen) void loadPdfThumbs(0, false)
       flash('已保存（覆盖原文件）')
     } catch (e) {
-      setError((e as Error).message || '保存失败，原文件未改动')
+      setError((e as Error).message || '保存失败，请重试')
     } finally {
       setBusy(false)
     }
@@ -264,9 +336,77 @@ export default function DocEditorPage() {
 
         {kind === 'pdf' ? (
           <View>
+            <Text className="block text-sm text-foreground mb-3">当前页数：{pdfPages || '—'}</Text>
+
+            {/* D-263：批量编辑（原「统一编辑」并入编辑内容，更名批量编辑，作为第一个功能） */}
             <View className="rounded-xl border border-border p-4 mb-4">
-              <Text className="block text-sm text-foreground mb-2">当前页数：{pdfPages || '—'}</Text>
-              <Text className="block text-sm text-muted-foreground mb-3">图片会追加到末尾；删除页在下方点缩略图勾选；保存后覆盖原文件。</Text>
+              <Text className="block text-sm text-foreground mb-1">批量编辑</Text>
+              <Text className="block text-sm text-muted-foreground mb-3">
+                整份 PDF 逐页套同一种效果（一次最多 {MAX_BATCH_PAGES} 页）；选好后点「预览效果」查看前 5 页，不满意可回退。
+              </Text>
+              {PROCESS_PRESET_OPTIONS.map((opt) => {
+                const active = batchPreset === opt.value
+                const isCurrent = currentBatch?.preset === opt.value
+                return (
+                  <View
+                    key={opt.value}
+                    className={`flex flex-row items-center gap-3 rounded-xl border px-3 py-3 mb-2 ${active ? 'border-brand-line bg-brand-soft' : 'border-border'}`}
+                    onClick={() => { if (!busy && !batchBusy) setBatchPreset(opt.value) }}
+                  >
+                    <Text className={`block flex-1 text-sm ${active ? 'text-brand-text font-medium' : 'text-foreground'}`}>
+                      {opt.label}
+                    </Text>
+                    <Text className="block text-xs text-muted-foreground">{isCurrent ? '当前预览' : opt.hint}</Text>
+                    {active ? <Check size={16} color={BRAND_TEXT} /> : null}
+                  </View>
+                )
+              })}
+              <View className="flex flex-row gap-2 mb-2">
+                <Button
+                  className="flex-1 h-10 rounded-xl"
+                  disabled={busy || batchBusy}
+                  onClick={() => {
+                    if (!batchPreset) { flash('请先选择一种批量编辑效果'); return }
+                    void batchPreview(batchPreset)
+                  }}
+                >
+                  <Text className="block text-sm text-brand-foreground">{batchBusy ? '正在生成预览…' : '预览效果'}</Text>
+                </Button>
+                <Button className="flex-1 h-10 rounded-xl" disabled={busy || batchBusy} onClick={handleBatchUndo}>
+                  <Text className="block text-sm text-brand-foreground">回退</Text>
+                </Button>
+              </View>
+              {currentBatch ? (
+                <View className="mt-2">
+                  <Text className="block text-sm text-muted-foreground mb-2">
+                    预览效果（前 {currentBatch.pages.length} 页）· 保存时应用到全部页面
+                  </Text>
+                  <View className="flex flex-row flex-wrap">
+                    {currentBatch.pages.map((t) => (
+                      <View key={t.page} style={{ width: '33.33%', paddingRight: 6, paddingBottom: 8 }}>
+                        <View className="rounded-lg overflow-hidden" style={{ border: '1px solid #ece8e0', backgroundColor: '#f3f4f0' }}>
+                          <TaroImage src={t.url} mode="aspectFit" style={{ width: '100%', height: 110 }} />
+                        </View>
+                        <Text className="block text-xs text-center mt-1 text-muted-foreground">第 {t.page} 页</Text>
+                      </View>
+                    ))}
+                  </View>
+                  {pdfPages > currentBatch.pages.length ? (
+                    <Text className="block text-xs text-muted-foreground mb-1">
+                      这里只预览前 {currentBatch.pages.length} 页；保存后全部 {pdfPages} 页都会按此效果生成。
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+              <Text className="block text-xs mt-1" style={{ color: '#8A5A12' }}>
+                批量编辑成品是图片页，原文字层不再保留；保存后覆盖原文件，之后按内容搜索需要重新建立索引。
+              </Text>
+            </View>
+
+            {/* D-263：第二个功能：添加图片到末尾 */}
+            <View className="rounded-xl border border-border p-4 mb-4">
+              <Text className="block text-sm text-foreground mb-2">添加图片到末尾</Text>
+              <Text className="block text-sm text-muted-foreground mb-3">新图片会追加到 PDF 末尾；保存后覆盖原文件。</Text>
               <Button className="h-10 rounded-xl mb-2" disabled={busy} onClick={() => void chooseImages('pdf')}>
                 <Text className="block text-sm text-brand-foreground">＋ 添加图片到末尾</Text>
               </Button>
@@ -282,6 +422,7 @@ export default function DocEditorPage() {
               ))}
             </View>
 
+            {/* D-262 / D-263：第三个功能：删除页（点缩略图勾选 + 加载后续页） */}
             <View className="rounded-xl border border-border p-4 mb-4">
               <Text className="block text-sm text-foreground mb-2">删除页</Text>
               {!thumbsOpen ? (

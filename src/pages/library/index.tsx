@@ -367,13 +367,11 @@ export default function LibraryPage() {
   /** 移动选择器：资料 / 文件夹 / 批量资料（kind=batch，id 不用）的目标目录 */
   const [folderPicker, setFolderPicker] = useState<{ kind: 'doc' | 'folder' | 'batch'; id: string; name: string; ids?: string[] } | null>(null)
   /**
-   * D-261 / P-106：批量图片处理弹层（多选图片合成 / 单份 PDF 统一编辑）。
+   * D-261 / P-106：批量图片处理弹层（多选图片合成；D-263：单份 PDF 的处理并入「编辑内容」页）。
    * docIds 的顺序就是后端 PDF 页序（前端按名称自然序排好，服务端绝不重排）。
    */
   const [processTarget, setProcessTarget] = useState<
-    | { kind: 'images'; docIds: string[]; folderId?: string }
-    | { kind: 'pdf'; docId: string; docName: string }
-    | null
+    { kind: 'images'; docIds: string[]; folderId?: string } | null
   >(null)
   const [processName, setProcessName] = useState('')
   const [processBusy, setProcessBusy] = useState(false)
@@ -900,7 +898,7 @@ export default function LibraryPage() {
     const picked = docs.filter((d) => sel.selected.has(d.id))
     if (!picked.length) return
     if (picked.some((d) => !isImageDoc(d.mime_type))) {
-      Taro.showToast({ title: '只有图片可处理并合成 PDF；PDF 请在卡片「⋯」里选「统一编辑」', icon: 'none' })
+      Taro.showToast({ title: '只有图片可处理并合成 PDF；PDF 请点卡片「⋯」→「编辑内容」', icon: 'none' })
       return
     }
     if (picked.length > MAX_PROCESS_PAGES) {
@@ -916,22 +914,20 @@ export default function LibraryPage() {
   }
 
   /**
-   * D-261：确认开始处理 → 异步任务（POST /api/jobs type=library-process）+ 轮询。
-   * 结果落库后失效 lib 缓存并静默重拉；失败留在弹层里显示原因（原图/原文件未被改动，可重试）。
+   * D-261：确认完成 → 异步任务（POST /api/jobs type=library-process）+ 轮询。
+   * 结果落库后失效 lib 缓存并静默重拉；失败留在弹层里显示原因（原图未被改动，可重试）。
    */
   const runBatchProcess = async (preset: ProcessPreset) => {
     const t = processTarget
     if (!t || processBusy) return
     setProcessBusy(true)
     setProcessError('')
-    setProcessStage(t.kind === 'pdf' ? '正在提交统一编辑任务…' : '正在提交图片处理任务…')
+    setProcessStage('正在提交图片处理任务…')
     try {
-      const params = t.kind === 'images'
-        ? {
-            kind: 'images', preset, doc_ids: t.docIds, name: processName.trim(),
-            ...(t.folderId ? { folder_id: t.folderId } : {}),
-          }
-        : { kind: 'pdf', preset, doc_id: t.docId }
+      const params = {
+        kind: 'images', preset, doc_ids: t.docIds, name: processName.trim(),
+        ...(t.folderId ? { folder_id: t.folderId } : {}),
+      }
       const result = await runJob<{ doc_id: string; name: string; pages: number; images: number; preset: string }>(
         'library-process',
         params,
@@ -945,9 +941,7 @@ export default function LibraryPage() {
       setProcessTarget(null)
       sel.exit()
       Taro.showToast({
-        title: t.kind === 'pdf'
-          ? `已统一编辑并替换（${result.pages} 页）`
-          : `已处理 ${result.images} 张并合成 PDF`,
+        title: `已处理 ${result.images} 张并合成 PDF`,
         icon: 'success',
       })
       load({ silent: true })
@@ -962,7 +956,7 @@ export default function LibraryPage() {
     }
   }
 
-  /** 卡片「⋯」→ 编辑内容 / 统一编辑（PDF） / 重命名 / 归属学科 / 删除 */
+  /** 卡片「⋯」→ 编辑内容（PDF/Word；D-263 起 PDF 的批量编辑也在这里） / 重命名 / 归属学科 / 删除 */
   const handleMore = (d: LibraryDoc) => {
     if (sel.selecting) return
     // P-042：只有 PDF/Word 能编辑内容（图片/TXT 走原流程）
@@ -973,8 +967,6 @@ export default function LibraryPage() {
     // D-068：旧后端没有文件夹能力时不显示这一项（能力探测见 useDidShow）
     const items = [
       ...(editable ? ['编辑内容'] : []),
-      // D-261：PDF 才提供统一编辑（最多 20 页，原位替换原文件）
-      ...(pdf ? ['统一编辑'] : []),
       '重命名', '归属学科', ...(folderSupported ? ['移动到文件夹…'] : []), '删除',
     ]
     Taro.showActionSheet({ itemList: items })
@@ -984,11 +976,6 @@ export default function LibraryPage() {
           void Taro.navigateTo({
             url: `/pages/doc-editor/index?source=library&doc_id=${d.id}&kind=${editKind}&name=${encodeURIComponent(d.name)}`,
           })
-        } else if (name === '统一编辑') {
-          setProcessName('')
-          setProcessStage('')
-          setProcessError('')
-          setProcessTarget({ kind: 'pdf', docId: d.id, docName: d.name })
         } else if (name === '重命名') setRenameTarget(d)
         else if (name === '归属学科') setAssignTarget(d)
         else if (name === '移动到文件夹…') setFolderPicker({ kind: 'doc', id: d.id, name: d.name })
@@ -1622,12 +1609,10 @@ export default function LibraryPage() {
         onSelect={handleSubjectPicked}
       />
 
-      {/* D-261：批量图片处理弹层（默认增亮，可改档；显示替换原件的警告与处理进度） */}
+      {/* D-261 / D-263：多图合成弹层（页内先看合成前 5 页 → 批量编辑预览/回退 → 完成才替换原图） */}
       {processTarget && (
         <BatchProcessSheet
-          mode={processTarget.kind}
-          count={processTarget.kind === 'images' ? processTarget.docIds.length : 0}
-          pdfName={processTarget.kind === 'pdf' ? processTarget.docName : undefined}
+          docIds={processTarget.docIds}
           name={processName}
           onNameChange={setProcessName}
           busy={processBusy}
