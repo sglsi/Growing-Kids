@@ -364,18 +364,154 @@ export function readGray(d: Uint8ClampedArray, n: number): Float32Array {
   return g
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 🔴 D-265（2026-12-16）：brighten 档改为「背景反射率归一化 + 轻度墨迹加深」
+//
+// 为什么换（对标「三中 九上 数学 月考 202612 答案」前 5 页 = 其他软件的处理效果）：
+//   对方背景近乎无杂（背景带 <250 占 1.20–2.54%）；旧 brighten 链
+//   （normalizeIllumination 0.65 + 自适应 → gamma → 文档曲线 214/90/0.55 → 对比）
+//   浅灰阴影/背透处仍留灰块（背景带 <250 占 1.75–5.00%）。根因是**固定白点 214 与
+//   局部纸面是两套坐标**：局部纸面低于 214 的像素永远压不白；只靠抬归一化强度
+//   会撞增益上限（D-255 已证）且全局抬会洗掉浅字（D-234 已证）。
+//
+// 新链把整条增亮放进**反射率空间**（替代旧链，不是在旧链后再叠一步）：
+//   ① 1/4 降采样灰度 → maxFilter 抹墨 → boxBlur 抹纸纹 ⇒ 局部纸面 bg(x)
+//      （核公式与 normalizeIllumination 同一套：kDil≈short/30、kBlur≈short/8）
+//   ② 反射率 r = g / bg(x)；白点 t=0.86 ⇒「每处纸面的 0.86 倍局部白」自动成为白场
+//   ③ x = clip(r/t, 0, 1) → u=255x → 一次 gamma LUT（净指数 0.85×(1+1.5·slider)，
+//      s=0.5 ⇒ 1.4875 = 0.85 基曲线 + 墨迹加深 out=255·(out/255)^(1+k), k=0.75）
+//   ④ 对比 (v-128)·(1+0.30·s)+128（s=0.5 ⇒ 1.15）→ 写回灰阶
+//
+// 实测（5 页源图，本实现真跑 s=0.5）：背景带 <250 0.00–0.01%（目标 1.20–2.54%）；
+//   墨迹 ≤80 1.43–3.13%（旧增亮 1.88–3.47%）；OCR 快速引擎本实现真跑 1822 字符 /
+//   51(满分54) 锚点（旧增亮 1792 / 51；漏的 p5 页脚与 p4「OA2x49米」含目标在内的
+//   各组都漏/同错 O↔0）。
+// ⛔ 不许退回固定 thetaHigh=214 的硬压白（阴影/背透压不净）
+// ⛔ 不许用硬阈值白化（把连续阴影切成白块+黑块：2026-12-16 上午实验教训）
+// ⛔ 不许把本链套到 gray/enhance/bw（三档原链 D-232/234/255/258 未动）
+// ⛔ 不许逐像素 Math.pow（D-233/M167：必须走 2048 项 gamma LUT）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** D-265 反射率空间白点：r = gray/bg ≥ 0.86 ⇒ 视为纸面压白（5 页实测最优） */
+export const REFLECT_WHITE_POINT = 0.86
+/** D-265 反射率空间基础 gamma（0.85 与实测原型一致） */
+export const REFLECT_BASE_GAMMA = 0.85
+/** D-265 墨迹加深滑杆满档系数：k = slider×1.5（s=0.5 ⇒ 0.75） */
+export const REFLECT_INK_DEEPEN_SLOPE = 1.5
+/** D-265 对比滑杆满档系数：contrast = 1 + slider×0.30（s=0.5 ⇒ 1.15） */
+export const REFLECT_CONTRAST_SLOPE = 0.30
+
+/**
+ * D-265 增亮档唯一实现：反射率归一化 + 轻度墨迹加深（纯函数、零依赖）。
+ * 只由 `applyPresetPixels` 的 brighten 分支调用；其余三档不经过本函数。
+ */
+export function applyReflectanceBrighten(
+  d: Uint8ClampedArray,
+  n: number,
+  w: number,
+  h: number,
+  slider: number = PRESET_SLIDER_DEFAULT,
+) {
+  const DS = 4
+  const gw = Math.max(6, Math.ceil(w / DS))
+  const gh = Math.max(6, Math.ceil(h / DS))
+  const odd = (v: number) => (v % 2 === 0 ? v + 1 : v)
+  const shortS = Math.min(gw, gh)
+  // 与 normalizeIllumination 同一套核公式：膨胀核须 > 笔画宽；平滑核 ~短边 1/8
+  const kDil = odd(Math.max(5, Math.min(15, Math.round(shortS / 30))))
+  const kBlur = odd(Math.max(15, Math.min(41, Math.round(shortS / 8))))
+
+  // ① 1/4 降采样灰度（盒式平均天然抗噪）
+  const small = new Float32Array(gw * gh)
+  for (let y = 0; y < gh; y++) {
+    const y0 = y * DS
+    const y1 = Math.min(h, y0 + DS)
+    for (let x = 0; x < gw; x++) {
+      const x0 = x * DS
+      const x1 = Math.min(w, x0 + DS)
+      let s = 0, c = 0
+      for (let yy = y0; yy < y1; yy++) {
+        const row = yy * w
+        for (let xx = x0; xx < x1; xx++) {
+          const i = row + xx
+          s += 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2]
+          c++
+        }
+      }
+      small[y * gw + x] = c ? s / c : 0
+    }
+  }
+  // ② 局部纸面场：maxFilter 把深色笔画「填掉」只留纸面 → boxBlur 抹纸纹
+  const t1 = new Float32Array(gw * gh)
+  const dil = new Float32Array(gw * gh)
+  const bg = new Float32Array(gw * gh)
+  maxFilter(small, gw, gh, kDil, t1, dil)
+  boxBlur(dil, gw, gh, kBlur, t1, bg)
+
+  // ③ 参数（s=0.5 为实测最优点：净 gamma = 0.85×1.75 = 1.4875、对比 1.15）
+  const inkK = slider * REFLECT_INK_DEEPEN_SLOPE
+  const gamma = REFLECT_BASE_GAMMA * (1 + inkK)
+  const gammaLut = makeGammaLut(gamma)
+  const contrast = 1 + slider * REFLECT_CONTRAST_SLOPE
+
+  // ④ 逐像素：双线性取 bgv → r/bg/t → clip 到 [0,255] → gamma LUT → 对比 → 灰阶写回
+  const g = readGray(d, n)
+  const colX0 = new Int32Array(w)
+  const colTx = new Float32Array(w)
+  const colItx = new Float32Array(w)
+  for (let x = 0; x < w; x++) {
+    const sx = (x + 0.5) / DS - 0.5
+    let x0 = Math.floor(sx)
+    let tx = sx - x0
+    if (x0 < 0) { x0 = 0; tx = 0 }
+    if (x0 > gw - 2) { x0 = gw - 2; tx = 1 }
+    colX0[x] = x0
+    colTx[x] = tx
+    colItx[x] = 1 - tx
+  }
+  for (let y = 0; y < h; y++) {
+    const sy = (y + 0.5) / DS - 0.5
+    let y0 = Math.floor(sy)
+    let ty = sy - y0
+    if (y0 < 0) { y0 = 0; ty = 0 }
+    if (y0 > gh - 2) { y0 = gh - 2; ty = 1 }
+    const rowA = y0 * gw
+    const rowB = (y0 + 1) * gw
+    const ity = 1 - ty
+    const rowBase = y * w
+    for (let x = 0; x < w; x++) {
+      const x0 = colX0[x]
+      const tx = colTx[x]
+      const itx = colItx[x]
+      const bgv = bg[rowA + x0] * itx * ity + bg[rowA + x0 + 1] * tx * ity +
+        bg[rowB + x0] * itx * ty + bg[rowB + x0 + 1] * tx * ty
+      const i = rowBase + x
+      let u = (255 * g[i]) / ((bgv > 1 ? bgv : 1) * REFLECT_WHITE_POINT)
+      if (u > 255) u = 255
+      else if (u < 0) u = 0
+      let v = gammaLutApply(gammaLut, u)
+      v = (v - 128) * contrast + 128
+      // D-233：clamp 内联（热循环不开函数调用）
+      g[i] = v < 0 ? 0 : v > 255 ? 255 : v
+    }
+  }
+  writeGrayToRgba(d, g, n)
+}
+
 /**
  * 基础模式像素处理：
  *  - original：原样直出
  *  - gray：灰度（保留层次）
- *  - brighten：增亮 + 轻度提对比（偏暗/阴影图）
+ *  - brighten：反射率归一化 + 轻度墨迹加深（D-265；见 applyReflectanceBrighten）
  *  - enhance：增强并锐化（提对比 + 3x3 非锐化，让印刷体更清晰）
  *  - bw：白底黑字二值化（Sauvola 局部自适应阈值 + 中值去斑 + 自动反相纠正，
  *    确保背景白、文字黑、干净清晰；对阴影/噪点照片鲁棒，实测见 binarizeWhiteBgBlackInk 注释）
  *
- * ⚠️ 所有模式共用前置 `normalizeIllumination`（去阴影/光照不均）——
+ * ⚠️ gray / enhance / bw 三档共用前置 `normalizeIllumination`（去阴影/光照不均）——
  *    2026-10-22 对标主流扫描App补上的关键一环。此前各模式直接吃原始照片，
  *    一遇手影/灯影就被带崩；现在输入已是一片「光照均匀的白纸」。
+ *    🔴 D-265（2026-12-16）起 brighten 改走自己的反射率链（白点随局部纸面走），
+ *    不再吃本前置；⛔ 别把 brighten 塞回这段共用前置。
  */
 export function applyPresetPixels(
   d: Uint8ClampedArray,
@@ -387,6 +523,14 @@ export function applyPresetPixels(
   slider: number = PRESET_SLIDER_DEFAULT,
 ) {
   if (preset === 'original') return
+
+  // 🔴 D-265（2026-12-16）：brighten 改走「反射率归一化 + 墨迹加深」独立链
+  //    （见 applyReflectanceBrighten）。旧链的 normalizeIllumination + 文档曲线 214
+  //    保留给下方 gray/enhance/bw 三档，一字未动。⛔ 别把 brighten 塞回旧链。
+  if (preset === 'brighten') {
+    applyReflectanceBrighten(d, n, w, h, slider)
+    return
+  }
 
   // ── 共用前置：光照归一化（去阴影/光照不均）──────────────────────────────
   // 历史上长期用 0.5（原固定 0.9 会洗掉浅色笔迹，D-200 教训）。
@@ -423,31 +567,6 @@ export function applyPresetPixels(
     stretchPercentileGray(g, n)
     applyDocumentCurve(g, n)
     const contrast = 1.0 + slider * 0.55
-    for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
-    writeGrayToRgba(d, g, n)
-    return
-  }
-
-  if (preset === 'brighten') {
-    // 思傅 2026-10-22 反馈「增亮把文字处理得比较淡、看不清」。
-    //
-    // 根因：Gamma 提亮是**全画面**抬升，文字（暗）也被一起抬亮（实测 40 → 61）；
-    // 而旧文档曲线 thetaLow=46 又把 61 判进「中间调」继续抬到 66
-    // ⇒ 文字比原图还淡（背景 240→255，对比反而从 200 掉到 188）。
-    //
-    // 修法：增亮只管**背景**，文字必须更深。
-    //  ① 提亮幅度收敛（阴影已由前置光照归一化处理，不必再猛提）：gamma 1→0.70
-    //  ② 文档曲线把「墨」的判定阈值抬到 90 并加强压暗（gammaDark 0.55）
-    //     ⇒ 文字落在墨区被压暗（实测 40 → ~22），比原图更深更清晰；
-    //        背景 ≥214 一律拉到纯白 255。
-    // 净效果：画面更亮更干净，且文字对比从 200 提升到 ~233。
-    const g = readGray(d, n)
-    const gamma = 1 - slider * 0.30 // s=0 → 1（不动）；s=1 → 0.70（明显提亮）
-    // D-233：gamma LUT 等价替换逐像素 Math.pow（134 万次 → 257 项查表 + 线性插值）
-    const gammaLut = makeGammaLut(gamma)
-    for (let i = 0; i < n; i++) g[i] = gammaLutApply(gammaLut, g[i])
-    applyDocumentCurve(g, n, 214, 90, 0.55, 30)
-    const contrast = 1.0 + slider * 0.15
     for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
     writeGrayToRgba(d, g, n)
     return

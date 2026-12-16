@@ -60,17 +60,20 @@ m.test('A2 ⛔ 不许退回全局写死 0.5 / 0.9', (c) => {
   c.ok(!/normalizeIllumination\(d, w, h, 0\.9\)/.test(s), '⛔ 0.9 不许回来')
 })
 
-m.test('B1 ⛔ brighten 不许用降 thetaHigh 修阴影（已实测掉字）', (c) => {
+m.test('B1 brighten 由 D-265 反射率链接管（旧 214 文档曲线已退场）；⛔ 不许用降 thetaHigh 修阴影', (c) => {
   const s = stripComments(read(TRUTH))
   const i = s.indexOf("if (preset === 'brighten')")
-  const j = s.indexOf("if (preset === 'enhance')", i)
+  const j = s.indexOf("if (preset === 'gray')", i)
   c.ok(i > 0 && j > i, '找不到 brighten 分支边界（结构变了要同步本断言）')
   const branch = s.slice(i, j)
-  c.ok(!/applyDocumentCurve\(g, n, (?:190|170|180|200)\b/.test(branch),
-    '🔴 D-232：thetaHigh 降到 190/170 实测数学图掉到 24/26、CER 0.069，' +
-    '漏「问题探究」「花卉」；消阴影只能靠抬归一化力度，⛔ 别硬切中间调')
-  c.ok(/applyDocumentCurve\(g, n, 214, 90, 0\.55, 30\)/.test(branch),
-    'brighten 文档曲线必须仍是 214/90/0.55/30')
+  // 🔴 D-265（2026-12-16）：brighten 改走反射率归一化 + 墨迹加深（背景净化），
+  //    D-232 的文档曲线(214/90/0.55/30)随之退场；D-232 的教训（⛔ 压阈值修阴影会掉字）仍锁。
+  c.ok(/applyReflectanceBrighten\(d, n, w, h, slider\)/.test(branch),
+    '🔴 D-265：brighten 必须走反射率归一化链 applyReflectanceBrighten（固定白点 214 已被实测取代）')
+  c.ok(!/applyDocumentCurve\(g, n, (?:214|190|170|180|200)\b/.test(branch),
+    '⛔ D-232：thetaHigh 降到 190/170 实测数学图掉到 24/26、CER 0.069；214 硬压白也被 D-265 取代（阴影/背透压不净）')
+  c.ok(!/applyDocumentCurve\(g, n, (?:190|170|180|200)\b/.test(s),
+    '⛔ 全源不许出现 190/170/180/200 论文档曲线（D-232 实测掉字）')
 })
 
 m.test('C1 前端生成副本必须同步按档力度', (c) => {

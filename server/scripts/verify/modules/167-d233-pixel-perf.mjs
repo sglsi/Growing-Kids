@@ -81,9 +81,17 @@ m.test('B1 ⛔ 不许退回逐像素 Math.pow / 每像素 Math.floor', (c) => {
   const i = s.indexOf('export function applyPresetPixels')
   const j = s.indexOf('export function applyDocumentBwPixels', i)
   const fn = s.slice(i, j)
-  c.ok(!/Math\.pow\(g\[i\] \/ 255, gamma\)/.test(fn),
+  // 🔴 D-265（2026-12-16）：brighten 改走 applyReflectanceBrighten（位于 applyPresetPixels 之前），
+  //    等价优化约束不变：仍必须走 2048 项 gamma LUT，⛔ 逐像素 Math.pow。
+  const r0 = s.indexOf('export function applyReflectanceBrighten')
+  const refl = r0 > 0 && i > r0 ? s.slice(r0, i) : ''
+  c.ok(!!refl, 'D-265：缺少 applyReflectanceBrighten（结构变了要同步本断言）')
+  c.ok(/gammaLutApply\(gammaLut, /.test(refl) && !/Math\.pow/.test(refl),
+    '🔴 D-265：反射率增亮链必须走 gammaLutApply（2048 项 LUT），⛔ 不许 Math.pow')
+  c.ok(!/Math\.pow\(g\[i\] \/ 255, gamma\)/.test(s),
     '🔴 brighten/bw 分支 ⛔ 不许退回逐像素 Math.pow（134 万次，真机第二大开销）')
-  c.ok(/gammaLutApply\(gammaLut, g\[i\]\)/.test(fn), 'brighten 必须走 gamma LUT')
+  const bwIdx = s.indexOf('export function applyDocumentBwPixels')
+  c.ok(/gammaLutApply\(gammaLut, g\[i\]\)/.test(s.slice(bwIdx)), 'bw 档必须走 gamma LUT')
   const norm = s.slice(s.indexOf('export function normalizeIllumination'), s.indexOf('export function stretchPercentileGray'))
   c.ok(!/const sx = \(x \+ 0\.5\) \/ DS - 0\.5[\s\S]{0,200}for \(let x = 0; x < w; x\+\+\)/.test(norm),
     '⛔ 内层像素循环里不许再算 sx/floor（列坐标必须只算一次）')
