@@ -21,7 +21,7 @@
   },
   "preloadBackgroundData": false,
   "compileType": "miniprogram",
-  "libVersion": "3.17.4",
+  "libVersion": "3.17.6",
   "srcMiniprogramRoot": "dist/",
   "condition": {},
   "editorSetting": {
