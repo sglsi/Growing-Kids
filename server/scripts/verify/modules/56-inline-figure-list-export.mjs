@@ -35,7 +35,8 @@ m.test('B1 切段 helper 零依赖 + fail-closed', (c) => {
 
 m.test('B2 导出 A 链：题干原位交错插图 + 护栏', (c) => {
   const s = read(DOC)
-  c.ok(/import \{ splitQuestionRuns, hasInlineFigure \}/.test(s), 'A 链须接入共用切段 helper')
+  // D-270 起两链不再以 hasInlineFigure 为门（无 [图N] 也要出切图），只导 splitQuestionRuns
+  c.ok(/import \{ splitQuestionRuns \} from '\.\.\/shared\/inline-figure-runs'/.test(s), 'A 链须接入共用切段 helper')
   c.ok(/question_inline_figures\?: Array<\{ slot: number; file_key: string \}>/.test(s), 'RawRow 须声明内嵌图字段')
   c.ok(/private async questionParagraphs/.test(s), '须有题干切段段落方法')
   c.ok(/splitQuestionRuns\(question/.test(s), '题干按 [图N] 切段')
@@ -47,11 +48,12 @@ m.test('B2 导出 A 链：题干原位交错插图 + 护栏', (c) => {
 
 m.test('B3 导出 B 链：纯文字题的 [图N] 原位交错 + 签名 URL', (c) => {
   const s = read(PDF)
-  c.ok(/import \{ splitQuestionRuns, hasInlineFigure \}/.test(s), 'B 链须接入共用切段 helper')
+  c.ok(/import \{ splitQuestionRuns \} from '\.\.\/shared\/inline-figure-runs'/.test(s), 'B 链须接入共用切段 helper')
   c.ok(/question_inline_figure_urls/.test(s), 'B 链须取签名 URL（listByIdsWithUrls 已派生）')
   c.ok(/splitQuestionRuns\(stem/.test(s), '纯文字题题干按 [图N] 切段')
   c.ok(/#inline-\$\{run\.slot\}/.test(s), '内嵌图单元须按 slot 编号（保序、可追溯）')
-  c.ok(/hasInlineFigure\(stem\)/.test(s), '无标记时保持原纯文本路径（零回归）')
+  // D-270：无 [图N] 也切 run，未消费切图排序追加（不再走「无标记就只出文字」旧路径）
+  c.ok(!/hasInlineFigure\(stem\)/.test(s) && /consumedSlots/.test(s), '无标记时须追加未消费内嵌切图（D-270）')
   // C 链明确不接入
   const ocr = read(OCR)
   c.ok(!/inline-figure-runs/.test(ocr) && !/question_inline_figures/.test(ocr), 'C 链识别页即时导出不接入（未入库无内嵌图，范围边界）')

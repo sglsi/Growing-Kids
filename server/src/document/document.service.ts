@@ -7,7 +7,7 @@ import sharp from 'sharp'
 import { getSupabaseClient } from '../storage/database/supabase-client'
 import { StorageService } from '../storage/storage.service'
 import { cleanStr, cleanDate } from '../shared/query-param'
-import { splitQuestionRuns, hasInlineFigure } from '../shared/inline-figure-runs'
+import { splitQuestionRuns } from '../shared/inline-figure-runs'
 import { resolveFigureMode } from '../shared/question-figure-mode'
 import { latexToReadable } from '../pdf/latex'
 import { reviewHintFor } from '../shared/review-hint'
@@ -188,10 +188,10 @@ export class DocumentService {
 
   /**
    * 题干段落：把 `[图N]` 切成文字段 + 内嵌图段，原位交错输出。
-   * 没有标记时走原纯文本路径（零回归）；同一 slot 只取第一张、超过上限降级为文字。
+   * 没有标记时仍输出文字段，并把无锚点的内嵌切图按 slot 升序追加在题干后（D-270，
+   * 与前端 questionRichHtml / PDF 链同口径）；同一 slot 只取第一张、超过上限降级为文字。
    */
   private async questionParagraphs(question: string, figs: Array<{ slot: number; file_key: string }>): Promise<Paragraph[]> {
-    if (!hasInlineFigure(question)) return this.textParagraphs(question, { size: 22 })
     const keyBySlot = new Map<number, string>()
     for (const f of figs || []) {
       if (f && typeof f.slot === 'number' && f.file_key && !keyBySlot.has(f.slot)) keyBySlot.set(f.slot, f.file_key)
@@ -199,15 +199,28 @@ export class DocumentService {
     const runs = splitQuestionRuns(question, (slot) => keyBySlot.get(slot))
     const out: Paragraph[] = []
     let embedded = 0
+    const consumed = new Set<number>()
     for (const run of runs) {
       if (run.kind === 'text') {
         out.push(...this.textParagraphs(run.text, { size: 22 }))
       } else if (embedded >= MAX_IMAGES_PER_QUESTION) {
         out.push(...this.textParagraphs(`[图${run.slot}]`, { size: 22 })) // 超上限：降级为文字
       } else {
+        consumed.add(run.slot)
         out.push(await this.inlineFigureParagraph(run.ref))
         embedded += 1
       }
+    }
+    // 🔴 D-270：没有 [图N] 锚点的内嵌切图（历史回填/用户删了标记）按 slot 升序追加到题干后，
+    //   否则这类题切到 inline 档后切图整张丢失（只剩文字）。与前端 D-158 / PDF 链同口径。
+    const rest = [...keyBySlot.entries()].filter(([slot]) => !consumed.has(slot)).sort((a, b) => a[0] - b[0])
+    for (const [slot, key] of rest) {
+      if (embedded >= MAX_IMAGES_PER_QUESTION) {
+        out.push(...this.textParagraphs(`[图${slot}]`, { size: 22 })) // 超上限：降级为文字
+        continue
+      }
+      out.push(await this.inlineFigureParagraph(key))
+      embedded += 1
     }
     return out
   }

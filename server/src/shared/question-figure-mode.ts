@@ -74,7 +74,14 @@ export function resolveFigureMode(content: FigureModeInput | null | undefined): 
   //   兜底改成 whole（用整题图进卷）：有字才按 none 只印文字，避免空题被静默吞掉。
   //   常规 none + 有题干仍走 pure text（M114「none 档必须只有文字」保持）；无 stem 且无图仍 none。
   const rescueWhole = mode === 'none' && question.trim() === '' && wholeKeys.length > 0
-  const resolved: FigureMode = rescueWhole ? 'whole' : mode
+  // 🔴 D-270（思傅 2026-12-17）：题干有文字 + 有内嵌切图（question_inline_figures）⇒ 默认走 inline
+  //   （文字 + 内嵌图已是完整题面）；**不再显示原始输入的整题图**（question_images，其内容已转成
+  //   文字与切图，再放整题图既重复又盖掉用户校对过的文字）。
+  //   历史回填遗留（figure_mode='whole' + 切图已存但题干无 [图N] 锚点）同样按本节兜底成 inline；
+  //   渲染层负责把无锚点的切图按 slot 追加到题干后（D-158 前端同口径）。
+  //   无内嵌切图的题仍按原档位（有整题图 → whole 兜底），不影响 D-155 四档与 D-269 空题干兜底。
+  const preferInline = question.trim() !== '' && figs.length > 0
+  const resolved: FigureMode = preferInline ? 'inline' : rescueWhole ? 'whole' : mode
 
   return {
     mode: resolved,

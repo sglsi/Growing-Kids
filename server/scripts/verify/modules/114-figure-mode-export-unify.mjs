@@ -77,7 +77,8 @@ m.test('定档模块零依赖可单编，且导出 resolveFigureMode', async (c)
 })
 
 m.test('四档判定：inline/whole/none/page 的文字与整题图互斥', async (c) => {
-  const d = (mode) => FM.resolveFigureMode({ figure_mode: mode, question: '已知条件如图 [图1]', question_images: ['k'], question_inline_figures: [{ slot: 1, file_key: 'f' }] })
+  // D-270：四档互斥用「纯整题图、无内嵌切图」场景验证；有文字+内嵌切图一律 inline 见下条
+  const d = (mode) => FM.resolveFigureMode({ figure_mode: mode, question: '已知条件如图', question_images: ['k'] })
   const a = d('inline')
   c.ok(a.mode === 'inline' && a.withStem && !a.withWhole && a.explicit, 'inline 档必须文字进卷、整题图不进卷')
   const b = d('whole')
@@ -91,6 +92,20 @@ m.test('四档判定：inline/whole/none/page 的文字与整题图互斥', asyn
   }
 })
 
+m.test('D-270：题干有文字+内嵌切图一律 inline（显式 whole/none/page 也不再用原始整题图）', async (c) => {
+  const base = { question: '已知条件如图 [图1]', question_images: ['k'], question_inline_figures: [{ slot: 1, file_key: 'f' }] }
+  for (const mode of ['inline', 'whole', 'none', 'page', undefined]) {
+    const x = FM.resolveFigureMode({ ...base, ...(mode ? { figure_mode: mode } : {}) })
+    c.ok(x.mode === 'inline' && x.withStem && !x.withWhole,
+      `文字+内嵌切图（figure_mode=${String(mode)}）必须走 inline（文字+内嵌图，不用整题原图）`)
+  }
+  // 只有原始整题图、无内嵌切图 ⇒ 仍按原档位（whole 兜底），图不能丢
+  c.ok(FM.resolveFigureMode({ figure_mode: 'whole', question: '题干', question_images: ['k'] }).mode === 'whole',
+    '无内嵌切图的 whole 保持整题图')
+  c.ok(FM.resolveFigureMode({ question: '如图', question_images: ['k'] }).mode === 'whole',
+    '无内嵌切图的老数据保持 whole 推断')
+})
+
 m.test('老数据推断：有[图N]+inline图→inline；有整题图→whole；都没有→none', async (c) => {
   c.ok(FM.resolveFigureMode({}).mode === 'none', '空 content 应推断 none')
   c.ok(
@@ -98,7 +113,10 @@ m.test('老数据推断：有[图N]+inline图→inline；有整题图→whole；
     '有 [图N] 且有 inline 图源应优先推断 inline',
   )
   c.ok(FM.resolveFigureMode({ question: '题干', question_images: ['k'] }).mode === 'whole', '只有整题图应推断 whole')
-  c.ok(FM.resolveFigureMode({ question: '题干', question_inline_figures: [{ slot: 1, file_key: 'f' }] }).mode === 'none', '[图N] 缺失时不得仅凭 inline 图记录推断 inline')
+  // D-270 改口径：题干有文字 + 有内嵌切图 ⇒ 默认 inline（历史回填的切图无 [图N] 锚点也要出图）
+  const noMarker = FM.resolveFigureMode({ question: '题干', question_inline_figures: [{ slot: 1, file_key: 'f' }] })
+  c.ok(noMarker.mode === 'inline' && noMarker.withStem && !noMarker.withWhole,
+    'D-270：有文字+内嵌切图（无 [图N]）必须走 inline，不显示原始整题图')
   c.ok(!FM.resolveFigureMode({ question: '题干' }).explicit, '推断结果不得标成 explicit')
   // 非法显式值不崩，回退到推断（fail-closed）
   const bad = FM.resolveFigureMode({ figure_mode: 'DROP TABLE', question_images: ['k'] })

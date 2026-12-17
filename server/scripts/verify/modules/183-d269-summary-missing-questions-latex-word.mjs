@@ -55,8 +55,8 @@ m.test('A1 定档兜底：显式 none + 空题干 + 有整题图 ⇒ whole（有
   const s = read(FIG)
   c.ok(/const rescueWhole = mode === 'none' && question\.trim\(\) === '' && wholeKeys\.length > 0/.test(s),
     '🔴 D-269：resolveFigureMode 必须对「显式 none + 空题干 + 有整题图」兜底为 whole（否则该题整条消失）')
-  c.ok(/const resolved: FigureMode = rescueWhole \? 'whole' : mode/.test(s),
-    'resolved 必须把 rescueWhole 映射为 whole')
+  c.ok(/const resolved: FigureMode = .*rescueWhole \? 'whole' : mode/.test(s),
+    'resolved 必须把 rescueWhole 映射为 whole（D-270 起 inline 优先链在其前）')
   c.ok(/mode: resolved/.test(s) && /withStem: resolved === 'inline' \|\| resolved === 'none'/.test(s) &&
     /withWhole: resolved === 'whole' \|\| resolved === 'page'/.test(s),
     '返回必须走 resolved（withStem/withWhole 与最终 mode 一致，不能同时为 true）')

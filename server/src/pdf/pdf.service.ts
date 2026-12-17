@@ -15,7 +15,7 @@ import { practiceSpacePoints } from './question-space'
 // D-063：A4 / 页边距提到共用模块（一图一页与智能拼页同一套版面常量）
 import { A4_PT, PAGE_MARGIN } from './one-image-per-page'
 import { normalizeImageSource } from './image-normalize'
-import { splitQuestionRuns, hasInlineFigure } from '../shared/inline-figure-runs'
+import { splitQuestionRuns } from '../shared/inline-figure-runs'
 import { resolveFigureMode } from '../shared/question-figure-mode'
 import { reviewHintFor } from '../shared/review-hint'
 // D-089：库存的是 LaTeX 源码（前端 view 态转可读显示），PDF 文本块也必须先转可读，
@@ -190,18 +190,25 @@ export class PdfService {
           inlineFigs.forEach((f, i) => {
             if (f && typeof f.slot === 'number' && urls[i] && !keyBySlot.has(f.slot)) keyBySlot.set(f.slot, urls[i]!)
           })
-          if (hasInlineFigure(stem)) {
-            // D-075：题干里的 [图N] 原位切成文字块 + 图片单元，避免图统一堆到末尾。
-            // 无对应 URL 的标记由 splitQuestionRuns 原样留成文字（fail-closed，不拿邻图顶）。
-            splitQuestionRuns(stem, (slot) => keyBySlot.get(slot)).forEach((run, i) => {
-              if (run.kind === 'text') {
-                if (run.text.trim()) units.push({ id: `${it.id}#t-stem-${i}`, text: { lines: run.text.split('\n') }, groupKey, role: 'question', label, spacePt })
-              } else {
-                units.push({ id: `${it.id}#inline-${run.slot}`, url: run.ref, groupKey, role: 'question', label, spacePt })
-              }
-            })
-          } else {
-            units.push({ id: `${it.id}#t-stem`, text: { lines: stem.split('\n') }, groupKey, role: 'question', label, spacePt })
+          // D-075：题干里的 [图N] 原位切成文字块 + 图片单元，避免图统一堆到末尾。
+          // 无对应 URL 的标记由 splitQuestionRuns 原样留成文字（fail-closed，不拿邻图顶）。
+          const stemRuns = splitQuestionRuns(stem, (slot) => keyBySlot.get(slot))
+          const consumedSlots = new Set<number>()
+          let textRunIdx = 0
+          for (const run of stemRuns) {
+            if (run.kind === 'text') {
+              if (run.text.trim()) units.push({ id: `${it.id}#t-stem-${textRunIdx++}`, text: { lines: run.text.split('\n') }, groupKey, role: 'question', label, spacePt })
+            } else {
+              consumedSlots.add(run.slot)
+              units.push({ id: `${it.id}#inline-${run.slot}`, url: run.ref, groupKey, role: 'question', label, spacePt })
+            }
+          }
+          // 🔴 D-270：没有 [图N] 锚点的内嵌切图（历史回填/用户删了标记）也要显示：
+          //   按 slot 升序追加到题干文字之后，与前端 questionRichHtml（D-158）同口径。
+          //   否则 D-270 把这类题切到 inline 后，切图会整张丢失（只剩文字）。
+          const restSlots = [...keyBySlot.keys()].filter((s) => !consumedSlots.has(s)).sort((a, b) => a - b)
+          for (const slot of restSlots) {
+            units.push({ id: `${it.id}#inline-${slot}`, url: keyBySlot.get(slot)!, groupKey, role: 'question', label, spacePt })
           }
         }
         if (decision.withWhole) {
