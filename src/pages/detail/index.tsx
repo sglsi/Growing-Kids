@@ -684,9 +684,24 @@ export default function DetailPage() {
     }
   }
 
-  /** 来源②：从本题已有的题面图里选一张作为裁图源。多张时让用户点选。 */
+  /**
+   * 来源②：从本题已有的题面图里选一张作为裁图源。多张时让用户点选。
+   *
+   * 🔴 D-266（思傅 2026-12-17 真机验收）：只读 `question_image_urls` 会让有图的题弹
+   *   「本题没有题面图，请用相册/拍照加图」。两类反例：
+   *   ① `kind='image'` 图片条目（「只存图」入库后识别文字并保存）：主图在 `item.url`，
+   *      `content.question_images` 恒为空 ⇒ `question_image_urls` 也是空；
+   *   ② 旧版 question 条目把兜底图存 `content.images` → `item.image_urls`，同样不在
+   *      `question_image_urls` 里。
+   *   ⇒ 按「题面图专属 → 图片条目主图 → 旧版 images」取候选，全空才提示。
+   */
   const handleAddFigureFromQuestionImage = () => {
-    const urls = item?.question_image_urls || []
+    const urls: string[] = [...(item?.question_image_urls || [])].filter(Boolean)
+    if (!urls.length && item?.kind === 'image') {
+      const main = item.url || item.thumb_url
+      if (main) urls.push(main)
+    }
+    if (!urls.length && item?.image_urls?.length) urls.push(...item.image_urls.filter(Boolean))
     if (!urls.length) {
       Taro.showToast({ title: '本题没有题面图，请用相册/拍照加图', icon: 'none', duration: 2500 })
       return

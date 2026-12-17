@@ -10822,3 +10822,10 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **报告/图**：`docs/reports/增亮反射率归一化-D265-实现与实测-20261216.md`；对比图 `docs/reports/增亮反射率归一化-D265-第1..5页-旧增亮左新实现中目标右-20261216.jpg`；提案 `docs/design/method/proposals/P-107-增亮档反射率归一化与墨迹加深-D265.md`；规则/记忆已同步（`rules/04`、MEMORY.md、`.workbuddy/memory/2026-12-16.md`）。
 - **推送/开发版（2026-12-16 22:4x，思傅指示后）**：已 push `origin/main` 至 `cab7980`（含 D-264/D-265/M165 同步）；开发版已重传 **`2026.12.16.1`**（TOTAL 1,214,694 B，AppID `wx48bf5ba9bae0bf39`，IDE 端口 48969，`√ upload`，角标 `12-16 22:43 · cab7980`）；**未真机验收**（不宣称已上线可用）。
 - **体验版候选（2026-12-16 23:33，思傅指示「先推一次体验版」）**：发布态构建（`GK_PRIVACY_CHECK=1 pnpm build:weapp`，`__usePrivacyCheck__=true`、`libVersion=3.17.6`、`urlCheck=true`，23 处可选链修复）→ `release-check` **通过 15｜警告 2｜阻断 0**（角标 `8a4b99a`=HEAD）→ 上传 **`2026.12.16.2`**（TOTAL **1,215,725 B**，AppID `wx48bf5ba9bae0bf39`，端口 48969，`√ upload`，`islogin=true`）。**体验版槽位须 mp 后台人工「版本管理 → 开发版本 → 选为体验版本」**（无开放 API；体验成员在「成员管理 → 体验成员」加）；上传后已 `--revert` 回开发态并重建开发态包（角标 `8a4b99a`）。**真机验收仍未做**（不宣称已上线可用）；体验版直连生产后端、测试勿真登录。
+
+## D-266（2026-12-17）：图片条目点「从题面图裁图」误报「本题没有题面图」
+
+- **现象（思傅 2026-12-17 真机验收）**：新加入一道物理题（拍照存图 → 识别文字 → 核对 → 保存修改），点「＋ 从题面图裁图」弹 toast「本题没有题面图，请用相册/拍照加图」，但本题明显有题图。
+- **根因**：生产库该条 `timeline_items` 为 `kind='image'`（`content.question` 141 字、`content.question_images` 恒空、`question_inline_figures` 0；主图在 `file_key` → `item.url`，识别文字经 `handleSave` 写入 `content.question`）。`src/pages/detail/index.tsx` 的 `handleAddFigureFromQuestionImage()` 只读 `item.question_image_urls`（来自 `content.question_images`）⇒ 对 `kind=image` 图片条目与旧版 `content.images` 条目恒空，必弹提示。图片条目分支共用 `figureSection`，故入口可见但取不到源。
+- **修复（`src/pages/detail/index.tsx` 一处）**：候选源按「`question_image_urls`（题面图专属，保持第一优先）→ `kind==='image'` 主图 `item.url || item.thumb_url` → 旧版 `item.image_urls`」兜底，全部为空才弹原提示；单图直进编辑器 / 多图 actionSheet 不变。后端零改动（`update` 的 content 浅合并对 image 条目同样写 `question` / `question_inline_figures`，无需补接口）。
+- **门禁**：新增 `M180`（A1 三类来源 / A2 优先序 / B1 toast 不得早退 / C1 本台账）；`pnpm build:weapp` 重建并重出预览二维码，思傅扫码真机复验；⚠️ 未真机复验前不宣称已修复上线。
