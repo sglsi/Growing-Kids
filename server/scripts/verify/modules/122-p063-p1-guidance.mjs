@@ -26,17 +26,20 @@ const PROFILE = 'src/pages/profile/index.tsx'
 
 m.test('A1 帮助中心按任务组织、可搜索、问号直达', (c) => {
   const content = read(CONTENT)
-  for (const topic of ['input', 'edit', 'export', 'delete', 'account']) {
+  // P-114（D-273）：主题由 5 个扩为 11 个（delete 并入 edit/organize/library 的卡点与 FAQ）
+  for (const topic of ['start', 'input', 'split', 'import-doc', 'edit', 'organize', 'review', 'export', 'library', 'memory', 'account']) {
     c.ok(content.includes(`topic: '${topic}'`), `任务分类 ${topic} 须存在`)
   }
-  c.ok((content.match(/steps: \[/g) || []).length >= 5, '每类任务都要有可照做的步骤')
+  c.ok((content.match(/steps: \[/g) || []).length >= 11, '每类任务都要有可照做的步骤')
+  c.ok(/export function searchHelpTasks/.test(content), '帮助内容源须导出纯函数 searchHelpTasks')
   c.ok(!/提分|掌握度|智能水平|ZPD|打卡/.test(content), '帮助文案不得含禁用宣称词（M16）')
 
   const guide = code(GUIDE)
-  c.ok(/HELP_TASKS\.filter/.test(guide), '帮助中心须按关键词搜索任务')
+  c.ok(/HELP_TASKS\.filter/.test(guide), '直达折叠须从任务清单筛出当前主题')
   c.ok(/onInput=\{\(e\) => setKeyword/.test(guide), '搜索框须真接输入事件')
   c.ok(/router\.params\?\.topic/.test(guide), '须接收页内问号带来的 topic')
-  c.ok(/a\.topic === topic \? -1/.test(guide), '对应任务须置顶，不让用户自己翻长文')
+  c.ok(/searchHelpTasks\(keyword\)/.test(guide), '搜索须走 searchHelpTasks 纯函数（不再只 includes）')
+  c.ok(/HELP_TOPIC_IDS as string\[\]\)\.includes\(rawTopic\)/.test(guide), 'topic 须校验合法性后再定位')
   c.ok(/<Text className="block text-xl font-semibold text-foreground">学习手册<\/Text>/.test(guide),
     '保留既有「学习手册」标题（M48 D2 门禁），副标题说明帮助中心能力')
   c.ok(read(PROFILE).includes("url: '/pages/guide/index'"), '「我的」页固定入口仍在')
@@ -47,12 +50,12 @@ m.test('A2 页内问号覆盖录入/编辑/组卷三类情境', (c) => {
   c.ok(/Taro\.navigateTo/.test(entry) && /pages\/guide\/index/.test(entry), '问号须直达帮助中心')
   c.ok(/\?topic=\$\{topic\}/.test(entry), '问号须带情境参数')
 
+  // P-114（D-273）：按页面主任务校正 —— library 资料库 / subject 复习 / export 汇总 / input 录入 / edit 详情
   const pages = [
     ['src/pages/index/index.tsx', 'input'],
-    ['src/pages/library/index.tsx', 'input'],
-    ['src/pages/recognize/index.tsx', 'input'],
+    ['src/pages/library/index.tsx', 'library'],
     ['src/pages/detail/index.tsx', 'edit'],
-    ['src/pages/subject/index.tsx', 'export'],
+    ['src/pages/subject/index.tsx', 'review'],
     ['src/pages/summary/index.tsx', 'export'],
   ]
   for (const [f, topic] of pages) {
@@ -60,6 +63,10 @@ m.test('A2 页内问号覆盖录入/编辑/组卷三类情境', (c) => {
     c.ok(s.includes('import { HelpEntry }'), `${f} 须引入页内问号`)
     c.ok(s.includes(`<HelpEntry topic="${topic}"`), `${f} 须带正确的情境 topic=${topic}`)
   }
+  const rec = code('src/pages/recognize/index.tsx')
+  c.ok(rec.includes('import { HelpEntry }'), 'src/pages/recognize/index.tsx 须引入页内问号')
+  c.ok(/<HelpEntry topic=\{mode === 'split' \? 'split' : mode === 'doc' \? 'import-doc' : 'input'\} compact \/>/.test(rec),
+    '录入页须随模式动态：split → split / doc → import-doc / 其余 → input')
 })
 
 m.test('A3 情境提示：识别失败给两条路，不露技术细节', (c) => {

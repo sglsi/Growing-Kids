@@ -195,7 +195,14 @@ m.test('D2 学习手册内容覆盖四段方法说明与功能一览', (c) => {
     c.ok(g.includes(key), `缺少章节：${key}`)
   }
   c.ok(g.includes('不对学习效果或成绩作任何承诺'), '必须写明不承诺效果（合规定位）')
-  c.ok(!g.includes('navigateTo') && !g.includes('request('), '纯静态页：无跳转、无网络请求')
+  // P-114（D-273）修订：加「去这里」后不再断言无 navigateTo；改为零网络 + 跳转只到已注册路由、tab 走 switchTab
+  c.ok(!/Taro\.request\(|wx\.request\(|\bfetch\(/.test(g), '纯静态页：无网络请求')
+  c.ok(/TAB_ROUTES\.includes\(t\.go\.route\)/.test(g) && /Taro\.switchTab\(\{ url \}\)/.test(g) && /Taro\.navigateTo\(\{ url \}\)/.test(g),
+    '跳转分流：tab 页走 switchTab（不带 query）、非 tab 页走 navigateTo')
+  const cfg = read(CONFIG)
+  const navUrls = [...g.matchAll(/url:\s*'(\/pages\/[^']+)'/g)].map((x) => x[1].slice(1))
+  c.ok(navUrls.length > 0 && navUrls.every((u) => cfg.includes(`'${u}'`)), '字面量跳转只到已注册页面')
+  c.ok(g.includes('/pages/profile/index'), '底部反馈入口指向已注册的「我的」页')
 })
 
 export default m

@@ -2464,7 +2464,8 @@ export default function RecognizePage() {
     >
       <View className="px-4 pt-4 pb-40" style={{ paddingBottom: kb.bottomPadding }}>
         {/* P-063 P1：页内问号直达录入帮助；识别失败就地给「只存图 / 重拍」两条路 */}
-        <View className="flex flex-row justify-end mb-2"><HelpEntry topic="input" compact /></View>
+        {/* P-114（D-273）：录入页随模式直达 —— 快速录入 input / 题答分传 split / 导入文档 import-doc */}
+        <View className="flex flex-row justify-end mb-2"><HelpEntry topic={mode === 'split' ? 'split' : mode === 'doc' ? 'import-doc' : 'input'} compact /></View>
         {/* D-125：恢复了上次未完成的录入。明说「恢复了什么、什么时候的」，不搞悄悄恢复；
             不想接着做就点「丢弃」——一键清本地快照，不影响任何已入库的数据。 */}
         {restoredAt ? (

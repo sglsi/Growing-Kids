@@ -1,16 +1,28 @@
 import { useState } from 'react'
 import { View, Text, ScrollView } from '@tarojs/components'
-import { useRouter } from '@tarojs/taro'
+import Taro, { useRouter } from '@tarojs/taro'
 import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 import { useFontScaleClass } from '@/services/font-scale'
-import { HELP_TASKS, HELP_TOPIC_LABEL, type HelpTopic } from '@/constants/help-content'
+import { BRAND_TEXT } from '@/lib/theme'
+import {
+  HELP_TASKS,
+  HELP_TOPIC_IDS,
+  HELP_TOPIC_LABEL,
+  TAB_ROUTES,
+  searchHelpTasks,
+  type HelpTask,
+  type HelpTopic,
+} from '@/constants/help-content'
 
 /**
  * 学习手册 / 帮助中心（原拟名「功能一览」，按内容实质改名）。
  *
- * P-063 P1：从「设计来由 + 功能一览」升级为**按任务组织、可搜索**的帮助中心：
- *  - 页内问号带 topic 跳来，对应任务置顶并写明「已定位到」；
- *  - 搜索只过滤任务章节，按「用户要做的事」给具体步骤。
+ * P-063 P1：从「设计来由 + 功能一览」升级为**按任务组织、可搜索**的帮助中心；
+ * P-114（D-273）：任务卡五段（一句话 / 步骤 / 做完的样子 / 常见卡点 / 去这里 + 常见问题），
+ *  - 页内问号带 topic 跳来：**只展开对应任务**，其余收进「其他任务（N）」可展开；
+ *  - 搜索走 help-content 的纯函数 searchHelpTasks（归一化 + 同义词 + 权重），无结果给 3 个推荐；
+ *  - 「去这里」：tab 页只能 Taro.switchTab 且不带 query，非 tab 页 Taro.navigateTo。
  *
  * 合规边界（个人主体 + 教育信息服务类目）：
  *  - 文案保持中性，不写课程化、培训化或结果承诺类的表述（禁用词以 M16 为准）；
@@ -73,7 +85,7 @@ const SECTIONS: Section[] = [
       '拍下来：拍照整理题目，识别成可编辑文字，题图同存，支持数学等特殊符号。',
       '理一理：图片可裁剪、旋转、高清处理、文字识别；默认不改动原图，处理结果另存，原图保留。',
       '收起来：按学科、年级、存储时间归档保存，支持关键词与标签查找。',
-      '标一标：重点题、错题加入复习本，按 1/3/7/14/28 天安排回顾，做对做错各记一次。',
+      '标一标：重点题、错题加入复习本，按固定间隔安排回顾，做对做错各记一次。',
       '带出去：选中条目合成 PDF 或 Word，可只生成题目、也可题目与解答合并，便于打印或在别的设备上查看。',
       '存资料：上传并整理各类学习资料，按学科归类，日后查阅。',
       '记生活：日常、心得、感悟分类记录，按时间与关键词翻看。',
@@ -81,19 +93,90 @@ const SECTIONS: Section[] = [
   },
 ]
 
+/** 任务卡：一句话 / 步骤 / 做完的样子 / 常见卡点（默认收起）/ 常见问题（默认收起）/ 去这里 */
+function TaskCard({ t, onGo }: { t: HelpTask; onGo: (t: HelpTask) => void }) {
+  const [showPitfalls, setShowPitfalls] = useState(false)
+  const [showFaq, setShowFaq] = useState(false)
+  return (
+    <View id={`help-${t.topic}`} className="mt-5 rounded-2xl border border-border p-4">
+      <Text className="block text-base font-semibold text-foreground">{t.title}</Text>
+      <Text className="mt-1 block text-sm font-medium text-foreground">{t.lead}</Text>
+      {t.steps.map((s, i) => (
+        <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">{`${i + 1}. ${s}`}</Text>
+      ))}
+      <View className="mt-3 rounded-xl bg-muted px-3 py-2">
+        <Text className="block text-xs leading-5 text-foreground">{`做完的样子：${t.done}`}</Text>
+      </View>
+
+      <View className="mt-2" onClick={() => setShowPitfalls((v) => !v)}>
+        <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
+          {showPitfalls ? '收起常见卡点' : '常见卡点（点开看）'}
+        </Text>
+      </View>
+      {showPitfalls && t.pitfalls.map((p, i) => (
+        <Text key={i} className="mt-1 block text-xs leading-5 text-muted-foreground">{`· ${p}`}</Text>
+      ))}
+
+      {t.faq && t.faq.length > 0 && (
+        <View className="mt-2">
+          <View onClick={() => setShowFaq((v) => !v)}>
+            <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
+              {showFaq ? '收起常见问题' : `常见问题（${t.faq.length} 条，点开看）`}
+            </Text>
+          </View>
+          {showFaq && t.faq.map((f, i) => (
+            <View key={i} className="mt-1">
+              <Text className="block text-xs font-medium text-foreground">{`问：${f.q}`}</Text>
+              <Text className="mt-1 block text-xs leading-5 text-muted-foreground">{`答：${f.a}`}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {t.go && (
+        <Button className="mt-3 h-10 rounded-xl" onClick={() => onGo(t)}>
+          <Text className="block text-sm">{t.go.label}</Text>
+        </Button>
+      )}
+    </View>
+  )
+}
+
 export default function GuidePage() {
   const fontClass = useFontScaleClass()
   const router = useRouter()
-  const topic = (router.params?.topic || '') as HelpTopic
+  const rawTopic = router.params?.topic || ''
+  const initialTopic = (HELP_TOPIC_IDS as string[]).includes(rawTopic) ? (rawTopic as HelpTopic) : ''
   const [keyword, setKeyword] = useState('')
+  const [focus, setFocus] = useState<HelpTopic | ''>(initialTopic)
+  const [showAll, setShowAll] = useState(false)
 
   const q = keyword.trim()
-  const tasks = HELP_TASKS.filter((t) =>
-    !q || `${t.title}${t.lead}${t.steps.join('')}`.includes(q))
-  // 页内问号直达：把对应任务排到最前，其余顺序不变
-  const ordered = topic
-    ? [...tasks].sort((a, b) => (a.topic === topic ? -1 : b.topic === topic ? 1 : 0))
-    : tasks
+  const found = searchHelpTasks(keyword)
+  const folded = !q && !!focus && !showAll
+  const visible = q
+    ? found.tasks
+    : folded
+      ? HELP_TASKS.filter((t) => t.topic === focus)
+      : HELP_TASKS
+  const othersCount = folded ? HELP_TASKS.length - visible.length : 0
+
+  const goTask = (t: HelpTask) => {
+    if (!t.go) return
+    const url = `/${t.go.route}`
+    // tab 页只能 switchTab 且不带 query；非 tab 页 navigateTo
+    if (TAB_ROUTES.includes(t.go.route)) {
+      Taro.switchTab({ url })
+    } else {
+      Taro.navigateTo({ url })
+    }
+  }
+
+  const pickFallback = (id: HelpTopic) => {
+    setKeyword('')
+    setFocus(id)
+    setShowAll(false)
+  }
 
   return (
     <View className={`min-h-screen bg-background ${fontClass}`}>
@@ -111,28 +194,51 @@ export default function GuidePage() {
             onInput={(e) => setKeyword(e.detail.value)}
           />
 
-          {topic && HELP_TOPIC_LABEL[topic] ? (
+          {focus && !q && HELP_TOPIC_LABEL[focus] ? (
             <View className="mt-3 rounded-xl bg-muted px-3 py-2">
-              <Text className="block text-sm text-foreground">已定位到：{HELP_TOPIC_LABEL[topic]}</Text>
+              <Text className="block text-sm text-foreground">已定位到：{HELP_TOPIC_LABEL[focus]}</Text>
             </View>
           ) : null}
 
-          {ordered.length ? (
-            ordered.map((t) => (
-              <View key={t.topic} id={`help-${t.topic}`} className="mt-5 rounded-2xl border border-border p-4">
-                <Text className="block text-base font-semibold text-foreground">{t.title}</Text>
-                <Text className="mt-1 block text-sm font-medium text-foreground">{t.lead}</Text>
-                {t.steps.map((s, i) => (
-                  <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">{`${i + 1}. ${s}`}</Text>
-                ))}
-              </View>
-            ))
+          {q && found.tasks.length > 0 ? (
+            <Text className="mt-3 block text-xs text-muted-foreground">{`找到 ${found.tasks.length} 条相关任务`}</Text>
+          ) : null}
+
+          {visible.length ? (
+            <>
+              {visible.map((t) => (
+                <TaskCard key={t.topic} t={t} onGo={goTask} />
+              ))}
+              {folded && othersCount > 0 && (
+                <View className="mt-5 rounded-2xl border border-border p-4">
+                  <Text className="block text-sm text-foreground">{`其他任务（${othersCount}）`}</Text>
+                  <View className="mt-2" onClick={() => setShowAll(true)}>
+                    <Text className="block text-sm" style={{ color: BRAND_TEXT }}>展开全部</Text>
+                  </View>
+                </View>
+              )}
+            </>
           ) : (
             <View className="mt-5 rounded-2xl border border-border p-4">
-              <Text className="block text-sm text-foreground">没有匹配的帮助条目</Text>
-              <Text className="mt-1 block text-sm text-muted-foreground">换个词试试，或清空搜索看全部类别。</Text>
+              <Text className="block text-sm text-foreground">没有匹配的帮助条目，试试这些：</Text>
+              {found.fallback.map((id) => (
+                <View key={id} className="mt-2" onClick={() => pickFallback(id)}>
+                  <Text className="block text-sm" style={{ color: BRAND_TEXT }}>{`· ${HELP_TOPIC_LABEL[id]}`}</Text>
+                </View>
+              ))}
+              <Text className="mt-2 block text-xs text-muted-foreground">也可以换个词再搜，或清空搜索看全部任务。</Text>
             </View>
           )}
+
+          <View className="mt-6 rounded-2xl border border-border p-4">
+            <Text className="block text-sm font-semibold text-foreground">没找到答案？</Text>
+            <Text className="mt-1 block text-xs leading-5 text-muted-foreground">
+              识别不准、用起来别扭，或有想加的功能，到「我的」最下面「意见与建议」告诉我，只有开发者本人能看到。
+            </Text>
+            <View className="mt-2" onClick={() => Taro.navigateTo({ url: '/pages/profile/index' })}>
+              <Text className="block text-sm" style={{ color: BRAND_TEXT }}>去「我的 → 意见与建议」</Text>
+            </View>
+          </View>
 
           <View className="mt-6 rounded-2xl border border-border p-4">
             <Text className="block text-sm font-semibold text-foreground">为什么这样设计</Text>
