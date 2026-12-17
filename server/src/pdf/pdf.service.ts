@@ -489,7 +489,7 @@ export class PdfService {
           if (am) rows.push({ key: `__label:${g}:answer`, width: am.width, height: am.height, kind: 'label' })
         }
         const d = byUnit.get(u.id)
-        // D-272：标 figure=true 的才是真实图片行（文本块渲染的位图不标），同题同角色多图可并排
+        // D-272：标 figure=true 的才是真实图片行（文本块渲染的位图不标），同题题干多图可并排（答案不并排）
         if (d) rows.push({ key: d.key, width: d.width, height: d.height, kind: u.role, figure: !isTextUnit(u) })
       }
       // D-088：练习卷在「题面 → 答案」之间留做题空白（选择 24pt / 应用 96pt）。
@@ -618,7 +618,7 @@ export class PdfService {
     ]
 
     let heightSum = 0
-    // D-272：Word 里同题连续同角色多张图片走「无边框表格」并排（单图仍走原段落）。
+    // D-272：Word 里同题连续题干多张图片走「无边框表格」并排（答案图/单图仍走原段落竖排）。
     // 判据与 PDF 共用 planImageRow（只差单位：DOCX 为 px @96dpi）；并排缩得太小则回退竖排。
     const DOCX_ROW_GAP = 10 // px
     const DOCX_MIN_ROW_H = Math.round(MIN_IMAGE_ROW_HEIGHT_PT * (96 / 72)) // 72pt → 96px
@@ -753,8 +753,13 @@ export class PdfService {
         }
         continue
       }
-      // 图片单元：同 role 连续的缓冲成组（题面归题面、答案归答案，不混排）
-      if (pending.length && pending[0].role !== unit.role) flushImages()
+      // D-272：只有题干（question）图片缓冲成组并排；答案/解析图片一律单独一段竖排
+      //   （思傅 2026-12-17 修订：答案不用并排，只用将题目中的图片并排即可）
+      if (unit.role !== 'question') {
+        flushImages()
+        pushSingle(unit)
+        continue
+      }
       pending.push(unit)
     }
     flushImages()

@@ -7,12 +7,13 @@
 // ── 修复口径（D-272 / P-113）───────────────────────────────────────────────
 //   ① question-block-layout：RowInput 加 figure?: boolean（仅真实图片标 true，文本块位图不标）；
 //      新增 planImageRow（等行高、不放大、不超宽；行高 < 72pt 或 < 单张竖排高度 50% 返回 null）；
-//      区块内连续同 role 的多张 figure 贪心并排成一行（PlacedRow.cells），其余行原样单行；
+//      区块内连续题干（question）的多张 figure 贪心并排成一行（PlacedRow.cells），答案（answer）
+//      与其余行原样单行（思傅 2026-12-17 修订：答案不用并排，只题目中的图片并排）；
 //      allowSplit / 旧模式均按「视觉行」排版，非 split 模式压缩时 cells 等比同步压缩。
 //   ② pdf.service PDF：rows 标 figure: !isTextUnit(u)；draw 循环支持 r.cells（逐格计算位置/面积）。
-//   ③ pdf.service Word：连续同 role 图片缓冲成组，组内用 planImageRow（px 口径）并排，
+//   ③ pdf.service Word：仅连续题干图片缓冲成组（答案直接 pushSingle 竖排），组内用 planImageRow 并排，
 //      写入无边框表格（Table/TableRow/TableCell，TableBorders.NONE，列宽含 gap）；
-//      并排缩得太小或表格写失败回退原单图段落；text 文本块/role 切换前 flush 缓冲。
+//      并排缩得太小或表格写失败回退原单图段落；答案图直接 pushSingle 竖排；text 文本块前 flush 缓冲。
 //   ④ 未改库数据、未改接口/前端。
 //
 // ── 锁什么 ──────────────────────────────────────────────────────────────────
@@ -20,7 +21,7 @@
 //   A2 PDF 链：figure 标记 + cells 绘制分支
 //   A3 Word 链：Table/TableBorders.NONE + 缓冲冲刷 + planImageRow + 回退单图
 //   B1 并排动态：3 图并排一行、等高、x 递增不重叠、总宽 ≤ bin.width
-//   B2 角色分组：question 组与 answer 组不混排（各成自己的并行）
+//   B2 角色口径：question 组并排、answer 组保持单图竖排（不并为并行）
 //   B3 阈值：宽图不硬并排（planImageRow=null）；永不放大（h ≤ 最小原图高）
 //   B4 位置/跨页：含 cells 的视觉行不越界、不重叠；allowSplit 跨页保持原文顺序
 //   C1 台账 D-272 + 提案 P-113 + 报告在场
@@ -81,18 +82,19 @@ m.test('A2 PDF 链：只标真实图片 figure + 绘制支持 cells', (c) => {
     '布局分组逻辑只在 question-block-layout 单真源，不在 pdf.service 重写')
   const layout = read(LAYOUT)
   c.ok(/function buildFlowRows/.test(layout) &&
-    /if \(!valid\(nx\) \|\| !nx\.figure \|\| nx\.kind !== role\) break/.test(layout),
-    '只有连续同 role 的 figure 行才并排（题面/答案不混排）')
+    /r\.figure && r\.kind === 'question'/.test(layout) &&
+    /if \(!valid\(nx\) \|\| !nx\.figure \|\| nx\.kind !== 'question'\) break/.test(layout),
+    '只有连续题干的 figure 行才并排（答案图不并排）')
 })
 
-m.test('A3 Word 链：同角色连续图片缓冲 → 无边框表格并排（失败回退单图）', (c) => {
+m.test('A3 Word 链：仅连续题干图片缓冲 → 无边框表格并排（答案竖排、失败回退单图）', (c) => {
   const s = read(PDF)
   const docxPart = s.slice(s.indexOf('async combineIntoDocx('), s.indexOf('/** 归档进文档页'))
   c.ok(/Table, TableRow, TableCell, TableBorders, WidthType/.test(s),
     'Word 并排必须使用 docx 的 Table/TableRow/TableCell 等导出')
   c.ok(/const flushImages = \(\) => \{/.test(docxPart), 'Word 链必须有图片缓冲冲刷函数')
-  c.ok(/pending\[0\]\.role !== unit\.role\) flushImages\(\)/.test(docxPart),
-    'role 切换前必须冲刷缓冲（题面/答案不混排）')
+  c.ok(/if \(unit\.role !== 'question'\) \{[\s\S]{0,140}flushImages\(\)[\s\S]{0,80}pushSingle\(unit\)/.test(docxPart),
+    '答案/解析图片不得进并排缓冲，必须直接走单图竖排段落')
   c.ok(/isTextUnit\(unit\)\) \{[\s\S]{0,120}flushImages\(\)/.test(docxPart),
     '文本块会打断连续性，进入文本块前必须冲刷已缓冲图片')
   c.ok(/borders: TableBorders\.NONE/.test(docxPart) && /columnWidths: cols/.test(docxPart) &&
@@ -140,7 +142,7 @@ m.test('B1 动态并排：3 张等比例图 → 一行 cells、等高、不重�
   c.ok(rows[0].key === 'l' && rows[1].key === 't', '标签/题干文本行在并排行之前且顺序不变')
 })
 
-m.test('B2 角色分组：question 组与 answer 组各自并排、互不混排', async (c) => {
+m.test('B2 角色口径：question 组并排、answer 组保持竖排（不并为并行）', async (c) => {
   const { layoutQuestionBlocks } = await loadTs(LAYOUT, 'd272-layout')
   const bin = { width: 520, height: 740 }
   const blocks = [
@@ -155,9 +157,18 @@ m.test('B2 角色分组：question 组与 answer 组各自并排、互不混排'
   const pages = layoutQuestionBlocks(blocks, bin, { allowSplit: true })
   const rows = pages.flatMap((p) => p.blocks.flatMap((b) => b.rows))
   const grouped = rows.filter((r) => Array.isArray(r.cells))
-  c.eq(grouped.length, 2, '题面 2 图 + 答案 2 图必须形成 2 个独立并行，不能 4 图混排一行')
-  c.ok(grouped[0].cells.every((x) => x.key.startsWith('q#')) && grouped[0].kind === 'question', '首行是题面组')
-  c.ok(grouped[1].cells.every((x) => x.key.startsWith('a#')) && grouped[1].kind === 'answer', '次行是答案组')
+  c.eq(grouped.length, 1, '只有题面 2 图并为 1 个并行；答案 2 图不得并排')
+  c.ok(grouped[0].cells.every((x) => x.key.startsWith('q#')) && grouped[0].kind === 'question', '并行只含题面图')
+  const ansRows = rows.filter((r) => r.key.startsWith('a#'))
+  c.eq(ansRows.length, 2, '答案 2 张图必须各自单行（2 个视觉行）')
+  c.ok(ansRows.every((r) => !r.cells && r.kind === 'answer'), '答案行不得带 cells')
+  c.ok(ansRows.map((r) => r.key).join(',') === 'a#1,a#2', '答案图保持原顺序竖排（可跨页续排）')
+  // 仅答案多图、无题面图：同样不得并排
+  const onlyAns = layoutQuestionBlocks([{ key: 'q2', label: '', rows: [
+    { key: 'a#3', width: 260, height: 240, kind: 'answer', figure: true },
+    { key: 'a#4', width: 260, height: 240, kind: 'answer', figure: true },
+  ] }], bin, { allowSplit: true }).flatMap((p) => p.blocks.flatMap((b) => b.rows))
+  c.ok(onlyAns.length === 2 && onlyAns.every((r) => !r.cells), '纯答案多图也不并排')
   // 文本块不并排
   const rows2 = [
     { key: 't1', width: 1400, height: 300, kind: 'question' },

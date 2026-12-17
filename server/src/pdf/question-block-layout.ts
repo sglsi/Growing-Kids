@@ -21,7 +21,7 @@ export interface RowInput {
   height: number
   /** label 是题号/「解答」标签；space 是做题空白（无图，只占位） */
   kind?: 'label' | 'question' | 'answer' | 'space'
-  /** D-272：真实图片行（文本块渲染的白底位图不标），连续同 role 的多图可并排 */
+  /** D-272：真实图片行（文本块渲染的白底位图不标），连续题干多图可并排（答案不并排） */
   figure?: boolean
 }
 
@@ -161,8 +161,9 @@ interface FlowRow {
 
 /**
  * D-272：区块内按输入顺序流式分组成「视觉行」：
- * - 连续同 role（question / answer）的 figure 图片：贪心把能并排的尽量排成一行；
- * - 其余行（标签 / 文本块位图 / 做题空白 / 单独图片）保持一行一个，顺序不变。
+ * - 连续题干（question）的 figure 图片：贪心把能并排的尽量排成一行；
+ *   答案（answer）图片**不并排**，一律保持一行一张竖排（思傅 2026-12-17 修订）；
+ * - 其余行（标签 / 文本块位图 / 做题空白 / 单图 / 答案图）保持一行一个，顺序不变。
  */
 function buildFlowRows(rows: RowInput[], bin: Bin, maxH: number, gap: number): FlowRow[] {
   const out: FlowRow[] = []
@@ -174,12 +175,12 @@ function buildFlowRows(rows: RowInput[], bin: Bin, maxH: number, gap: number): F
       i += 1
       continue
     }
-    if (r.figure && (r.kind === 'question' || r.kind === 'answer')) {
+    if (r.figure && r.kind === 'question') {
       const role = r.kind
       let j = i + 1
       while (j < rows.length) {
         const nx = rows[j]
-        if (!valid(nx) || !nx.figure || nx.kind !== role) break
+        if (!valid(nx) || !nx.figure || nx.kind !== 'question') break
         j += 1
       }
       let start = i
@@ -255,7 +256,7 @@ export function layoutQuestionBlocks(
   // 一题的多行按序流式排布：本页放得下就接着放（短题自然合并同页），
   // 放不下就换页续排（长解答占两页）。绝不分栏、绝不重排、绝不压缩题图。
   // 题号标题（label:…:title）只在该题第一次出现时放一次，续页不重复。
-  // D-272：同题同 role 的多张图片在 buildFlowRows 中合并为一行并排（视觉行）。
+  // D-272：同题题干多张图片在 buildFlowRows 中合并为一行并排（视觉行）；答案图保持竖排。
   if (options.allowSplit) {
     for (const b of blocks) {
       const flow = buildFlowRows(b.rows || [], bin, maxH, rowGap)
