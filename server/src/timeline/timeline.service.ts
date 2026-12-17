@@ -356,16 +356,40 @@ export class TimelineService {
       //   复习本默认按「到期先后」——按加入时间倒序等于「谁最近进本谁排前」，
       //   与「该复习谁」毫无关系，天然形成块状 + 集中，与间隔/交错都相反（GK-SRS-20b C5）。
       //   ASC 在 Postgres 里 NULL 自然垫底（已毕业/未排程排最后），正是想要的顺序。
+      // 🔴 D-271：所有排序末尾必须补 `id desc` 稳定 tie-break。
+      //   created_at 大量同值（批量导入/脚本回填同一毫秒）、next_review_at 也大量同一天；
+      //   只按带并列值的列排序时，PostgREST 对每一页是独立查询，并列行顺序可变
+      //   ⇒ 翻页时同一行在相邻页重复出现、另一行整条丢掉（真机 46/47「最后一道加载不出来」）。
       if (scope === 'review' && query.sort !== 'added') {
         q = q
           .order('next_review_at', { ascending: true })
           .order('added_to_review_at', { ascending: false })
+          .order('id', { ascending: false })
       } else {
         const orderField = scope === 'review' ? 'added_to_review_at' : 'created_at'
-        q = q.order(orderField, { ascending: false })
+        q = q
+          .order(orderField, { ascending: false })
+          .order('id', { ascending: false })
       }
       const { data, error, count } = await q.range(from, to)
-      if (error) throw new Error(error.message)
+      if (error) {
+        // 🔴 D-271：PostgREST 在 offset 超出总行数时返回 416/PGRST103
+        //   （message: Requested range not satisfiable）。旧实现一律 throw ⇒ HTTP 500
+        //   ⇒ 前端只看到「加载更多失败，请重试」并停在 (n/total) 死循环重试。
+        //   这里返回「空页 + 真实总数」：客户端即可正常收尾到「已经到底啦」。
+        const msg = String(error.message || '')
+        if ((error as { code?: string }).code === 'PGRST103' || /range not satisfiable/i.test(msg)) {
+          let cq: any = applyCommon(client.from(TABLE).select('id', { count: 'exact', head: true }))
+          if (gradeFilter && gradeFilter.length) {
+            const inClause = `grade.in.(${gradeFilter.join(',')})`
+            cq = cq.or(includeNullGrade ? `${inClause},grade.is.null` : inClause)
+          }
+          const { count: realCount, error: countErr } = await cq
+          if (countErr) throw new Error(countErr.message)
+          return { rows: [], total: realCount || 0 }
+        }
+        throw new Error(msg)
+      }
       return { rows: (data || []) as unknown as TimelineItem[], total: count || 0 }
     }
 

@@ -97,6 +97,9 @@ export default function IndexPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const inboxPageRef = useRef(1)
   const loadingMoreRef = useRef(false)
+  /** D-271：loadMoreInbox 里判断「这一页有没有新增」要用最新已渲染列表（闭包里的 inbox 可能落后） */
+  const inboxRef = useRef<TimelineItem[]>([])
+  useEffect(() => { inboxRef.current = inbox }, [inbox])
   const [busy, setBusy] = useState(false)
   // 登录态（顶部入口展示）
   const [auth, setAuth] = useState<AuthState | null>(getAuthState())
@@ -458,10 +461,16 @@ export default function IndexPage() {
         pageSize: INBOX_PAGE_SIZE,
       })
       if (seq !== loadSeqRef.current) return
-      setInbox((prev) => {
-        const seen = new Set(prev.map((x) => x.id))
-        return [...prev, ...res.list.filter((x) => !seen.has(x.id))]
-      })
+      const prev = inboxRef.current
+      const seen = new Set(prev.map((x) => x.id))
+      const fresh = res.list.filter((x) => !seen.has(x.id))
+      if (!fresh.length) {
+        // D-271：空页/全部与已加载重复 ⇒ 已到末页（或翻页期间数据变动让旧 total 虚高）。
+        // 收敛到当前已加载条数，底部切「已经到底啦」；不再停在（n/n+1）反复请求越界页（416）。
+        setInboxTotal(prev.length)
+        return
+      }
+      setInbox([...prev, ...fresh])
       setInboxTotal(res.total)
       inboxPageRef.current = nextPage
     } catch (e) {

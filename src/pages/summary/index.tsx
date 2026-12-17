@@ -1,6 +1,6 @@
 import { View, Text, ScrollView } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import SegmentedTabs from '@/components/segmented-tabs'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -85,8 +85,17 @@ export default function SummaryPage() {
   /**
    * P-036 D1：手动选中模式。null=条件收题（本页原逻辑）；
    * string[]=从复习本带来的勾选题目 ids，只对这些题预览与导出。
+   * D-271：初始值同步读取 pendingIds——避免首帧先按条件跑一次 preview，
+   * 与随后进入的手动预览并发、迟到的空结果把勾选结果覆盖成空（导出报「没有可打印项」）。
    */
-  const [manualIds, setManualIds] = useState<string[] | null>(null)
+  const [manualIds, setManualIds] = useState<string[] | null>(() => {
+    const pending = cacheGet<string[]>('summary:pendingIds')
+    return pending && pending.length ? pending : null
+  })
+  /** D-271：预览请求序号——筛选连点/首帧与手动切换并发时，只允许最新一发写回 questions/loading */
+  const previewSeqRef = useRef(0)
+  // D-271：初始 state 已接住 pendingIds，挂载后立即删掉缓存（防直接打开汇总页时误用旧勾选）
+  useEffect(() => { cacheDel('summary:pendingIds') }, [])
 
   /**
    * 按当前筛选条件拉取题目。
@@ -97,8 +106,50 @@ export default function SummaryPage() {
    * 现在改为**进页面自动生成一次**、改筛选条件也自动重生成，页面永远有内容或明确的空态。
    */
   const preview = async () => {
+    const seq = ++previewSeqRef.current
     setLoading(true)
     try {
+      if (manualIds) {
+        // P-036 D1 手动选中：只保留从复习本带来的 ids，保持用户勾选语义，
+        // 不套时间/学科/出本筛选，也不先发「最近 100 条」列表请求（D-271）：
+        // 一次列表请求失败或迟到，就会把整段预览 catch 成空/覆盖勾选结果
+        // ⇒ 导出按钮报「勾选的内容没有可打印项」。
+        // D-142：勾选里既有题目也有「以图片形式保存」的整页图（kind=image），
+        // 不能再按 kind 砍掉图片；缺项逐条补详情，保证「勾了几条就预览几条」。
+        const listKey = cacheListKey('tl', { scope: 'recent', subjectId: activeSubject || '', pageSize: 100 })
+        const cached = cacheGet<Paged<TimelineItem>>(listKey)
+        const byId = new Map((cached?.list || []).map((it) => [it.id, it]))
+        const missing = manualIds.filter((id) => !byId.has(id))
+        if (missing.length) {
+          // 限并发 6 + 失败重试 1 次：41 条一次并发在真机弱网会挤占连接排队超时；
+          // 逐条 catch 不让一条失败拖垮整批（结果按原勾选顺序回填）。
+          const details: Array<TimelineItem | null> = new Array(missing.length).fill(null)
+          let cursor = 0
+          const worker = async () => {
+            while (cursor < missing.length) {
+              const idx = cursor++
+              const id = missing[idx]!
+              for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                  details[idx] = await fetchTimelineDetail(id)
+                  break
+                } catch (e) {
+                  console.warn('[summary] 勾选项详情加载失败', id, e)
+                }
+              }
+            }
+          }
+          await Promise.all(Array.from({ length: Math.min(6, missing.length) }, () => worker()))
+          for (const d of details) if (d) byId.set(d.id, d)
+        }
+        const list = manualIds.map((id) => byId.get(id)).filter((it): it is TimelineItem => !!it)
+        if (seq !== previewSeqRef.current) return
+        if (list.length < manualIds.length) {
+          Taro.showToast({ title: `有 ${manualIds.length - list.length} 条暂未加载，请稍后重试`, icon: 'none' })
+        }
+        setQuestions(list)
+        return
+      }
       // 数据源为 timeline（kind=question），已掌握过滤与学科筛选在后端，时间窗在前端
       const { start, end } = getDateRange(range, latestTimestamp)
       // SWR：重复预览同一筛选时先读缓存（写操作已失效 tl 域，拿到即最新）
@@ -110,49 +161,32 @@ export default function SummaryPage() {
           subjectId: activeSubject || undefined,
           pageSize: 100,
         })
+        if (seq !== previewSeqRef.current) return
         cacheSet(listKey, res)
       }
       let list = res.list
-      if (manualIds) {
-        // P-036 D1 手动选中：只保留从复习本带来的 ids，保持用户勾选语义，
-        // 不套时间/学科/出本筛选。
-        // D-142：勾选里既有题目也有「以图片形式保存」的整页图（kind=image），
-        // 不能再按 kind 砍掉图片；第一页 recent 取不到的 id（分页/筛选外）逐条补详情，
-        // 保证「勾了几条就预览几条」，不再出现 3 条只显示 1 条。
-        const byId = new Map(list.map((it) => [it.id, it]))
-        const missing = manualIds.filter((id) => !byId.has(id))
-        if (missing.length) {
-          const details = await Promise.all(missing.map((id) =>
-            fetchTimelineDetail(id).catch((e) => {
-              console.warn('[summary] 勾选项详情加载失败，已跳过预览', id, e)
-              return null
-            }),
-          ))
-          for (const d of details) if (d) byId.set(d.id, d)
-        }
-        list = manualIds.map((id) => byId.get(id)).filter((it): it is TimelineItem => !!it)
-      } else {
-        // 条件收题仍是题目语义（整页图片不按知识点成卷）
-        list = list.filter((it) => it.kind === 'question')
-        // 自动模式：首次预览时把最新一条记录为锚点
-        if (!latestTimestamp && range === 'auto' && list[0]) {
-          setLatestTimestamp(list[0].created_at)
-        }
-        // 🔴 D-112：范围恒为复习本内——毕业/暂停移出的题不进汇总，
-        //    除非用户又重新移入复习本（重新移入后 in_review_book=true 自然进范围）。
-        // 开关筛「家长手标的已掌握」(mastered)：关=排除，开=纳入。
-        // 参数名 include_mastered 保留兼容，语义回到 D-095 之前的本义。
-        list = list.filter((it) => it.in_review_book)
-        if (!includeMastered) list = list.filter((it) => !it.mastered)
-        if (start) list = list.filter((it) => it.created_at >= start)
-        if (end) list = list.filter((it) => it.created_at <= end)
+      // 条件收题仍是题目语义（整页图片不按知识点成卷）
+      list = list.filter((it) => it.kind === 'question')
+      // 自动模式：首次预览时把最新一条记录为锚点
+      if (!latestTimestamp && range === 'auto' && list[0]) {
+        setLatestTimestamp(list[0].created_at)
       }
+      // 🔴 D-112：范围恒为复习本内——毕业/暂停移出的题不进汇总，
+      //    除非用户又重新移入复习本（重新移入后 in_review_book=true 自然进范围）。
+      // 开关筛「家长手标的已掌握」(mastered)：关=排除，开=纳入。
+      // 参数名 include_mastered 保留兼容，语义回到 D-095 之前的本义。
+      list = list.filter((it) => it.in_review_book)
+      if (!includeMastered) list = list.filter((it) => !it.mastered)
+      if (start) list = list.filter((it) => it.created_at >= start)
+      if (end) list = list.filter((it) => it.created_at <= end)
+      if (seq !== previewSeqRef.current) return
       setQuestions(list)
     } catch (e) {
+      if (seq !== previewSeqRef.current) return
       console.error('[summary] 预览失败', e)
       Taro.showToast({ title: '汇总预览失败，请重试', icon: 'none' })
     } finally {
-      setLoading(false)
+      if (seq === previewSeqRef.current) setLoading(false)
     }
   }
 
@@ -160,7 +194,8 @@ export default function SummaryPage() {
     // P-036 D1：接住复习本「选中后去汇总」带来的勾选题目 ids（一次性消费）。
     const pending = cacheGet<string[]>('summary:pendingIds')
     if (pending && pending.length) {
-      setManualIds(pending)
+      // D-271：初始 state 已同步读过同一批 ids；内容相同就别再 set 一遍（否则会重复触发预览）
+      if (!manualIds || manualIds.join(',') !== pending.join(',')) setManualIds(pending)
       cacheDel('summary:pendingIds')
     }
     const cachedSubs = cacheGet<Subject[]>('subj:list')
@@ -198,6 +233,11 @@ export default function SummaryPage() {
    * 现在按钮把用途写明：**打印练习卷 = 不含答案**，另一颗按钮才是答疑解惑。
    */
   const handleExport = async (format: 'pdf' | 'docx', withAnswers: boolean) => {
+    // D-271：预览还在补详情时 questions 暂为空——不能当成「勾选的内容没有可打印项」
+    if (loading) {
+      Taro.showToast({ title: '题目还在加载，请稍候', icon: 'none' })
+      return
+    }
     if (!questions.length) {
       Taro.showToast({ title: manualIds ? '勾选的内容没有可打印项' : '当前条件没有题目，先放宽筛选', icon: 'none' })
       return
@@ -372,8 +412,8 @@ export default function SummaryPage() {
               options={[{ value: 'pdf', label: 'PDF' }, { value: 'docx', label: 'Word' }]}
             />
           </View>
-          <Button className="h-11 rounded-xl" disabled={exporting} onClick={() => handleExport(exportFormat, exportPurpose === 'answer')}>
-            <Text className="block text-sm">{exporting ? '导出中…' : `导出${exportPurpose === 'answer' ? '答疑解惑' : '练习卷'}（${exportFormat === 'pdf' ? 'PDF' : 'Word'}）`}</Text>
+          <Button className="h-11 rounded-xl" disabled={exporting || loading} onClick={() => handleExport(exportFormat, exportPurpose === 'answer')}>
+            <Text className="block text-sm">{exporting ? '导出中…' : loading ? '题目加载中…' : `导出${exportPurpose === 'answer' ? '答疑解惑' : '练习卷'}（${exportFormat === 'pdf' ? 'PDF' : 'Word'}）`}</Text>
           </Button>
         </View>
       </ScrollView>
