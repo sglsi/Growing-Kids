@@ -1,7 +1,7 @@
 import { View, Text, ScrollView } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useState, useRef } from 'react'
-import { FileSearch, FileText, Trash2, FolderMinus, BookmarkMinus, Crop, Wand, Sparkles, Tag, Ellipsis, CirclePause, CircleAlert, RefreshCw } from 'lucide-react-taro'
+import { FileSearch, FileText, Trash2, FolderMinus, FolderInput, Pencil, BookmarkMinus, Crop, Wand, Sparkles, Tag, Ellipsis, CirclePause, CircleAlert, RefreshCw } from 'lucide-react-taro'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
 import { HelpEntry } from '@/components/help-entry'
@@ -18,6 +18,12 @@ import SelectionBar, { CheckDot } from '@/components/selection-bar'
 import SubjectBadge from '@/components/subject-badge'
 import SegmentedTabs from '@/components/segmented-tabs'
 import RenameDialog from '@/components/rename-dialog'
+import BatchRenameDialog from '@/components/batch-rename-dialog'
+import FolderPickerSheet from '@/components/folder-picker-sheet'
+import ActionSheet, { type ActionSheetItem } from '@/components/action-sheet'
+import { Input } from '@/components/ui/input'
+// D-274 / GK-SRS-26：与资料库共用同一份目录树纯函数（面包屑 / 子文件夹 / 选择器）
+import { folderPathOf, childFolders } from '@/lib/folder-tree'
 import RangePicker, { getSinceFromRange, RANGE_VALUES, type RangeValue } from '@/components/range-picker'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
 // P-063 P3（D-171）：记住上次筛选——只记学科与时间段，不记关键词/标签
@@ -26,7 +32,7 @@ import {
   fetchSubjects, fetchTimeline, batchDeleteTimeline, removeFromReviewBook,
   updateTimeline, updateQuestion, uploadImage, replaceTimelineImage, replaceTimelineImageByKey, fetchReviewSummary, saveQuestionAsImage,
   fetchDocuments, batchDeleteDocuments, deleteDocument, renameDocument,
-  fetchDocumentFolders, createDocumentFolder, renameDocumentFolder, deleteDocumentFolder, moveDocumentToFolder,
+  fetchDocumentFolders, createDocumentFolder, renameDocumentFolder, moveDocumentFolder, deleteDocumentFolder, moveDocumentToFolder,
   fetchPaused, restorePaused, fetchGraduateStages, setGraduateStages, pauseFromReviewBook,
   type Subject, type TimelineItem, type Paged, type ImageAction, type ReviewSummary, type DocItem, type DocumentFolder, type CropUploaded,
 } from '@/services/api'
@@ -135,6 +141,15 @@ export default function SubjectPage() {
   const [docFolders, setDocFolders] = useState<DocumentFolder[]>([])
   const [activeFolder, setActiveFolder] = useState<string>('root')
   const [docSubject, setDocSubject] = useState<string>('')
+  /** D-274（GK-SRS-26 P1）：我的文档标题搜索词（只按文件名匹配，不搜正文） */
+  const [docKeyword, setDocKeyword] = useState('')
+  /** D-274（P2/P3）：目录选择抽屉——移动单份成品 / 文件夹 / 批量成品 */
+  const [folderPicker, setFolderPicker] = useState<{ kind: 'doc' | 'folder' | 'batch'; id: string; name: string; ids?: string[] } | null>(null)
+  /** D-274（P3）：批量命名目标（复用 BatchRenameDialog 模板） */
+  const [batchRenameTargets, setBatchRenameTargets] = useState<DocItem[] | null>(null)
+  /** D-274（P2）：页内菜单（卡片 ⋯ / 文件夹 ⋯）——不再用原生 actionSheet，杜绝两级原生嵌套被微信吞 */
+  const [docMenu, setDocMenu] = useState<DocItem | null>(null)
+  const [folderMenu, setFolderMenu] = useState<DocumentFolder | null>(null)
   /** 文件夹新建/重命名弹层（复用 RenameDialog，见其条件渲染约定） */
   const [folderDialog, setFolderDialog] = useState<{ mode: 'create' | 'rename'; id?: string; initial: string } | null>(null)
   const [renameDoc, setRenameDoc] = useState<DocItem | null>(null)
@@ -347,9 +362,11 @@ export default function SubjectPage() {
    * ⚠️ silent：导出/删除后缓存已失效，非 silent 会把列表换成骨架屏 →
    * ScrollView 内容塌缩 → 滚动位置被钳到顶部（与首页/资料库同一条规则）。
    */
-  const loadDocs = async (opts: { silent?: boolean } = {}) => {
-    // SWR：先读缓存，后台刷新回写。P-036 D2：key 带 folder/subject 隔离筛选结果。
-    const listKey = cacheListKey('doc', { pageSize: 100, folderId: activeFolder, subjectId: docSubject })
+  const loadDocs = async (opts: { silent?: boolean; keyword?: string } = {}) => {
+    // D-274：关键词只在确认/清空时落地（输入中不逐字发请求）；未传时沿用当前 state
+    const kw = (opts.keyword !== undefined ? opts.keyword : docKeyword).trim()
+    // SWR：先读缓存，后台刷新回写。P-036 D2：key 带 folder/subject 隔离筛选结果；D-274 再带 keyword。
+    const listKey = cacheListKey('doc', { pageSize: 100, folderId: activeFolder, subjectId: docSubject, keyword: kw })
     const cached = cacheGet<{ total: number; list: DocItem[] }>(listKey)
     /**
      * D-140 请求序号：连点刷新 / 切筛选 / 返回页会并发几个请求，
@@ -370,6 +387,7 @@ export default function SubjectPage() {
         pageSize: 100,
         folderId: activeFolder !== 'root' ? activeFolder : 'root',
         subjectId: docSubject || undefined,
+        keyword: kw || undefined,
       })
       if (!latest()) return
       setDocs(res.list)
@@ -394,44 +412,33 @@ export default function SubjectPage() {
   // ---------- P-036 D2：我的文档文件夹（独立成品文件夹，不共享资料库） ----------
   const loadDocFolders = async () => {
     try {
-      setDocFolders(await fetchDocumentFolders())
+      const list = await fetchDocumentFolders()
+      setDocFolders(list)
+      // D-274：当前浏览目录已被删（且无父级）→ 回根目录，避免停在空目录
+      setActiveFolder((prev) => (prev !== 'root' && !list.some((f) => f.id === prev) ? 'root' : prev))
     } catch (e) {
       console.error('[subject] 加载成品文件夹失败', e)
     }
   }
 
-  /** 文件夹管理：新建 / 重命名当前 / 删除当前（软删后内容提升到父级，由后端保证） */
-  const handleFolderManage = () => {
-    const current = docFolders.find((f) => f.id === activeFolder)
-    Taro.showActionSheet({
-      itemList: ['新建文件夹', ...(current ? ['重命名当前文件夹', '删除当前文件夹'] : [])],
-      success: async (r) => {
-        const tap = r.tapIndex
-        if (tap === 0) {
-          setFolderDialog({ mode: 'create', initial: '' })
-        } else if (tap === 1 && current) {
-          setFolderDialog({ mode: 'rename', id: current.id, initial: current.name })
-        } else if (tap === 2 && current) {
-          try {
-            const ok = await confirmDelete(1, '个文件夹', {
-              labels: [current.name],
-              detail: '里面的成品会移到上一级，不会删除。',
-              reversible: true,
-            })
-            if (!ok) return
-            await deleteDocumentFolder(current.id)
-            setActiveFolder('root')
-            Taro.showToast({ title: '已删除', icon: 'success' })
-            await loadDocFolders()
-            void loadDocs({ silent: true })
-          } catch (e) {
-            console.error('[subject] 删除文件夹失败', e)
-            Taro.showToast({ title: `删除失败：${e instanceof Error ? e.message.slice(0, 20) : '请重试'}`, icon: 'none' })
-          }
-        }
-      },
-      fail: () => {},
-    })
+  /** D-274：切换/进入目录（清选择态与搜索词；同目录重复点击只清搜索时重拉） */
+  const goDocFolder = (id: string) => {
+    selDocs.exit()
+    const hadKeyword = docKeyword !== ''
+    if (hadKeyword) setDocKeyword('')
+    if (id === activeFolder) {
+      if (hadKeyword) void loadDocs({ keyword: '', silent: true })
+      return
+    }
+    setActiveFolder(id)
+  }
+
+  /** D-274 P1：提交/清空标题搜索（只按文件名匹配；与格式/学科/文件夹筛选叠加） */
+  const applyDocKeyword = (kw: string) => {
+    selDocs.exit()
+    const next = kw.trim()
+    setDocKeyword(kw)
+    void loadDocs({ keyword: next, silent: true })
   }
 
   /** 文件夹新建/重命名确认（由 RenameDialog 调用） */
@@ -440,7 +447,7 @@ export default function SubjectPage() {
     try {
       if (folderDialog.mode === 'create') {
         await createDocumentFolder(value, activeFolder === 'root' ? null : activeFolder)
-        Taro.showToast({ title: '已新建', icon: 'success' })
+        Taro.showToast({ title: '已新建文件夹', icon: 'success' })
       } else if (folderDialog.id) {
         await renameDocumentFolder(folderDialog.id, value)
         Taro.showToast({ title: '已重命名', icon: 'success' })
@@ -453,24 +460,92 @@ export default function SubjectPage() {
     }
   }
 
-  /** 把单份成品移到某个文件夹（从文档卡片「更多」进入） */
-  const handleMoveDocToFolder = (d: DocItem) => {
-    const folderOptions = ['根目录（未归类）', ...docFolders.map((f) => f.name)]
-    Taro.showActionSheet({
-      itemList: folderOptions,
-      success: async (r) => {
-        try {
-          const folderId = r.tapIndex === 0 ? null : docFolders[r.tapIndex - 1]?.id || null
-          await moveDocumentToFolder(d.id, folderId)
-          Taro.showToast({ title: '已移动', icon: 'success' })
-          void loadDocs({ silent: true })
-        } catch (e) {
-          console.error('[subject] 移动成品失败', e)
-          Taro.showToast({ title: '移动失败', icon: 'none' })
+  /** D-274 P2：文件夹 ⋯ 页内菜单（重命名 / 移动到… / 删除文件夹） */
+  const handleFolderActions = (f: DocumentFolder) => {
+    setFolderMenu(f)
+  }
+
+  const FOLDER_MENU_ITEMS: ActionSheetItem[] = [
+    { label: '重命名' },
+    { label: '移动到…' },
+    { label: '删除文件夹', danger: true },
+  ]
+
+  const handleFolderMenuPick = (index: number) => {
+    const f = folderMenu
+    setFolderMenu(null)
+    if (!f) return
+    if (index === 0) setFolderDialog({ mode: 'rename', id: f.id, initial: f.name })
+    else if (index === 1) setFolderPicker({ kind: 'folder', id: f.id, name: f.name })
+    else if (index === 2) void handleFolderDelete(f)
+  }
+
+  /** D-274 P2：删除文件夹——确认文案与资料库一致；里面的内容提升到上一级，不删文件 */
+  const handleFolderDelete = async (f: DocumentFolder) => {
+    const ok = await Taro.showModal({
+      title: '删除文件夹',
+      content: `「${f.name}」里的资料和子文件夹会移到上一级，不会删除文件。`,
+    }).then((r) => !!r.confirm).catch(() => false)
+    if (!ok) return
+    setDocsBusy(true)
+    try {
+      const res = await deleteDocumentFolder(f.id)
+      await loadDocFolders()
+      // 删的是当前浏览目录 ⇒ 回到父级（父级不存在回根目录）
+      if (activeFolder === f.id) setActiveFolder(f.parent_id || 'root')
+      Taro.showToast({
+        title: res.promoted_docs > 0 ? `已删除文件夹（${res.promoted_docs} 份资料移到上一级）` : '已删除文件夹',
+        icon: 'success',
+      })
+      void loadDocs({ silent: true })
+    } catch (e) {
+      console.error('[subject] 删除文件夹失败', e)
+      Taro.showToast({ title: `删除失败：${e instanceof Error ? e.message.slice(0, 20) : '请重试'}`, icon: 'none' })
+    } finally {
+      setDocsBusy(false)
+    }
+  }
+
+  /** D-274：目录选择抽屉落地（成品 / 文件夹 / 批量成品逐条移动） */
+  const handleFolderPickerPick = async (target: string | null) => {
+    const p = folderPicker
+    setFolderPicker(null)
+    if (!p || docsBusy) return
+    setDocsBusy(true)
+    try {
+      if (p.kind === 'batch') {
+        // 后端只有单条 PATCH；逐条调用并统计，个别失败不掩盖已成功项、不回滚
+        const ids = p.ids || []
+        let ok = 0
+        let failed = 0
+        for (const id of ids) {
+          try {
+            await moveDocumentToFolder(id, target)
+            ok += 1
+          } catch (e) {
+            failed += 1
+            console.error('[subject] 批量移动单条失败', id, e)
+          }
         }
-      },
-      fail: () => {},
-    })
+        selDocs.exit()
+        Taro.showToast({
+          title: failed ? `已移动 ${ok} 份，${failed} 份失败` : `已移动 ${ok} 份`,
+          icon: failed ? 'none' : 'success',
+        })
+        void loadDocs({ silent: true })
+        return
+      }
+      if (p.kind === 'doc') await moveDocumentToFolder(p.id, target)
+      else await moveDocumentFolder(p.id, target)
+      await loadDocFolders()
+      Taro.showToast({ title: '已移动', icon: 'success' })
+      void loadDocs({ silent: true })
+    } catch (e) {
+      console.error('[subject] 移动失败', e)
+      Taro.showToast({ title: `移动失败：${e instanceof Error ? e.message.slice(0, 20) : '请重试'}`, icon: 'none' })
+    } finally {
+      setDocsBusy(false)
+    }
   }
 
   const measureHeader = () => {
@@ -948,30 +1023,48 @@ export default function SubjectPage() {
 
   const filteredDocs = docs.filter((d) => docFilter === 'all' || d.type === docFilter)
 
+  /** D-274 P2：当前目录的直属子文件夹（按名称排序；与资料库同一共享纯函数） */
+  const currentDocFolder = docFolders.find((f) => f.id === activeFolder) || null
+  const docSubFolders = childFolders(docFolders, activeFolder === 'root' ? null : activeFolder)
+
   const handleDocOpen = (d: DocItem) => {
     if (selDocs.selecting) { selDocs.toggle(d.id); return }
     openStorageFile(d.url || '', isPdfFile(d.mime_type || d.type), d.file_key)
   }
 
-  /** 卡片「⋯」→ 编辑内容 / 重命名 / 删除 */
+  /** D-274 P2：卡片 ⋯ 菜单项（顺序：编辑内容? / 重命名 / 移动到文件夹… / 删除） */
+  const docMenuItems = (d: DocItem): ActionSheetItem[] => {
+    const mime = (d.mime_type || '').toLowerCase()
+    const editable = isPdfFile(mime || d.type) || mime.includes('word') || /\.docx?$/i.test(d.title)
+    return [
+      ...(editable ? [{ label: '编辑内容' }] : []),
+      { label: '重命名' },
+      { label: '移动到文件夹…' },
+      { label: '删除', danger: true },
+    ]
+  }
+
+  /** D-274 P2：打开页内菜单（替代原生 actionSheet，后面只接页内弹层） */
   const handleDocMore = (d: DocItem) => {
     if (selDocs.selecting) return
-    const mime = (d.mime_type || '').toLowerCase()
-    const isPdf = isPdfFile(mime || d.type)
-    const editable = isPdf || mime.includes('word') || /\.docx?$/i.test(d.title)
-    const menuItems = [...(editable ? ['编辑内容'] : []), '重命名', '移到文件夹', '删除']
-    Taro.showActionSheet({ itemList: menuItems })
-      .then((res) => {
-        const label = menuItems[res.tapIndex]
-        if (label === '编辑内容') {
-          void Taro.navigateTo({
-            url: `/pages/doc-editor/index?source=document&doc_id=${d.id}&kind=${isPdf ? 'pdf' : 'docx'}&name=${encodeURIComponent(d.title)}`,
-          })
-        } else if (label === '重命名') setRenameDoc(d)
-        else if (label === '移到文件夹') handleMoveDocToFolder(d)
-        else if (label === '删除') void handleDocSingleDelete(d)
+    setDocMenu(d)
+  }
+
+  const handleDocMenuPick = (index: number) => {
+    const d = docMenu
+    setDocMenu(null)
+    if (!d) return
+    const item = docMenuItems(d)[index]
+    if (!item) return
+    if (item.label === '编辑内容') {
+      const mime = (d.mime_type || '').toLowerCase()
+      const isPdf = isPdfFile(mime || d.type)
+      void Taro.navigateTo({
+        url: `/pages/doc-editor/index?source=document&doc_id=${d.id}&kind=${isPdf ? 'pdf' : 'docx'}&name=${encodeURIComponent(d.title)}`,
       })
-      .catch(() => { /* 用户取消 */ })
+    } else if (item.label === '重命名') setRenameDoc(d)
+    else if (item.label === '移动到文件夹…') setFolderPicker({ kind: 'doc', id: d.id, name: d.title })
+    else if (item.label === '删除') void handleDocSingleDelete(d)
   }
 
   /** P-036 D2：文档卡片的学科显示（single=学科名 / mixed=综合 / none=空） */
@@ -1029,6 +1122,32 @@ export default function SubjectPage() {
     } finally {
       setDocsBusy(false)
     }
+  }
+
+  /** D-274 P3：批量命名落地——逐条 PATCH、统计 ok/fail、不回滚已成功项（口径同资料库） */
+  const handleDocsBatchRenameConfirm = async (template: string, names: string[]) => {
+    const targets = batchRenameTargets
+    if (!targets || targets.length !== names.length) return
+    setDocsBusy(true)
+    let ok = 0
+    let failed = 0
+    for (let i = 0; i < targets.length; i++) {
+      try {
+        await renameDocument(targets[i].id, names[i])
+        ok += 1
+      } catch (e) {
+        failed += 1
+        console.error('[subject] 批量改名单条失败', targets[i].id, template, e)
+      }
+    }
+    setDocsBusy(false)
+    setBatchRenameTargets(null)
+    selDocs.exit()
+    Taro.showToast({
+      title: failed ? `已改 ${ok} 份，${failed} 份失败（可再试一次）` : `已改 ${ok} 份名字`,
+      icon: 'none',
+    })
+    void loadDocs({ silent: true })
   }
 
   /**
@@ -1135,10 +1254,26 @@ export default function SubjectPage() {
                 />
               </View>
             </View>
+            {/* D-274 P1：只按文件名搜索（成品没有正文索引）；回车/🔍 或清空时触发，输入中不逐字发请求 */}
+            <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 h-9 mt-2">
+              <View className="block text-xs text-muted-foreground" onClick={() => applyDocKeyword(docKeyword)}>🔍</View>
+              <Input
+                className="flex-1 text-sm bg-transparent"
+                value={docKeyword}
+                placeholder="搜索文件名"
+                placeholderClass="text-muted-foreground"
+                confirmType="search"
+                onInput={(e) => setDocKeyword(e.detail.value)}
+                onConfirm={() => applyDocKeyword(docKeyword)}
+              />
+              {docKeyword ? (
+                <View className="block text-xs text-muted-foreground" onClick={() => applyDocKeyword('')}>清空</View>
+              ) : null}
+            </View>
             <View className="mt-2">
               <SegmentedTabs<'all' | 'docx' | 'pdf'>
                 value={docFilter}
-                onValueChange={(v) => { setDocFilter(v); selDocs.clear() }}
+                onValueChange={(v) => { setDocFilter(v); selDocs.exit() }}
                 options={[
                   { value: 'all', label: '全部' },
                   { value: 'docx', label: 'Word' },
@@ -1149,26 +1284,71 @@ export default function SubjectPage() {
             {/* P-036 D2：按学科筛选（含虚拟「综合」/「未分类」） */}
             <ScrollView scrollX className="mt-2">
               <View className="flex flex-row gap-2">
-                <SubjectBadge name="全部学科" active={docSubject === ''} onClick={() => setDocSubject('')} />
+                <SubjectBadge name="全部学科" active={docSubject === ''} onClick={() => { selDocs.exit(); setDocSubject('') }} />
                 {subjects.map((s) => (
-                  <SubjectBadge key={s.id} name={s.name} color={s.color} active={docSubject === s.id} onClick={() => setDocSubject(s.id)} />
+                  <SubjectBadge key={s.id} name={s.name} color={s.color} active={docSubject === s.id} onClick={() => { selDocs.exit(); setDocSubject(s.id) }} />
                 ))}
-                <SubjectBadge name="综合" active={docSubject === 'mixed'} onClick={() => setDocSubject('mixed')} />
-                <SubjectBadge name="未分类" active={docSubject === 'none'} onClick={() => setDocSubject('none')} />
+                <SubjectBadge name="综合" active={docSubject === 'mixed'} onClick={() => { selDocs.exit(); setDocSubject('mixed') }} />
+                <SubjectBadge name="未分类" active={docSubject === 'none'} onClick={() => { selDocs.exit(); setDocSubject('none') }} />
               </View>
             </ScrollView>
-            {/* P-036 D2：独立成品文件夹（根目录 + 各文件夹 + 管理入口） */}
+            {/* D-274 P2：无限层级目录对齐资料库——面包屑（全部资料 › A › B）+ 建/管 + 子文件夹行 */}
             <ScrollView scrollX className="mt-2">
-              <View className="flex flex-row gap-2 items-center">
-                <SubjectBadge name="根目录" active={activeFolder === 'root'} onClick={() => setActiveFolder('root')} />
-                {docFolders.map((f) => (
-                  <SubjectBadge key={f.id} name={f.name} active={activeFolder === f.id} onClick={() => setActiveFolder(f.id)} />
+              <View className="flex flex-row items-center">
+                <View
+                  onClick={() => goDocFolder('root')}
+                  className="px-3 py-2 rounded-lg"
+                  style={{ backgroundColor: activeFolder === 'root' ? '#e8efe0' : '#f3f4f0' }}
+                >
+                  <Text className="block text-xs text-foreground">全部资料</Text>
+                </View>
+                {folderPathOf(docFolders, activeFolder === 'root' ? null : activeFolder).map((f) => (
+                  <View key={f.id} className="flex flex-row items-center">
+                    <Text className="block text-xs text-muted-foreground" style={{ padding: '0 4px' }}>›</Text>
+                    <View
+                      onClick={() => goDocFolder(f.id)}
+                      className="px-3 py-2 rounded-lg"
+                      style={{ backgroundColor: f.id === activeFolder ? '#e8efe0' : '#f3f4f0' }}
+                    >
+                      <Text className="block text-xs text-foreground">{f.name}</Text>
+                    </View>
+                  </View>
                 ))}
-                <Button size="sm" variant="outline" onClick={handleFolderManage}>
-                  <Text className="block text-xs">文件夹管理</Text>
-                </Button>
               </View>
             </ScrollView>
+            <View className="flex flex-row items-center gap-2 mt-2">
+              <View
+                className="px-3 py-2 rounded-xl bg-brand-soft"
+                onClick={() => setFolderDialog({ mode: 'create', initial: '' })}
+              >
+                <Text className="block text-xs text-brand-text">＋ 新建文件夹</Text>
+              </View>
+              {currentDocFolder && (
+                <View
+                  className="px-3 py-2 rounded-xl bg-muted"
+                  onClick={() => handleFolderActions(currentDocFolder)}
+                >
+                  <Text className="block text-xs text-foreground">管理当前目录</Text>
+                </View>
+              )}
+            </View>
+            {docSubFolders.length > 0 && (
+              <View className="mt-2 space-y-1">
+                {docSubFolders.map((f) => (
+                  <View
+                    key={f.id}
+                    className="flex flex-row items-center gap-2 rounded-xl border border-border px-3 py-2"
+                    onClick={() => goDocFolder(f.id)}
+                  >
+                    <Text style={{ fontSize: 16 }}>📁</Text>
+                    <Text className="flex-1 block text-sm text-foreground truncate">{f.name}</Text>
+                    <View className="w-8 h-8 flex items-center justify-center rounded-lg" onClick={(e) => { e.stopPropagation?.(); handleFolderActions(f) }}>
+                      <Ellipsis size={16} color="#bbb" />
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
             {/* D-140：成品一律先落在「根目录」（归档不写 folder_id），所以在某个文件夹里
                 看列表时，刚生成的那份必然不在这里。不写这句，用户会当成「又没保存」。 */}
             {activeFolder !== 'root' && (
@@ -1473,6 +1653,22 @@ export default function SubjectPage() {
                   </View>
                 ))}
               </View>
+            ) : docKeyword.trim() ? (
+              // D-274 P1：搜索/筛选无结果 ≠ 资料丢了；只按文件名匹配
+              <EmptyCard
+                title="没有匹配的资料"
+                hint="只按文件名匹配；换个关键词，或把格式/学科/文件夹切回全部看看。"
+                actionLabel="清空搜索"
+                onAction={() => applyDocKeyword('')}
+              />
+            ) : activeFolder !== 'root' ? (
+              // D-274 P2：空文件夹——新成品先落根目录，不会自动进当前目录
+              <EmptyCard
+                title="这个文件夹还是空的"
+                hint="新生成的成品先落在根目录，把它移到这个文件夹后才在这里显示；也可以先在这里新建子文件夹。"
+                actionLabel="回全部资料"
+                onAction={() => goDocFolder('root')}
+              />
             ) : (
               <EmptyCard
                 title={docFilter === 'all' ? '还没有导出过资料' : `没有 ${docFilter === 'pdf' ? 'PDF' : 'Word'} 资料`}
@@ -1482,6 +1678,8 @@ export default function SubjectPage() {
                   // 查询恒带 user_id），空列表是正确结果。不写这句，用户只会以为「没保存/不刷新」。
                   ? '这里只放当前微信账号导出的成品，换微信号登录看到的是另一个账号的资料。生成入口：在「科目」里点「汇总生成」，或勾选题目后「选中后去汇总」。'
                   : '换个格式筛选，或把学科/文件夹切回「全部」看看。'}
+                actionLabel={docFilter === 'all' ? '去汇总生成' : undefined}
+                onAction={docFilter === 'all' ? goSummary : undefined}
               />
             )}
           </View>
@@ -1520,9 +1718,28 @@ export default function SubjectPage() {
         </BottomActionBar>
       )}
 
-      {/* 导出资料视图的底部操作条：只有「删除选中」（资料没有「移出复习本」的概念） */}
+      {/* 导出资料视图的底部操作条：D-274 P3 对齐资料库三按钮（移动到… / 批量命名 / 删除选中） */}
       {view === 'docs' && selDocs.selecting && (
         <BottomActionBar>
+          <View style={{ flex: 1 }}>
+            <ActionBtn
+              icon={<FolderInput size={16} color="#fff" />}
+              label="移动到…"
+              primary
+              disabled={selDocs.isEmpty || docsBusy}
+              onClick={() => setFolderPicker({
+                kind: 'batch', id: '', name: `选中的 ${selDocs.count} 份`, ids: Array.from(selDocs.selected),
+              })}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <ActionBtn
+              icon={<Pencil size={16} color="#9A948A" />}
+              label="批量命名"
+              disabled={selDocs.isEmpty || docsBusy}
+              onClick={() => setBatchRenameTargets(docs.filter((d) => selDocs.selected.has(d.id)))}
+            />
+          </View>
           <View style={{ flex: 1 }}>
             <ActionBtn
               icon={<Trash2 size={16} color="#fff" />}
@@ -1553,6 +1770,48 @@ export default function SubjectPage() {
           maxLength={60}
           onCancel={() => setFolderDialog(null)}
           onConfirm={handleFolderDialogConfirm}
+        />
+      )}
+
+      {/* D-274 P2：卡片 ⋯ 页内菜单（编辑内容? / 重命名 / 移动到文件夹… / 删除） */}
+      {docMenu && (
+        <ActionSheet
+          title={docMenu.title}
+          items={docMenuItems(docMenu)}
+          onPick={handleDocMenuPick}
+          onCancel={() => setDocMenu(null)}
+        />
+      )}
+
+      {/* D-274 P2：文件夹 ⋯ 页内菜单（重命名 / 移动到… / 删除文件夹） */}
+      {folderMenu && (
+        <ActionSheet
+          title={folderMenu.name}
+          items={FOLDER_MENU_ITEMS}
+          onPick={handleFolderMenuPick}
+          onCancel={() => setFolderMenu(null)}
+        />
+      )}
+
+      {/* D-274：目录选择抽屉（移动成品 / 文件夹 / 批量成品；共享组件，与资料库同一份） */}
+      {folderPicker && (
+        <FolderPickerSheet
+          visible
+          title={`把「${folderPicker.name}」移动到`}
+          folders={docFolders}
+          excludeId={folderPicker.kind === 'folder' ? folderPicker.id : null}
+          busy={docsBusy}
+          onPick={(target) => void handleFolderPickerPick(target)}
+          onCancel={() => setFolderPicker(null)}
+        />
+      )}
+
+      {/* D-274 P3：批量命名（复用 BatchRenameDialog 模板 + 前三条预览） */}
+      {batchRenameTargets && batchRenameTargets.length > 0 && (
+        <BatchRenameDialog
+          items={batchRenameTargets.map((d) => ({ name: d.title, subjectName: docSubjectLabel(d) || '未分类' }))}
+          onCancel={() => setBatchRenameTargets(null)}
+          onConfirm={handleDocsBatchRenameConfirm}
         />
       )}
 

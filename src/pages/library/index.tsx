@@ -15,6 +15,9 @@ import RenameDialog from '@/components/rename-dialog'
 import BatchRenameDialog from '@/components/batch-rename-dialog'
 import SubjectPickerSheet from '@/components/subject-picker-sheet'
 import BatchProcessSheet, { type ProcessPreset } from '@/components/batch-process-sheet'
+// D-274 / GK-SRS-26：目录树纯函数与目录选择抽屉抽成共享，我的文档同用
+import FolderPickerSheet from '@/components/folder-picker-sheet'
+import { folderPathOf, childFolders } from '@/lib/folder-tree'
 import { openStorageFile, isPdfFile } from '@/services/net'
 import { runJob } from '@/services/jobs'
 import {
@@ -38,7 +41,6 @@ import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
 import { hideLoadingSafe } from '@/lib/loading'
 // D-144：底部抽屉最后一个操作项要让开 iOS 安全区（安卓恒 0）
-import { getSafeAreaInsets } from '@/lib/safe-area'
 import { getWindowSize } from '@/lib/device-info'
 import { useFontScaleClass } from '@/services/font-scale'
 
@@ -186,60 +188,6 @@ function autoSortPicked(items: PickedImage[]): PickedImage[] {
     .map((x) => x.it)
 }
 
-/**
- * D-068 无限层级目录：面包屑（根 → 当前）。
- * 纯函数，MAX_DEPTH 防脏数据环把 UI 卡死；遇到环就停，不递归、不抛错。
- */
-function folderPathOf(folders: LibraryFolder[], currentId: string | null): LibraryFolder[] {
-  if (!currentId) return []
-  const byId = new Map(folders.map((f) => [f.id, f]))
-  const out: LibraryFolder[] = []
-  const seen = new Set<string>()
-  let cursor: string | null = currentId
-  for (let depth = 0; cursor && depth < 32; depth++) {
-    if (seen.has(cursor)) break
-    seen.add(cursor)
-    const f: LibraryFolder | undefined = byId.get(cursor)
-    if (!f) break
-    out.unshift(f)
-    cursor = f.parent_id ?? null
-  }
-  return out
-}
-
-/** D-068：某文件夹的全部后代 id（含自己），用于「移动到」时排除自身子树防成环 */
-function subtreeIds(folders: LibraryFolder[], id: string): Set<string> {
-  const out = new Set<string>([id])
-  for (let round = 0; round < 32; round++) {
-    let grew = false
-    for (const f of folders) {
-      if (f.parent_id && out.has(f.parent_id) && !out.has(f.id)) { out.add(f.id); grew = true }
-    }
-    if (!grew) break
-  }
-  return out
-}
-
-/** D-068：把扁平文件夹列表按树展开成带缩进深度的行（移动选择器用），排除指定子树 */
-function folderTreeRows(
-  folders: LibraryFolder[],
-  excludeId: string | null = null,
-): Array<{ folder: LibraryFolder; depth: number }> {
-  const skip = excludeId ? subtreeIds(folders, excludeId) : new Set<string>()
-  const childrenOf = (parent: string | null) => folders
-    .filter((f) => (f.parent_id ?? null) === parent && !skip.has(f.id))
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-  const rows: Array<{ folder: LibraryFolder; depth: number }> = []
-  const walk = (parent: string | null, depth: number) => {
-    if (depth > 32) return
-    for (const f of childrenOf(parent)) {
-      rows.push({ folder: f, depth })
-      walk(f.id, depth + 1)
-    }
-  }
-  walk(null, 0)
-  return rows
-}
 
 /**
  * D-068：把手指坐标映射到落点格子下标。命中矩形优先；落在格子间隙时按最近中心兜底；
@@ -1275,6 +1223,8 @@ export default function LibraryPage() {
     return s ? getSubjectColor(s.color).dot : ''
   }
   const getSubjectName = (id: string | null) => (id ? subjects.find((s) => s.id === id)?.name || '' : '')
+  // D-274：当前目录的直属子文件夹（按名称排序，孤立文件夹视为根级）——共享纯函数
+  const currentSubFolders = childFolders(folders, currentFolderId)
 
   return (
     <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
@@ -1375,11 +1325,9 @@ export default function LibraryPage() {
                   </View>
                 )}
               </View>
-              {folders.filter((f) => (f.parent_id ?? null) === currentFolderId).length > 0 && (
+              {currentSubFolders.length > 0 && (
                 <View className="mt-2 space-y-1">
-                  {folders
-                    .filter((f) => (f.parent_id ?? null) === currentFolderId)
-                    .map((f) => (
+                  {currentSubFolders.map((f) => (
                       <View
                         key={f.id}
                         className="flex flex-row items-center gap-2 rounded-xl border border-border px-3 py-2"
@@ -1935,45 +1883,17 @@ export default function LibraryPage() {
         />
       )}
 
-      {/* D-068 移动选择器：无限层级树按深度缩进；移动文件夹时排除自身子树防成环 */}
+      {/* D-274 / GK-SRS-26：移动选择抽屉改共享组件（无限层级树按深度缩进；移动文件夹时排除自身子树防成环） */}
       {folderPicker && (
-        <View
-          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 300, backgroundColor: 'rgba(0,0,0,0.45)' }}
-          onClick={() => setFolderPicker(null)}
-        >
-          <View
-            style={{
-              position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#fff',
-              borderRadius: '16px 16px 0 0', padding: 16,
-              // D-144：抽屉最后一行避开 iPhone 安全区（安卓恒 0）
-              paddingBottom: 16 + getSafeAreaInsets().bottom,
-            }}
-            onClick={(e) => e.stopPropagation?.()}
-          >
-            <Text className="block text-base font-medium text-foreground">把「{folderPicker.name}」移动到</Text>
-            <ScrollView scrollY style={{ maxHeight: 340, marginTop: 12 }}>
-              <View
-                className="rounded-xl bg-muted px-3 py-3 mb-1"
-                onClick={() => void handleFolderPickerPick(null)}
-              >
-                <Text className="block text-sm text-foreground">📁 根目录（未归类）</Text>
-              </View>
-              {folderTreeRows(folders, folderPicker.kind === 'folder' ? folderPicker.id : null).map(({ folder, depth }) => (
-                <View
-                  key={folder.id}
-                  className="rounded-xl bg-muted px-3 py-3 mb-1"
-                  style={{ marginLeft: depth * 16 }}
-                  onClick={() => void handleFolderPickerPick(folder.id)}
-                >
-                  <Text className="block text-sm text-foreground">📁 {folder.name}</Text>
-                </View>
-              ))}
-            </ScrollView>
-            <View className="mt-2 py-3 flex items-center justify-center" onClick={() => setFolderPicker(null)}>
-              <Text className="block text-sm text-muted-foreground">取消</Text>
-            </View>
-          </View>
-        </View>
+        <FolderPickerSheet
+          visible
+          title={`把「${folderPicker.name}」移动到`}
+          folders={folders}
+          excludeId={folderPicker.kind === 'folder' ? folderPicker.id : null}
+          busy={folderBusy}
+          onPick={(target) => void handleFolderPickerPick(target)}
+          onCancel={() => setFolderPicker(null)}
+        />
       )}
     </View>
   )

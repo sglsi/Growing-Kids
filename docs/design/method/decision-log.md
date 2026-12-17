@@ -10914,3 +10914,17 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M187`（A1 内容完整 / A2 字数上限 / A3 路由与 tab 一致 / A4 文案合规 / A5 入口形态 / A6 页面映射 / B1 20 问法命中 / B2 空结果 fallback / B3 直达折叠 / C1 台账）；20 个常见问法（打印/导出/怎么删/符号/根号/索引/没反应/收费吗/复习怎么安排/多图合成/批量/记一件事/登录/容量/导入文档/题答分传/换手机/识别不准/找不到文件/勾选没反应）**20/20** 命中期望首条主题；`M122` 4/4、`M48` 全过；`method-gates` 3 门、`tsc`、eslint、`preset:check` 通过。
 - **口径**：`review` 文案统一写「精简 2 次 / 标准 5 次」，不写死「五档/1→3→7→14→28/快节奏」；不做 AI 对话/视频/收藏点赞评论/UGC；不改后端/库/接口/用户说明书（同步留给 P3）。
 - ⚠️ **未真机验收**，不宣称已上线；未 push（等思傅明确说）。
+
+
+## D-274（2026-12-17）：我的文档文件功能对齐资料库（P1 搜索 / P2 目录层级共享选择器 / P3 批量整理，P-115 / GK-SRS-26）
+
+- **触发（思傅 2026-12-17）**：「复习本中我的文档中的文件功能，按照资料库中的文件功能进行设计」→ 出 `GK-SRS-26` 设计稿（v1.0）→ 指示「可以，按 P1/P2/P3 顺序直接实施」。
+- **范围（纯前端；后端/库/迁移零改动）**：
+  ① 新增共享 `src/lib/folder-tree.ts`（`FolderNode` + `folderPathOf` / `subtreeIds` / `childFolders` / `folderTreeRows`；自资料库迁出并增强：孤立文件夹视为根级不丢、`localeCompare('zh-CN')` 排序、环安全）、`src/components/folder-picker-sheet.tsx`（目录选择抽屉）、`src/components/action-sheet.tsx`（页内底部菜单，替代原生 actionSheet）。
+  ② `src/pages/library/index.tsx`：删本地三纯函数与内联抽屉，改引共享；子文件夹行改 `childFolders(folders, currentFolderId)`；行为不变（M79/M124/B3 回归）。
+  ③ `src/pages/subject/index.tsx`（我的文档）：P1 标题搜索 `docKeyword` + `placeholder="搜索文件名"`（只按文件名，不搜正文）+ `applyDocKeyword`（回车/🔍/清空，`selDocs.exit()`）+ `fetchDocuments({ keyword })` 与缓存 key 带 keyword + 空态三态（无结果「没有匹配的资料」+「清空搜索」/ 空文件夹「这个文件夹还是空的」+「回全部资料」/ 根目录空库保留账号隔离说明+「去汇总生成」）；P2 面包屑 `全部资料 › …` 取代平铺 badge、`＋新建文件夹`（建当前目录）、`管理当前目录`、`childFolders` 子文件夹行 + 文件夹 ⋯ 页内菜单（重命名 / 移动到… / 删除文件夹；删除确认文案与资料库逐字一致「…移到上一级，不会删除文件。」，删当前目录回父级、toast 带提升数量）、卡片 ⋯ 改页内菜单（顺序 `编辑内容? / 重命名 / 移动到文件夹… / 删除`）、`folderPicker` + `handleFolderPickerPick`（doc/folder/batch，防成环 `excludeId`）；P3 批量栏三按钮 `移动到… / 批量命名 / 删除选中`（`BatchRenameDialog` + `handleDocsBatchRenameConfirm` 逐条改名统计 ok/fail，不回滚），`loadDocFolders` 校验当前目录已删回 `root`；我的文档源码不再出现 `Taro.showActionSheet`。
+  ④ 文案同步：`src/constants/help-content.ts`（export 搜索、organize 批量移动/改名 + FAQ + keywords，遵守 M187 字数上限）、`docs/用户使用操作说明书.md/.html`（§5.4 批量行、§7.5 重写、Q10 搜索）。
+- **边界（不做）**：两套存储不合并/不迁移；无内容搜索/OCR 索引/缩略图；无导入/选图/多图合成/批量处理；无归属学科编辑、年级筛选；不改 `server/src/**` 与库表。
+- **门禁**：新增 `M188`（A1 搜索 / A2 目录树 / A3 菜单弹层 / A4 共享 / A5 边界 / B1 纯函数 / B2 状态 / B3 回归 / C1 台账）9/9；`M79` 7/7、`M99` 6/6、`M187` 10/10 回归通过（`M98 C3/C6`、`M124 C2` 为既存失败）；`tsc`（src）/`eslint`/`preset:check`/`method-gates` 通过。
+- **口径**：`M98/M99` 锚点保留（`loadDocs` 切片注释边界、`activeFolder !== 'root' && (`、刷新 onClick 原文、`docFilter === 'all' ? '还没有导出过资料'`）。
+- ⚠️ **未真机验收**，不宣称已上线；未 push（等思傅明确说）。
