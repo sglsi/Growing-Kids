@@ -68,11 +68,18 @@ export function resolveFigureMode(content: FigureModeInput | null | undefined): 
   const mode: FigureMode =
     explicit ??
     (INLINE_MARKER.test(question) && figs.length > 0 ? 'inline' : wholeKeys.length > 0 ? 'whole' : 'none')
+  // 🔴 D-269（思傅 2026-12-17 汇总 10 题只出 8 题）：显式 none 但题干为空、又有整题图源时，
+  //   按 none 走「文字档」会 0 单元 ⇒ 该题在 PDF/Word 里整条消失（答案块还照发 ⇒ 只剩一条
+  //   无题面的「答案」）。这是历史数据的空文字 + 图残留状态，不是用户要「无题」。
+  //   兜底改成 whole（用整题图进卷）：有字才按 none 只印文字，避免空题被静默吞掉。
+  //   常规 none + 有题干仍走 pure text（M114「none 档必须只有文字」保持）；无 stem 且无图仍 none。
+  const rescueWhole = mode === 'none' && question.trim() === '' && wholeKeys.length > 0
+  const resolved: FigureMode = rescueWhole ? 'whole' : mode
 
   return {
-    mode,
-    withStem: mode === 'inline' || mode === 'none',
-    withWhole: mode === 'whole' || mode === 'page',
+    mode: resolved,
+    withStem: resolved === 'inline' || resolved === 'none',
+    withWhole: resolved === 'whole' || resolved === 'page',
     explicit: explicit !== null,
   }
 }

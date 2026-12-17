@@ -155,6 +155,9 @@ export class PdfService {
     // 前端误报「请选择图片资料」、后端就算收到也只会抛「没有可合成的图片」。
     const units: ({ id: string; url?: string; text?: TextBlock } & SourceMeta)[] = []
     for (const it of items) {
+      // D-269：记录本题开始前的单元数——若题面（文字/整题图）一个单元都没产出，
+      //   下面的答案块不得单独入卷（否则会变成「多出来的一道答案」）。
+      const unitStart = units.length
       // D-087：题号标签来自用户录入时的 question_label；没有就用选中序号兜底，
       // 但绝不把「第 N 题」写进存量数据——只用于本次合成的可读标题。
       const groupKey = it.id
@@ -228,6 +231,8 @@ export class PdfService {
         }
 
         if (includeAnswers) {
+          // D-269：题面一个单元都没产出（空题干 + 无可用图）时跳过答案块，避免孤儿子答案。
+          if (units.length === unitStart) continue
           const c = (it.content || {}) as { wrong_answer?: string; answer?: string; solution?: string }
           // 答案图同样只在「答疑解惑」卷出现，练习卷不带
           const aImages = (it.answer_image_urls || []).filter(Boolean)
@@ -603,21 +608,30 @@ export class PdfService {
       // 文本块（带答案模式）：Word 原生段落——可编辑、可批注，不走位图
       if (isTextUnit(unit)) {
         const b = unit.text
-        if (b.heading) {
+        // 🔴 D-269：Word 文本块必须先过 LaTeX 可读化（与 PDF 的 renderTextPng、
+        //   document.service 的 textParagraphs 同源）。此前直接写 b.lines 原始字符串，
+        //   库里的 \sqrt{13} / \frac{-3±\sqrt{5}}{2} 被原样印进 Word ⇒ 家长看不懂。
+        //   latexToReadable 会把 $$…$$ 行间公式展开成 \n，所以先转整体再按行切段，
+        //   否则跨行公式会被拦腰截断。
+        const heading = latexToReadable(b.heading || '')
+        if (heading) {
           children.push(
             new Paragraph({
               spacing: { before: 160, after: 40 },
-              children: [new TextRun({ text: b.heading, bold: true, size: 24, color: '2E6F4E', font: '黑体' })],
+              children: [new TextRun({ text: heading, bold: true, size: 24, color: '2E6F4E', font: '黑体' })],
             }),
           )
         }
-        for (const line of b.lines) {
-          children.push(
-            new Paragraph({
-              spacing: { after: 60 },
-              children: [new TextRun({ text: line || ' ', size: 24, font: '宋体' })],
-            }),
-          )
+        for (const rawLine of b.lines) {
+          const readable = latexToReadable(rawLine || '')
+          for (const line of (readable ? readable.split('\n') : [''])) {
+            children.push(
+              new Paragraph({
+                spacing: { after: 60 },
+                children: [new TextRun({ text: line || ' ', size: 24, font: '宋体' })],
+              }),
+            )
+          }
         }
         continue
       }
