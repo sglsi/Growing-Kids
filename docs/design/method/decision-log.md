@@ -10859,5 +10859,6 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - `src/pages/subject/index.tsx`：新增 `loadSeqRef`（成功/失败/finally 仅在最新序号写回）；删除全局 `latestTimestamp`，改 `autoAnchorRef={key,ts}` + `reviewCtxKey(subjectId,kw,tag,due)`，`sinceFor` 仅在锚点属同一上下文时算 auto 窗口否则 `undefined`；`resetAndLoad` 仅显式点时间段且上下文未变时才算 auto 窗口，切科目/关键词/标签/到期不带 since，切非自动清锚点；空结果 ts 清 `undefined`；新增 `activeSinceRef` 统一同筛选刷新/翻页/重试的 since。
 - **门禁**：新增 `M182`（A1–A3 首页分页/入口/页数保持；B1–B5 复习本序号守卫/上下文锚点/reset 规则/activeSince/空结果清锚点；C1 台账+提案+报告）；`tsc --noEmit`、eslint 两文件、`pnpm build:weapp`、`release-check --dev` 见收尾。
 - **产物**：提案 `P-109-最近题目分页与复习本筛选锚点隔离-D268.md`、报告 `docs/reports/最近题目分页与复习本筛选修复-D268-20261217.md`。
+- **收尾（2026-12-17 12:2x）**：`tsc --noEmit`、eslint 两文件通过；`pnpm build:weapp` 成功（角标 `6c77b2b` = 源码提交）；`release-check --dev` 通过 14｜警告 2｜阻断 0；已上传开发版 **`2026.12.17.2`**（1,218,402 B），新预览二维码 `.tmp/preview-qr-20261217-d268.png`（47,739 B）；本地提交 `6c77b2b`（未 push）。M182 8/8、方法门禁 3 门过；仅前端变更，后端 dist 未动。
 - ⚠️ **未真机验收**，不宣称已修复上线；未 push（等思傅明确说）。
 
