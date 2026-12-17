@@ -65,7 +65,21 @@ export default function SubjectPage() {
   const [keyword, setKeyword] = useState('')
   const [activeTag, setActiveTag] = useState('')
   const [range, setRange] = useState<RangeValue>('all')
-  const [latestTimestamp, setLatestTimestamp] = useState<string | undefined>(undefined)
+  /**
+   * D-268：请求序号（与首页同规则）。连点科目胶囊/搜索会并发多个 load，
+   * 先发后到的旧响应会覆盖新筛选的列表 ⇒ 表现为「点了英语却是物理的题/空列表」。
+   * 只有最新一发能写回 items/total/page/错误态。
+   */
+  const loadSeqRef = useRef(0)
+  /**
+   * D-268：时间段「自动」的锚点（最近一条题的时间）与它所属的筛选上下文。
+   * ⛔ 不能跨科目/关键词/标签/到期复用——旧锚点属于别的列表，拿来算 since 会把新列表
+   * 整段筛空，而且空结果不回写锚点 ⇒ 永久卡空（要等用户点「今天→自动」清锚点才恢复）。
+   * `activeSinceRef` = 当前列表实际使用的 since：同筛选的刷新/翻页必须沿用它，
+   * 不能每次按锚点重算（否则第 1 页不带 since、第 2 页带 since，分页对不上）。
+   */
+  const autoAnchorRef = useRef<{ key: string; ts?: string }>({ key: '', ts: undefined })
+  const activeSinceRef = useRef<string | undefined>(undefined)
   const [items, setItems] = useState<TimelineItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -178,6 +192,22 @@ export default function SubjectPage() {
   // 从当前页数据里汇总出现过的标签，供筛选
   const tagPool = Array.from(new Set(items.flatMap((it) => it.tags || []))).slice(0, 12)
 
+  /** D-268：筛选上下文指纹（不含时间段/页码）——'auto' 锚点只在这个上下文里有效 */
+  const reviewCtxKey = (subjectId: string, kw: string, tag: string, due: boolean) =>
+    `${subjectId}|${kw || ''}|${tag || ''}|${due ? 1 : 0}`
+
+  /**
+   * D-268：算一次查询的 since。
+   * 固定档按档位算；'auto' 只在锚点属于同一筛选上下文时按它取 1/3/7/30 天窗口，
+   * 否则不带 since（先把这个筛选的全量拿到、由结果首条重新定锚）。
+   */
+  const sinceFor = (r: RangeValue, subjectId: string, kw: string, tag: string, due: boolean): string | undefined => {
+    if (r !== 'auto') return getSinceFromRange(r)
+    const anchor = autoAnchorRef.current
+    if (anchor.key !== reviewCtxKey(subjectId, kw, tag, due)) return undefined
+    return getSinceFromRange('auto', anchor.ts)
+  }
+
   /**
    * 加载复习本列表。
    * ⚠️ silent（思傅 2026-10-23 修「移出/加入复习本后跳到第 1 题」）：
@@ -188,8 +218,12 @@ export default function SubjectPage() {
   const load = async (opts: { subjectId: string; keyword: string; tag: string; page: number; since?: string; append?: boolean; silent?: boolean; due?: boolean }) => {
     const { subjectId, keyword: kw, tag, page: p, since, append, silent } = opts
     const due = opts.due ?? dueOnly
+    const seq = ++loadSeqRef.current
     if (append) setLoadingMore(true)
-    else if (!silent) setLoading(true)
+    else {
+      setLoadingMore(false)
+      if (!silent) setLoading(true)
+    }
     // 新一轮加载开始：清掉上一轮的失败标记（P-039/P1 错误态）
     if (!append) setLoadError(false)
     // SWR（思傅 2026-10-21）：只对「第一页、非追加」查询读缓存——
@@ -202,10 +236,7 @@ export default function SubjectPage() {
       setItems(cached.list)
       setTotal(cached.total)
       setPage(cached.page)
-      if (cached.list[0]) {
-        const ts = cached.list[0].added_to_review_at || cached.list[0].created_at
-        if (ts) setLatestTimestamp(ts)
-      }
+      activeSinceRef.current = since
       if (!silent) setLoading(false)
     }
     try {
@@ -219,29 +250,37 @@ export default function SubjectPage() {
         page: p,
         pageSize: PAGE_SIZE,
       })
+      // D-268：本次响应已过期（期间切了筛选/搜索/翻页）⇒ 丢弃，别覆盖新结果
+      if (seq !== loadSeqRef.current) return
       setItems((prev) => (append ? [...prev, ...res.list] : res.list))
       if (!append) setLoadError(false)
       setTotal(res.total)
       setPage(res.page)
       if (listKey) cacheSet(listKey, res)
-      // 记录当前结果中最新一条的时间，作为"自动"模式的锚点
-      if (!append && res.list[0]) {
-        const ts = res.list[0].added_to_review_at || res.list[0].created_at
-        if (ts) setLatestTimestamp(ts)
+      if (!append) {
+        // 当前列表实际用的 since（刷新/翻页沿用）
+        activeSinceRef.current = since
+        // D-268：锚点连同它的筛选上下文一起记；空结果清掉时间戳（不能让旧锚点继续卡空列表）
+        const ts = res.list[0] ? (res.list[0].added_to_review_at || res.list[0].created_at) || undefined : undefined
+        autoAnchorRef.current = { key: reviewCtxKey(subjectId, kw, tag, due), ts }
       }
     } catch (e) {
+      if (seq !== loadSeqRef.current) return
       console.error('加载复习本失败', e)
       // P-039/P1：有缓存或旧列表则静默保留（历史权衡不变）；
       // 完全无数据可显示时升级为显式错误态 + 重试，绝不伪装成「复习本还是空的」。
       if (!append && !cached && !items.length) setLoadError(true)
     } finally {
-      if (!silent) setLoading(false)
-      setLoadingMore(false)
-      // 列表已渲染出来（loading 结束）→ 按 id 锚回原题（双帧 + 先偏移再归位强制 Taro 触发滚动）
-      const rid = pendingRestoreIdRef.current
-      if (rid) {
-        pendingRestoreIdRef.current = ''
-        setTimeout(() => scrollToItemById(rid, 8), 60)
+      // D-268：过期请求不许复位加载态/滚动锚（新请求自己会收尾）
+      if (seq === loadSeqRef.current) {
+        if (!silent) setLoading(false)
+        setLoadingMore(false)
+        // 列表已渲染出来（loading 结束）→ 按 id 锚回原题（双帧 + 先偏移再归位强制 Taro 触发滚动）
+        const rid = pendingRestoreIdRef.current
+        if (rid) {
+          pendingRestoreIdRef.current = ''
+          setTimeout(() => scrollToItemById(rid, 8), 60)
+        }
       }
     }
   }
@@ -258,7 +297,9 @@ export default function SubjectPage() {
     setKeyword('')
     setActiveTag('')
     setRange(rememberedRange)
-    setLatestTimestamp(undefined)
+    // D-268：进入页面重置「自动」锚点（与旧行为一致：首屏的 auto 不带 since，不筛掉老题）
+    autoAnchorRef.current = { key: '', ts: undefined }
+    activeSinceRef.current = undefined
     sel.exit()
 
     /**
@@ -503,21 +544,33 @@ export default function SubjectPage() {
 
   const resetAndLoad = (patch: Partial<{ subjectId: string; keyword: string; tag: string; range: RangeValue; due: boolean }>) => {
     const nextRange = patch.range !== undefined ? patch.range : range
-    const since = getSinceFromRange(nextRange, latestTimestamp)
     const nextDue = patch.due !== undefined ? patch.due : dueOnly
     const next = {
       subjectId: patch.subjectId !== undefined ? patch.subjectId : activeSubject,
       keyword: patch.keyword !== undefined ? patch.keyword : keyword,
       tag: patch.tag !== undefined ? patch.tag : activeTag,
     }
+    /**
+     * D-268（思傅真机反馈：切科目/搜索无结果后，英语/语文/数学整科不显示）：
+     * 'auto' 只在「用户点时间段档位、且筛选上下文没变」时按锚点算窗口；
+     * 切科目/关键词/标签/到期一律不带 since——新列表还没有自己的锚点，
+     * 借旧列表（比如物理的最新时间）算窗口会把其它科目整段筛空，
+     * 而且空结果不回写锚点 ⇒ 永久卡空（此前只能点「今天→自动」清锚点自救）。
+     */
+    const ctxChanged = patch.subjectId !== undefined || patch.keyword !== undefined || patch.tag !== undefined || patch.due !== undefined
+    const since = nextRange === 'auto'
+      ? (patch.range !== undefined && !ctxChanged
+          ? sinceFor('auto', next.subjectId, next.keyword, next.tag, nextDue)
+          : undefined)
+      : getSinceFromRange(nextRange)
     if (patch.subjectId !== undefined) setActiveSubject(patch.subjectId)
     if (patch.keyword !== undefined) setKeyword(patch.keyword)
     if (patch.tag !== undefined) setActiveTag(patch.tag)
     if (patch.due !== undefined) setDueOnly(patch.due)
     if (patch.range !== undefined) {
       setRange(patch.range)
-      // 切到自动时清空锚点，由下次请求首条重新确定
-      if (patch.range !== 'auto') setLatestTimestamp(undefined)
+      // 切到非自动清掉锚点（下次点「自动」用届时列表首条重新定锚）
+      if (patch.range !== 'auto') autoAnchorRef.current = { key: '', ts: undefined }
     }
     /**
      * P-063 P3：只把「容器类」条件写进记忆——学科与时间段。
@@ -602,7 +655,7 @@ export default function SubjectPage() {
       Taro.showToast({ title: `已恢复 ${r.updated} 题`, icon: 'none' })
       setPausedItems(null)
       fetchReviewSummary().then(setSum).catch((e) => console.error('刷新复习汇总失败', e))
-      load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, silent: true, due: dueOnly })
+      load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, silent: true, due: dueOnly, since: activeSinceRef.current })
     } catch (e) {
       console.error('恢复失败', e)
       Taro.showToast({ title: '没恢复，再试一次', icon: 'none' })
@@ -613,7 +666,7 @@ export default function SubjectPage() {
 
   const exitQueue = () => {
     setQueueItems(null)
-    load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, silent: true, due: dueOnly })
+    load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, silent: true, due: dueOnly, since: activeSinceRef.current })
     fetchReviewSummary()
       .then(setSum)
       .catch((e) => console.error('刷新复习汇总失败', e))
@@ -683,8 +736,7 @@ export default function SubjectPage() {
     try {
       await updateTimeline(item.id, { subject_id: sub ? sub.id : null })
       Taro.showToast({ title: sub ? `已归为「${sub.name}」` : '已设为未分类', icon: 'none' })
-      const since = getSinceFromRange(range, latestTimestamp)
-      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since, silent: true })
+      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       console.error('改分类失败', e)
       const msg = e instanceof Error && e.message ? e.message : '更新失败，请重试'
@@ -701,8 +753,7 @@ export default function SubjectPage() {
     try {
       await removeFromReviewBook([item.id])
       Taro.showToast({ title: '已移出复习本', icon: 'success' })
-      const since = getSinceFromRange(range, latestTimestamp)
-      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since, silent: true })
+      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '操作失败', icon: 'none' })
@@ -721,8 +772,7 @@ export default function SubjectPage() {
       await pauseFromReviewBook([item.id])
       Taro.showToast({ title: '已暂停，排程保留', icon: 'none' })
       fetchReviewSummary().then(setSum).catch((e) => console.error('刷新复习汇总失败', e))
-      const since = getSinceFromRange(range, latestTimestamp)
-      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since, silent: true })
+      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '操作失败', icon: 'none' })
@@ -743,8 +793,7 @@ export default function SubjectPage() {
     try {
       await batchDeleteTimeline([item.id])
       Taro.showToast({ title: '已删除', icon: 'success' })
-      const since = getSinceFromRange(range, latestTimestamp)
-      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since, silent: true })
+      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '删除失败', icon: 'none' })
@@ -803,8 +852,7 @@ export default function SubjectPage() {
         hideLoadingSafe()
         Taro.showToast({ title: '已更新该资料', icon: 'success' })
       }
-      const since = getSinceFromRange(range, latestTimestamp)
-      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since, silent: true })
+      await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       hideLoadingSafe()
       console.error('保存编辑结果失败', e)
@@ -832,8 +880,7 @@ export default function SubjectPage() {
       await removeFromReviewBook(Array.from(sel.selected))
       Taro.showToast({ title: '已移出复习本', icon: 'success' })
       sel.exit()
-      const since = getSinceFromRange(range, latestTimestamp)
-      load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since, silent: true })
+      load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '操作失败', icon: 'none' })
@@ -855,8 +902,7 @@ export default function SubjectPage() {
       await batchDeleteTimeline(Array.from(sel.selected))
       Taro.showToast({ title: '已删除', icon: 'success' })
       sel.exit()
-      const since = getSinceFromRange(range, latestTimestamp)
-      load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since, silent: true })
+      load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '删除失败', icon: 'none' })
@@ -1143,8 +1189,7 @@ export default function SubjectPage() {
           style={{ height: '100vh', paddingTop: headerH }}
           onScrollToLower={() => {
             if (canLoadMore && !loadingMore && !loading) {
-              const since = getSinceFromRange(range, latestTimestamp)
-              load({ subjectId: activeSubject, keyword, tag: activeTag, page: page + 1, since, append: true })
+              load({ subjectId: activeSubject, keyword, tag: activeTag, page: page + 1, since: activeSinceRef.current, append: true })
             }
           }}
         >
@@ -1276,7 +1321,7 @@ export default function SubjectPage() {
                   actionLabel="重试"
                   onAction={() => void load({
                     subjectId: activeSubject, keyword, tag: activeTag, page: 1,
-                    since: getSinceFromRange(range, latestTimestamp), due: dueOnly,
+                    since: activeSinceRef.current, due: dueOnly,
                   })}
                 />
               </Card>

@@ -78,6 +78,12 @@ const RESTORE_MAX_ATTEMPTS = 25      // 总窗口 ≈ 25 × 180ms ≈ 4.5s
 const RESTORE_STABLE_ROUNDS = 3      // 连续 3 轮偏差 ≤2px 才认为真的稳了
 const RESTORE_SETTLE_MS = 180        // 每轮间隔（留足布局沉降 + 一次 setData 落地）
 
+/**
+ * D-268（2026-12-17，思傅真机反馈「最近题目只显示前 20 道，后面没有打开方式」）：
+ * 列表分页每页 20 条，上拉/点底部加载更多再取下一页（后端 page_size 上限 100，这里固定 20 走 page）。
+ */
+const INBOX_PAGE_SIZE = 20
+
 export default function IndexPage() {
   const fontClass = useFontScaleClass()
   const [overview, setOverview] = useState<Overview | null>(null)
@@ -87,6 +93,10 @@ export default function IndexPage() {
   // 最近题目（统一收件箱，图 + 题混排）
   const [inbox, setInbox] = useState<TimelineItem[]>([])
   const [inboxTotal, setInboxTotal] = useState(0)
+  /** D-268：「加载更多」在途标记（页数存 ref，避免闭包过期） */
+  const [loadingMore, setLoadingMore] = useState(false)
+  const inboxPageRef = useRef(1)
+  const loadingMoreRef = useRef(false)
   const [busy, setBusy] = useState(false)
   // 登录态（顶部入口展示）
   const [auth, setAuth] = useState<AuthState | null>(getAuthState())
@@ -301,10 +311,14 @@ export default function IndexPage() {
    */
   const load = async (
     sid = subjectFilter,
-    opts: { silent?: boolean; fresh?: boolean; grade?: number | null } = {},
+    opts: { silent?: boolean; fresh?: boolean; grade?: number | null; pages?: number } = {},
   ) => {
     const seq = ++loadSeqRef.current
     pendingLoadsRef.current += 1
+    // D-268：新请求接管本轮列表；上一轮在途的「加载更多」靠序号守卫丢弃，标志位在这里复位
+    loadingMoreRef.current = false
+    setLoadingMore(false)
+    const pages = Math.max(1, Math.min(opts.pages ?? 1, 50))
     setAuth(getAuthState())
     // 新一轮加载开始：清掉上一轮的失败标记（P-039/P1 错误态）
     setLoadError(false)
@@ -315,9 +329,10 @@ export default function IndexPage() {
     // 写操作已在 api.ts 收口失效缓存，这里取到即是最新。
     // ⚠️ 缓存 key 必须带 grade：否则「换年级」会命中上一个年级的缓存，
     //    表现为「点了筛选，列表没变」（静默串数据，最难排查的一类）。
-    const listKey = cacheListKey('tl', { scope: 'recent', subjectId: sid || '', grade: grade ?? '', pageSize: 20 })
+    const listKey = cacheListKey('tl', { scope: 'recent', subjectId: sid || '', grade: grade ?? '', pageSize: INBOX_PAGE_SIZE })
     const cachedOv = opts.fresh ? null : cacheGet<Overview>('tl:ov')
-    const cachedList = opts.fresh ? null : cacheGet<Paged<TimelineItem>>(listKey)
+    // D-268：多页刷新（从详情返回时保住已加载的页数）不走只存第一页的 SWR 缓存
+    const cachedList = opts.fresh || pages > 1 ? null : cacheGet<Paged<TimelineItem>>(listKey)
     const cachedSubs = opts.fresh ? null : cacheGet<Subject[]>('subj:list')
     if (cachedOv || cachedList || cachedSubs) {
       if (cachedOv) setOverview(cachedOv)
@@ -325,6 +340,7 @@ export default function IndexPage() {
         setInbox(cachedList.list)
         setInboxTotal(cachedList.total)
         setGradeScope(cachedList.grade_scope ?? null)
+        inboxPageRef.current = 1
       }
       if (cachedSubs) setSubjects(cachedSubs)
       // 缓存已经把内容铺上屏了，骨架屏没有继续挡着的理由（哪怕这次是 silent 调用）
@@ -339,24 +355,47 @@ export default function IndexPage() {
       // /api/timeline 常在 1~3 秒内回。绑在一起 ⇒ 三块统计、学科分类、
       // 「最近题目」全要等那个最慢的请求，用户看到的就是「一直空着」。
       // 现在列表先到先渲染，统计后到再填；statistics 失败不影响列表。
-      const [list, subs] = await Promise.all([
+      const [listPages, subs] = await Promise.all([
         // 学科与年级筛选都走后端，不是前端过滤——否则只能筛已加载的 20 条
-        fetchTimeline({
-          scope: 'recent',
-          subjectId: sid || undefined,
-          grade: grade ?? undefined,
-          pageSize: 20,
-        }),
+        // D-268：pages>1 时按页并行取回（用于从详情返回等刷新时保住用户已翻到的页数）
+        pages === 1
+          ? fetchTimeline({
+              scope: 'recent',
+              subjectId: sid || undefined,
+              grade: grade ?? undefined,
+              page: 1,
+              pageSize: INBOX_PAGE_SIZE,
+            }).then((r) => [r])
+          : Promise.all(Array.from({ length: pages }, (_, i) => fetchTimeline({
+              scope: 'recent',
+              subjectId: sid || undefined,
+              grade: grade ?? undefined,
+              page: i + 1,
+              pageSize: INBOX_PAGE_SIZE,
+            }))),
         fetchSubjects().catch(() => [] as Subject[]),
       ])
       // 期间用户又切了筛选 ⇒ 本次结果已过期，丢弃（缓存由新的那次负责回写）
       if (seq !== loadSeqRef.current) return
+      const seenIds = new Set<string>()
+      const merged: TimelineItem[] = []
+      for (const r of listPages) {
+        for (const it of r.list) {
+          if (seenIds.has(it.id)) continue
+          seenIds.add(it.id)
+          merged.push(it)
+        }
+      }
+      const lastPage = listPages[listPages.length - 1]
+      const list: Paged<TimelineItem> = { ...lastPage, list: merged, page: pages }
       setLoadError(false)
       setInbox(list.list)
       setInboxTotal(list.total)
       setGradeScope(list.grade_scope ?? null)
       setSubjects(subs)
-      cacheSet(listKey, list)
+      inboxPageRef.current = pages
+      // 缓存只存第一页查询（与 SWR 首屏读取的 key 对齐）；多页合并结果不入缓存
+      if (pages === 1) cacheSet(listKey, list)
       if (subs.length) cacheSet('subj:list', subs)
       // 列表已经能看了，先把骨架屏撤掉（finally 的计数只做兜底）
       setLoading(false)
@@ -394,7 +433,48 @@ export default function IndexPage() {
   /** 点学科胶囊：就地筛选下方最近题目（不跳页）；再点一次 / 点「全部」取消 */
   const filterSubject = (sid: string) => {
     setSubjectFilter(sid)
+    // D-268：换筛选回到第一页
+    inboxPageRef.current = 1
     void load(sid)
+  }
+
+  /**
+   * D-268：加载下一页最近题目（上拉触底或点底部「加载更多」）。
+   * 与 load 共用序号守卫：期间切了学科/年级或重跑了 load，迟到的旧页直接丢弃。
+   */
+  const loadMoreInbox = async () => {
+    if (loadingMoreRef.current) return
+    if (inbox.length >= inboxTotal) return
+    loadingMoreRef.current = true
+    setLoadingMore(true)
+    const seq = loadSeqRef.current
+    const nextPage = inboxPageRef.current + 1
+    try {
+      const res = await fetchTimeline({
+        scope: 'recent',
+        subjectId: subjectFilter || undefined,
+        grade: gradeFilter ?? undefined,
+        page: nextPage,
+        pageSize: INBOX_PAGE_SIZE,
+      })
+      if (seq !== loadSeqRef.current) return
+      setInbox((prev) => {
+        const seen = new Set(prev.map((x) => x.id))
+        return [...prev, ...res.list.filter((x) => !seen.has(x.id))]
+      })
+      setInboxTotal(res.total)
+      inboxPageRef.current = nextPage
+    } catch (e) {
+      if (seq === loadSeqRef.current) {
+        console.error('加载更多失败', e)
+        Taro.showToast({ title: '加载更多失败，请重试', icon: 'none' })
+      }
+    } finally {
+      if (seq === loadSeqRef.current) {
+        loadingMoreRef.current = false
+        setLoadingMore(false)
+      }
+    }
   }
 
   useDidShow(() => {
@@ -418,7 +498,8 @@ export default function IndexPage() {
       setTimeout(() => scrollToItemById(restoreItemIdRef.current), 60)
     }
     // fresh：回到本页一律以服务端为准（新增题目/识别入库/别处改答案都要立刻可见）
-    void load(subjectFilter, { silent: true, fresh: true })
+    // D-268：保住已加载的页数，否则翻到第 2 页点进详情再返回就只剩前 20 条、锚点题也不在列表里
+    void load(subjectFilter, { silent: true, fresh: true, pages: inboxPageRef.current })
     // 年级（P-005）：设置可能在「我的」页被改过，回来对齐一次。
     // ⚠️ 不 await —— 列表先出来；只有年级真的变了才补一次静默刷新，
     //    避免每次回到首页都白白多发一次列表请求。
@@ -428,6 +509,7 @@ export default function IndexPage() {
         if (g === userGrade) return
         setUserGrade(g)
         setGradeFilter(g)
+        inboxPageRef.current = 1
         void load(subjectFilter, { silent: true, fresh: true, grade: g })
       })
       .catch((e) => {
@@ -611,7 +693,7 @@ export default function IndexPage() {
         hideLoadingSafe()
         Taro.showToast({ title: '已更新该资料', icon: 'success' })
       }
-      load(subjectFilter, { silent: true })
+      load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       hideLoadingSafe()
       console.error('保存编辑结果失败', e)
@@ -651,7 +733,7 @@ export default function IndexPage() {
     try {
       await addToReviewBook([item.id])
       Taro.showToast({ title: '已加入复习本', icon: 'success' })
-      load(subjectFilter, { silent: true })
+      load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '操作失败', icon: 'none' })
@@ -665,7 +747,7 @@ export default function IndexPage() {
     try {
       await removeFromReviewBook([item.id])
       Taro.showToast({ title: '已移出复习本', icon: 'success' })
-      load(subjectFilter, { silent: true })
+      load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '操作失败', icon: 'none' })
@@ -685,7 +767,7 @@ export default function IndexPage() {
       await batchDeleteTimeline([item.id])
       Taro.showToast({ title: '已删除', icon: 'success' })
       if (px > 0) deleteScrollFixRef.current = { px, pending: true }
-      load(subjectFilter, { silent: true })
+      load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       console.error(e)
       if (px > 0) deleteScrollFixRef.current = { px: 0, pending: false }
@@ -764,7 +846,7 @@ export default function IndexPage() {
       Taro.showToast({ title: '已删除', icon: 'success' })
       sel.exit()
       if (px > 0) deleteScrollFixRef.current = { px, pending: true }
-      load(subjectFilter, { silent: true })
+      load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       console.error(e)
       if (px > 0) deleteScrollFixRef.current = { px: 0, pending: false }
@@ -781,7 +863,7 @@ export default function IndexPage() {
       await addToReviewBook(Array.from(sel.selected))
       Taro.showToast({ title: '已加入复习本', icon: 'success' })
       sel.exit()
-      load(subjectFilter, { silent: true })
+      load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       console.error(e)
       Taro.showToast({ title: '操作失败', icon: 'none' })
@@ -815,6 +897,8 @@ export default function IndexPage() {
         // 位置，也不要程序在他滚动时把列表拽回去（详见 scrollToItemById 注释）
         onTouchStart={() => { restoreCancelledRef.current = true }}
         onScroll={(e) => { scrollRef.current = (e as any)?.detail?.scrollTop || 0 }}
+        // D-268：上拉触底加载下一页最近题目（原来只有前 20 条，后面没有任何入口）
+        onScrollToLower={() => { void loadMoreInbox() }}
         style={{ height: '100vh' }}
       >
         <View className="px-4 pt-4 pb-32">
@@ -968,6 +1052,7 @@ export default function IndexPage() {
                     onClick={() => {
                       const next = gradeFilter === null ? userGrade : null
                       setGradeFilter(next)
+                      inboxPageRef.current = 1
                       void load(subjectFilter, { grade: next })
                     }}
                   >
@@ -1015,29 +1100,44 @@ export default function IndexPage() {
               ) : null}
 
               {inbox.length ? (
-                <View className="space-y-3">
-                  {inbox.map((item) => (
-                    <View id={`tl-item-${item.id}`} key={item.id}>
-                      <ReviewItemCard
-                        item={item}
-                        selecting={sel.selecting}
-                        checked={sel.selected.has(item.id)}
-                        // 只有「扩散到相邻年级」时才标年级：本年级的题不必每条都挂标签
-                        gradeTag={
-                          gradeScope?.spread && item.grade && item.grade !== gradeScope.requested
-                            ? gradeLabel(item.grade)
-                            : undefined
-                        }
-                        onOpen={handleOpen}
-                        onTapImage={handleTapImage}
-                        onLongPress={(it) => sel.longPress(it.id)}
-                        onChangeSubject={openSubjectPicker}
-                        onMore={openMore}
-                        onAnswer={openAnswer}
-                      />
-                    </View>
-                  ))}
-                </View>
+                <>
+                  <View className="space-y-3">
+                    {inbox.map((item) => (
+                      <View id={`tl-item-${item.id}`} key={item.id}>
+                        <ReviewItemCard
+                          item={item}
+                          selecting={sel.selecting}
+                          checked={sel.selected.has(item.id)}
+                          // 只有「扩散到相邻年级」时才标年级：本年级的题不必每条都挂标签
+                          gradeTag={
+                            gradeScope?.spread && item.grade && item.grade !== gradeScope.requested
+                              ? gradeLabel(item.grade)
+                              : undefined
+                          }
+                          onOpen={handleOpen}
+                          onTapImage={handleTapImage}
+                          onLongPress={(it) => sel.longPress(it.id)}
+                          onChangeSubject={openSubjectPicker}
+                          onMore={openMore}
+                          onAnswer={openAnswer}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                  {/* D-268：分页底部——上拉自动加载，也允许直接点这里（列表不满一屏时上拉手势触发不到） */}
+                  <View
+                    className="py-4 flex items-center justify-center"
+                    onClick={() => { if (inbox.length < inboxTotal && !loadingMore) void loadMoreInbox() }}
+                  >
+                    <Text className="block text-xs text-muted-foreground">
+                      {loadingMore
+                        ? '加载中…'
+                        : inbox.length < inboxTotal
+                          ? `上拉或点这里加载更多（${inbox.length}/${inboxTotal}）`
+                          : '已经到底啦'}
+                    </Text>
+                  </View>
+                </>
               ) : loadError ? (
                 <Card className="rounded-2xl border-border mt-6">
                   <EmptyState
@@ -1046,7 +1146,7 @@ export default function IndexPage() {
                     title="加载失败"
                     hint="网络或服务暂时不可用，点重试再试一次；你的题目都还在"
                     actionLabel="重试"
-                    onAction={() => void load(subjectFilter, { grade: gradeFilter })}
+                    onAction={() => void load(subjectFilter, { grade: gradeFilter, pages: inboxPageRef.current })}
                   />
                 </Card>
               ) : (

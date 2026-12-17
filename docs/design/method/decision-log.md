@@ -10847,3 +10847,17 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - ⚠️ **未真机验收**，不宣称已上线可用；未 push（等思傅明确说）。
 - **收尾（2026-12-17 09:4x）**：生产仅覆盖 `/opt/gk/server/dist/shared/preset-pixels.js`（本地 sha256 `d2e4d16eed19…`，备份 `/opt/gk/server/backup-dist-20261217-d267/shared/preset-pixels.js` sha256 `50d2a95531bd…`＝D-265 旧件；覆盖后远端 sha 一致、属主 gk:gk 644、`grep -c lowContrastFactor`=3、`gk-api` active、`:3000/api/health` 与 `:8080/api/health` 及 `https://deep-root.cn/api/health` 均 200、生产 require 冒烟 `lowContrastFactor=1`）。前端 `pnpm preset:check` 一致、`pnpm build:weapp` 重建（角标 f29aa25）、`release-check --dev` 通过 14｜警告 2｜阻断 0；已上传开发版 **`2026.12.17.1`**（1,215,539 B，含 D-266+D-267，IDE 端口 48969）；新预览二维码 `.tmp/preview-qr-20261217-d267.png`（46,368 B）。本地提交 `f29aa25`（未 push）；待思傅扫码真机复验增亮/黑白/增强/灰度与 OCR 后再宣称修复上线。
 
+## D-268（2026-12-17）：最近题目分页 + 复习本筛选锚点隔离（科目切换/搜索后空列表）
+
+- **触发（思傅 2026-12-17 真机）**：①「最近题目只显示前 20 道，后续题目没有打开方式」；②「复习本按科目显示，多次切换或搜索未搜到后，英语/语文/数学科目不能正常显示，必须点『今天→自动』才能恢复」。
+- **根因**：
+  - 首页 `load()` 固定 `pageSize:20`，无 page/加载更多；后端 `/api/timeline` 本就支持 `page`（上限 100）。
+  - 复习本 `range='auto'` 的锚点 `latestTimestamp` 是单一全局 state：`resetAndLoad` 切科目/关键词/标签/到期时仍拿上一个列表（物理）的最新时间算 `since` 过滤新查询 ⇒ 英语/语文/数学整段被筛空；空结果不回写锚点 ⇒ 永久卡空；点「今天」清锚点再点「自动」时 `since=undefined` ⇒ 全量 ⇒ 恢复（与反馈现象一一对应）。
+  - 复习本 `load()` 无请求序号守卫（首页已有 `loadSeqRef`），连点科目/搜索并发时旧响应覆盖新结果；同筛选刷新/翻页各自按旧锚点重算 since，与第 1 页不一致。
+- **修复**：
+  - `src/pages/index/index.tsx`：`INBOX_PAGE_SIZE=20`；`inboxPageRef`/`loadingMore`；`loadMoreInbox()` 按 `page=inboxPageRef+1` 沿用 subjectFilter/gradeFilter 并按 id 去重追加 + `loadSeqRef` 守卫；ScrollView `onScrollToLower` + 底部可点「上拉或点这里加载更多（x/y）/已经到底啦」；`load({ pages })` 支持回页面/写操作刷新按页并行取回合并（保住已翻页数与返回锚点），多页结果不写 SWR 缓存；换学科/年级回第 1 页。
+  - `src/pages/subject/index.tsx`：新增 `loadSeqRef`（成功/失败/finally 仅在最新序号写回）；删除全局 `latestTimestamp`，改 `autoAnchorRef={key,ts}` + `reviewCtxKey(subjectId,kw,tag,due)`，`sinceFor` 仅在锚点属同一上下文时算 auto 窗口否则 `undefined`；`resetAndLoad` 仅显式点时间段且上下文未变时才算 auto 窗口，切科目/关键词/标签/到期不带 since，切非自动清锚点；空结果 ts 清 `undefined`；新增 `activeSinceRef` 统一同筛选刷新/翻页/重试的 since。
+- **门禁**：新增 `M182`（A1–A3 首页分页/入口/页数保持；B1–B5 复习本序号守卫/上下文锚点/reset 规则/activeSince/空结果清锚点；C1 台账+提案+报告）；`tsc --noEmit`、eslint 两文件、`pnpm build:weapp`、`release-check --dev` 见收尾。
+- **产物**：提案 `P-109-最近题目分页与复习本筛选锚点隔离-D268.md`、报告 `docs/reports/最近题目分页与复习本筛选修复-D268-20261217.md`。
+- ⚠️ **未真机验收**，不宣称已修复上线；未 push（等思傅明确说）。
+
