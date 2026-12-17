@@ -21,6 +21,8 @@ export interface RowInput {
   height: number
   /** label 是题号/「解答」标签；space 是做题空白（无图，只占位） */
   kind?: 'label' | 'question' | 'answer' | 'space'
+  /** D-272：真实图片行（文本块渲染的白底位图不标），连续同 role 的多图可并排 */
+  figure?: boolean
 }
 
 export interface BlockInput {
@@ -31,6 +33,16 @@ export interface BlockInput {
 
 export interface Bin { width: number; height: number }
 
+/** D-272：多图并排行内单张图片（相对所在 PlacedRow 左上角） */
+export interface PlacedCell {
+  key: string
+  x: number
+  y: number
+  width: number
+  height: number
+  kind: 'label' | 'question' | 'answer' | 'space'
+}
+
 export interface PlacedRow {
   key: string
   x: number
@@ -38,6 +50,8 @@ export interface PlacedRow {
   width: number
   height: number
   kind: 'label' | 'question' | 'answer' | 'space'
+  /** D-272：多图并排时 row 为整行（x/y 为整行位置），cells 为行内各图 */
+  cells?: PlacedCell[]
 }
 
 export interface PlacedBlock {
@@ -81,6 +95,139 @@ function fitRow(row: RowInput, bin: Bin, maxH: number): { width: number; height:
   return { width: row.width * scale, height: row.height * scale }
 }
 
+/** 单张图片按原规则（只缩不放）排版的最终高度 */
+function singleFitHeight(w: number, h: number, binWidth: number, maxHeight: number): number {
+  let scale = 1
+  if (w > binWidth) scale = binWidth / w
+  if (h * scale > maxHeight) scale = maxHeight / h
+  if (!Number.isFinite(scale) || scale <= 0) scale = 1
+  return h * scale
+}
+
+/** D-272：并排行高下限（pt）：低于 72pt 打印字太小，不如竖排 */
+export const MIN_IMAGE_ROW_HEIGHT_PT = 72
+/** D-272：并排行高不得低于单张竖排高度的 50%（否则并排缩得太小） */
+export const MIN_IMAGE_ROW_HEIGHT_RATIO = 0.5
+
+export interface ImageRowPlan {
+  cells: Array<{ key: string; x: number; width: number; height: number }>
+  width: number
+  height: number
+}
+
+/**
+ * D-272：把 2 张及以上同组图片按「等行高、不放大、不超宽」并排成一行。
+ * 返回 null = 并排会缩得太小（低于 minRowHeight 或单张竖排高度的 50%）⇒ 调用方保持竖排。
+ * 纯函数，PDF（pt）与 Word（px）共用，只由调用方传对应单位。
+ */
+export function planImageRow(
+  imgs: Array<{ key: string; width: number; height: number }>,
+  binWidth: number,
+  maxHeight: number,
+  gap = 10,
+  minRowHeight = MIN_IMAGE_ROW_HEIGHT_PT,
+): ImageRowPlan | null {
+  const n = imgs.length
+  if (n < 2 || !(binWidth > 0) || !(maxHeight > 0)) return null
+  if (imgs.some((i) => !(i.width > 0) || !(i.height > 0))) return null
+  const avail = binWidth - gap * (n - 1)
+  if (avail <= 0) return null
+  const ratioSum = imgs.reduce((s, i) => s + i.width / i.height, 0)
+  if (!(ratioSum > 0)) return null
+  const minOrigH = Math.min(...imgs.map((i) => i.height))
+  const singleMinH = Math.min(...imgs.map((i) => singleFitHeight(i.width, i.height, binWidth, maxHeight)))
+  const h = Math.min(maxHeight, minOrigH, avail / ratioSum)
+  if (!Number.isFinite(h) || h <= 0) return null
+  if (h < minRowHeight || h < singleMinH * MIN_IMAGE_ROW_HEIGHT_RATIO) return null
+  const cells: ImageRowPlan['cells'] = []
+  let x = 0
+  for (const i of imgs) {
+    const w = h * (i.width / i.height)
+    cells.push({ key: i.key, x, width: w, height: h })
+    x += w + gap
+  }
+  const width = cells.reduce((s, c) => s + c.width, 0) + gap * (n - 1)
+  return { cells, width, height: h }
+}
+
+interface FlowRow {
+  key: string
+  kind: 'label' | 'question' | 'answer' | 'space'
+  width: number
+  height: number
+  cells?: ImageRowPlan['cells']
+  isTitle?: boolean
+}
+
+/**
+ * D-272：区块内按输入顺序流式分组成「视觉行」：
+ * - 连续同 role（question / answer）的 figure 图片：贪心把能并排的尽量排成一行；
+ * - 其余行（标签 / 文本块位图 / 做题空白 / 单独图片）保持一行一个，顺序不变。
+ */
+function buildFlowRows(rows: RowInput[], bin: Bin, maxH: number, gap: number): FlowRow[] {
+  const out: FlowRow[] = []
+  const valid = (r: RowInput | undefined): r is RowInput => !!r && r.width > 0 && r.height > 0
+  let i = 0
+  while (i < rows.length) {
+    const r = rows[i]
+    if (!valid(r)) {
+      i += 1
+      continue
+    }
+    if (r.figure && (r.kind === 'question' || r.kind === 'answer')) {
+      const role = r.kind
+      let j = i + 1
+      while (j < rows.length) {
+        const nx = rows[j]
+        if (!valid(nx) || !nx.figure || nx.kind !== role) break
+        j += 1
+      }
+      let start = i
+      while (start < j) {
+        let bestPlan: ImageRowPlan | null = null
+        let bestEnd = start
+        for (let k = start + 1; k < j; k += 1) {
+          const plan = planImageRow(rows.slice(start, k + 1), bin.width, maxH, gap)
+          if (!plan) break
+          bestPlan = plan
+          bestEnd = k
+        }
+        if (bestPlan) {
+          out.push({
+            key: bestPlan.cells[0].key,
+            kind: role,
+            width: bestPlan.width,
+            height: bestPlan.height,
+            cells: bestPlan.cells,
+          })
+          start = bestEnd + 1
+        } else {
+          const f = fitRow(rows[start], bin, maxH)
+          out.push({
+            key: rows[start].key,
+            kind: rows[start].kind || 'question',
+            width: Math.min(f.width, bin.width),
+            height: f.height,
+          })
+          start += 1
+        }
+      }
+      i = j
+      continue
+    }
+    const f = fitRow(r, bin, maxH)
+    out.push({
+      key: r.key,
+      kind: r.kind || 'question',
+      width: Math.min(f.width, bin.width),
+      height: f.height,
+      isTitle: r.kind === 'label' && r.key.endsWith(':title'),
+    })
+    i += 1
+  }
+  return out
+}
+
 /**
  * 把「题目区块」顺序排进 A4 可用区。返回页数组，页内 blocks 顺序与入参完全一致。
  * 所有坐标为 y 向下、相对 bin 左上角（pdf.service 绘制时再翻成 pdf-lib 的 y 向上）。
@@ -108,16 +255,16 @@ export function layoutQuestionBlocks(
   // 一题的多行按序流式排布：本页放得下就接着放（短题自然合并同页），
   // 放不下就换页续排（长解答占两页）。绝不分栏、绝不重排、绝不压缩题图。
   // 题号标题（label:…:title）只在该题第一次出现时放一次，续页不重复。
+  // D-272：同题同 role 的多张图片在 buildFlowRows 中合并为一行并排（视觉行）。
   if (options.allowSplit) {
     for (const b of blocks) {
-      const rows = (b.rows || []).filter((r) => r && r.width > 0 && r.height > 0)
-      if (!rows.length) continue
-      const fitted = rows.map((r) => ({ row: r, ...fitRow(r, bin, maxH) }))
+      const flow = buildFlowRows(b.rows || [], bin, maxH, rowGap)
+      if (!flow.length) continue
       let titlePlaced = false
       let seg: PlacedBlock | null = null // 当前页内本题的片段；换页时置空重建
 
-      for (const f of fitted) {
-        const isTitle = f.row.kind === 'label' && f.row.key.endsWith(':title')
+      for (const f of flow) {
+        const isTitle = !!f.isTitle
         if (isTitle && titlePlaced) continue
         if (isTitle) titlePlaced = true
 
@@ -134,14 +281,25 @@ export function layoutQuestionBlocks(
           seg = { key: b.key, label: b.label, rows: [], y: rowY, height: 0 }
           page.blocks.push(seg)
         }
-        seg.rows.push({
-          key: f.row.key,
+        const placed: PlacedRow = {
+          key: f.key,
           x: 0,
           y: rowY,
           width: Math.min(f.width, bin.width),
           height: h,
-          kind: f.row.kind || 'question',
-        })
+          kind: f.kind,
+        }
+        if (f.cells) {
+          placed.cells = f.cells.map((c) => ({
+            key: c.key,
+            x: c.x,
+            y: 0,
+            width: c.width,
+            height: c.height,
+            kind: f.kind,
+          }))
+        }
+        seg.rows.push(placed)
         y = rowY + h
         seg.height = y - seg.y
       }
@@ -153,11 +311,10 @@ export function layoutQuestionBlocks(
   // ── 旧模式（练习卷，无答案）──────────────────────────────────────────
   // 一题一区块不跨页，超高整块等比压缩，保证每题独立可作答。
   for (const b of blocks) {
-    const rows = (b.rows || []).filter((r) => r && r.width > 0 && r.height > 0)
-    if (!rows.length) continue
-    const fitted = rows.map((r) => ({ row: r, ...fitRow(r, bin, maxH) }))
+    const flow = buildFlowRows(b.rows || [], bin, maxH, rowGap)
+    if (!flow.length) continue
     let gap = rowGap
-    let height = fitted.reduce((s, r) => s + r.height, 0) + gap * Math.max(0, fitted.length - 1)
+    let height = flow.reduce((s, f) => s + f.height, 0) + gap * Math.max(0, flow.length - 1)
 
     // 单题超高：整块等比压缩（含标签），宁可本题小一点也不把它拆到两页
     let compress = 1
@@ -172,17 +329,28 @@ export function layoutQuestionBlocks(
 
     const placed: PlacedRow[] = []
     let cursor = y
-    for (const f of fitted) {
+    for (const f of flow) {
       const w = f.width * compress
       const h = f.height * compress
-      placed.push({
-        key: f.row.key,
+      const pr: PlacedRow = {
+        key: f.key,
         x: 0,
         y: cursor,
         width: Math.min(w, bin.width),
         height: h,
-        kind: f.row.kind || 'question',
-      })
+        kind: f.kind,
+      }
+      if (f.cells) {
+        pr.cells = f.cells.map((c) => ({
+          key: c.key,
+          x: c.x * compress,
+          y: 0,
+          width: c.width * compress,
+          height: h,
+          kind: f.kind,
+        }))
+      }
+      placed.push(pr)
       cursor += h + gap
     }
     page.blocks.push({ key: b.key, label: b.label, rows: placed, y, height })

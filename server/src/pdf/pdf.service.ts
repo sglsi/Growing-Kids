@@ -3,14 +3,14 @@ import { PDFDocument } from 'pdf-lib'
 import sharp from 'sharp'
 import {
   Document, Packer, Paragraph, TextRun, ImageRun,
-  AlignmentType, HeadingLevel,
+  AlignmentType, HeadingLevel, Table, TableRow, TableCell, TableBorders, WidthType,
 } from 'docx'
 import * as http from 'http'
 import * as https from 'https'
 import { StorageService } from '../storage/storage.service'
 import { TimelineService } from '../timeline/timeline.service'
 import { DocumentsService } from '../documents/documents.service'
-import { layoutQuestionBlocks, type BlockInput, type RowInput } from './question-block-layout'
+import { layoutQuestionBlocks, planImageRow, MIN_IMAGE_ROW_HEIGHT_PT, type BlockInput, type RowInput, type ImageRowPlan } from './question-block-layout'
 import { practiceSpacePoints } from './question-space'
 // D-063：A4 / 页边距提到共用模块（一图一页与智能拼页同一套版面常量）
 import { A4_PT, PAGE_MARGIN } from './one-image-per-page'
@@ -489,7 +489,8 @@ export class PdfService {
           if (am) rows.push({ key: `__label:${g}:answer`, width: am.width, height: am.height, kind: 'label' })
         }
         const d = byUnit.get(u.id)
-        if (d) rows.push({ key: d.key, width: d.width, height: d.height, kind: u.role })
+        // D-272：标 figure=true 的才是真实图片行（文本块渲染的位图不标），同题同角色多图可并排
+        if (d) rows.push({ key: d.key, width: d.width, height: d.height, kind: u.role, figure: !isTextUnit(u) })
       }
       // D-088：练习卷在「题面 → 答案」之间留做题空白（选择 24pt / 应用 96pt）。
       // D-089：含答案解析的复习资料不放做题空间——答案紧跟题面，只留一个换行（20pt），
@@ -523,17 +524,23 @@ export class PdfService {
       const page = pdf.addPage([A4_PT.width, A4_PT.height])
       for (const b of packed[pi].blocks) {
         for (const r of b.rows) {
-          const img = r.key.startsWith('__label:')
-            ? labels.get(r.key.slice(8))?.image
-            : byUnit.get(r.key)?.image
-          if (!img) continue
-          page.drawImage(img, {
-            x: PAGE_MARGIN + r.x,
-            y: contentTop - (r.y + r.height),
-            width: r.width,
-            height: r.height,
-          })
-          areaSum += r.width * r.height
+          // D-272：多图并排行（r.cells）逐格画；单图/标签/文本块行保持原路径
+          const cells = r.cells && r.cells.length
+            ? r.cells
+            : [{ key: r.key, x: 0, y: 0, width: r.width, height: r.height }]
+          for (const c of cells) {
+            const img = c.key.startsWith('__label:')
+              ? labels.get(c.key.slice(8))?.image
+              : byUnit.get(c.key)?.image
+            if (!img) continue
+            page.drawImage(img, {
+              x: PAGE_MARGIN + r.x + c.x,
+              y: contentTop - (r.y + c.y + c.height),
+              width: c.width,
+              height: c.height,
+            })
+            areaSum += c.width * c.height
+          }
         }
       }
       const foot = await this.renderLabelPng(`${pi + 1} / ${packed.length}`, '#8A7F72', 20)
@@ -591,7 +598,7 @@ export class PdfService {
 
     const day = new Date().toLocaleDateString('zh-CN')
     const imageCount = fetched.filter((u) => !isTextUnit(u)).length
-    const children: Paragraph[] = [
+    const children: Array<Paragraph | Table> = [
       new Paragraph({
         heading: HeadingLevel.TITLE,
         alignment: AlignmentType.CENTER,
@@ -611,9 +618,113 @@ export class PdfService {
     ]
 
     let heightSum = 0
+    // D-272：Word 里同题连续同角色多张图片走「无边框表格」并排（单图仍走原段落）。
+    // 判据与 PDF 共用 planImageRow（只差单位：DOCX 为 px @96dpi）；并排缩得太小则回退竖排。
+    const DOCX_ROW_GAP = 10 // px
+    const DOCX_MIN_ROW_H = Math.round(MIN_IMAGE_ROW_HEIGHT_PT * (96 / 72)) // 72pt → 96px
+    const singleImageParagraph = (s: ImageSource): Paragraph | null => {
+      // 等比缩放到正文可用区内；原图更小则保持原始尺寸（不放大）
+      const scale = Math.min(1, DOCX_MAX_W / s.width, DOCX_MAX_H / s.height)
+      const width = Math.max(1, Math.round(s.width * scale))
+      const height = Math.max(1, Math.round(s.height * scale))
+      heightSum += height
+      try {
+        return new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 120, after: 120 },
+          children: [
+            new ImageRun({
+              type: s.isPng ? 'png' : 'jpg',
+              data: s.buffer,
+              transformation: { width, height },
+            }),
+          ],
+        })
+      } catch (e) {
+        console.error('[docx] 图片写入失败，跳过', s.id, e)
+        return null
+      }
+    }
+    const pushSingle = (s: ImageSource) => {
+      const p = singleImageParagraph(s)
+      if (p) children.push(p)
+    }
+    const imageTable = (group: ImageSource[], plan: ImageRowPlan): Table | null => {
+      const TWIP_PER_PX = 15
+      const gapTw = Math.round(DOCX_ROW_GAP * TWIP_PER_PX)
+      const cols = plan.cells.map((c, idx) => Math.round(c.width * TWIP_PER_PX) + (idx < plan.cells.length - 1 ? gapTw : 0))
+      const totalTw = cols.reduce((s, n) => s + n, 0)
+      try {
+        const cells = plan.cells.map((c, idx) => {
+          const src = group[idx]
+          const width = Math.max(1, Math.round(c.width))
+          const height = Math.max(1, Math.round(c.height))
+          return new TableCell({
+            width: { size: cols[idx], type: WidthType.DXA },
+            margins: { top: 40, bottom: 40, left: 0, right: 0 },
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.LEFT,
+                spacing: { before: 0, after: 0 },
+                children: [
+                  new ImageRun({
+                    type: src.isPng ? 'png' : 'jpg',
+                    data: src.buffer,
+                    transformation: { width, height },
+                  }),
+                ],
+              }),
+            ],
+          })
+        })
+        heightSum += Math.round(plan.height) + 8
+        return new Table({
+          rows: [new TableRow({ children: cells })],
+          width: { size: totalTw, type: WidthType.DXA },
+          columnWidths: cols,
+          borders: TableBorders.NONE,
+          alignment: AlignmentType.CENTER,
+        })
+      } catch (e) {
+        console.error('[docx] 并排图片表格写入失败，回退单图', (e as Error)?.message)
+        return null
+      }
+    }
+    let pending: ImageSource[] = []
+    const flushImages = () => {
+      const group = pending
+      pending = []
+      if (!group.length) return
+      let idx = 0
+      while (idx < group.length) {
+        let plan: ImageRowPlan | null = null
+        let end = idx
+        for (let k = idx + 1; k < group.length; k += 1) {
+          const cand = planImageRow(
+            group.slice(idx, k + 1).map((s) => ({ key: s.id, width: s.width, height: s.height })),
+            DOCX_MAX_W, DOCX_MAX_H, DOCX_ROW_GAP, DOCX_MIN_ROW_H,
+          )
+          if (!cand) break
+          plan = cand
+          end = k
+        }
+        if (plan) {
+          const table = imageTable(group.slice(idx, end + 1), plan)
+          if (table) children.push(table)
+          else for (let k = idx; k <= end; k += 1) pushSingle(group[k])
+          idx = end + 1
+        } else {
+          pushSingle(group[idx])
+          idx += 1
+        }
+      }
+    }
+
     for (const unit of fetched) {
       // 文本块（带答案模式）：Word 原生段落——可编辑、可批注，不走位图
       if (isTextUnit(unit)) {
+        // 文本块打断图片连续性：先把已缓冲的题面/答案图片冲出去
+        flushImages()
         const b = unit.text
         // 🔴 D-269：Word 文本块必须先过 LaTeX 可读化（与 PDF 的 renderTextPng、
         //   document.service 的 textParagraphs 同源）。此前直接写 b.lines 原始字符串，
@@ -642,30 +753,11 @@ export class PdfService {
         }
         continue
       }
-      const s = unit
-      // 等比缩放到正文可用区内；原图更小则保持原始尺寸（不放大）
-      const scale = Math.min(1, DOCX_MAX_W / s.width, DOCX_MAX_H / s.height)
-      const width = Math.max(1, Math.round(s.width * scale))
-      const height = Math.max(1, Math.round(s.height * scale))
-      heightSum += height
-      try {
-        children.push(
-          new Paragraph({
-            alignment: AlignmentType.CENTER,
-            spacing: { before: 120, after: 120 },
-            children: [
-              new ImageRun({
-                type: s.isPng ? 'png' : 'jpg',
-                data: s.buffer,
-                transformation: { width, height },
-              }),
-            ],
-          }),
-        )
-      } catch (e) {
-        console.error('[docx] 图片写入失败，跳过', s.id, e)
-      }
+      // 图片单元：同 role 连续的缓冲成组（题面归题面、答案归答案，不混排）
+      if (pending.length && pending[0].role !== unit.role) flushImages()
+      pending.push(unit)
     }
+    flushImages()
 
     const doc = new Document({
       sections: [
