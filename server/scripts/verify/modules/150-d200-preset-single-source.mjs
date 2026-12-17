@@ -145,7 +145,7 @@ m.test('F 归一函数真跑：非法滑块值不得静默毁图', (c) => {
 
 m.test('G 黑白不再硬二值化，且真的「背景白、墨更深」', (c) => {
   const eng = stripComments(read(BE_ENGINE))
-  c.ok(/applyDocumentBwPixels\(d, n, w, h, slider\)/.test(eng), 'bw 分支须走 applyDocumentBwPixels')
+  c.ok(/applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(eng), 'bw 分支须走 applyDocumentBwPixels（D-267 低对比加成走 lowMix 参数）')
   c.ok(
     !binarizeCalled(eng),
     'bw 分支不得再调用 binarizeWhiteBgBlackInk（实测硬二值化把锚点召回从 100% 打到 69%）',

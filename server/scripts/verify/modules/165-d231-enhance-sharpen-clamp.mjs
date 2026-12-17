@@ -49,12 +49,13 @@ const stripComments = (src) =>
     })
     .join('\n')
 
-m.test('A1 真源必须用新锐化公式（s=0.5 → 0.22，D-231 立、D-258 定系数）', (c) => {
+m.test('A1 真源必须用新锐化公式（s=0.5 → 0.22，D-231 立、D-258 定系数、D-267 低对比加性项）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/Math\.min\(0\.45,\s*0\.10 \+ slider \* 0\.24\)/.test(s),
-    '🔴 D-231/D-258：锐化公式必须是 `Math.min(0.45, 0.10 + slider * 0.24)` —— ' +
+  c.ok(/Math\.min\(0\.45,\s*0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)/.test(s),
+    '🔴 D-231/D-258/D-267：锐化公式必须是 `Math.min(0.45, 0.10 + slider * 0.24 + ENHANCE_LOW_CONTRAST_SHARPEN_LIFT * lowMix)` —— ' +
     'D-231 从 0.375 降到 0.25（锚点 25/26 → 26/26、CER 0.033 → 0.027）；' +
-    'D-258 再收斜率 0.30→0.24（s=0.5 → 0.22），因文档曲线已拉开笔画、再高会出白晕')
+    'D-258 再收斜率 0.30→0.24（s=0.5 → 0.22），因文档曲线已拉开笔画、再高会出白晕；' +
+    'D-267 低对比图加性 +0.04·lowMix（常规图 lowMix=0 不变）')
 })
 
 m.test('A2 ⛔ 旧公式不得回来（0.15 + slider*0.45）/ 0.10 + 0.30 / 0.6 上限', (c) => {
@@ -84,9 +85,9 @@ m.test('B1 enhance 分支只走 D-258 文档曲线（222/60/0.75/20），⛔ 二
     '会把要治的阴影当黑场拉成死黑（130→68）')
 })
 
-m.test('C1 前端生成副本必须同步新公式（0.24，D-258）', (c) => {
+m.test('C1 前端生成副本必须同步新公式（0.24 + 低对比项，D-258/D-267）', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/Math\.min\(0\.45,\s*0\.10 \+ slider \* 0\.24\)/.test(s),
+  c.ok(/Math\.min\(0\.45,\s*0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)/.test(s),
     '🔴 D-200/D-231/D-258：前端副本由 `scripts/sync-preset-pixels.mjs` 生成；' +
     '两边公式不同 = 预览与成品又一次分裂（应跑 `pnpm preset:sync`）')
 })

@@ -415,6 +415,87 @@ export const REFLECT_INK_DEEPEN_SLOPE = 1.5
 /** D-265 对比滑杆满档系数：contrast = 1 + slider×0.30（s=0.5 ⇒ 1.15） */
 export const REFLECT_CONTRAST_SLOPE = 0.30
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 🔴 D-267（2026-12-17）：低对比度照片的「发灰/洗白」自适应加成（brighten/enhance/bw）
+//
+// 触发（思傅真机 2026-12-17）：新加入物理实验题（661×711、米黄纸、上下都偏灰、原图
+//   p5=106/p95=180、p95-p5=74）—— 增亮/黑白把字洗细变淡（增亮 p1 96 / ≤80 0.65%，
+//   黑白 p1 49 / ≤80 1.67%，而灰度 p1 0 / ≤80 7.00% 觉得可以）；增强并锐化上半部可，
+//   下半部发虚（底区 p1 60 / ≤80 1.63%，上区 p1 4 / ≤80 3.76%，原图底色暗 140 vs 167）。
+//   这是 D-265 在 5 页高对比扫描上的参数被拉到低对比平拍照片时的结构性偏淡：
+//   gamma/文档曲线按高对比纸面标定，低对比照片的墨迹反射率高（字芯灰 118-151），
+//   增亮/黑白/增强的中间调落点就停在浅灰。
+//
+// 处置（只改低对比输入，常规高对比图逐字节不变）：
+//   · 门控 lowContrastFactor(d,n) 在光照归一化**之前**取原图灰度直方图：
+//       spread = p95 - p5 < 100 且 ≥250 白像素 < 50% ⇒ 低对比照片；
+//       白底率 ≥50% 的一律不触发（已处理成品/白底文档/目标页，防重复叠加越洗越黑）。
+//     p669：spread 74、白底 0% ⇒ f=1；p7ed/math5 5页 spread 143-167 ⇒ f=0（零改动）。
+//   · factor = clamp((100 - spread) / 25, 0, 1)，再乘 `min(1, slider×2)`（s=0 不加成，
+//     s≥0.5 满额；不改变滑杆最小档「几乎不动」的语义）。
+//   · brighten：gamma 净指数 ×(1 + 0.48·lowMix)（s=0.5：1.4875 → 2.2015）；
+//     bw：gamma +0.10、thetaLow +15、contrast +0.03（s=0.5：0.85→0.95 / 105→120 / 1.12→1.15）；
+//     enhance：contrast +0.15、sharpen +0.04（s=0.5：1.10→1.25 / 0.22→0.26）。
+//   实测 p669：增亮 p1 96→55、≤80 0.65→1.83%，背景带 0.15→0.04%；
+//     黑白 p1 49→28、≤80 1.67→3.90%，背景带 0.09→0.01%；
+//     增强 p1 32→10、≤80 2.53→3.00%，背景带 7.47→0.06%（顺手清掉灰斑）；
+//     灰度未动（p1 0 / ≤80 7.00%）。
+//   常规图（math5 5 页 / p7ed）lowMix=0 ⇒ 三档输出与 D-265 版逐字节一致。
+// ⛔ 不许把本加成写成无条件全局抬黑（会改 D-265 5 页基准的黑度/OCR 口径）
+// ⛔ 不许对白底成品重复叠加（白底率 ≥50% 闸门必须保留）
+// ⛔ 不许改 gray 档（思傅 2026-12-17：灰度感觉可以）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** D-267 低对比度门控：原图 p95-p5 低于此值才算低对比照片 */
+export const LOW_CONTRAST_SPREAD = 100
+/** D-267 低对比度门控：spread 再低多少达到满额（74 ⇒ 1.04 → 夹 1） */
+export const LOW_CONTRAST_RANGE = 25
+/** D-267 低对比度门控：≥250 像素占比达到此值视为白底/已处理，不触发 */
+export const LOW_CONTRAST_WHITE_MAX = 0.5
+/** D-267 brighten 低对比加成：gamma 净指数乘以 1 + 0.48·lowMix（s=0.5 ⇒ 1.4875→2.2015） */
+export const REFLECT_LOW_CONTRAST_GAMMA_BOOST = 0.48
+/** D-267 bw 低对比加成：gamma +0.10（s=0.5 0.85→0.95） */
+export const BW_LOW_CONTRAST_GAMMA_LIFT = 0.10
+/** D-267 bw 低对比加成：thetaLow +15（s=0.5 105→120） */
+export const BW_LOW_CONTRAST_THETA_LOW_LIFT = 15
+/** D-267 bw 低对比加成：contrast +0.03（s=0.5 1.12→1.15） */
+export const BW_LOW_CONTRAST_CONTRAST_LIFT = 0.03
+/** D-267 enhance 低对比加成：对比 +0.15（s=0.5 1.10→1.25） */
+export const ENHANCE_LOW_CONTRAST_CONTRAST_LIFT = 0.15
+/** D-267 enhance 低对比加成：锐化 +0.04（s=0.5 0.22→0.26） */
+export const ENHANCE_LOW_CONTRAST_SHARPEN_LIFT = 0.04
+
+/**
+ * D-267 低对比度系数 f∈[0,1]：在光照归一化**之前**对原图调用（归一化会改变直方图）。
+ * 抽样上限 131072 点（大图 stride 扫，直方图 256 桶 + 两端 5% 分位），纯函数无分配大数组。
+ */
+export function lowContrastFactor(d: Uint8ClampedArray, n: number): number {
+  if (n < 64) return 0
+  const hist = new Uint32Array(256)
+  const step = Math.max(1, Math.ceil(n / 131072))
+  let cnt = 0
+  for (let i = 0; i < n; i += step) {
+    const j = 4 * i
+    const g = (0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2]) | 0
+    hist[g < 0 ? 0 : g > 255 ? 255 : g]++
+    cnt++
+  }
+  let white = 0
+  for (let v = 250; v < 256; v++) white += hist[v]
+  if (white >= cnt * LOW_CONTRAST_WHITE_MAX) return 0
+  const t = cnt * 0.05
+  let lo = 0
+  let hi = 255
+  let acc = 0
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= t) { lo = v; break } }
+  acc = 0
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= t) { hi = v; break } }
+  const spread = hi - lo
+  if (spread >= LOW_CONTRAST_SPREAD) return 0
+  const f = (LOW_CONTRAST_SPREAD - spread) / LOW_CONTRAST_RANGE
+  return f > 1 ? 1 : f < 0 ? 0 : f
+}
+
 /**
  * D-265 增亮档唯一实现：反射率归一化 + 轻度墨迹加深（纯函数、零依赖）。
  * 只由 `applyPresetPixels` 的 brighten 分支调用；其余三档不经过本函数。
@@ -425,6 +506,7 @@ export function applyReflectanceBrighten(
   w: number,
   h: number,
   slider: number = PRESET_SLIDER_DEFAULT,
+  lowMix: number = 0,
 ) {
   const DS = 4
   const gw = Math.max(6, Math.ceil(w / DS))
@@ -464,7 +546,8 @@ export function applyReflectanceBrighten(
 
   // ③ 参数（s=0.5 为实测最优点：净 gamma = 0.85×1.75 = 1.4875、对比 1.15）
   const inkK = slider * REFLECT_INK_DEEPEN_SLOPE
-  const gamma = REFLECT_BASE_GAMMA * (1 + inkK)
+  // 🔴 D-267：低对比照片（f>0）按 lowMix 抬净 gamma，防灰字被洗淡；lowMix=0 逐字节不变
+  const gamma = REFLECT_BASE_GAMMA * (1 + inkK) * (1 + REFLECT_LOW_CONTRAST_GAMMA_BOOST * lowMix)
   const gammaLut = makeGammaLut(gamma)
   const contrast = 1 + slider * REFLECT_CONTRAST_SLOPE
 
@@ -538,11 +621,17 @@ export function applyPresetPixels(
 ) {
   if (preset === 'original') return
 
+  // 🔴 D-267（2026-12-17）：低对比度门控（在 normalizeIllumination 改直方图之前取原图）。
+  //   spread=p95-p5<100 且白底率<50% ⇒ f∈(0,1]；乘 min(1, slider*2) 做滑杆联动。
+  //   常规白底/高对比图 f=0 ⇒ 下方三档加成为 0，输出与 D-265 逐字节一致。
+  //   gray 档不参与（思傅 2026-12-17：灰度感觉可以）。
+  const lowMix = lowContrastFactor(d, n) * Math.min(1, slider * 2)
+
   // 🔴 D-265（2026-12-16）：brighten 改走「反射率归一化 + 墨迹加深」独立链
   //    （见 applyReflectanceBrighten）。旧链的 normalizeIllumination + 文档曲线 214
   //    保留给下方 gray/enhance/bw 三档，一字未动。⛔ 别把 brighten 塞回旧链。
   if (preset === 'brighten') {
-    applyReflectanceBrighten(d, n, w, h, slider)
+    applyReflectanceBrighten(d, n, w, h, slider, lowMix)
     return
   }
 
@@ -602,7 +691,8 @@ export function applyPresetPixels(
     const g = readGray(d, n)
     applyDocumentCurve(g, n, 222, 60, 0.75, 20)
     // 曲线已提供主要对比，用户对比从 1.30(@s=0.5) 收敛到 1.10，避免总对比过强掉淡字（D-200）
-    const a = 0.80 + slider * 0.60 + (strength === 'strong' ? 0.2 : strength === 'weak' ? -0.15 : 0)
+    const a = 0.80 + slider * 0.60 + (strength === 'strong' ? 0.2 : strength === 'weak' ? -0.15 : 0) +
+      ENHANCE_LOW_CONTRAST_CONTRAST_LIFT * lowMix
     for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * a + 128
     writeGrayToRgba(d, g, n)
     // 🔴 D-231（2026-12-08）：锐化必须克制——「增强并锐化」不是越锐越清楚。
@@ -615,7 +705,7 @@ export function applyPresetPixels(
     //  正确方向是**降低锐化去白晕与粘连**（D-200 的 bw 档同理：硬二值必掉字）。
     //  D-258：滑块斜率 0.30→0.24（s=0.5 → 0.22，比原 0.25 更克制）——
     //  文档曲线已经把笔画拉开，锐化只需补边缘，再高会出白晕。
-    sharpen3x3(d, w, h, Math.min(0.45, 0.10 + slider * 0.24))
+    sharpen3x3(d, w, h, Math.min(0.45, 0.10 + slider * 0.24 + ENHANCE_LOW_CONTRAST_SHARPEN_LIFT * lowMix))
     return
   }
 
@@ -633,7 +723,7 @@ export function applyPresetPixels(
     // ⇒ 硬二值化本身就是掉识别率的主因；「文档最清晰」应当是「背景纯白 + 墨迹更实 +
     //   保留极窄灰阶过渡」，而不是把像素砍成 0/255。故 bw 不再二值化。
     // ⛔ 边界：以上是单张图的方向性证据，不是「黑白在所有图上最优」的证明。
-    applyDocumentBwPixels(d, n, w, h, slider)
+    applyDocumentBwPixels(d, n, w, h, slider, lowMix)
     return
   }
 }
@@ -650,23 +740,25 @@ export function applyDocumentBwPixels(
   w: number,
   h: number,
   slider: number = PRESET_SLIDER_DEFAULT,
+  lowMix: number = 0,
 ) {
   void w
   void h
   const g = readGray(d, n)
   // 提亮底子（与 brighten 同源的 gamma），把纸张推到白
   // D-233：gamma LUT 等价替换逐像素 Math.pow
-  const gamma = 1 - slider * 0.30
+  // 🔴 D-267：低对比照片 lowMix 抬 gamma / thetaLow / 对比（s=0.5：0.85→0.95 / 105→120 / 1.12→1.15）
+  const gamma = 1 - slider * 0.30 + BW_LOW_CONTRAST_GAMMA_LIFT * lowMix
   const gammaLut = makeGammaLut(gamma)
   for (let i = 0; i < n; i++) g[i] = gammaLutApply(gammaLut, g[i])
   // 文档曲线：背景 ≥thetaHigh 直接纯白；墨 <thetaLow 再压暗；中间线性抬底
   const thetaHigh = 205
-  const thetaLow = 70 + slider * 70 // 0.5 → 105（实测最优配方 r2）
+  const thetaLow = 70 + slider * 70 + BW_LOW_CONTRAST_THETA_LOW_LIFT * lowMix // 0.5 → 105（实测最优配方 r2）
   const gammaDark = 0.6 - slider * 0.36 // 0.5 → 0.42
   const betaFloor = 26
   applyDocumentCurve(g, n, thetaHigh, thetaLow, gammaDark, betaFloor)
   // 轻度对比（滑杆联动），过大反而掉字（r5 实测 80.8%）
-  const contrast = 1.0 + slider * 0.24 // 0.5 → 1.12
+  const contrast = 1.0 + slider * 0.24 + BW_LOW_CONTRAST_CONTRAST_LIFT * lowMix // 0.5 → 1.12
   for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
   writeGrayToRgba(d, g, n)
 }

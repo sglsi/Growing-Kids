@@ -68,8 +68,8 @@ m.test('B1 brighten 由 D-265 反射率链接管（旧 214 文档曲线已退场
   const branch = s.slice(i, j)
   // 🔴 D-265（2026-12-16）：brighten 改走反射率归一化 + 墨迹加深（背景净化），
   //    D-232 的文档曲线(214/90/0.55/30)随之退场；D-232 的教训（⛔ 压阈值修阴影会掉字）仍锁。
-  c.ok(/applyReflectanceBrighten\(d, n, w, h, slider\)/.test(branch),
-    '🔴 D-265：brighten 必须走反射率归一化链 applyReflectanceBrighten（固定白点 214 已被实测取代）')
+  c.ok(/applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(branch),
+    '🔴 D-265/D-267：brighten 必须走反射率归一化链 applyReflectanceBrighten（固定白点 214 已被实测取代；低对比加成走 lowMix 参数）')
   c.ok(!/applyDocumentCurve\(g, n, (?:214|190|170|180|200)\b/.test(branch),
     '⛔ D-232：thetaHigh 降到 190/170 实测数学图掉到 24/26、CER 0.069；214 硬压白也被 D-265 取代（阴影/背透压不净）')
   c.ok(!/applyDocumentCurve\(g, n, (?:190|170|180|200)\b/.test(s),

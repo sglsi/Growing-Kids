@@ -73,7 +73,7 @@ m.test('A2 applyReflectanceBrighten：网格估纸面 → 反射率白点 → ga
     '🔴 反射率白点 x = clip(g / (bg·0.86), 0, 1)，白场随局部纸面走')
   c.ok(/gammaLutApply\(gammaLut, u\)/.test(fn) && !/Math\.pow/.test(fn),
     '🔴 必须走 2048 项 gamma LUT（D-233/M167），⛔ 逐像素 Math.pow')
-  c.ok(/const gamma = REFLECT_BASE_GAMMA \* \(1 \+ inkK\)/.test(fn) &&
+  c.ok(/const gamma = REFLECT_BASE_GAMMA \* \(1 \+ inkK\) \* \(1 \+ REFLECT_LOW_CONTRAST_GAMMA_BOOST \* lowMix\)/.test(fn) &&
     /const inkK = slider \* REFLECT_INK_DEEPEN_SLOPE/.test(fn) &&
     /const contrast = 1 \+ slider \* REFLECT_CONTRAST_SLOPE/.test(fn),
     '滑杆映射：净 gamma=0.85·(1+1.5s)、对比=1+0.30s（s=0.5 ⇒ 1.4875 / 1.15）')
@@ -81,14 +81,14 @@ m.test('A2 applyReflectanceBrighten：网格估纸面 → 反射率白点 → ga
   c.ok(/writeGrayToRgba\(d, g, n\)/.test(fn), '必须写回灰阶（与旧 brighten 输出口径一致）')
 })
 
-m.test('A3 仅 brighten 走新链；gray/enhance/bw 与 normalizeIllumination 本体未动', (c) => {
+m.test('A3 仅 brighten 走新链；gray/enhance/bw 与 normalizeIllumination 本体未动（D-267 只加 lowMix 门控参数）', (c) => {
   const s = stripComments(read(TRUTH))
   const i = s.indexOf("if (preset === 'brighten')")
   const j = s.indexOf("if (preset === 'gray')", i)
   c.ok(i > 0 && j > i, '找不到 brighten 早退分支（结构变了要同步本断言）')
   const branch = s.slice(i, j)
-  c.ok(/if \(preset === 'brighten'\) \{[^}]*applyReflectanceBrighten\(d, n, w, h, slider\)[^}]*return[^}]*\}/.test(s),
-    '🔴 D-265：brighten 必须早退走 applyReflectanceBrighten，不再掉进下方共用前置')
+  c.ok(/if \(preset === 'brighten'\) \{[^}]*applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)[^}]*return[^}]*\}/.test(s),
+    '🔴 D-265/D-267：brighten 必须早退走 applyReflectanceBrighten，不再掉进下方共用前置；低对比加成只经 lowMix')
   c.ok(!/if \(preset === 'brighten'\) \{[^}]*normalizeIllumination/.test(s),
     '⛔ brighten 分支不许再调 normalizeIllumination（旧链与新链会叠加）')
   // 其余三档保持旧链：共用前置段（brighten 早退之后、gray 分支之前）仍须有归一化调用
@@ -99,9 +99,9 @@ m.test('A3 仅 brighten 走新链；gray/enhance/bw 与 normalizeIllumination �
   c.ok(/stretchPercentileGray\(g, n\)/.test(gray) && /applyDocumentCurve\(g, n\)/.test(gray),
     'gray 档仍走 stretchPercentileGray + 默认文档曲线（未动）')
   const eh = s.slice(s.indexOf("if (preset === 'enhance')"), s.indexOf("if (preset === 'bw')"))
-  c.ok(/applyDocumentCurve\(g, n, 222, 60, 0\.75, 20\)/.test(eh) && /sharpen3x3\(d, w, h, Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24\)\)/.test(eh),
-    'enhance 档仍走 D-258 文档曲线 222/60/0.75/20 + 锐化 0.24（未动）')
-  c.ok(/applyDocumentBwPixels\(d, n, w, h, slider\)/.test(s), 'bw 档仍走 applyDocumentBwPixels（未动）')
+  c.ok(/applyDocumentCurve\(g, n, 222, 60, 0\.75, 20\)/.test(eh) && /sharpen3x3\(d, w, h, Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)\)/.test(eh),
+    'enhance 档仍走 D-258 文档曲线 222/60/0.75/20 + 锐化 0.24（未动），D-267 追加 lowMix 加性项')
+  c.ok(/applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(s), 'bw 档仍走 applyDocumentBwPixels（D-267 追加 lowMix 加性项）')
   // normalizeIllumination 的关键结构仍在（未改本体）
   const norm = s.slice(s.indexOf('export function normalizeIllumination'), s.indexOf('export function stretchPercentileGray'))
   c.ok(/const gain = 1 \+ \(a - 1\) \* ls/.test(norm) && /boxBlur\(raw, gw, gh, kDil, t1, sMap\)/.test(norm),
@@ -115,7 +115,7 @@ m.test('B1 前端生成副本同步（同一实现 + 常量）', (c) => {
   c.ok(/export const REFLECT_WHITE_POINT = 0\.86\b/.test(s) &&
     /export function applyReflectanceBrighten/.test(s) &&
     /gammaLutApply\(gammaLut, u\)/.test(s) &&
-    /if \(preset === 'brighten'\)[\s\S]{0,120}applyReflectanceBrighten\(d, n, w, h, slider\)/.test(s),
+    /if \(preset === 'brighten'\)[\s\S]{0,160}applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(s),
     '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 手机预览与后端成品再次分裂')
   c.ok(/const GAMMA_LUT_SIZE = 2048/.test(s), '前端副本的 2048 项 LUT 约束不变（D-233）')
 })

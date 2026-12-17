@@ -10829,3 +10829,20 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **根因**：生产库该条 `timeline_items` 为 `kind='image'`（`content.question` 141 字、`content.question_images` 恒空、`question_inline_figures` 0；主图在 `file_key` → `item.url`，识别文字经 `handleSave` 写入 `content.question`）。`src/pages/detail/index.tsx` 的 `handleAddFigureFromQuestionImage()` 只读 `item.question_image_urls`（来自 `content.question_images`）⇒ 对 `kind=image` 图片条目与旧版 `content.images` 条目恒空，必弹提示。图片条目分支共用 `figureSection`，故入口可见但取不到源。
 - **修复（`src/pages/detail/index.tsx` 一处）**：候选源按「`question_image_urls`（题面图专属，保持第一优先）→ `kind==='image'` 主图 `item.url || item.thumb_url` → 旧版 `item.image_urls`」兜底，全部为空才弹原提示；单图直进编辑器 / 多图 actionSheet 不变。后端零改动（`update` 的 content 浅合并对 image 条目同样写 `question` / `question_inline_figures`，无需补接口）。
 - **门禁**：新增 `M180`（A1 三类来源 / A2 优先序 / B1 toast 不得早退 / C1 本台账）；`pnpm build:weapp` 重建并重出预览二维码，思傅扫码真机复验；⚠️ 未真机复验前不宣称已修复上线。
+
+## D-267（2026-12-17）：低对比照片的像素预设过处理——加「低对比度自适应门控」（增亮/黑白/增强，灰度不动）
+
+- **触发（思傅 2026-12-17 真机）**：「最新加入的物理一题，进行增亮、黑白功能时，感觉对文字的处理有点过度，增强并锐化对文字上半部可以，但下半部有点模糊，灰度感觉可以，你验证一下，并进行修复，同时验证应用这些功能后的OCR识别能力」。
+- **样本定位**：生产库最新物理题图片条 `timeline_items` `669f11f6`（12-17 08:42，661×711 平拍低对比米黄试卷：p5=106 / p95=180 ⇒ spread=74、≥250 白像素 0%；字芯 118–151）；对照 `7ed35d49`（12-17 08:25，1501×428，spread≈143）与 maths 基准 5 页（spread 143–167）。
+- **根因**：D-258/D-265 参数（gamma、thetaLow、对比、锐化）按高对比白底图取证标定；低对比图墨迹底色灰，使 brighten 净 gamma 1.4875 / bw 0.85+105+1.12 / enhance 对比 1.10 把字洗淡（旧 p669：brighten p1 96 / ≤80 0.65%；bw p1 49 / ≤80 1.67%；enhance p1 32 / ≤80 2.53% 且背景带残留灰斑 7.469%，下半部底色 mean 140 vs 上 167 发虚）。gray 走 `stretchPercentileGray` 反而清晰（思傅确认可以，不动）。
+- **修复（`server/src/shared/preset-pixels.ts` + sync 副本，方案 P-108）**：
+  - 新增 `lowContrastFactor(d,n)`：在 `normalizeIllumination` 改直方图**之前**取原图（≤131072 抽样、256 桶、两端 5% 分位）。`≥250 白底率 ≥50%` ⇒ 0（防白底/已处理成品重复叠加）；`spread=p95−p5 ≥ 100` ⇒ 0（常规图逐字节不变）；否则 `f=clamp((100−spread)/25,0,1)`。`applyPresetPixels` 计算 `lowMix = f * Math.min(1, slider*2)`（s=0 不加成、s≥0.5 满额）。
+  - 加性加成（`lowMix=0` 等价原值）：brighten `gamma *= (1 + 0.48·lowMix)`（s=0.5：1.4875→2.2015）；bw `gamma +0.10·lowMix`、`thetaLow +15·lowMix`、`contrast +0.03·lowMix`（0.85→0.95 / 105→120 / 1.12→1.15）；enhance 对比 `+0.15·lowMix`、锐化 `+0.04·lowMix`（1.10→1.25 / 0.22→0.26）；**gray 零改动**。常量：`LOW_CONTRAST_SPREAD=100`、`LOW_CONTRAST_RANGE=25`、`LOW_CONTRAST_WHITE_MAX=0.5`、`REFLECT_LOW_CONTRAST_GAMMA_BOOST=0.48`、`BW_LOW_CONTRAST_GAMMA_LIFT=0.10`、`BW_LOW_CONTRAST_THETA_LOW_LIFT=15`、`BW_LOW_CONTRAST_CONTRAST_LIFT=0.03`、`ENHANCE_LOW_CONTRAST_CONTRAST_LIFT=0.15`、`ENHANCE_LOW_CONTRAST_SHARPEN_LIFT=0.04`。
+  - 取舍：选「门控加性」而非全局改参数，保证 D-265 基线（maths 5 页、高对比图）逐字节零回归，且避免低对比调整牵连既有 M150/M165/M166/M174/M179 参数取证。
+- **实测（编译后 dist 真跑，s=0.5）**：p669 f=1.000——brighten p1 96→**55**、≤80 0.65→**1.83%**、≤40 0.14→**0.65%**、bg 0.152→**0.039%**、grad 52.2→63.8；bw p1 49→**28**、≤80 1.67→**3.90%**、≤40 0.85→**2.37%**、bg 0.088→**0.010%**、grad 61.0→73.2；enhance p1 32→**10**、≤80 2.53→**3.00%**、bg 7.469→**0.056%**、grad 66.2→72.9；gray/original 不变。分区（上/中/下 p1）：brighten 67/118/123→29/76/81、enhance 4/52/56→0/33/37、bw 28/80/79→21/34/34。
+- **f=0 零回归**：p7ed 5 档、maths 5 页×5 档、p669 original/gray 新旧输出 sha256 **逐字节一致**；已处理三档成品、maths/target 页 f=0（二次处理不叠加）。
+- **OCR 验证（生产同款 RapidOCR rapid；65 关键短语锚点 + 人工核对印刷原文参考 CER）**：brighten 621→**677** 字符 / 38→**45** 锚点 / CER 0.374→**0.315**；bw 678→**680** / 48→**54** / 0.289→**0.278**；enhance 673→**678** / 56→**52** / 0.322→**0.295**；gray（632/53/0.375）与 original（668/58/0.313）不变。⚠️ 自定义辅助口径、单样本方向性证据，且 maths 5 页因输出逐字节不变 OCR 不变；⛔ 不宣称「OCR 识别提升 / 无劣化」为普适结论。
+- **门禁**：新增 `M181`（常量/门控函数/接线顺序与公式/真跑行为/双端同步/台账+提案+报告）；同步修订受影响既有断言：`M150 G`（bw 调用加 lowMix）、`M165 A1/C1`（锐化公式加性项）、`M166 B1`（brighten 调用加 lowMix）、`M174 D1`（enhance 锐化公式加性项）、`M179 A2/A3/B1`（公式与调用 lowMix）。M150–M180 回归通过；`method-gates` 三条硬门通过；`preset:check` 双端一致。
+- **产物**：报告 `docs/reports/低对比度自适应-D267-实测与OCR-20261217.md`、对比图 `docs/reports/低对比度自适应-D267-对比图-p669-20261217.jpg`、提案 `P-108`；生产仅覆盖 `server/dist/shared/preset-pixels.js`（备份 + sha256 双向一致 + `gk-api` 重启 + health 200，见收尾）；前端 `pnpm preset:sync` 已同步，需重新构建小程序包才能在真机/预览看到效果。
+- ⚠️ **未真机验收**，不宣称已上线可用；未 push（等思傅明确说）。
+

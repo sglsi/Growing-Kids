@@ -125,8 +125,8 @@ m.test('D1 enhance 参与自适应，但必须与文档曲线成对（D-258 推�
     '🔴 必须有文档曲线兜高亮：只开自适应时右下阴影 p5 仍为 0（纯黑），黑块只是变浅')
   c.ok(!/stretchPercentileGray/.test(fn),
     '🔴 百分位拉伸必须移除：黑点取全图最暗 2%，而大面积手影本身就是最暗 2% ⇒ 把要治的当黑场')
-  c.ok(/Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24\)/.test(fn),
-    '锐化斜率 0.24（s=0.5 → 0.22）；D-231 的克制原则不变，⛔ 不要回 0.30')
+  c.ok(/Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)/.test(fn),
+    '锐化斜率 0.24（s=0.5 → 0.22）+ D-267 低对比加性项 0.04·lowMix（常规图 lowMix=0 不变）；D-231 的克制原则不变，⛔ 不要回 0.30')
   c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
     '调用点必须把该变量传进前置归一化')
 })
