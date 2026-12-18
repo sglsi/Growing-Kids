@@ -696,13 +696,13 @@ export default function ProfilePage() {
             </Text>
             <View className="mt-3 flex flex-row gap-3">
               <View
-                className="flex h-9 flex-1 items-center justify-center rounded-xl border border-border"
+                className="flex h-10 flex-1 items-center justify-center rounded-xl border border-border"
                 onClick={openPolicy}
               >
                 <Text className="text-xs text-foreground">隐私政策</Text>
               </View>
               <View
-                className="flex h-9 flex-1 items-center justify-center rounded-xl border border-border"
+                className="flex h-10 flex-1 items-center justify-center rounded-xl border border-border"
                 onClick={openAgreement}
               >
                 <Text className="text-xs text-foreground">用户协议</Text>
@@ -710,7 +710,7 @@ export default function ProfilePage() {
             </View>
             <View className="mt-3 flex flex-row">
               <View
-                className="flex h-9 flex-1 items-center justify-center rounded-xl border border-[#E8C4C0]"
+                className="flex h-10 flex-1 items-center justify-center rounded-xl border border-border"
                 onClick={handlePurge}
               >
                 <Text className="text-xs text-[#B3261E]">注销账号</Text>

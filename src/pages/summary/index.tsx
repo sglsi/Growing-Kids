@@ -18,6 +18,8 @@ import { cacheGet, cacheSet, cacheDel, cacheListKey } from '@/services/cache'
 import { openStorageFile } from '@/services/net'
 import { useFontScaleClass } from '@/services/font-scale'
 import { buildDocumentTitle } from '@/utils/document-title'
+// D-275：固定导出操作条（3 行，约 156px）必须留足内容区底部空白并避开 iOS 安全区
+import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
 // P-063 P3（D-171）：组卷的三个条件都是「一贯怎么看」，按下次进页恢复
 import { FILTER_KEYS, recallFilter, recallFlag, rememberFilter } from '@/lib/filter-memory'
 
@@ -300,9 +302,13 @@ export default function SummaryPage() {
   return (
     <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       <ScrollView scrollY style={{ height: '100vh' }}>
-        <View className="px-4 pt-4 pb-32">
-          {/* P-063 P1：页内问号直达「组卷与打印」帮助（用途/格式/去哪找） */}
-          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="export" compact /></View>
+        <View className="px-4 pt-4" style={{ paddingBottom: 180 + getSafeAreaInsets().bottom }}>
+          {/* P-063 P1：页内问号直达「组卷与打印」帮助（用途/格式/去哪找）；
+              D-275：与页首提示同排靠右，不单独占一行 */}
+          <View className="flex flex-row items-center justify-between mb-3">
+            <Text className="block text-xs text-muted-foreground">选好范围后，在底部选用途和格式导出</Text>
+            <HelpEntry topic="export" compact />
+          </View>
           {/* P-036 D1：手动选中模式（从复习本带 ids 过来） */}
           {manualIds && (
             <View className="bg-muted rounded-xl px-4 py-3 mb-5">
@@ -391,7 +397,10 @@ export default function SummaryPage() {
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,
           display: 'flex', flexDirection: 'column', gap: '8px',
-          padding: '12px 16px', backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
+          paddingTop: '12px', paddingLeft: '16px', paddingRight: '16px',
+          // D-275 / D-144：贴底操作条避开 iPhone 安全区（安卓为 12px）
+          paddingBottom: `${bottomBarPadding()}px`,
+          backgroundColor: '#fff', borderTop: '1px solid #ece8e0', zIndex: 100,
         }}
         >
           <View className="flex flex-row items-center gap-2">

@@ -2465,7 +2465,6 @@ export default function RecognizePage() {
       <View className="px-4 pt-4 pb-40" style={{ paddingBottom: kb.bottomPadding }}>
         {/* P-063 P1：页内问号直达录入帮助；识别失败就地给「只存图 / 重拍」两条路 */}
         {/* P-114（D-273）：录入页随模式直达 —— 快速录入 input / 题答分传 split / 导入文档 import-doc */}
-        <View className="flex flex-row justify-end mb-2"><HelpEntry topic={mode === 'split' ? 'split' : mode === 'doc' ? 'import-doc' : 'input'} compact /></View>
         {/* D-125：恢复了上次未完成的录入。明说「恢复了什么、什么时候的」，不搞悄悄恢复；
             不想接着做就点「丢弃」——一键清本地快照，不影响任何已入库的数据。 */}
         {restoredAt ? (
@@ -2488,20 +2487,24 @@ export default function RecognizePage() {
             </View>
           </View>
         ) : null}
-        {/* 模式切换 */}
-        <SegmentedTabs<Mode>
-          className="mb-4"
-          value={mode}
-          onValueChange={(v) => setMode(v)}
-          options={[
-            // D-127（思傅 2026-11-21 拍板）：术语统一 —— 「错题提取」在系统里并无独立功能，
-            // 它就是这个页面的 split 模式，名字与首页旧入口「题答分传」打架，现统一为**题答分传**；
-            // paper 模式改叫**快速录入**（产品主路径：拍一张就存，不强制识别）。
-            { value: 'paper', label: '快速录入' },
-            { value: 'split', label: '题答分传' },
-            { value: 'doc', label: '导入文档' },
-          ]}
-        />
+        {/* 模式切换 + 帮助（D-275：帮助并入模式切换行右侧，不单独占行） */}
+        <View className="flex flex-row items-center gap-2 mb-4">
+          <View className="flex-1">
+            <SegmentedTabs<Mode>
+              value={mode}
+              onValueChange={(v) => setMode(v)}
+              options={[
+                // D-127（思傅 2026-11-21 拍板）：术语统一 —— 「错题提取」在系统里并无独立功能，
+                // 它就是这个页面的 split 模式，名字与首页旧入口「题答分传」打架，现统一为**题答分传**；
+                // paper 模式改叫**快速录入**（产品主路径：拍一张就存，不强制识别）。
+                { value: 'paper', label: '快速录入' },
+                { value: 'split', label: '题答分传' },
+                { value: 'doc', label: '导入文档' },
+              ]}
+            />
+          </View>
+          <HelpEntry topic={mode === 'split' ? 'split' : mode === 'doc' ? 'import-doc' : 'input'} compact />
+        </View>
 
         {/* D-130（思傅 2026-11-21）：原来这里还有一张「题号提取 · 在这里输入题号」卡片，
             与下面「按题号提取」卡片是**同一个功能的两张脸**——一个真输入、一个假输入（点了跳回顶部）。

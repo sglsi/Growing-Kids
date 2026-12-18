@@ -10928,3 +10928,15 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M188`（A1 搜索 / A2 目录树 / A3 菜单弹层 / A4 共享 / A5 边界 / B1 纯函数 / B2 状态 / B3 回归 / C1 台账）9/9；`M79` 7/7、`M99` 6/6、`M187` 10/10 回归通过（`M98 C3/C6`、`M124 C2` 为既存失败）；`tsc`（src）/`eslint`/`preset:check`/`method-gates` 通过。
 - **口径**：`M98/M99` 锚点保留（`loadDocs` 切片注释边界、`activeFolder !== 'root' && (`、刷新 onClick 原文、`docFilter === 'all' ? '还没有导出过资料'`）。
 - ⚠️ **未真机验收**，不宣称已上线；未 push（等思傅明确说）。
+
+
+## D-275（2026-12-18）：页面布局整改 —— 「? 帮助」并入页头行 + 全站页面布局审校（P-116）
+
+- **触发（思傅 2026-12-18）**：「『? 帮助』不单独占一行，页面布局要符合软件布局的整体规范和美学要求，同时检查项目中其它页面在布局上的存在的问题」。
+- **帮助入口（6 页，纯前端）**：`help-entry.tsx` 保持描边胶囊 + `min-h-10` + 「?」「帮助」两段文字，改为次级视觉（「帮助」用 `text-foreground`，仅「?」保留 `BRAND_TEXT`；`compact` 仅兼容保留）。6 页**全部并入已有页头行**、不再新增独占行：首页=标题行右侧（帮助 + 登录胶囊，副标题下沉占满宽）；资料库=固定顶栏首行左（右为批量选择 + 导入，批量态隐藏帮助）；复习本=分段 Tab 行右侧（科目 review / 我的文档 organize）；录入=SegmentedTabs 模式行右侧（topic 随 mode）；汇总=页首「选好范围后，在底部选用途和格式导出」提示行右侧；详情=图片分支与题目分支顶栏信息行右侧（补齐题目分支原先缺失的帮助）。
+- **其余页面布局修复**：资料库顶栏加 `id="gk-topbar"` 实测 `headerH`（去掉写死 `paddingTop: 92`，批量态重测）、导入按钮 `h-10`、搜索框 `h-10`；汇总滚动内容 `paddingBottom: 180 + getSafeAreaInsets().bottom`（原 `pb-32` 128px 被约 156px 贴底条盖住）、贴底条 `paddingBottom: bottomBarPadding()`；详情页末「删除这条记录」由品牌绿改 `DANGER` + `h-10` 描边按钮、复习本 toggle 补 `min-h-10`；学习手册「为什么这样设计」由空壳卡片改无边框分节标题、折叠/展开文字补 `py-2`；记忆页时间芯片 `h-7→h-8`、主行动卡去 `boxShadow`、裸文字「批量」改 `SelectionBar`；我的页隐私/协议/注销按钮 `h-9→h-10`。
+- **导航标题**：补 8 个页面 config —— `memory/index`=记忆、`memory/edit`=记录此刻、`memory/detail`=记忆详情、`profile/index`=我的、`guide/index`=学习手册、`privacy/index`=隐私政策、`agreement/index`=用户协议、`doc-editor/index`=编辑文档。
+- **文案同步**：`docs/用户使用操作说明书.md/.html` 三处「右上角 ?」改为「页头 ? 帮助」。
+- **门禁**：新增 `M189`（A1–A5、B1–B3、C1）9/9；`M103 C2` 锚点更新为共享 `FolderPickerSheet`（D-274 抽出后原库页不再含内联抽屉）；回归 `M187` 10/10、`M122` 4/4、`M119` 4/4、`M103` 5/5；`tsc`（src）/`eslint`（改动文件）/`preset:check`/`method-gates` 通过。既存 `ui:check` V3 基线漂移（D-273/D-274 新文件计入）与 `M48 B1/B3/B4/B5`、`M98 C3/C6`、`M124 C2` 未在本轮改动范围。
+- **边界**：未改 `server/src/**`、库表/迁移、判定层；不改 `help-content.ts`、`app.config.ts` 与 D-274 文件管理行为。
+- ⚠️ **未真机验收**；未 push（等思傅指示）。

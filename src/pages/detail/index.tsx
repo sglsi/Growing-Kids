@@ -1054,14 +1054,17 @@ export default function DetailPage() {
   if (item && item.kind === 'image') {
     return (
       <KeyboardScrollView kb={kb} className="h-full bg-background" contentClassName="px-4 pt-4 pb-32">
-          {/* P-063 P1：页内问号直达「编辑与校对」帮助（题干/答案/图在同一页） */}
-          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="edit" compact /></View>
-          <View className="flex flex-row items-center gap-2 mb-4">
-              <View className={`flex flex-row items-center gap-2 rounded-full border px-3 py-1 ${color.badge}`}>
+          {/* D-275：帮助并入顶部学科/时间行右侧，不单独占一行 */}
+          <View className="flex flex-row items-center justify-between gap-2 mb-4">
+            <View className="flex flex-row items-center gap-2 flex-1 min-w-0">
+              <View className={`flex flex-row items-center gap-2 rounded-full border px-3 py-1 flex-shrink-0 ${color.badge}`}>
                 <View className={`w-2 h-2 rounded-full ${color.dot}`} />
                 <Text className="block text-xs">{curSubject?.name || '未分类'}</Text>
               </View>
               <Text className="block text-xs text-muted-foreground">{formatTime(item.created_at)}</Text>
+            </View>
+            {/* P-063 P1：页内问号直达「编辑与校对」帮助（题干/答案/图在同一页） */}
+            <HelpEntry topic="edit" compact />
           </View>
 
           {/* D-162：图片条目也按「题目区 → 解答区」分段，和其他题目同一套读法 */}
@@ -1295,7 +1298,7 @@ export default function DetailPage() {
     <>
     <KeyboardScrollView kb={kb} className={`h-full bg-background ${fontClass}`} contentClassName="px-4 pt-4 pb-32">
         {item && (
-          <View className="flex flex-row items-center justify-between mb-4">
+          <View className="flex flex-row items-center justify-between gap-2 mb-4 flex-wrap">
             <View className="flex flex-row items-center gap-2">
               <View className={`flex flex-row items-center gap-2 rounded-full border px-3 py-1 ${color.badge}`}>
                 <View className={`w-2 h-2 rounded-full ${color.dot}`} />
@@ -1313,11 +1316,15 @@ export default function DetailPage() {
                 </View>
               </Picker>
             </View>
-            <View
-              className="block text-xs text-primary"
-              onClick={toggleReviewBook}
-            >
-              {item.in_review_book ? '★ 已加入复习本' : '☆ 加入复习本'}
+            <View className="flex flex-row items-center gap-2">
+              {/* D-275：题目分支此前漏挂帮助入口，与图片分支补齐同一页头行 */}
+              <HelpEntry topic="edit" compact />
+              <View
+                className="flex flex-row items-center min-h-10 px-1 text-xs text-primary"
+                onClick={toggleReviewBook}
+              >
+                {item.in_review_book ? '★ 已加入复习本' : '☆ 加入复习本'}
+              </View>
             </View>
           </View>
         )}
@@ -1715,8 +1722,12 @@ export default function DetailPage() {
         </View>
 
         <View className="mt-6">
-          <View className="block text-xs text-muted-foreground" onClick={handleDelete} style={{ color: BRAND_TEXT }}>
-            删除这条记录
+          {/* D-275：危险动作不再借用品牌绿色，改为独立描边操作 + 危险色文字（且满足 40px 点击高度） */}
+          <View
+            className="flex flex-row items-center justify-center h-10 rounded-xl border border-border"
+            onClick={handleDelete}
+          >
+            <Text className="block text-xs" style={{ color: DANGER }}>删除这条记录</Text>
           </View>
       </View>
 

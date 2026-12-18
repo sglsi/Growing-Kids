@@ -1,6 +1,6 @@
 import { View, Text, ScrollView, Image, Swiper, SwiperItem, Canvas } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput, Pencil } from 'lucide-react-taro'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import { logImageEntry } from '@/lib/image-entry-log'
@@ -308,6 +308,12 @@ export default function LibraryPage() {
   /** D-068 无限层级文件夹：currentFolderId=null 表示根目录（未归类） */
   const [folders, setFolders] = useState<LibraryFolder[]>([])
   const [folderSupported, setFolderSupported] = useState(true)
+  /**
+   * D-275：顶栏是 fixed 的，内容区必须用「实测高度」留出 paddingTop。
+   * 原先写死 92px，但顶栏实际 ~100px（D-275 把导入按钮提到 40px 点击区后更高），
+   * 首页第一条会被压住一截；而且进入/退出批量选择时行高会变，这里每次重测。
+   */
+  const [headerH, setHeaderH] = useState(110)
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null)
   const [folderBusy, setFolderBusy] = useState(false)
   /** 新建 / 重命名共用的输入弹层 */
@@ -407,6 +413,22 @@ export default function LibraryPage() {
     if (docs.length >= total) return
     void load({ append: true })
   }
+
+  const measureHeader = () => {
+    Taro.createSelectorQuery()
+      .select('#gk-topbar')
+      .boundingClientRect()
+      .exec((res) => {
+        const r = (res && res[0]) as { height?: number } | null
+        if (r && r.height) setHeaderH(Math.ceil(r.height) + 2)
+      })
+  }
+
+  // 进入/退出批量选择会切换顶栏右侧按钮（帮助/导入 ↔ 已选/全选/清空/取消），高度须重测
+  useEffect(() => {
+    const t = setTimeout(measureHeader, 60)
+    return () => clearTimeout(t)
+  }, [sel.selecting])
 
   useDidShow(() => {
     sel.exit()
@@ -1229,9 +1251,13 @@ export default function LibraryPage() {
   return (
     <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       {/* 固定顶部 */}
-      <View style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50, backgroundColor: '#fff', borderBottom: '1px solid #ecefe3', padding: '12px 16px 0' }}>
-        {/* 本页已是 tabBar 页（导航栏标题「资料」），页内不再重复写标题 */}
-        <View className="flex flex-row items-center justify-end mb-2">
+      <View id="gk-topbar" style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50, backgroundColor: '#fff', borderBottom: '1px solid #ecefe3', padding: '12px 16px 0' }}>
+        {/* 本页已是 tabBar 页（导航栏标题「资料」），页内不再重复写标题；
+            D-275：帮助并入本操作行（左），主操作（批量选择 / 导入）靠右，不再单独占一行 */}
+        <View className="flex flex-row items-center justify-between gap-2 mb-2 min-h-10">
+          <View className="flex-shrink-0">
+            {!sel.selecting && <HelpEntry topic="library" compact />}
+          </View>
           <View className="flex flex-row items-center gap-3">
             <SelectionBar
               selection={sel}
@@ -1240,7 +1266,7 @@ export default function LibraryPage() {
             />
             {!sel.selecting && (
               <View
-                className="flex flex-row items-center gap-1 rounded-xl bg-brand px-3 h-8"
+                className="flex flex-row items-center gap-1 rounded-xl bg-brand px-3 h-10"
                 onClick={handleUpload}
               >
                 <Upload size={14} color={BRAND_FOREGROUND} />
@@ -1249,7 +1275,7 @@ export default function LibraryPage() {
             )}
           </View>
         </View>
-        <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 h-9 mb-3">
+        <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 h-10 mb-3">
           <View className="block text-xs text-muted-foreground" onClick={() => load({ keyword })}>🔍</View>
           <Input
             className="flex-1 text-sm bg-transparent"
@@ -1266,11 +1292,8 @@ export default function LibraryPage() {
         </View>
       </View>
 
-      <ScrollView scrollY style={{ height: '100vh', paddingTop: 92 }} onScrollToLower={loadMore} lowerThreshold={120}>
+      <ScrollView scrollY style={{ height: '100vh', paddingTop: headerH }} onScrollToLower={loadMore} lowerThreshold={120}>
         <View className="px-4 pb-28 pt-3">
-          {/* P-063 P1：页内问号直达「录入题目」帮助（导入文件 / 资料库边界） */}
-          {/* P-114（D-273）：资料库主任务是文件管理/合成/批量处理/编辑 */}
-          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="library" compact /></View>
           {/* D-068：探测成功 ⇒ 完整目录树；失败 ⇒ 下方降级块给可见入口，不静默隐藏入口 */}
           {!folderSupported && (
             <View style={{ marginBottom: 12, padding: '12px', borderRadius: 12, backgroundColor: '#f6f7f4', display: 'flex', flexDirection: 'row', alignItems: 'center' }}>

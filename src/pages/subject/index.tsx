@@ -1172,16 +1172,20 @@ export default function SubjectPage() {
     <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       {/* 固定顶部：视图切换（科目 / 导出资料）+ 各自的筛选头 */}
       <View id="gk-topbar" style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 50, backgroundColor: '#fff', borderBottom: '1px solid #ecefe3' }}>
-        {/* 思傅 2026-11-04：把「导出资料」提到最上，与「科目」成为两个可切换的页面 */}
-        <View style={{ padding: '8px 16px 4px' }}>
-          <SegmentedTabs<'subject' | 'docs'>
-            value={view}
-            onValueChange={switchView}
-            options={[
-              { value: 'subject', label: '科目' },
-              { value: 'docs', label: '我的文档' },
-            ]}
-          />
+        {/* 思傅 2026-11-04：把「导出资料」提到最上，与「科目」成为两个可切换的页面；
+            D-275：帮助并入本行右侧（科目 → review / 我的文档 → organize），不单独占一行 */}
+        <View className="flex flex-row items-center gap-2" style={{ padding: '8px 16px 4px' }}>
+          <View className="flex-1">
+            <SegmentedTabs<'subject' | 'docs'>
+              value={view}
+              onValueChange={switchView}
+              options={[
+                { value: 'subject', label: '科目' },
+                { value: 'docs', label: '我的文档' },
+              ]}
+            />
+          </View>
+          {view === 'docs' ? <HelpEntry topic="organize" compact /> : <HelpEntry topic="review" compact />}
         </View>
 
         {view === 'subject' ? (
@@ -1374,8 +1378,6 @@ export default function SubjectPage() {
           }}
         >
           <View className="px-4 pb-28 pt-3">
-            {/* P-114（D-273）：页内问号直达本页主任务「复习与排程」帮助；导出帮助经手册可搜 */}
-            <View className="flex flex-row justify-end mb-2"><HelpEntry topic="review" compact /></View>
             {/**
               * C4 复习排程横幅：「今天该复习 N 题」是分散练习唯一需要推动用户行动的数字。
               * 只在复习本非空时出现；due_today = 0 时给一句明确的「今天没有到期的题」，

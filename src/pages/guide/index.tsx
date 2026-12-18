@@ -108,7 +108,7 @@ function TaskCard({ t, onGo }: { t: HelpTask; onGo: (t: HelpTask) => void }) {
         <Text className="block text-xs leading-5 text-foreground">{`做完的样子：${t.done}`}</Text>
       </View>
 
-      <View className="mt-2" onClick={() => setShowPitfalls((v) => !v)}>
+      <View className="mt-1 py-2" onClick={() => setShowPitfalls((v) => !v)}>
         <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
           {showPitfalls ? '收起常见卡点' : '常见卡点（点开看）'}
         </Text>
@@ -118,8 +118,8 @@ function TaskCard({ t, onGo }: { t: HelpTask; onGo: (t: HelpTask) => void }) {
       ))}
 
       {t.faq && t.faq.length > 0 && (
-        <View className="mt-2">
-          <View onClick={() => setShowFaq((v) => !v)}>
+        <View className="mt-1">
+          <View className="py-2" onClick={() => setShowFaq((v) => !v)}>
             <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
               {showFaq ? '收起常见问题' : `常见问题（${t.faq.length} 条，点开看）`}
             </Text>
@@ -212,7 +212,7 @@ export default function GuidePage() {
               {folded && othersCount > 0 && (
                 <View className="mt-5 rounded-2xl border border-border p-4">
                   <Text className="block text-sm text-foreground">{`其他任务（${othersCount}）`}</Text>
-                  <View className="mt-2" onClick={() => setShowAll(true)}>
+                  <View className="mt-2 py-2" onClick={() => setShowAll(true)}>
                     <Text className="block text-sm" style={{ color: BRAND_TEXT }}>展开全部</Text>
                   </View>
                 </View>
@@ -240,8 +240,8 @@ export default function GuidePage() {
             </View>
           </View>
 
-          <View className="mt-6 rounded-2xl border border-border p-4">
-            <Text className="block text-sm font-semibold text-foreground">为什么这样设计</Text>
+          <View className="mt-8 mb-1">
+            <Text className="block text-base font-semibold text-foreground">为什么这样设计</Text>
             <Text className="mt-1 block text-xs text-muted-foreground">设计来由与功能一览（不搜索时完整展示）</Text>
           </View>
 

@@ -203,7 +203,7 @@ export default function MemoryHomePage() {
             return (
               <View
                 key={o.value}
-                className="rounded-full px-3 h-7 flex flex-row items-center"
+                className="rounded-full px-3 h-8 flex flex-row items-center"
                 style={{ backgroundColor: on ? BRAND : '#EFEAE2' }}
                 onClick={() => setTimeRange(o.value)}
               >
@@ -242,9 +242,10 @@ export default function MemoryHomePage() {
           思傅反馈看不出这是"新增"的主入口 —— 改成整条品牌色卡片，图标 + 标题 + 副标题 + 箭头。 */}
       {!sel.selecting && (
         <View className="px-4 pt-3">
+          {/* 纸感主操作：只用品牌色块 + 圆角，不加投影（D-275：原绿色投影违反「无 rest 态阴影」） */}
           <View
             className="flex flex-row items-center gap-3 rounded-2xl px-4 py-3"
-            style={{ backgroundColor: BRAND, boxShadow: '0 6px 16px rgba(16,185,129,0.28)' }}
+            style={{ backgroundColor: BRAND }}
             onClick={onCreate}
           >
             <View
@@ -277,16 +278,15 @@ export default function MemoryHomePage() {
         </View>
       )}
 
-      {/* 顶部统计 + 进入选择 */}
+      {/* 顶部统计 + 进入选择（D-275：统一用 SelectionBar 的描边按钮，不再用裸 12px 文本「批量」） */}
       {!sel.selecting && (
         <View className="flex flex-row items-center justify-between px-4 pt-2 pb-2">
           <Text className="block text-xs text-muted-foreground">{`共 ${total} 条`}</Text>
-          <View
-            className="block text-xs text-muted-foreground"
-            onClick={() => list.length && sel.enter()}
-          >
-            批量
-          </View>
+          <SelectionBar
+            selection={sel}
+            enterLabel="批量选择"
+            onSelectAll={() => sel.selectAll(list.map((m) => m.id))}
+          />
         </View>
       )}
 

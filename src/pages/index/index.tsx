@@ -911,27 +911,28 @@ export default function IndexPage() {
         style={{ height: '100vh' }}
       >
         <View className="px-4 pt-4 pb-32">
-          {/* P-063 P1：页内问号直达「录入题目」帮助，与「我的 → 帮助中心」同源 */}
-          <View className="flex flex-row justify-end mb-2"><HelpEntry topic="input" compact /></View>
-          {/* 顶部标题 + 登录入口 */}
-          <View className="mb-4 flex flex-row items-start justify-between">
-            <View className="flex-1">
+          {/* 顶部标题 + 帮助 + 登录入口（D-275：帮助嵌在标题行右侧，不单独占行） */}
+          <View className="mb-4">
+            <View className="flex flex-row items-center gap-2">
               <Text className="block text-xl font-bold text-foreground">成长学童</Text>
-              <Text className="block text-xs text-muted-foreground mt-1">拍照 / 相册录入，把题目整理成属于你的知识地图</Text>
+              <View className="flex-1" />
+              {/* P-063 P1：页内问号直达「录入题目」帮助，与「我的 → 帮助中心」同源 */}
+              <HelpEntry topic="input" compact />
+              <View
+                className="flex flex-row items-center gap-2 rounded-full border border-border px-3 py-2"
+                onClick={handleAuthTap}
+              >
+                {isLoggedIn() && homeAvatarSrc(auth?.avatarUrl) ? (
+                  <Image src={homeAvatarSrc(auth?.avatarUrl)} className="rounded-full" style={{ width: '24px', height: '24px' }} mode="aspectFill" />
+                ) : (
+                  <CircleUser size={20} color={isLoggedIn() ? BRAND_TEXT : '#9A948A'} />
+                )}
+                <Text className="block text-xs text-foreground">
+                  {isLoggedIn() ? (auth?.nickname || '我的') : '登录'}
+                </Text>
+              </View>
             </View>
-            <View
-              className="flex flex-row items-center gap-2 rounded-full border border-border px-3 py-2 ml-3"
-              onClick={handleAuthTap}
-            >
-              {isLoggedIn() && homeAvatarSrc(auth?.avatarUrl) ? (
-                <Image src={homeAvatarSrc(auth?.avatarUrl)} className="rounded-full" style={{ width: '24px', height: '24px' }} mode="aspectFill" />
-              ) : (
-                <CircleUser size={20} color={isLoggedIn() ? BRAND_TEXT : '#9A948A'} />
-              )}
-              <Text className="block text-xs text-foreground">
-                {isLoggedIn() ? (auth?.nickname || '我的') : '登录'}
-              </Text>
-            </View>
+            <Text className="block text-xs text-muted-foreground mt-1">拍照 / 相册录入，把题目整理成属于你的知识地图</Text>
           </View>
 
           {/* 构建版本角标：真机一眼确认是否最新包（防「改了没生效」之争）。

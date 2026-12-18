@@ -55,10 +55,12 @@ m.test('C2 贴底元素台账：每处都接安全区，旧写法不得残留', 
   for (const [f, label] of [
     ['src/pages/index/index.tsx', '首页分类/更多抽屉'],
     ['src/pages/subject/index.tsx', '复习本更多/学科抽屉'],
-    ['src/pages/library/index.tsx', '资料库移动抽屉'],
   ]) {
     c.ok(count(read(f), '16 + getSafeAreaInsets().bottom') >= 1, `${label}末行要避开安全区`)
   }
+  // D-274 起资料库移动抽屉抽成共享 FolderPickerSheet（我的文档同用），安全区口径落在这个组件上
+  c.ok(read('src/components/folder-picker-sheet.tsx').includes('16 + getSafeAreaInsets().bottom'),
+    '共享目录选择抽屉末行要避开安全区')
 
   // 反证：贴底条不许再写回 `padding: '12px 16px'`（一次性四边值没法只加底部）
   for (const [f, label] of [['src/pages/recognize/index.tsx', '识别页'], ['src/pages/detail/index.tsx', '详情页']]) {
