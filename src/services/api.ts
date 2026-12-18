@@ -1440,6 +1440,38 @@ export async function recognizePaper(filePath: string, subjectId: string) {
   return attachSourceImageKeys(items, key)
 }
 
+// D-281 / P-122：「自动分题」页专用 —— 与 recognizePaper 同一识别接口，但带回
+// 页面尺寸 page（单图本地结构化时后端同趟下发）与来源图 key/url（供叠加框定位与「裁出本题题图」）。
+export interface AutoSplitResult {
+  items: RecognizeResult[]
+  page?: { w: number; h: number }
+  sourceKey: string
+  sourceUrl: string
+}
+
+export async function recognizeAutoSplit(filePath: string, subjectId: string): Promise<AutoSplitResult> {
+  const up = await uploadFile(filePath)
+  const data = await unwrapResponse<{ items: RecognizeResult[]; page?: { w: number; h: number } }>(
+    Network.request({
+      url: '/api/ocr/recognize-exam',
+      method: 'POST',
+      data: { subject_id: subjectId, image_keys: [up.key] },
+      header: authHeaders(),
+    }),
+  )
+  const items = (data?.items || []).map(normalizeItem)
+  if (items.length === 0) {
+    throw new Error('未识别到题目，请确认图片清晰、内容为题目，或裁剪后重试')
+  }
+  const rawPage = data?.page
+  const page =
+    rawPage && Number(rawPage.w) > 0 && Number(rawPage.h) > 0
+      ? { w: Number(rawPage.w), h: Number(rawPage.h) }
+      : undefined
+  // D-278 口径沿用：未裁出本题题图前，题面图默认挂本次上传的整页原图
+  return { items: attachSourceImageKeys(items, up.key), page, sourceKey: up.key, sourceUrl: up.url }
+}
+
 // 题目/答案分传：题目图（带红笔批改）+ 答案图，切块→逐块识别→按题号关联成多道题
 //
 // ⚠️ 已切到新的 /api/image/extract-wrong 接口（落实"切块 + 逐块识别"原始意图）：

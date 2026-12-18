@@ -62,6 +62,8 @@ export interface RecognizedItem {
   /**
    * P2：该题在题面页上的像素框（extract-wrong / recrop 回传，供前端叠加视图与改框）。
    * 与 wrongq 引擎同口径（flatBuf 像素空间）。落库时不消费（存储只取内容字段）。
+   * D-281 / P-122：「自动分题」页由 recognize-exam 同趟下发：同一道题（含各小题）的
+   * 全部 items 共用一个框（相同坐标），未定位到的题无此字段（不编框、不拿相邻题顶替）。
    */
   box?: { x0: number; y0: number; x1: number; y1: number }
   /** P2：系统/用户判定（wrong=错题；供叠加视图颜色编码） */
@@ -171,4 +173,9 @@ export interface LocalOcrResult {
   confidence: number
   engine_used: string[]
   low_confidence: boolean
+  /**
+   * D-281 / P-122：本次 OCR 输入图的实际像素尺寸（PPSV3 返回值透传）。
+   * 只有单图识别时才携带；多图合并后坐标无页归属，不产 page（分题框不下发）。
+   */
+  page?: { w: number; h: number }
 }

@@ -35,7 +35,8 @@ import { extractDocContent } from './pdf-tool'
 import { EnvRecoveryService } from './env-recovery.service'
 import { getDiagnoseProbeBuffer } from './diagnose-probe'
 import { inferHierarchy as inferHierarchyRules, linkHierarchy } from './ocr-hierarchy'
-import { structureLocalItems } from './ocr-struct'
+import { structureLocalItems, type LocalStructResult } from './ocr-struct'
+import { resolveQuestionBoxes } from './ocr-item-box'
 import {
   Document, Packer, Paragraph, TextRun, ImageRun, HeadingLevel, AlignmentType, Footer, PageNumber,
 } from 'docx'
@@ -90,6 +91,10 @@ export function ppsv3ToLocal(r: Ppsv3Result): LocalOcrResult {
   const rawFromBlocks = (r.blocks ?? []).map((b) => b.content).filter(Boolean).join('\n')
   const conf = regions.length ? regions.reduce((s, x) => s + (x.score ?? 0), 0) / regions.length : 0
   const lowConfThreshold = Number(process.env.OCR_LOW_CONF_THRESHOLD ?? 0.6)
+  // D-281：透传 PPSV3 输入图实际像素尺寸（分题框百分比定位/裁图要用；缺失时不产 page）
+  const pw = Number(r.width)
+  const ph = Number(r.height)
+  const page = Number.isFinite(pw) && Number.isFinite(ph) && pw > 0 && ph > 0 ? { w: pw, h: ph } : undefined
   return {
     raw_text: rawFromRegions || rawFromBlocks,
     text_regions: regions,
@@ -99,6 +104,7 @@ export function ppsv3ToLocal(r: Ppsv3Result): LocalOcrResult {
     confidence: conf,
     engine_used: ['ppsv3'],
     low_confidence: regions.length === 0 || conf < lowConfThreshold,
+    ...(page ? { page } : {}),
   }
 }
 
@@ -252,6 +258,8 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         confidence: results.reduce((s, r) => s + r.confidence, 0) / results.length,
         engine_used: results.flatMap((r) => r.engine_used),
         low_confidence: results.some((r) => r.low_confidence),
+        // D-281：只有单图时坐标才有统一页归属；多图合并后不产 page
+        ...(results.length === 1 && results[0].page ? { page: results[0].page } : {}),
       }
     } catch {
       return null
@@ -378,9 +386,39 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
   private async recognizeImages(
     urls: string[],
     task: string,
-  ): Promise<{ items: RecognizedItem[]; rawText?: string }> {
+    opts: { withBoxes?: boolean } = {},
+  ): Promise<{ items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number } }> {
     const local = await this.recognizeLocalByUrls(urls)
     const { vlmMode, allowVlm, minAvgLen } = this.vlmPolicy()
+
+    /**
+     * D-281 / P-122：本地结构化产物按需补「自动分题」框。
+     * 仅当调用方要求（recognize-exam）+ 单图 + 行归属可信 + page 合法且至少一框时下发；
+     * VLM 路径 / 多图 / 映射不成立 → 不带 box 也不带 page（前端自动隐藏叠加层，列表照旧）。
+     */
+    const localOut = (
+      loc: LocalOcrResult,
+      struct: LocalStructResult,
+    ): { items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number } } => {
+      const base: { items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number } } = {
+        items: struct.items,
+        rawText: loc.raw_text,
+      }
+      if (!opts.withBoxes || urls.length !== 1) return base
+      const res = resolveQuestionBoxes({
+        items: struct.items,
+        meta: struct.lineMeta,
+        regions: loc.text_regions,
+        layout: loc.layout,
+        page: loc.page,
+      })
+      if (!res.page || !res.boxes.some(Boolean)) return base
+      for (let i = 0; i < struct.items.length; i++) {
+        const b = res.boxes[i]
+        if (b) struct.items[i].box = b
+      }
+      return { ...base, page: res.page }
+    }
 
     // ① 本地结构化（主路径）
     if (local && vlmMode !== 'always') {
@@ -389,6 +427,7 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         confidence: local.confidence,
         lowConfidence: local.low_confidence,
         minAvgLen,
+        withLineMeta: !!opts.withBoxes,
       })
       console.log(
         `[ocr] 本地结构化 ${struct.quality.count} 题，平均 ${struct.quality.avgLen.toFixed(1)} 字，` +
@@ -396,11 +435,11 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
       )
       if (struct.quality.ok) {
         // 本地已达标 → 直接返回，不调 VLM（默认路径：识别一次零大模型调用）
-        return { items: struct.items, rawText: local.raw_text }
+        return localOut(local, struct)
       }
       if (!allowVlm) {
         console.warn(`[ocr] 本地不达标但 VLM 已禁用，仍返回本地结果（前端可编辑）: ${struct.quality.reason}`)
-        return { items: struct.items, rawText: local.raw_text }
+        return localOut(local, struct)
       }
       // ② 不达标 → VLM 用本地文字做语义切分（VLM 不看图，更稳更快）
       try {
@@ -732,16 +771,17 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     subjectId: string,
     imageKeys: string[],
     force = false,
-  ): Promise<{ items: RecognizedItem[] }> {
+  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number } }> {
     if (!imageKeys?.length) throw new BadRequestException('image_keys 不能为空')
-    const ref = this.refsFor('exam', imageKeys)
+    // D-281：缓存键升版（boxes-v1），避免回放旧的无框结果
+    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v1' })
     if (ref) {
-      const hit = await this.ocrCache.get<{ items: RecognizedItem[] }>(ref, { force })
+      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number } }>(ref, { force })
       if (hit) return hit
     }
     const urls = await Promise.all(imageKeys.map((k) => this.storageService.getPublicUrl(k)))
     void subjectId
-    const out = await this.recognizeImages(urls, EXAM_TASK)
+    const out = await this.recognizeImages(urls, EXAM_TASK, { withBoxes: true })
     if (ref) await this.ocrCache.set(ref, out)
     return out
   }
@@ -750,15 +790,16 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     subjectId: string,
     urls: string[],
     force = false,
-  ): Promise<{ items: RecognizedItem[] }> {
+  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number } }> {
     if (!urls?.length) throw new BadRequestException('urls 不能为空')
     void subjectId
-    const ref = this.refsFor('exam', urls)
+    // D-281：缓存键升版（boxes-v1），避免回放旧的无框结果
+    const ref = this.refsFor('exam', urls, { extra: 'boxes-v1' })
     if (ref) {
-      const hit = await this.ocrCache.get<{ items: RecognizedItem[] }>(ref, { force })
+      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number } }>(ref, { force })
       if (hit) return hit
     }
-    const out = await this.recognizeImages(urls, EXAM_TASK)
+    const out = await this.recognizeImages(urls, EXAM_TASK, { withBoxes: true })
     if (ref) await this.ocrCache.set(ref, out)
     return out
   }

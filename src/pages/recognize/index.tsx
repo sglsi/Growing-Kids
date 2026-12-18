@@ -29,14 +29,18 @@ import { normalizeEntryImage, ENTRY_MAX_SIDE } from '@/lib/image-entry'
 import { measureImageSize } from '@/lib/image-measure'
 // D-278：整卷识别「图片随文字入库」——另存 Word 图片去重 + 合并题图片 key 去重（纯函数）
 import { collectDocxImages, dedupeImageKeys } from '@/lib/recognize-image-keys'
+// D-281：「自动分题」页分题框分组（纯函数）
+import { buildDraftBoxGroups, boxToCropRect, circledNumber } from '@/lib/question-box-groups'
 import { CheckDot } from '@/components/selection-bar'
+import AutoSplitBoard, { type AutoGroupAction } from '@/components/auto-split-board'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import {
-  fetchSubjects, recognizePaper, recognizeSeparate,
+  fetchSubjects, recognizePaper, recognizeAutoSplit, recognizeSeparate,
   recognizeDocumentByUrl, uploadFile, uploadImage, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
   recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
+  cropBoxHighRes,
   warmupOcr, warmupQuiet,
   type Subject, type RecognizeResult, type LibraryDoc, type ImageAction, type WrongBlockSummary, type PageTextSegment, type BoardExportItem, type CreateTimelinePayload, type PageFigure, type CropUploaded,
 } from '@/services/api'
@@ -69,7 +73,8 @@ import { useFontScaleClass } from '@/services/font-scale'
 const OCR_FAIL_HINT = '文字不易识别，已保留原图；可只存图，或重拍一张更清楚的再试'
 const OCR_FAIL_TOAST = '文字不易识别，可只存图或重拍'
 
-type Mode = 'paper' | 'split' | 'doc'
+// D-281：新增 auto = 「自动分题」（拍照后直接分题出框；快速录入 paper 流程/功能不变）
+type Mode = 'paper' | 'split' | 'doc' | 'auto'
 
 interface Draft extends RecognizeResult {
   subject_id: string
@@ -196,11 +201,15 @@ interface RecogDraft {
   boardPages: BoardPage[]
   board: BoardEntry[]
   activePage: number
+  /** D-281：自动分题页的本机照片 / 页尺寸 / 来源图 URL（可选，兼容旧草稿） */
+  autoImage?: string
+  autoPage?: { w: number; h: number }
+  autoSourceUrl?: string
 }
 
 /** 草稿里有没有"值得恢复"的实质内容（空壳不恢复，免得每次进来都弹提示条） */
 function draftHasContent(d: RecogDraft): boolean {
-  if (d.paperImage || d.docUrl) return true
+  if (d.paperImage || d.docUrl || d.autoImage) return true
   if ((d.drafts || []).length > 0) return true
   if ((d.boardPages || []).length > 0) return true
   return (d.board || []).some((e) => !!e.text?.trim() || (e.images?.length ?? 0) > 0 || (e.answerImages?.length ?? 0) > 0)
@@ -266,6 +275,19 @@ export default function RecognizePage() {
   /** D-276：导入文档失败时就地给「支持哪些文件、怎么导入」帮助入口 */
   const [docError, setDocError] = useState('')
   const [paperImage, setPaperImage] = useState('')
+  // ── D-281 / P-122：自动分题页状态（与快速录入的 paperImage 完全隔离，快速录入流程不变）──
+  /** 自动分题页本机照片（ImageEditor 确认后的文件；叠加框/分题用） */
+  const [autoImage, setAutoImage] = useState('')
+  /** 后端下发的本次 OCR 输入图实际像素尺寸（框坐标的页尺寸；无框时为空） */
+  const [autoPage, setAutoPage] = useState<{ w: number; h: number } | undefined>(undefined)
+  /** 本次上传后得到的来源图公网 URL（裁出本题题图 / 看大图调用 crop-box 用） */
+  const [autoSourceUrl, setAutoSourceUrl] = useState('')
+  /** 自动分题请求进行中（独立于 loading，网络慢时可单独提示） */
+  const [autoSplitting, setAutoSplitting] = useState(false)
+  /** 当前选中的分题框组（0 起，对应 buildDraftBoxGroups 顺序；null = 未选） */
+  const [autoGroupIdx, setAutoGroupIdx] = useState<number | null>(null)
+  /** 本次图片的裁图缓存（同组重复「看大图 / 裁出题图」不重复裁） */
+  const autoCropCacheRef = useRef<Map<string, { key: string; url: string }>>(new Map())
   /** P-040/D-119：文字/解答降为次要——OCR 面板默认收起，用户主动展开才占屏 */
   const [expandedOcrEntries, setExpandedOcrEntries] = useState<Record<number, boolean>>({})
   const [pageOcrExpanded, setPageOcrExpanded] = useState(false)
@@ -314,8 +336,8 @@ export default function RecognizePage() {
     figs: FigureSeg[]
   } | null>(null)
 
-  // 图片编辑器：{ slot, src, autoAction }
-  const [editor, setEditor] = useState<{ slot: 'paper' | 'question' | 'answer'; src: string; autoAction?: ImageAction | null } | null>(null)
+  // 图片编辑器：{ slot, src, autoAction }（auto = 自动分题页照片）
+  const [editor, setEditor] = useState<{ slot: 'paper' | 'question' | 'answer' | 'auto'; src: string; autoAction?: ImageAction | null } | null>(null)
 
   const [picker, setPicker] = useState(false)
   /** 资料库弹窗这次是给「导入文档」选，还是给「错题提取」选来源文件 */
@@ -420,6 +442,9 @@ export default function RecognizePage() {
     const d = box.data
     setMode(d.mode || 'paper')
     setPaperImage(d.paperImage || '')
+    setAutoImage(d.autoImage || '')
+    setAutoPage(d.autoPage && d.autoPage.w > 0 && d.autoPage.h > 0 ? d.autoPage : undefined)
+    setAutoSourceUrl(d.autoSourceUrl || '')
     setDrafts(Array.isArray(d.drafts) ? d.drafts : [])
     setDocName(d.docName || '')
     setDocUrl(d.docUrl || '')
@@ -446,7 +471,19 @@ export default function RecognizePage() {
    * 写失败（Storage 满/超限）由 op-draft 静默吞掉 —— 不能因为存草稿把录入搞崩。
    */
   useEffect(() => {
-    const snap: RecogDraft = { mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage }
+    const snap: RecogDraft = {
+      mode,
+      paperImage,
+      drafts,
+      docName,
+      docUrl,
+      boardPages,
+      board,
+      activePage,
+      autoImage,
+      autoPage,
+      autoSourceUrl,
+    }
     const timer = setTimeout(() => {
       if (!draftHasContent(snap)) {
         clearDraft(RECOG_DRAFT_KEY)
@@ -455,7 +492,7 @@ export default function RecognizePage() {
       saveDraft(RECOG_DRAFT_KEY, RECOG_DRAFT_V, snap)
     }, 400)
     return () => clearTimeout(timer)
-  }, [mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage])
+  }, [mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage, autoImage, autoPage, autoSourceUrl])
 
   /**
    * D-125 ③：离开前确认。**只对 Android 生效**（平台限制，见 lib/leave-guard.ts 注释）；
@@ -479,6 +516,12 @@ export default function RecognizePage() {
     clearDraft(RECOG_DRAFT_KEY)
     setRestoredAt(0)
     setPaperImage('')
+    setAutoImage('')
+    setAutoPage(undefined)
+    setAutoSourceUrl('')
+    setAutoSplitting(false)
+    setAutoGroupIdx(null)
+    autoCropCacheRef.current.clear()
     setDrafts([])
     setDocName('')
     setDocUrl('')
@@ -567,7 +610,7 @@ export default function RecognizePage() {
     }
   }
 
-  const chooseImage = async (slot: 'paper' | 'question' | 'answer') => {
+  const chooseImage = async (slot: 'paper' | 'question' | 'answer' | 'auto') => {
     // 先过隐私闸门：未授权时 chooseMedia 会被基础库挂起（既不成功也不失败），
     // 表现为「点了没反应」。闸门会把这种情况变成明确提示。
     // GK-23-24：监护人同意（业务）→ 平台授权（基础库），两道闸门都要过
@@ -614,7 +657,16 @@ export default function RecognizePage() {
     // 回填到对应 slot，供后续「识别文字 / 直接保存」复用编辑结果（不在此落库）
     if (slot === 'paper') setPaperImage(path)
     else if (slot === 'question') setQuestionImage(path)
-    else setAnswerImage(path)
+    else if (slot === 'answer') setAnswerImage(path)
+    else if (slot === 'auto') {
+      // D-281：自动分题页 —— 选图/编辑确认后直接自动分题，无需再点「识别文字」
+      setAutoImage(path)
+      setAutoGroupIdx(null)
+      setAutoPage(undefined)
+      setAutoSourceUrl('')
+      autoCropCacheRef.current.clear()
+      void runAutoSplit(path)
+    }
   }
 
   const handleRecognizePaper = async () => {
@@ -652,6 +704,140 @@ export default function RecognizePage() {
       Taro.showToast({ title: OCR_FAIL_TOAST, icon: 'none' })
     } finally {
       setLoading(false)
+    }
+  }
+
+  /**
+   * D-281 / P-122：「自动分题」页 —— 选图/拍照确认后直接分题（无需再点「识别文字」）。
+   * 一次 recognizeAutoSplit 同时拿回：题目 items（带每题目框）+ page 页尺寸 + 来源图 URL；
+   * 失败时保留照片可重拍；无框时退回文字列表（下方草稿卡片照旧可编辑保存）。
+   */
+  const runAutoSplit = async (path?: string) => {
+    const src = path || autoImage
+    if (!src) {
+      Taro.showToast({ title: '请先拍照或选择图片', icon: 'none' })
+      return
+    }
+    const subs = await ensureSubjects()
+    const sid = defaultSubject || subs[1]?.id || subs[0]?.id
+    if (!sid) {
+      Taro.showToast({ title: '学科列表未就绪，请确认后端已启动后重试', icon: 'none' })
+      return
+    }
+    setAutoSplitting(true)
+    setLoading(true)
+    setAutoGroupIdx(null)
+    setAutoPage(undefined)
+    setAutoSourceUrl('')
+    autoCropCacheRef.current.clear()
+    setDrafts([])
+    setSeqInput('')
+    setUnmatched([])
+    try {
+      await warmupQuiet()
+      const result = await recognizeAutoSplit(src, sid)
+      setAutoSourceUrl(result.sourceUrl)
+      setAutoPage(result.page)
+      const next: Draft[] = result.items.map((r) => ({
+        ...r,
+        subject_id: sid,
+        figure_mode: r.figure_mode ?? 'none',
+      }))
+      setDrafts(next)
+      const boxed = result.page ? buildDraftBoxGroups(next).length : 0
+      Taro.showToast({
+        title: boxed ? `已分出 ${boxed} 题` : `识别到 ${next.length} 题，未定位到题目框`,
+        icon: 'none',
+      })
+      if (!boxed) revealRecognitionResult('#recognition-results')
+    } catch (e) {
+      console.error('自动分题失败', e)
+      Taro.showToast({ title: '自动分题失败，请重试或换一张更清楚的图片', icon: 'none' })
+    } finally {
+      setAutoSplitting(false)
+      setLoading(false)
+    }
+  }
+
+  /** D-281：点分题框 / 序号选中本题（gi = buildDraftBoxGroups 顺序） */
+  const handleAutoSelectGroup = (gi: number) => {
+    setAutoGroupIdx(gi)
+  }
+
+  /** D-281：对选中框（一道题，含同框小题）执行操作 */
+  const handleAutoAction = async (action: AutoGroupAction, gi: number) => {
+    const groups = buildDraftBoxGroups(drafts)
+    const group = groups[gi]
+    if (!group) return
+    if (action === 'edit') {
+      // 滚动到本题第一张文字卡片（与下方文字列表对齐）
+      revealRecognitionResult(`#ocr-q-${group.root}`)
+      return
+    }
+    if (action === 'toggle') {
+      const idxSet = new Set(group.members)
+      const allSelected = group.members.every((i) => drafts[i] && isDraftSelected(drafts[i]))
+      setDrafts((prev) => prev.map((d, i) => (idxSet.has(i) ? { ...d, selected: !allSelected } : d)))
+      return
+    }
+    if (action === 'delete') {
+      const count = group.members.length
+      Taro.showModal({
+        title: count > 1 ? `删除这 ${count} 道小题？` : '删除这道题？',
+        content: '删除后本题文字与题图不再保留（未存入收件箱）。',
+        confirmText: '删除',
+        confirmColor: '#A8321F',
+        success: (m) => {
+          if (!m.confirm) return
+          const targets = [...group.members].sort((a, b) => b - a)
+          setDrafts((prev) => {
+            let next = prev.slice()
+            for (const idx of targets) {
+              if (idx < 0 || idx >= next.length) continue
+              next = next.filter((_, i) => i !== idx).map((d) => {
+                if (d.parent_index == null) return d
+                if (d.parent_index === idx) return { ...d, parent_index: null, level: 1 }
+                return d.parent_index > idx ? { ...d, parent_index: d.parent_index - 1 } : d
+              })
+            }
+            return next
+          })
+          setAutoGroupIdx(null)
+          Taro.showToast({ title: '已删除本题', icon: 'none' })
+        },
+      })
+      return
+    }
+    // crop / preview：按页像素框归一化 → 后端高分裁图（来源图 URL 用本次上传的图）
+    if (!autoPage || !autoSourceUrl) {
+      Taro.showToast({ title: '来源图未就绪，请重新分题后再试', icon: 'none' })
+      return
+    }
+    const rect = boxToCropRect(group.box, autoPage)
+    if (!rect) {
+      Taro.showToast({ title: '本题框位置不完整，暂不能裁图，请重新分题', icon: 'none' })
+      return
+    }
+    try {
+      const cacheKey = `${group.box.x0},${group.box.y0},${group.box.x1},${group.box.y1}`
+      let crop = autoCropCacheRef.current.get(cacheKey)
+      if (!crop) {
+        const res = await cropBoxHighRes({ image_url: autoSourceUrl, box: rect })
+        if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
+        crop = { key: res.key, url: res.url }
+        autoCropCacheRef.current.set(cacheKey, crop)
+      }
+      if (action === 'preview') {
+        void Taro.previewImage({ urls: [crop.url], current: crop.url })
+        return
+      }
+      // 裁出题图：把裁出的本题图设为这组题（含同框小题）的题图
+      const idxSet = new Set(group.members)
+      setDrafts((prev) => prev.map((d, i) => (idxSet.has(i) ? { ...d, question_image_keys: [crop!.key] } : d)))
+      Taro.showToast({ title: '已裁出本题题图，存入收件箱时一并保存', icon: 'none' })
+    } catch (e) {
+      console.error('裁出题图失败', e)
+      Taro.showToast({ title: e instanceof Error ? e.message : '裁出题图失败，请重试', icon: 'none' })
     }
   }
 
@@ -2469,6 +2655,22 @@ export default function RecognizePage() {
 
   /** 当前待裁行（给编辑器预置候选框；kind 决定用题目区还是解答区） */
   const seqCropRow = seqCropping ? seqRows[seqCropping.idx] : undefined
+  // D-281：自动分题页派生状态 —— 分题框组（按相同 box 归组）与当前选中组是否全部勾选
+  const autoGroups = buildDraftBoxGroups(drafts)
+  const autoActiveGroup = autoGroupIdx !== null ? autoGroups[autoGroupIdx] : undefined
+  const autoActiveAllSelected =
+    !!autoActiveGroup && autoActiveGroup.members.every((i) => drafts[i] && isDraftSelected(drafts[i]))
+  /** D-281：自动分题页选中框的成员卡片高亮；其他模式/未选中返回 undefined */
+  const autoCardStyle = (idx: number): { borderColor: string; borderWidth: number } | undefined => {
+    if (mode !== 'auto' || !autoActiveGroup) return undefined
+    return autoActiveGroup.members.includes(idx) ? { borderColor: BRAND_TEXT, borderWidth: 1.5 } : undefined
+  }
+  /** D-281：自动分题页卡片上的同框序号（与框/序号条一致；无框返回空串） */
+  const autoBoxLabel = (idx: number): string => {
+    if (mode !== 'auto') return ''
+    const gi = autoGroups.findIndex((g) => g.members.includes(idx))
+    return gi >= 0 ? circledNumber(gi + 1) : ''
+  }
 
   // D-144：根节点被动记录贴左边缘的滑动 —— 用来区分「误滑退出」与「主动退出」
   // （点左上角是原生导航栏，事件不会传进页面，所以不会误判）
@@ -2520,6 +2722,7 @@ export default function RecognizePage() {
                 // paper 模式改叫**快速录入**（产品主路径：拍一张就存，不强制识别）。
                 { value: 'paper', label: '快速录入' },
                 { value: 'split', label: '题答分传' },
+                { value: 'auto', label: '自动分题' },
                 { value: 'doc', label: '导入文档' },
               ]}
             />
@@ -3173,6 +3376,31 @@ export default function RecognizePage() {
               ) : null}
             </Card>
           </>
+        ) : mode === 'auto' ? (
+          /* D-281 / P-122：「自动分题」页 —— 拍照/选图确认后直接分题，框 + 序号 + 单题操作 */
+          <AutoSplitBoard
+            imageSrc={autoImage}
+            page={autoPage}
+            groups={autoPage ? autoGroups : []}
+            activeGroup={autoGroupIdx}
+            busy={autoSplitting}
+            hasDrafts={drafts.length > 0}
+            activeAllSelected={autoActiveAllSelected}
+            onPick={() => {
+              void chooseImage('auto')
+            }}
+            onEditImage={() => {
+              if (autoImage) setEditor({ slot: 'auto', src: autoImage })
+              else void chooseImage('auto')
+            }}
+            onReload={() => {
+              void runAutoSplit()
+            }}
+            onSelectGroup={handleAutoSelectGroup}
+            onAction={(action, gi) => {
+              void handleAutoAction(action, gi)
+            }}
+          />
         ) : (
           <Card className="rounded-2xl border-border p-4 mb-4">
             <Text className="block text-xs text-muted-foreground mb-3">
@@ -3329,7 +3557,7 @@ export default function RecognizePage() {
               )}
             </View>
             {drafts.map((d, idx) => (
-              <Card key={idx} className="rounded-2xl border-border p-4 mb-3">
+              <Card key={idx} className="rounded-2xl border-border p-4 mb-3" style={autoCardStyle(idx)}>
                 <View className="flex flex-row items-center justify-between mb-3">
                   <View className="flex flex-row items-center gap-2">
                     {/* #109：勾选存入收件箱（父题勾选联动子题）；负 margin 保持与原文字对齐 */}
@@ -3340,6 +3568,9 @@ export default function RecognizePage() {
                     >
                       <CheckDot checked={isDraftSelected(d)} />
                     </View>
+                    {autoBoxLabel(idx) ? (
+                      <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>{autoBoxLabel(idx)}</Text>
+                    ) : null}
                     <Text className="block text-xs text-muted-foreground">第 {idx + 1} 题</Text>
                     {d.question_label ? (
                       <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{d.question_label}</Text>

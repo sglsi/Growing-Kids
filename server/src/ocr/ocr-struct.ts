@@ -28,9 +28,21 @@ export interface LocalStructQuality {
   inferred: number
 }
 
+/**
+ * D-281 / P-122：结构化的逐题原文行归属。
+ * 每个 items[i] 对应 toLines() 后的若干原始行下标（顺序不变；短碎片并入上一题时行集一并并入）。
+ * 供 `ocr-item-box` 把「题」映射回 OCR 行坐标（分题框），不改变任何切题结果。
+ */
+export interface LocalStructLineMeta {
+  itemLines: number[][]
+  lines: string[]
+}
+
 export interface LocalStructResult {
   items: RecognizedItem[]
   quality: LocalStructQuality
+  /** 仅当 opts.withLineMeta 为 true 时返回 */
+  lineMeta?: LocalStructLineMeta
 }
 
 /** 质量门槛（设计常数，非回归棘轮） */
@@ -89,6 +101,8 @@ export interface StructureOptions {
   lowConfidence?: boolean
   /** 最小平均长度门槛，默认 LOCAL_STRUCT_MIN_AVG_LEN */
   minAvgLen?: number
+  /** D-281：附带 lineMeta（每题来自哪些原始行），供分题框映射 */
+  withLineMeta?: boolean
 }
 
 /**
@@ -102,31 +116,38 @@ export interface StructureOptions {
  */
 export function structureLocalItems(rawText: string, opts: StructureOptions = {}): LocalStructResult {
   const lines = toLines(rawText, opts.regions)
-  const blocks: string[] = []
+  // D-281：切题的同时记住每题来自哪些原始行（只做记录，不改变任何切题规则）
+  const blocks: { text: string; lineIdxs: number[] }[] = []
   let cur = ''
-  for (const ln of lines) {
+  let curLineIdxs: number[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i]
     if (isQuestionStart(ln)) {
-      if (cur.trim()) blocks.push(cur.trim())
+      if (cur.trim()) blocks.push({ text: cur.trim(), lineIdxs: curLineIdxs })
       cur = ln
+      curLineIdxs = [i]
     } else {
       cur += (cur ? '\n' : '') + ln
+      curLineIdxs.push(i)
     }
   }
-  if (cur.trim()) blocks.push(cur.trim())
+  if (cur.trim()) blocks.push({ text: cur.trim(), lineIdxs: curLineIdxs })
 
-  // 合并过短碎片到上一块
-  const merged: string[] = []
+  // 合并过短碎片到上一块（行归属一并合并）
+  const merged: { text: string; lineIdxs: number[] }[] = []
   for (const b of blocks) {
-    const meaningful = /[\u4e00-\u9fa5]/.test(b) && b.length >= 6
+    const meaningful = /[\u4e00-\u9fa5]/.test(b.text) && b.text.length >= 6
     if (!meaningful && merged.length) {
-      merged[merged.length - 1] += `\n${b}`
+      const prev = merged[merged.length - 1]
+      prev.text += `\n${b.text}`
+      prev.lineIdxs = prev.lineIdxs.concat(b.lineIdxs)
     } else {
-      merged.push(b)
+      merged.push({ text: b.text, lineIdxs: b.lineIdxs.slice() })
     }
   }
 
-  const items: RecognizedItem[] = merged.map((q) => ({
-    question_content: q,
+  const items: RecognizedItem[] = merged.map((m) => ({
+    question_content: m.text,
     wrong_answer: '',
     answer_content: '',
     solution: '',
@@ -176,5 +197,8 @@ export function structureLocalItems(rawText: string, opts: StructureOptions = {}
   return {
     items,
     quality: { ok, reason, count: items.length, avgLen, hasHierarchy, inferred: inferred.inferred },
+    ...(opts.withLineMeta
+      ? { lineMeta: { itemLines: merged.map((m) => m.lineIdxs), lines } }
+      : {}),
   }
 }

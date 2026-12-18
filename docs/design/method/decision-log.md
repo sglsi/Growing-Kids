@@ -11005,3 +11005,21 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M194` 6 条（A1 `parsePageOverrides` 行为 / A2 `layoutOneImagePage` 普通留边 + fullBleed 铺满 / A3 后端接线 / B1 查看器五工具 / B2 两处接入与删页重映射 / C1 台账与文档）；修订 `M177 C1`（`editPdfFile` 含 `page_keys` 后改宽松正则断 `op: 'preset'` + `preset: batchPreset`）；回归 `M175` 12/12、`M177` 6/6、`M178` 5/5、`M193` 7/7、`M192` 7/7 等见当日日志。
 - **边界**：不改像素算法/预设参数/判定层；不改 `library-process` 契约与 TTL；未调整页逐字节不变；不新增接口；未真机验收、不宣称已上线；未 push（等思傅指示）。
 - **验证与构建（2026-12-18）**：`M194` 6/6；回归 `M175` 12/12、`M177` 6/6、`M178` 5/5、`M192` 7/7、`M193` 7/7；`tsc`（前端/后端）、`eslint`（改动文件）、`preset:check`、`manual:check`、`method-gates` 全过；提交 `a86ff7c`；`build-dist` 产物对齐 HEAD（663 文件，树指纹 `54218408885eab55…`）；生产后端 `/opt/gk/server/dist` 备份 `backup-dist-D280-20261218/`，只覆盖 7 个 js 文件并双向 sha256 比对、`chown gk:gk` `chmod 644`、重启 `gk-api` 成功、`/api/health` 200、生产 `parsePageOverrides` 行为验证通过；`pnpm build:weapp` 成功；`release-check --dev` 14 通过 / 2 警告 / 0 阻断；开发版 **2026.12.18.6** 已上传（1,495,526 B，wx48bf5ba9bae0bf39，较 `.5` +8,416 B）；报告 `docs/reports/预览效果点开放大与单页调整写回-D280-20261218.md`。
+
+## D-281（2026-12-18）：录入页新增「自动分题」模式 —— 拍照后直接分题 · 一题一框 + 序号（P-122）
+
+- **触发（思傅 2026-12-18 拍板）**：「快速录入保持当前流程及功能不变，新开一个『自动分题』页，与题答分传、快速录入并列，本次调研中的相应功能在这个页面实现，这个页面拍照后直接进行分题；框的粒度是一道题的框在一起，不是一道题的不框在一起，即一道大题中多道小题的框在一起，各题之间无相互关系，不是一题的不框在一起；手动拖拽纠框放 P2」。
+- **后端（`server/src/ocr/**`，零新增 OCR 调用 / 零新增接口）**：
+  ① `ocr.types.ts`：`LocalOcrResult.page?: { w, h }`（单图携带）；`RecognizedItem.box` 注释补 D-281 口径（同题含小题共用同一坐标框、未定位不编框）。
+  ② `ocr-struct.ts`：`structureLocalItems` 增 `withLineMeta` → `lineMeta: { itemLines: number[][]; lines: string[] }`（切题 / 层级 / 碎片合并行为不变）。
+  ③ 新增零依赖纯函数 `ocr-item-box.ts`：`classifyQuestionLine` → `section | sub | main | none`（`一、/（一）/第一部分`=section、`（1）/(1)/①`=sub、普通题号=main）；`resolveQuestionBoxes({ items, meta, regions, layout, page })`：同 `main` 及其后 `sub` 同组（**一道大题多道小题同框**）、下一 `main` 另起组（**异题不合并**）、`section/none` 清零当前组（卷头/节标题不出框）、组内行 union、`layout` 图形块按「中心 y 落在本题纵向带 [top, 下一题 top) 且横向同栏/相邻」并入（多栏取最近）、`clampBox` 夹紧页内、组内全部成员回填**相同坐标** box；无 page / 无 meta / 行数不等 / 该组行缺坐标 / 全无框 ⇒ 该页或该组不出框（⛔ 拿相邻题顶替）。
+  ④ `ocr.service.ts`：`ppsv3ToLocal` 透传 `page`；`recognizeLocalByUrls` 仅单图带 `page`；`recognizeImages(urls, task, { withBoxes })` 回填 box + 返回 `page?`（VLM / 多图不产框）；`recognizeExam` / `recognizeExamByUrls` 走 `withBoxes: true`、返回 `{ items, page? }`、缓存键 `refsFor('exam', inputs, { extra: 'boxes-v1' })`。
+- **前端**：
+  ① 新增零依赖纯函数 `src/lib/question-box-groups.ts`：`buildDraftBoxGroups(items)` 按相同 box 坐标归组 `{ root, members, box }`（忽略无效框）、`boxToCropRect(box, page)` 归一化 + 夹紧、`circledNumber(n)` ①…⑳。
+  ② `api.ts` 新增 `recognizeAutoSplit(filePath, subjectId)`：`uploadFile`（非 temp 持久）→ `/api/ocr/recognize-exam` → `normalizeItem` → `attachSourceImageKeys(items, up.key)` → `{ items, page?, sourceKey, sourceUrl }`；`recognizePaper` 一行不改。
+  ③ 新增 `src/components/auto-split-board.tsx`：按自然比例在照片上叠框（选中 2.5px 品牌色 / 未选 1.5px + 淡绿底）+ 左上角圆圈序号；横向序号条（`① ·N小题`）；**只读点选**（点框或点序号选中，⛔ 任何触摸拖拽 = P2）；选中后操作条「编辑文字 / 看大图 / 裁出题图 / 移入·移出收件箱 / 删除本题」；图操作「重拍换图 / 编辑裁剪 / 重新分题」；空态 + 无框提示。
+  ④ `pages/recognize/index.tsx`：`Mode` 增 `'auto'`、Tab 增「自动分题」；`handleEditorConfirm` 的 `'auto'` slot 确认后 `void runAutoSplit(path)` **直接分题**（不用再点识别文字）；`handleAutoAction`：edit → 滚 `#ocr-q-{root}`、toggle → 全选/取消该组全部成员、`crop/preview` → `boxToCropRect(group.box, autoPage)` + `cropBoxHighRes({ image_url: autoSourceUrl, box })`（本页同框缓存只裁一次），`crop` 把该组全部成员 `question_image_keys` 写为 `[crop.key]`、`preview` 走 `Taro.previewImage`、`delete` 走 `Taro.showModal` 确认后倒序移除并重映射 `parent_index`；草稿 `RecogDraft` 增 `autoImage?/autoPage?/autoSourceUrl?`，保存后清空 + 清缓存；卡片加 `autoBoxLabel` 序号徽标与 `autoCardStyle` 同组高亮；导出 Word / 存入收件箱照旧。
+- **口径**：同框以「组内成员相同坐标 box」表达（⛔ 新增 group id / 改落库链路）；无框时隐藏叠加层、下方文字照常可用并自动滚到结果；`cropBoxHighRes` 用本次上传来源图 URL（`sourceUrl`）；不改 `resolveFigureMode` / 汇总 / 导出判定（D-270 口径不变）。
+- **门禁**：新增 `M195` 7 条（A1 分类 / A2 样张框映射 / A3 后端接线 / B1 纯函数 / B2 叠加层只读 / B3 页面接入与快速录入不变 / C1 台账文档）；回归见当日日志。
+- **边界**：不改快速录入（`paper`）/ 题答分传（`split`）/ 导入文档（`doc`）；不做手动拖拽纠框（P2）、不做多图分题；不改库表 / 接口契约 / 判定层；不宣称真机验收、不宣称识别提升。
+- **验证与构建**：见当日日志与 `docs/reports/自动分题页-拍照直接分题与一题一框序号-D281-20261218.md`；⚠️ 未真机验收、未 push（等思傅指示）。
