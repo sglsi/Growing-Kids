@@ -16,6 +16,15 @@ export function openHelp(topic?: HelpTopic) {
   Taro.navigateTo({ url: `/pages/guide/index${topic ? `?topic=${topic}` : ''}` })
 }
 
+/** 空态 / 失败态内的内联帮助入口（D-276）：文字链带 ›，不新增按钮层级（GK-SRS-25 §7.3） */
+export function InlineHelpLink({ topic, label, className = '' }: { topic: HelpTopic; label: string; className?: string }) {
+  return (
+    <View className={`py-1 ${className}`} onClick={() => openHelp(topic)}>
+      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{`${label} ›`}</Text>
+    </View>
+  )
+}
+
 export function HelpEntry({ topic }: { topic: HelpTopic; compact?: boolean }) {
   return (
     <View

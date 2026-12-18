@@ -8,6 +8,7 @@ import { Switch } from '@/components/ui/switch'
 import ReviewItemCard from '@/components/review-item-card'
 import { EmptyCard } from '@/components/filter-header'
 import { HelpEntry } from '@/components/help-entry'
+import { markOnboardingDone } from '@/lib/onboarding-store'
 import SubjectBadge from '@/components/subject-badge'
 import RangePicker, { getSinceFromRange, RANGE_VALUES, RANGE_OPTIONS, type RangeValue } from '@/components/range-picker'
 import {
@@ -279,6 +280,8 @@ export default function SummaryPage() {
         url = res.url
         fileKey = res.file_key
       }
+      // D-276：导出成功 = 首用三步的第 3 步完成（只记本机）
+      markOnboardingDone('export')
       openStorageFile(url, format === 'pdf', fileKey)
       Taro.showToast({
         title: `${withAnswers ? '答疑解惑' : '练习卷'}（${format === 'pdf' ? 'PDF' : 'Word'}）已生成 · 在复习本「我的文档」可再次打开`,
@@ -383,6 +386,8 @@ export default function SummaryPage() {
                 hint={emptyHint}
                 actionLabel="去录入题目"
                 onAction={() => Taro.navigateTo({ url: '/pages/recognize/index' })}
+                helpLabel="怎么选出能打印的题"
+                helpTopic="export"
               />
             )
           )}

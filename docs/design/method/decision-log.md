@@ -10940,3 +10940,17 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M189`（A1–A5、B1–B3、C1）9/9；`M103 C2` 锚点更新为共享 `FolderPickerSheet`（D-274 抽出后原库页不再含内联抽屉）；回归 `M187` 10/10、`M122` 4/4、`M119` 4/4、`M103` 5/5；`tsc`（src）/`eslint`（改动文件）/`preset:check`/`method-gates` 通过。既存 `ui:check` V3 基线漂移（D-273/D-274 新文件计入）与 `M48 B1/B3/B4/B5`、`M98 C3/C6`、`M124 C2` 未在本轮改动范围。
 - **边界**：未改 `server/src/**`、库表/迁移、判定层；不改 `help-content.ts`、`app.config.ts` 与 D-274 文件管理行为。
 - ⚠️ **未真机验收**；未 push（等思傅指示）。
+
+## D-276（2026-12-18）：新手帮助 P2 —— L0 首用三步条 + 空态内联帮助 + 重来入口 + 新入口页（P-117 / GK-SRS-25）
+
+- **触发（思傅 2026-12-18）**：「继续按 GK-SRS-25 中的 P2 进行帮助功能的设计完善」。
+- **范围（纯前端静态；零后端 / 零库 / 零接口 / 零埋点）**：
+  ① 新增 `src/lib/onboarding.ts`（纯状态机，零 Taro/零网络）与 `src/lib/onboarding-store.ts`（仅本机 `gk:onboarding:v1` 读写）：三步 `input→edit→export`；`resolveOnboardBanner(state,{questionCount,now})` 按顺序判定：关闭 7 天内 → null；非 force 且题数 ≥5 → null；已导出且 24h 内 → `3/3 · 成品在「我的文档」`［去我的文档］，过期 null；0 题 → `1/3 · 先拍一道题`［去拍照］；未记 edit → `2/3 · 点开刚存的题，试试改字换图`［看最近题目］；否则 `3/3 · 勾几道题，导出一份试试`［去复习本］。`normalizeOnboarding` 脏数据退回初始态。
+  ② 首页：L0 细条（标题区之后、主操作之前；单行 `bg-muted` + 描边行动按钮 `h-8` + `✕` `w-8 h-8`；不吸顶不遮筛选栏）；门控 `!loading && policyOk && !gradeNoticePending`（`PolicyConsent` 增可选 `onAgreed`，同意即放行；`userGrade` 未选且年级提示未关时让位）；行动分流：去拍照 `goRecognize` / 看最近题目 `handleOpen(inbox[0])` / 去复习本 `goReviewBook` / 去我的文档 = 一次性 `subject_docs_pending` + `switchTab('/pages/subject/index')`；`useEffect` 在 `inboxTotal≥1` 记 `input`、首次显示记 `seenAt`。
+  ③ 内联帮助 8 处：`help-entry.tsx` 增 `InlineHelpLink`（`text-xs` 品牌色文字链 + ›，走 `openHelp`）；`EmptyState` 增可选 `helpLabel/helpTopic`、`EmptyCard` 透传。落点：首页无题 `start`「不知道怎么开始？看 3 步上手」；复习本无到期 `review`「复习是怎么安排的」；复习本筛空独立成态（原与真空共用「复习本还是空的」）`organize`「筛选怎么用」+「清除筛选」；汇总无题 `export`「怎么选出能打印的题」；资料库搜不到 `library`「建索引有什么用」；识别失败/0 题（新增 `paperOcrFailed`，题答分传本页 OCR `error` 同挂）`input`「识别不准怎么办」；导入文档失败/0 题（新增 `docError` 留卡片内，不只闪 toast）`import-doc`「支持哪些文件、怎么导入」；记忆两处空态 `memory`「记忆怎么用」。
+  ④ 新入口（均嵌已有行，遵守 D-275）：记忆→搜索行右 `HelpEntry memory`；文档编辑→标题行右 `HelpEntry library`（替换原 40px 占位）；我的→身份行右 `HelpEntry account`，学习手册副标题改「按录入 / 编辑 / 复习 / 导出 / 资料库查找 · 可搜索」。
+  ⑤ 重来与打点：学习手册底部「重新显示新手上路」（`resetOnboarding()` 清进度/关闭 + `force`，`switchTab` 回首页）；详情 `item?.id` 就绪记 `edit`、单题导出成功记 `export`；汇总 `handleExport` 成功记 `export`；复习本 `useDidShow` 消费 `subject_docs_pending` 调 `switchView('docs')`。
+- **最小扩展（相对 GK-SRS-25 §8.4）**：`dismissedAt`（7 天冷却）、`exportedAt`（导出确认态 24h）、`force`（重置后老用户也能看到细条）——否则老用户点「重新显示」无效、『关闭 7 天』无计时。
+- **门禁**：新增 `M190`（8 条：A1 纯状态机 / A2 行为 / A3 首页细条 / A4 八处内联帮助 / A5 三个新入口 / A6 打点落点 / B1 重来 / B2 台账）；回归 `M187`/`M189`/`M122`/`M103`/`M48 D2` 与 `tsc`(src)/`eslint`(改动文件)/`preset:check`/`method-gates` 结果见当日日志；既存失败（`M48 B1/B3/B4/B5`、`M98 C3/C6`、`M124 C2`、`ui:check` V3 基线漂移）未在本轮范围。
+- **边界**：未改 `help-content.ts`、`app.config.ts`、`server/src/**`、库表与判定层；不做 P3（示意图片 / `manual-from-help` / FAQ 扩 22 条）；明确排除 AI 对话 / 视频 / 收藏评论 / UGC / 埋点 / 收集日志。
+- ⚠️ **未真机验收**；未 push（等思傅指示）。

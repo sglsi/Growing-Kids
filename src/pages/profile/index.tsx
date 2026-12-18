@@ -4,6 +4,7 @@ import Taro, { useDidShow } from '@tarojs/taro'
 import { useState } from 'react'
 import { CircleUser, LogIn, LogOut, Pencil, Inbox, BookOpen, Plus, HardDrive, MessageSquare, Camera } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
+import { HelpEntry } from '@/components/help-entry'
 import { Card } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { isLargeText, setLargeText, useFontScaleClass } from '@/services/font-scale'
@@ -512,6 +513,8 @@ export default function ProfilePage() {
                 </>
               )}
             </View>
+            {/* D-276：帮助入口并入身份行右侧（不单独占行，D-275 布局约束）→ 账号与数据主题 */}
+            <HelpEntry topic="account" compact />
           </View>
 
           {/* 登录 / 退出（C1：换手机前登录引导，P-007 / D-010，纯文案不新增交互） */}
@@ -678,7 +681,7 @@ export default function ProfilePage() {
               </View>
               <View className="flex-1">
                 <Text className="block text-base font-semibold text-foreground">学习手册 · 帮助中心</Text>
-                <Text className="block text-xs text-muted-foreground">按录入 / 编辑 / 组卷 / 删除查找 · 可搜索</Text>
+                <Text className="block text-xs text-muted-foreground">按录入 / 编辑 / 复习 / 导出 / 资料库查找 · 可搜索</Text>
               </View>
               <Text className="text-sm text-muted-foreground">›</Text>
             </View>

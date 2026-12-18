@@ -9,7 +9,7 @@ import { useState, useEffect, useRef } from 'react'
 import { Crop, Wand, Sparkles, Camera } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { HelpEntry } from '@/components/help-entry'
+import { HelpEntry, InlineHelpLink } from '@/components/help-entry'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import SegmentedTabs from '@/components/segmented-tabs'
@@ -259,6 +259,10 @@ export default function RecognizePage() {
   const [defaultSubject, setDefaultSubject] = useState('')
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [loading, setLoading] = useState(false)
+  /** D-276（GK-SRS-25 §7.3）：快速录入识别失败/无结果时就地给「识别不准怎么办」帮助入口 */
+  const [paperOcrFailed, setPaperOcrFailed] = useState(false)
+  /** D-276：导入文档失败时就地给「支持哪些文件、怎么导入」帮助入口 */
+  const [docError, setDocError] = useState('')
   const [paperImage, setPaperImage] = useState('')
   /** P-040/D-119：文字/解答降为次要——OCR 面板默认收起，用户主动展开才占屏 */
   const [expandedOcrEntries, setExpandedOcrEntries] = useState<Record<number, boolean>>({})
@@ -623,6 +627,7 @@ export default function RecognizePage() {
       return
     }
     setLoading(true)
+    setPaperOcrFailed(false)
     setDrafts([])
     setSeqInput('')
     setUnmatched([])
@@ -633,9 +638,11 @@ export default function RecognizePage() {
       setDrafts(result.map((r) => ({ ...r, subject_id: sid })))
       // D-136：结果卡片在长 ScrollView 底部，不滚过去用户会以为「点了没反应」
       if (result.length) revealRecognitionResult('#recognition-results')
+      else setPaperOcrFailed(true)
       Taro.showToast({ title: `识别到 ${result.length} 道题`, icon: 'none' })
     } catch (e) {
       console.error('识别失败', e)
+      setPaperOcrFailed(true)
       Taro.showToast({ title: OCR_FAIL_TOAST, icon: 'none' })
     } finally {
       setLoading(false)
@@ -738,6 +745,7 @@ export default function RecognizePage() {
       setDocFile(path)
       setDocName(name || path)
       setDocUrl('')
+      setDocError('')
       setRecognizedLibraryId('')
       setDrafts([])
       setSeqInput('')
@@ -756,12 +764,15 @@ export default function RecognizePage() {
     }
     if (docImporting) return
     setDocImporting(true)
+    setDocError('')
     try {
       const up = await uploadFile(docFile)
       setDocUrl(up.url)
       Taro.showToast({ title: '已导入，可点「识别题目」', icon: 'success' })
     } catch (e) {
       console.error('文档导入失败', e)
+      // D-276：失败态不只一闪而过的 toast，留在卡片里并挂「支持哪些文件、怎么导入」帮助链接
+      setDocError('这份文件没有导入成功：确认是 PDF / Word(.docx) / TXT，文件能正常打开后再试。')
       Taro.showToast({ title: e instanceof Error ? e.message : '导入失败，请重试', icon: 'none' })
     } finally {
       setDocImporting(false)
@@ -784,6 +795,7 @@ export default function RecognizePage() {
       return
     }
     setLoading(true)
+    setDocError('')
     setDrafts([])
     setSeqInput('')
     setUnmatched([])
@@ -805,6 +817,7 @@ export default function RecognizePage() {
       })
       setDrafts(result.map((r) => ({ ...r, subject_id: sid })))
       if (result.length) revealRecognitionResult('#recognition-results')
+      else setDocError('没有从这份文档里识别出题目：确认文件不是空文档，或换一份更清晰的扫描件再试。')
       // D-086：先关 loading 再提示，否则 toast 顶掉 loading 实例，
       // 紧接着的 hideLoading 会报 `toast can't be found`，提示也会被抢关。
       hideLoadingSafe()
@@ -813,6 +826,7 @@ export default function RecognizePage() {
       if (isJobAborted(e) || unmountedRef.current) return
       console.error('文档识别失败', e)
       hideLoadingSafe()
+      setDocError('这份文档没有识别成功：可重选文件再导入，或换一份清晰些的 PDF / Word。')
       Taro.showToast({
         title: OCR_FAIL_TOAST,
         icon: 'none',
@@ -2567,6 +2581,11 @@ export default function RecognizePage() {
               </Button>
             </View>
             <Text className="block text-sm text-muted-foreground text-center mt-2">文字识别是可选增强，不影响先存图</Text>
+            {paperOcrFailed ? (
+              <View className="mt-2 flex flex-row items-center justify-center">
+                <InlineHelpLink topic="input" label="识别不准怎么办" />
+              </View>
+            ) : null}
           </Card>
         ) : mode === 'split' ? (
           <>
@@ -2704,6 +2723,11 @@ export default function RecognizePage() {
                       {diagLoading ? '诊断中…（约 30 秒）' : 'OCR 识别异常？点此「一键诊断」'}
                     </Text>
                   </View>
+                  {curPage.ocr === 'error' ? (
+                    <View className="mt-1 flex flex-row items-center justify-center">
+                      <InlineHelpLink topic="input" label="识别不准怎么办" />
+                    </View>
+                  ) : null}
 
                 </>
               )}
@@ -3183,6 +3207,12 @@ export default function RecognizePage() {
               <Text className="block text-xs text-muted-foreground mt-2 text-center">
                 {docFile ? '已选择文件：请先点「导入」上传，再点「识别题目」' : '请先选择文档文件（或从资料库选择），点「导入」后再识别题目'}
               </Text>
+            ) : null}
+            {docError ? (
+              <View className="mt-2 rounded-xl border border-border px-3 py-2">
+                <Text className="block text-xs leading-5 text-foreground">{docError}</Text>
+                <InlineHelpLink topic="import-doc" label="支持哪些文件、怎么导入" />
+              </View>
             ) : null}
             <View className="flex items-center justify-center mt-3" onClick={() => { setPickerForBoard(false); setPicker(true) }}>
               <Text className="block text-xs text-primary rounded-lg border border-border px-3 py-1">从资料库选择文档</Text>

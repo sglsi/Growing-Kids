@@ -1,6 +1,6 @@
 # 新手操作帮助与引导流程设计
 
-> 编号：GK-SRS-25 ｜ 版本：v1.1 ｜ 日期：2026-12-17 ｜ 状态：P1 已实施（D-273 / P-114）
+> 编号：GK-SRS-25 ｜ 版本：v1.2 ｜ 日期：2026-12-18 ｜ 状态：P1 已实施（D-273 / P-114）、P2 已实施（D-276 / P-117）
 > 读者：产品（思傅）/ 前端 / 内容维护 ｜ 上游：`GK-SRS-02`（交互与视觉规范）、`GK-SRS-03`（用户使用手册）、`GK-SRS-20a` §M6/M11、`P-063`（帮助中心）
 > 下游：`src/constants/help-content.ts`、`src/pages/guide/index.tsx`、`src/components/help-entry.tsx`、`docs/用户使用操作说明书.md`
 > 本文只做**设计与流程**，不改代码；落地时按第 10 章分期另起提案（P-NNN）并补门禁。
@@ -389,7 +389,7 @@ export const HELP_TOPIC_HINT: Record<HelpTaskId, string> // 页内「?」旁/空
 | 阶段 | 范围 | 验收 |
 |---|---|---|
 | **P1 内容与直达（最小闭环）** | 8.1 数据模型扩 11 主题；guide 页任务卡五段 + 直达折叠 + 「去这里」；搜索加权 + 同义词；各页「?」主题校正；M187 门禁 | M122/M187 全过；20 问法 ≥18 命中；真机走查 11 主题均能两击内到达 |
-| **P2 首用路与空态** | 首页 3 步细条（本地状态机）；7.3 空态内联链接（8 处）；「我的 → 学习手册」底部「重新显示新手上路」；新增入口页（记忆、文档编辑） | 手测：新号首用 3 步可走完、可关闭、5 题后不再出现；不拦任何操作 |
+| **P2 首用路与空态**（已实施 D-276 / P-117） | 首页 3 步细条（本地状态机）；7.3 空态内联链接（8 处）；「我的 → 学习手册」底部「重新显示新手上路」；新增入口页（记忆、文档编辑；另补我的） | 手测：新号首用 3 步可走完、可关闭、5 题后不再出现；不拦任何操作 |
 | **P3 图文与同步** | 关键任务卡配 1 张静态示意图（如框选、汇总三入口）；`manual-from-help` 同步脚本；简报式 FAQ 扩到 22 条 | 说明书与 help-content 主题标题一致；包体增量记录（图片体积 ≤ 300KB，超则改 SVG/远程不加） |
 
 不做（明确排除）：AI 对话助手、视频、收藏/点赞/评论、UGC 反馈墙、全屏动画引导、气泡热点、后端埋点。
@@ -421,3 +421,10 @@ export const HELP_TOPIC_HINT: Record<HelpTaskId, string> // 页内「?」旁/空
 - **P1 内容 + 直达 + 搜索已实施**（提案 P-114，决策 D-273）：`help-content.ts` 11 主题（补 `done/pitfalls/faq/go/pages/keywords` + `searchHelpTasks` 同义词加权 + `TAB_ROUTES`）；`guide/index.tsx` 任务卡五段、`?topic=` 只展开当前主题其余收进「其他任务（10）」、搜索无结果 3 推荐、底部「没找到答案？」反馈入口；`help-entry.tsx` 始终「? 帮助」；6 页 topic 校正（subject→review、library→library、recognize 随 mode 动态）；新增门禁 `M187`，同步修订 `M122`/`M48`。
 - **未实施（留给 P2/P3）**：L0 首页首用三步条与状态机、空态内联帮助链接、记忆/文档编辑页新增「?」、示意图片、说明书同步脚本、视频/收藏/评论/AI 对话。
 - ⚠️ P1 已出开发版但**未真机验收**；未 push。
+
+## 实施记录（P2 / D-276，2026-12-18）
+
+- **P2 首用路与空态已实施**（提案 P-117，决策 D-276）：`src/lib/onboarding.ts`（纯状态机，`gk:onboarding:v1`，`resolveOnboardBanner` 三步 input→edit→export + 导出确认态）与 `onboarding-store.ts`（仅本机 Storage）；首页 L0 细条（单行 `bg-muted`、可关 7 天、隐私同意后经 `onAgreed` 放行、年级提示未处理时让位、题数 ≥5 退场；行动：去拍照 / 看最近题目 / 去复习本 / 去我的文档）；`EmptyState`/`EmptyCard` 增可选 `helpLabel`/`helpTopic`，`InlineHelpLink` 文字链落在 8 处空态/失败态（首页无题 start、复习本无到期 review、复习本筛空 organize、汇总无题 export、资料库搜不到 library、识别失败 input、导入文档失败 import-doc、记忆无记录/筛空 memory）；记忆（搜索行右）/ 文档编辑（标题行右）/ 我的（身份行右）新增 `HelpEntry`；学习手册底部「重新显示新手上路」重置并回首页；详情记 edit、汇总/详情导出记 export；复习本消费一次性 `subject_docs_pending` 落「我的文档」。新增门禁 `M190`。
+- **最小扩展（相对 8.4 状态机）**：`dismissedAt`（7 天冷却）、`exportedAt`（导出确认态 1 天）、`force`（重置后老用户也能再看到一次）。
+- **未实施（留给 P3）**：任务卡示意图片、`manual-from-help` 同步脚本、FAQ 扩到 22 条；明确排除项不变（AI 对话 / 视频 / 收藏评论 / UGC / 埋点）。
+- ⚠️ P2 **未真机验收**；未 push。

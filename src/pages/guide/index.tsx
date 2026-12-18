@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { useFontScaleClass } from '@/services/font-scale'
 import { BRAND_TEXT } from '@/lib/theme'
+import { resetOnboarding } from '@/lib/onboarding-store'
 import {
   HELP_TASKS,
   HELP_TOPIC_IDS,
@@ -178,6 +179,13 @@ export default function GuidePage() {
     setShowAll(false)
   }
 
+  /** D-276（§8.4 重来）：清空首用进度与「不再提示」，回首页重新显示 3 步上手条 */
+  const restartOnboarding = () => {
+    resetOnboarding()
+    Taro.showToast({ title: '已重新开启新手引导', icon: 'none' })
+    Taro.switchTab({ url: '/pages/index/index' })
+  }
+
   return (
     <View className={`min-h-screen bg-background ${fontClass}`}>
       <ScrollView scrollY className="h-screen">
@@ -263,6 +271,13 @@ export default function GuidePage() {
               这些安排参考了公开的间隔练习与错题重做研究，也做了本项目的取舍；效果因人而异。
               本页只说明工具的用法与设计来由，不代替课堂讲解，不对学习效果或成绩作任何承诺。
             </Text>
+          </View>
+
+          {/* D-276：重新显示首页首用 3 步条（清空本机进度与「不再提示」，不写服务端） */}
+          <View className="mt-4 mb-2 flex flex-row items-center justify-center">
+            <View className="px-4 py-2 rounded-xl border border-border" onClick={restartOnboarding}>
+              <Text className="block text-xs text-foreground">重新显示新手上路</Text>
+            </View>
           </View>
         </View>
       </ScrollView>

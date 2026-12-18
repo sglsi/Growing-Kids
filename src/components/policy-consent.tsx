@@ -26,7 +26,7 @@ import {
  *
  * 数据主体是未成年人 ⇒ 勾选文案里保留了「我是该学习账号的监护人」这层意思。
  */
-export default function PolicyConsent() {
+export default function PolicyConsent({ onAgreed }: { onAgreed?: () => void } = {}) {
   // ⚠️ 初始值直接读存储，**不要**在 useEffect 里 setVisible(true)（思傅 2026-11-03 实测踩到）：
   //    最初本组件挂在 app.tsx，而 Taro 4.1.9 的 App 渲染出的是 `AppWrapper = h(App, ...)`，
   //    它产出的**兄弟节点不会挂到任何页面**（挂个 fixed 红点就能验证：DOM 里根本没有）；
@@ -70,6 +70,7 @@ export default function PolicyConsent() {
       return
     }
     setVisible(false)
+    onAgreed?.()
     if (forcedRef.current) {
       forcedRef.current = false
       Taro.showToast({ title: '已同意，请重新点击刚才的按钮', icon: 'none', duration: 2500 })

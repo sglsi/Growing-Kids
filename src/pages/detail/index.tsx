@@ -26,6 +26,7 @@ import { useCaret } from '@/utils/use-caret'
 import { questionRichHtml, removeFigureMarker } from '@/lib/question-inline-figure'
 import { confirmDelete } from '@/lib/use-selection'
 import { HelpEntry } from '@/components/help-entry'
+import { markOnboardingDone } from '@/lib/onboarding-store'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 // D-144：贴底固定条要让开 iOS 安全区（Home Indicator / 圆角），安卓上恒为 0
 import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
@@ -305,6 +306,11 @@ export default function DetailPage() {
     load()
   }, [])
 
+  // D-276：打开任意题目详情 = 首用三步的「第 2 步：点开刚存的题」（只记本机、不上报）
+  useEffect(() => {
+    if (item?.id) markOnboardingDone('edit')
+  }, [item?.id])
+
   /**
    * 保存修改：题干 + 答案与解题过程 + 学科 + 掌握状态**一次提交**。
    *
@@ -445,6 +451,7 @@ export default function DetailPage() {
             include_answers: withAnswers,
             title: `${withAnswers ? '答疑解惑' : '练习卷'} · ${new Date().toLocaleDateString('zh-CN')}`,
           })
+          markOnboardingDone('export')
           openStorageFile(res.url, false, res.file_key)
         } catch (e) {
           console.error('导出失败', e)

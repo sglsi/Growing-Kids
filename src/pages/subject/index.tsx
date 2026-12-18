@@ -603,6 +603,11 @@ export default function SubjectPage() {
     }
     selDocs.exit()
     init()
+    // D-276：首页首用条「去我的文档」经 switchTab 进来（tab 页不能带 query）时落下的一次性标记
+    if (Taro.getStorageSync('subject_docs_pending')) {
+      Taro.removeStorageSync('subject_docs_pending')
+      if (view !== 'docs') switchView('docs')
+    }
     // 停在「导出资料」视图时回来（导出完成/看完文件），静默刷一下列表
     if (view === 'docs') {
       void loadDocs({ silent: true })
@@ -1518,6 +1523,18 @@ export default function SubjectPage() {
                     : '题目都还在，只是今天没有排到复习。点「看全部」可查看整个复习本。'}
                   actionLabel="看全部"
                   onAction={() => resetAndLoad({ due: false })}
+                  helpLabel="复习是怎么安排的"
+                  helpTopic="review"
+                />
+              ) : (keyword || activeTag) ? (
+                // D-276（GK-SRS-25 §7.3）：筛空 ≠ 复习本为空，不说「还是空的」吓人
+                <EmptyCard
+                  title="没有符合条件的题"
+                  hint="题目都还在，只是当前关键词或标签下没匹配到；清空后再看全部，也可以换学科或时间段。"
+                  actionLabel="清除筛选"
+                  onAction={() => { setKeyword(''); resetAndLoad({ keyword: '', tag: '' }) }}
+                  helpLabel="筛选怎么用"
+                  helpTopic="organize"
                 />
               ) : (
                 <EmptyCard

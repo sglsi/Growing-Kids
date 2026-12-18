@@ -1476,6 +1476,8 @@ export default function LibraryPage() {
               hint={SEARCH_NO_RESULT_HINT}
               actionLabel="清空搜索"
               onAction={() => { setKeyword(''); void load({ keyword: '' }) }}
+              helpLabel="建索引有什么用"
+              helpTopic="library"
             />
           ) : (
             // D3：原文案说「识别页导入文档会自动归档到这里」与实现不符——

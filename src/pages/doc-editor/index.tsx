@@ -3,6 +3,7 @@ import Taro, { useRouter, useDidShow } from '@tarojs/taro'
 import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
 import { Check } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
+import { HelpEntry } from '@/components/help-entry'
 import { Textarea } from '@/components/ui/textarea'
 import { PROCESS_PRESET_OPTIONS, type ProcessPreset } from '@/components/batch-process-sheet'
 import { useCaret, type Caret } from '@/utils/use-caret'
@@ -325,7 +326,8 @@ export default function DocEditorPage() {
           <Text className="block text-base" style={{ color: BRAND_TEXT }}>返回</Text>
         </View>
         <Text className="block text-base font-medium flex-1 text-center">{kind === 'pdf' ? '编辑 PDF' : '编辑 Word'}</Text>
-        <View className="px-2 py-1" style={{ width: 40 }} />
+        {/* D-276：帮助入口并入标题行右侧（不单独占行，D-275 布局约束） */}
+        <HelpEntry topic="library" compact />
       </View>
 
       <ScrollView scrollY style={{ flex: 1, minHeight: 0, padding: '12px 16px 120px' }}>

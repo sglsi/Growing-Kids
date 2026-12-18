@@ -64,7 +64,7 @@ m.test('A2 页内问号覆盖录入/编辑/组卷三类情境', (c) => {
     c.ok(s.includes(`<HelpEntry topic="${topic}"`), `${f} 须带正确的情境 topic=${topic}`)
   }
   const rec = code('src/pages/recognize/index.tsx')
-  c.ok(rec.includes('import { HelpEntry }'), 'src/pages/recognize/index.tsx 须引入页内问号')
+  c.ok(/import \{[^}]*\bHelpEntry\b[^}]*\} from '@\/components\/help-entry'/.test(rec), 'src/pages/recognize/index.tsx 须引入页内问号')
   c.ok(/<HelpEntry topic=\{mode === 'split' \? 'split' : mode === 'doc' \? 'import-doc' : 'input'\} compact \/>/.test(rec),
     '录入页须随模式动态：split → split / doc → import-doc / 其余 → input')
 })

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { SkeletonList } from '@/components/ui/skeleton-variants'
 import MemoryCard from '@/components/memory-card'
 import SelectionBar from '@/components/selection-bar'
+import { HelpEntry, InlineHelpLink } from '@/components/help-entry'
 import { useSelection, confirmDelete } from '@/lib/use-selection'
 import {
   fetchMemories, batchDeleteMemories,
@@ -216,8 +217,8 @@ export default function MemoryHomePage() {
         </View>
       </View>
 
-      {/* 搜索 */}
-      <View className="px-4 pt-3">
+      {/* 搜索 + 页内「? 帮助」（D-276 / D-275：帮助嵌在已有操作行右侧，不单独占行） */}
+      <View className="px-4 pt-3 flex flex-row items-center gap-2">
         <View className="flex-1 flex flex-row items-center gap-2 rounded-xl bg-muted px-3 h-10">
           <View className="block text-xs text-muted-foreground" onClick={onSearch}>🔍</View>
           <View className="flex-1">
@@ -236,6 +237,7 @@ export default function MemoryHomePage() {
             </View>
           ) : null}
         </View>
+        <HelpEntry topic="memory" compact />
       </View>
 
       {/* 主行动「记录此刻」（2026-11-02 放大）：原来是搜索框右边一个 h-9 的小按钮，
@@ -310,6 +312,7 @@ export default function MemoryHomePage() {
             <Button className="mt-2 rounded-xl" onClick={clearFilters}>
               <Text className="block text-sm">清除筛选</Text>
             </Button>
+            <InlineHelpLink topic="memory" label="记忆怎么用" />
           </View>
         ) : (
           <View className="px-4 pt-12 flex flex-col items-center gap-4">
@@ -321,6 +324,7 @@ export default function MemoryHomePage() {
               <Plus size={16} color={BRAND_FOREGROUND} />
               <Text className="block text-sm ml-1">记录第一段</Text>
             </Button>
+            <InlineHelpLink topic="memory" label="记忆怎么用" />
           </View>
         )
       ) : (

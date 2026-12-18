@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
 import { getSubjectColor } from '@/types'
 import type { Subject } from '@/types'
+import type { HelpTopic } from '@/constants/help-content'
 
 interface Props {
   subjects: Subject[]
@@ -136,10 +137,10 @@ export function TagFilterBar({ tags, active, onChange }: { tags: string[]; activ
 }
 
 /** 空状态卡 —— 统一走 P1 反馈组件 EmptyState（P-039），6 个调用方 props 不变 */
-export function EmptyCard({ title, hint, actionLabel, onAction }: { title: string; hint?: string; actionLabel?: string; onAction?: () => void }) {
+export function EmptyCard({ title, hint, actionLabel, onAction, helpLabel, helpTopic }: { title: string; hint?: string; actionLabel?: string; onAction?: () => void; helpLabel?: string; helpTopic?: HelpTopic }) {
   return (
     <Card className="rounded-2xl border-border mt-6">
-      <EmptyState title={title} hint={hint} actionLabel={actionLabel} onAction={onAction} />
+      <EmptyState title={title} hint={hint} actionLabel={actionLabel} onAction={onAction} helpLabel={helpLabel} helpTopic={helpTopic} />
     </Card>
   )
 }

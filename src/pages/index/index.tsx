@@ -7,6 +7,9 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
 import { HelpEntry } from '@/components/help-entry'
+import { hasAgreedPolicy } from '@/services/policy-gate'
+import { resolveOnboardBanner, type OnboardingState } from '@/lib/onboarding'
+import { dismissOnboarding, markOnboardingDone, markOnboardingSeen, readOnboarding } from '@/lib/onboarding-store'
 import ReviewItemCard from '@/components/review-item-card'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import AnswerSheet from '@/components/answer-sheet'
@@ -131,6 +134,29 @@ export default function IndexPage() {
       return false
     }
   })
+  /**
+   * D-276（GK-SRS-25 P2 / §7.1 · §8.4）：L0 首用三步条的本机状态。
+   * 只读本机 Storage、不上报；隐私同意前与未处理的年级提示期间不显示（先处理年级提示）。
+   */
+  const [onboard, setOnboard] = useState<OnboardingState>(() => readOnboarding())
+  const [policyOk, setPolicyOk] = useState(() => hasAgreedPolicy())
+
+  const gradeNoticePending = !userGrade && !gradeNoticeOff
+  const questionCountForOnboard = overview?.total ?? inboxTotal
+  const onboardBanner = !loading && policyOk && !gradeNoticePending
+    ? resolveOnboardBanner(onboard, { questionCount: questionCountForOnboard })
+    : null
+  // 已有题 ⇒ 步骤 1「拍一道题」自然完成（只认本地信号，不额外请求）
+  useEffect(() => {
+    if (loading || inboxTotal < 1) return
+    setOnboard((prev) => (prev.done.includes('input') ? prev : markOnboardingDone('input')))
+  }, [loading, inboxTotal])
+  // 首次显示时间只记一次
+  useEffect(() => {
+    if (!onboardBanner || onboard.seenAt) return
+    setOnboard((prev) => (prev.seenAt ? prev : markOnboardingSeen()))
+  }, [onboardBanner, onboard.seenAt])
+
   // 图片编辑器状态（复用 ImageEditor）
   const [editorItem, setEditorItem] = useState<TimelineItem | null>(null)
   const [editorSrc, setEditorSrc] = useState('')
@@ -881,6 +907,27 @@ export default function IndexPage() {
     }
   }
 
+  /** 首用条主行动：拍题 / 看最近一条 / 去复习本 / 去「我的文档」（D-276） */
+  const runOnboardAction = () => {
+    if (!onboardBanner) return
+    if (onboardBanner.action === 'photo') {
+      goRecognize()
+    } else if (onboardBanner.action === 'open-latest') {
+      const first = inbox[0]
+      if (first) handleOpen(first)
+      else goReviewBook()
+    } else if (onboardBanner.action === 'go-review') {
+      goReviewBook()
+    } else if (onboardBanner.action === 'go-docs') {
+      // 复习本是 tab 页（switchTab 不能带参）：用一次性标记让复习本落到「我的文档」视图
+      try { Taro.setStorageSync('subject_docs_pending', 1) } catch { /* 存不了就只到复习本 */ }
+      Taro.switchTab({ url: '/pages/subject/index' })
+    }
+  }
+  const dismissOnboard = () => {
+    setOnboard(dismissOnboarding())
+  }
+
   return (
     <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
       {/*
@@ -888,7 +935,7 @@ export default function IndexPage() {
         —— Taro 4.1.9 不渲染 App 的兄弟节点（见 app.tsx 里的说明）。
         首页是启动落地页，放这儿等于「首次进入就问一次」。
       */}
-      <PolicyConsent />
+      <PolicyConsent onAgreed={() => { setPolicyOk(true); setOnboard(readOnboarding()) }} />
       <QrLoginModal
         visible={qrVisible}
         onClose={() => setQrVisible(false)}
@@ -934,6 +981,28 @@ export default function IndexPage() {
             </View>
             <Text className="block text-xs text-muted-foreground mt-1">拍照 / 相册录入，把题目整理成属于你的知识地图</Text>
           </View>
+
+          {/* D-276（GK-SRS-25 P2 / §7.1）：L0 首用三步细条 —— 单行、bg-muted、可关、不拦路；
+              隐私同意前 / 年级提示未处理时不渲染；题数 ≥5 自动退场（熟手少打扰，M6）。 */}
+          {onboardBanner ? (
+            <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2 mb-3">
+              <Text className="block text-xs text-foreground flex-1 leading-5">
+                {`${onboardBanner.step}/3 · ${onboardBanner.hint}`}
+              </Text>
+              <View
+                className="flex items-center justify-center rounded-lg border border-border px-3 h-8 flex-shrink-0"
+                onClick={runOnboardAction}
+              >
+                <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{onboardBanner.actionLabel}</Text>
+              </View>
+              <View
+                className="flex items-center justify-center w-8 h-8 flex-shrink-0"
+                onClick={dismissOnboard}
+              >
+                <Text className="block text-xs text-muted-foreground">✕</Text>
+              </View>
+            </View>
+          ) : null}
 
           {/* 构建版本角标：真机一眼确认是否最新包（防「改了没生效」之争）。
               样式需在真机上醒目可辨——曾用 10px/50% 透明度被用户当作「不存在」。 */}
@@ -1165,6 +1234,8 @@ export default function IndexPage() {
                   hint="拍下第一张试卷，题目就会出现在这里"
                   actionLabel="去快速录入"
                   onAction={goRecognize}
+                  helpLabel="不知道怎么开始？看 3 步上手"
+                  helpTopic="start"
                 />
               )}
             </>

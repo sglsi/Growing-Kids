@@ -14,6 +14,8 @@
 import { View, Text } from '@tarojs/components'
 import type { ReactNode } from 'react'
 import { INK_FAINT } from '@/lib/theme'
+import { InlineHelpLink } from '@/components/help-entry'
+import type { HelpTopic } from '@/constants/help-content'
 
 export type EmptyStateProps = {
   /** 主标题：真空用「还没有 XX」，被筛空用「当前筛选下没有」 */
@@ -27,9 +29,12 @@ export type EmptyStateProps = {
   onAction?: () => void
   /** 错误态：给定时标题按错误处理（可带「重试」动作），用于替代「失败也显示暂无」 */
   error?: boolean
+  /** 内联帮助文字链（D-276 / GK-SRS-25 §7.3）：空态旁边直接给对应任务的帮助入口 */
+  helpLabel?: string
+  helpTopic?: HelpTopic
 }
 
-export function EmptyState({ title, hint, icon, actionLabel, onAction, error }: EmptyStateProps) {
+export function EmptyState({ title, hint, icon, actionLabel, onAction, error, helpLabel, helpTopic }: EmptyStateProps) {
   return (
     <View className="flex flex-col items-center justify-center py-10 px-6">
       {icon ? <View className="mb-3">{icon}</View> : null}
@@ -44,6 +49,9 @@ export function EmptyState({ title, hint, icon, actionLabel, onAction, error }: 
         >
           <Text className="block text-sm text-brand-foreground">{actionLabel}</Text>
         </View>
+      ) : null}
+      {helpLabel && helpTopic ? (
+        <InlineHelpLink topic={helpTopic} label={helpLabel} className="mt-2" />
       ) : null}
     </View>
   )
