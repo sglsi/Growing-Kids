@@ -54,7 +54,7 @@ m.test('C3 边缘安全带走起手：不硬抢系统手势', async (c) => {
   // 注意不能改成缩 crop —— 默认全图 {0,0,1,1}（D-084）会被强制裁边，那是更严重的回归。
   const pad = s.match(/const EDGE_SAFE_PADDING = (\d+)/)
   c.ok(!!pad && guard && Number(pad[1]) > Number(guard[1]), `画布左右留白须大于起手拦截阈值，实得 ${pad ? pad[1] : '缺失'}`)
-  c.ok(/sys\.windowWidth - EDGE_SAFE_PADDING \* 2/.test(s), '可用宽度须同步扣掉左右留白（否则图片算宽、溢出容器）')
+  c.ok(/(?:sys\.windowWidth|win\.width) - EDGE_SAFE_PADDING \* 2/.test(s), '可用宽度须同步扣掉左右留白（否则图片算宽、溢出容器）')
   c.ok(/paddingLeft: EDGE_SAFE_PADDING, paddingRight: EDGE_SAFE_PADDING/.test(s), '预览画布须真正应用左右留白')
   c.ok(/DEFAULT_CROP: Rect = \{ x: 0, y: 0, w: 1, h: 1 \}/.test(s), '默认裁剪框仍须是全图（不许用缩裁剪框的办法换手势，D-084）')
 })
