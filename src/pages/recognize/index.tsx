@@ -27,6 +27,8 @@ import { logImageEntry } from '@/lib/image-entry-log'
 import { normalizeEntryImage, ENTRY_MAX_SIDE } from '@/lib/image-entry'
 // 🔴 D-229：webp 尺寸测量唯一实现（getImageInfo 读不出 webp）
 import { measureImageSize } from '@/lib/image-measure'
+// D-278：整卷识别「图片随文字入库」——另存 Word 图片去重 + 合并题图片 key 去重（纯函数）
+import { collectDocxImages, dedupeImageKeys } from '@/lib/recognize-image-keys'
 import { CheckDot } from '@/components/selection-bar'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
@@ -635,7 +637,11 @@ export default function RecognizePage() {
       // D-079：先确保 OCR 侧车已烘热（冷启动 ~15s），别把这段时间算进识别请求
       await warmupQuiet()
       const result = await recognizePaper(paperImage, sid)
-      setDrafts(result.map((r) => ({ ...r, subject_id: sid })))
+      // D-278：question_image_keys 已由 recognizePaper 挂上本次上传的照片 key ⇒ 存入收件箱时
+      // 原图随题干一起落库（question_images），详情页可「从题面图裁图」。
+      // 出卷档位显式 none：这张是整页原图（常含多道题），只作裁图源，不自动当「整题原图」
+      // 印进汇总/导出（否则 N 道题会各印一整页原图）；裁出内嵌切图后 D-270 按 inline 出卷。
+      setDrafts(result.map((r) => ({ ...r, subject_id: sid, figure_mode: r.figure_mode ?? 'none' })))
       // D-136：结果卡片在长 ScrollView 底部，不滚过去用户会以为「点了没反应」
       if (result.length) revealRecognitionResult('#recognition-results')
       else setPaperOcrFailed(true)
@@ -965,8 +971,9 @@ export default function RecognizePage() {
           solution: join(parts.map((d) => d.solution)),
           wrong_answer: join(parts.map((d) => d.wrong_answer)),
           has_answer: parts.some((d) => d.has_answer || (d.answer_content || '').trim()),
-          question_image_keys: parts.flatMap((d) => d.question_image_keys || []),
-          answer_image_keys: parts.flatMap((d) => d.answer_image_keys || []),
+          // D-278：整卷识别每题都挂同一张来源照片 ⇒ 合并同源题后 key 去重，别把同一张图存两遍
+          question_image_keys: dedupeImageKeys(parts.flatMap((d) => d.question_image_keys || [])),
+          answer_image_keys: dedupeImageKeys(parts.flatMap((d) => d.answer_image_keys || [])),
           // 合并题以首题的印刷题号作锚（内容已含多题，不再唯一指认某题号）
           question_label: parts[0].question_label,
           level: 1,
@@ -2172,10 +2179,10 @@ export default function RecognizePage() {
       // 识别结果里题干中的几何图/图表留在题块照片（question_image_keys）里。
       // 旧实现把 drafts 原样传给后端，而后端只认 items[].images ⇒ Word 里只有文字，
       // 孩子打印出来看不到图就没法作答。这里把两类图片 key 按序填进 images。
-      const withImages = src.map((d) => ({
-        ...d,
-        images: [...(d.question_image_keys || []), ...(d.answer_image_keys || [])],
-      }))
+      // D-278：整卷识别把同一张来源照片挂给每道题（供详情页裁图）——另存 Word 时同一 key
+      // 只嵌首个出现位置，避免 N 道题把整页原图重复印 N 遍（split 每题各自 key 不受影响）。
+      const docxImages = collectDocxImages(src)
+      const withImages = src.map((d, i) => ({ ...d, images: docxImages[i] || [] }))
       const res = await exportRecognizedDocx(withImages, `识别结果 · ${new Date().toLocaleDateString('zh-CN')}`)
       Taro.showToast({ title: 'Word 已生成', icon: 'success' })
       if (res?.url) openStorageFile(res.url, false, res.file_key)

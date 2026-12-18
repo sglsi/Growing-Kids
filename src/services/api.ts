@@ -19,6 +19,8 @@ import { invalidateDomain } from '@/services/cache'
 import { runJob } from '@/services/jobs'
 // 🔴 D-229：`getImageInfo` 读不出 webp ⇒ 上传压缩判断改用能解码 webp 的测量模块
 import { tryMeasureImageSize } from '@/lib/image-measure'
+// D-278：整卷识别结果补来源图 key（纯函数，Node 门禁可单编直跑）
+import { attachSourceImageKeys } from '@/lib/recognize-image-keys'
 import type {
   ApiEnvelope, Paged, TimelineItem, Subject, LibraryDoc, DocItem, Overview, GradeScope,
   SimilarItem, ReviewPlan, ReviewSummary, AnswerAttachment, AnswerSource, ErrorAnalysis, DocumentFolder,
@@ -1429,7 +1431,11 @@ export async function recognizePaper(filePath: string, subjectId: string) {
   if (items.length === 0) {
     throw new Error('未识别到题目，请确认图片清晰、内容为题目，或裁剪后重试')
   }
-  return items
+  // D-278（思傅 2026-12-18 平板新用户实测报障）：整卷识别只回文字，后端对
+  // `question_image_keys` 恒返回空数组 ⇒ 「存入收件箱」后只有题干、没有原图，
+  // 详情页「＋ 从题面图裁图」会报「本题没有题面图」，后续没法从原图裁插图。
+  // 题面图就是本次上传的这张图（已含裁剪/灰度等编辑结果）；仅在后端未给 key 时补。
+  return attachSourceImageKeys(items, key)
 }
 
 // 题目/答案分传：题目图（带红笔批改）+ 答案图，切块→逐块识别→按题号关联成多道题

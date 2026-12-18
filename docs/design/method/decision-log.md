@@ -10968,3 +10968,17 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **边界**：`help-content.ts` 仅追加 FAQ、仍纯数据零网络；只做 3 张关键任务卡图（其余 8 张保持文字）；不做全本自动生成、远程图床/视频示意；未改后端/库/接口/判定层；P1/P2 排除项不变。
 - **验证与构建**：`M191` 6/6 + `M187/M190/M189/M122/M103` 回归合跑 42/42（代码版本 82635ee）；`manual:check` / `tsc`(src) / `eslint` / `preset:check` / `method-gates` 三绿；提交 `71097be` + `82635ee`；`pnpm build:weapp` 成功（角标 12-18 12:21 · 82635ee）；`release-check --dev` 14 通过 / 2 警告 / 0 阻断；开发版 **2026.12.18.3** 已上传（1,489,308 B）。
 - ⚠️ **未真机验收**；未 push（等思傅指示）。
+
+
+## D-278（2026-12-18）：整卷识别「图片随文字一起存入收件箱」（P-119 / GK-DD-14 v1.1）
+
+- **触发（思傅 2026-12-18 平板新用户实测）**：「拍照、裁剪、灰度修改都正常，然后直接进行文字识别，识别完文字完成核对后点击存入收件箱，图片未随文字一起存入收件箱中，因而不能进行后续裁剪图片中的插图操作，请修复」。
+- **根因**：① 后端 `/api/ocr/recognize-exam` 整卷识别 items 的 `question_image_keys` 恒为 `[]`（本地结构化 / VLM 兜底 / degrade 三路皆给 `[]`）；② `src/services/api.ts` `recognizePaper` 只取 `uploadFile` 的 `key` 发请求、**不回填 items**；③ `src/pages/recognize/index.tsx` `handleSave` 按 `question_images: d.question_image_keys || []` 落库 ⇒ 写入空数组；④ 详情页 D-266「＋ 从题面图裁图」读 `question_image_urls` ⇒ 空则报「本题没有题面图」。
+- **修复（纯前端；后端/库/接口/判定层零改动）**：
+  ① 新增 `src/lib/recognize-image-keys.ts`（零依赖纯函数，Node 门禁可单编直跑）：`attachSourceImageKeys(items, key)`（缺 `question_image_keys` 的题补本次来源图 key；已有 key 不动；空 key 原样返回）、`collectDocxImages(src)`（题面图前/答案图后，同一 key 全卷只嵌首次）、`dedupeImageKeys(keys)`（保序去重 + 滤空）。
+  ② `src/services/api.ts`：`recognizePaper` 末尾 `return attachSourceImageKeys(items, key)`（上传仍 `uploadFile(filePath)` 不带 purpose ⇒ 持久化 blob，⛔ `temp` 24h 回收会让已存题图裂开）。
+  ③ `src/pages/recognize/index.tsx`：`handleRecognizePaper` 草稿 `figure_mode: r.figure_mode ?? 'none'`（整页原图只作「从题面图裁图」的源，⛔ 自动当「整题原图」印进汇总/导出；裁出内嵌切图后 D-270 `preferInline` 自动 inline）；`handleExportDocx` 走 `collectDocxImages(src)` + `images: docxImages[i] || []`（⛔ 整卷 10 题把同一整页原图印 10 遍）；`mergeSelectedDrafts` 两个 key 数组走 `dedupeImageKeys`；`doc` 模式草稿与「以图片形式保存」路径不动。
+- **门禁**：新增 `M192`（7 条：A1 纯函数模块 / A2 attachSourceImageKeys 行为 / A3 collectDocxImages 行为 / A4 dedupeImageKeys 行为 / A5 接线 / B1 边界 / B2 台账）；`M48 A4` 锚点由字面量 `images: [...(d.question_image_keys` 改为 `collectDocxImages` 接线断言（同语义）；回归 `M190/M189/M187/M122/M103` 与 `tsc`(src)/eslint(改动文件)/`preset:check`/`method-gates` 见当日日志；既存失败（`M48 B1/B3/B4/B5`、`M98 C3/C6`、`M124 C2`、`ui:check` V3 基线漂移）未在本轮范围。
+- **文档**：`GK-DD-14` 升 v1.1（§2.2 / §8.1 / 变更记录补 D-278）；提案 `P-119-整卷识别图片随文字存入收件箱-D278.md`；报告 `docs/reports/整卷识别图片随文字入库-D278-20261218.md`；规则 04、`MEMORY.md`、当日日志。
+- **边界**：不改 `server/src/**`、库表、API 契约、判定层；不改 `doc` 模式（无单张来源图）与 `recognizePaperByUrl`（无调用点）；不改 `resolveFigureMode`/汇总/PDF/Word 出卷判定；不改帮助/说明书正文。
+- ⚠️ **未真机复验**，不宣称已修复上线；未 push（等思傅指示）。

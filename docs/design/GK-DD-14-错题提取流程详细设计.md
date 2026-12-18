@@ -48,6 +48,8 @@ S7 保存后            Modal：「另存 Word」/「完成」→ navigateBack
 
 **失败分支**：无图/无学科 → toast；空结果 → 抛「未识别到题目…」；识别异常 → toast `e.message`。
 
+**D-278（2026-12-18，思傅平板新用户报障）**：`paper` 的 `recognizePaper` 在后端未给 `question_image_keys` 时补**本次上传的来源图 key**（`attachSourceImageKeys`；上传仍不带 purpose ⇒ 持久化 blob，⛔ `temp` 会在 24h 后把已存题图裂掉）；`handleRecognizePaper` 草稿显式 `figure_mode: 'none'`（整页原图只作「从题面图裁图」的源，不自动当「整题原图」印进汇总/导出；用户裁出内嵌切图后 D-270 的 `preferInline` 自动按 `inline` 出卷）；`handleExportDocx` 同 key 全卷只嵌首次（`collectDocxImages`）；`mergeSelectedDrafts` 图片 key 去重（`dedupeImageKeys`）。`doc` 模式（无单张来源图）本轮不动。
+
 ### 2.3 `split` 状态机（人工辅助，当前主入口）
 
 ```
@@ -257,6 +259,7 @@ interface BoardEntry {
 **关键**：
 
 - ⚠️ `parent_index` 是**同批次数组下标**，部分保存时**必须重映射**；父题未勾选的子题 `parent_index = null` 并升为顶层（题干已随 `stem` 携带，数据自洽）；
+- **D-278**：`paper` 草稿的 `question_image_keys` 来自「本次上传的来源图」（`recognizePaper` 补 key），`figure_mode` 显式 `none`（出卷默认纯文字，不把整页原图当整题图重复印）；「另存 Word」的 `images` 由 `collectDocxImages` 合并（题面图在前/答案图在后，同 key 全卷只嵌一次）；合并多题用 `dedupeImageKeys` 去重图片 key；
 - **不再双写 `images[]`**（P1-15，前端只读 `question_images` / `answer_images`）；
 - **一次批量落库**（`POST /api/timeline/batch`），不再循环单条请求。
 
@@ -391,3 +394,4 @@ interface BoardEntry {
 |---|---|---|
 | v0.0 | 2026-10-24 | 建立提纲（待审） |
 | v1.0 | 2026-10-27 | **正文完成**：三模式状态机（含 split 人工流为当前主入口、自动链路已暂停）、来源页数据结构与状态机、条目级切分五阶段与题号八级签名、`level`/`parent_index` 八条规则、`stem`/`question_label` 产出时机、文本分段与前端消费、裁剪存图的 `attach` 铁律、编辑替换清 segments、批量保存 payload 与 `parent_index` 重映射、图文分家三重守护、异常处置 10 类、三轮验收数据与 9 项残留问题（含两域批阅语义冲突、VLM 是唯一解法） |
+| v1.1 | 2026-12-18 | **D-278**：`paper` 整卷识别的来源图 key 随题入库（`attachSourceImageKeys`，`question_images` 不再恒空）；草稿 `figure_mode: 'none'`；另存 Word `collectDocxImages` 同 key 全卷去重；合并题 `dedupeImageKeys` 去重。修复「存入收件箱后没有原图、无法从题面图裁插图」 |

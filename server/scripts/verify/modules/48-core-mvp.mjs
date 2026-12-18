@@ -74,7 +74,10 @@ m.test('A3 复习本合成：纯文字题不再 400，题干作为文本块入�
 m.test('A4 识别页「另存 Word」把题面图 key 传给后端', (c) => {
   const r = read(RECOGNIZE)
   const o = read(OCR_SVC)
-  c.ok(r.includes('images: [...(d.question_image_keys'), '识别页必须把 question_image_keys 填进 images')
+  // D-278 起统一走 collectDocxImages（纯函数：题面图在前/答案图在后 + 同 key 全卷只嵌一次）
+  const lib = read('src/lib/recognize-image-keys.ts')
+  c.ok(r.includes('collectDocxImages(src)') && r.includes('images: docxImages[i]'), '识别页必须把 question_image_keys 填进 images（collectDocxImages）')
+  c.ok(lib.includes('question_image_keys') && lib.includes('answer_image_keys'), 'collectDocxImages 必须合并两类图片 key')
   c.ok(o.includes('readObject(u)') || o.includes('readObject('), '后端 fetchDocxImage 必须支持 storage key')
   c.ok(o.includes('isUrl'), '公网 URL 分支仍须保留（#150 手动裁剪图）')
 })
