@@ -16,11 +16,21 @@ export const PAGE_MARGIN = 34
  * 彼此不复用拼版算法，但共用图片归一（`normalizeImageSource`）与版面常量，
  * 且可以被离线实证脚本直接 require 编译产物验证「页数 == 图片数、页序 == 入参序」。
  */
+/**
+ * D-280：单页图片在 A4 上的落位尺寸（纯函数，门禁可直跑）。
+ * 普通图：等比放进页边距内（PAGE_MARGIN 四周留白，沿用 D-063）；
+ * fullBleed 整页成品（预览里手动调整过的单页）：铺满整张 A4，避免二次缩边/双白边。
+ */
+export function layoutOneImagePage(iw: number, ih: number, fullBleed = false): { w: number; h: number } {
+  const boxW = fullBleed ? A4_PT.width : A4_PT.width - PAGE_MARGIN * 2
+  const boxH = fullBleed ? A4_PT.height : A4_PT.height - PAGE_MARGIN * 2
+  const scale = Math.min(boxW / Math.max(iw, 1), boxH / Math.max(ih, 1))
+  return { w: iw * scale, h: ih * scale }
+}
+
 export async function buildOneImagePerPagePdf(images: NormalizedImage[]): Promise<Buffer> {
   if (!images.length) throw new Error('没有可合成的图片')
   const pdf = await PDFDocument.create()
-  const availW = A4_PT.width - PAGE_MARGIN * 2
-  const availH = A4_PT.height - PAGE_MARGIN * 2
 
   for (const s of images) {
     let image: any
@@ -38,9 +48,8 @@ export async function buildOneImagePerPagePdf(images: NormalizedImage[]): Promis
     const iw = image.width || s.width
     const ih = image.height || s.height
     if (!iw || !ih) continue
-    const scale = Math.min(availW / iw, availH / ih)
-    const w = iw * scale
-    const h = ih * scale
+    // D-280：整页成品（预览里手动调整过的单页）铺满整张 A4；普通图仍按页边距内等比居中
+    const { w, h } = layoutOneImagePage(iw, ih, s.fullBleed === true)
     // 🔴 一图一页的硬约束：循环一次只 addPage 一次，绝不装箱合并
     const page = pdf.addPage([A4_PT.width, A4_PT.height])
     page.drawImage(image, {

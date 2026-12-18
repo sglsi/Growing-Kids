@@ -9,6 +9,12 @@ export interface NormalizedImage {
   isPng: boolean
   width: number
   height: number
+  /**
+   * D-280 / P-121：整页成品（如预览里手动调整后的单页渲染图）。
+   * true 时 `buildOneImagePerPagePdf` 把它铺满整张 A4（不再套页边距），
+   * 避免「A4 页图再放进 A4 页边距」造成二次缩边/双白边。
+   */
+  fullBleed?: boolean
 }
 
 /** 从 PNG/JPEG 二进制头部解析像素尺寸。sharp 不可用时的兜底，永不抛错。 */

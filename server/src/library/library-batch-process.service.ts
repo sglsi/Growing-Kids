@@ -7,7 +7,8 @@ import { PDFDocument } from 'pdf-lib'
 import { StorageService } from '../storage/storage.service'
 import { LibraryService } from './library.service'
 import { extractDocContent } from '../ocr/pdf-tool'
-import type { NormalizedImage } from '../pdf/image-normalize'
+import { normalizeImageSource, type NormalizedImage } from '../pdf/image-normalize'
+import { parsePageOverrides } from './page-overrides'
 import { buildOneImagePerPagePdf } from '../pdf/one-image-per-page'
 import { applyPresetPixels, PRESET_SLIDER_DEFAULT } from '../shared/preset-pixels'
 import type { LibraryProcessJobParams } from '../jobs/jobs.types'
@@ -55,7 +56,7 @@ const PROCESS_STRENGTH = 'medium' as const
 const MAX_PROCESS_EDGE = 4200
 
 /** PDF 整页渲染倍率：A4 ≈ 1488×2105（约 180dpi，打印可读且 20 页内存可控） */
-const PDF_RENDER_SCALE = Number(process.env.LIBRARY_PROCESS_PDF_SCALE ?? 2.5)
+export const PDF_RENDER_SCALE = Number(process.env.LIBRARY_PROCESS_PDF_SCALE ?? 2.5)
 
 /** 20 页纯 CPU 渲染预算，给足余量（正常几秒） */
 const PDF_RENDER_TIMEOUT_MS = Number(process.env.LIBRARY_PROCESS_PDF_TIMEOUT_MS ?? 180_000)
@@ -278,7 +279,7 @@ export class LibraryBatchProcessService {
   async process(userId: string, raw: LibraryProcessJobParams): Promise<LibraryProcessResult> {
     const preset = normalizePreset(raw?.preset)
     if (raw?.kind === 'pdf') return this.processPdf(userId, String(raw?.doc_id || ''), preset)
-    if (raw?.kind === 'images') return this.processImages(userId, raw?.doc_ids, preset, raw?.name, raw?.folder_id)
+    if (raw?.kind === 'images') return this.processImages(userId, raw?.doc_ids, preset, raw?.name, raw?.folder_id, raw?.page_keys)
     throw new BadRequestException('kind 只支持 images / pdf')
   }
 
@@ -378,6 +379,7 @@ export class LibraryBatchProcessService {
     preset: ProcessPreset,
     rawName: unknown,
     folderId: unknown,
+    rawPageKeys?: unknown,
   ): Promise<LibraryProcessResult> {
     const ids = Array.isArray(rawIds) ? rawIds.map((x) => String(x || '').trim()).filter(Boolean) : []
     if (!ids.length) throw new BadRequestException('请先选择要处理的图片')
@@ -392,9 +394,17 @@ export class LibraryBatchProcessService {
       if (!isImageMime(d.mime_type)) throw new BadRequestException(`「${d.name}」不是图片，只有图片可以处理并合成 PDF`)
     }
 
+    // D-280 / P-121：预览里手动调整过的单页直接作为该页成品（不套 preset），其余页照旧套预设
+    const overrides = requirePageOverrides(rawPageKeys, docs.length)
     const images: NormalizedImage[] = []
     for (let i = 0; i < docs.length; i++) {
       const doc = docs[i]
+      const overrideKey = overrides.get(i)
+      if (overrideKey) {
+        images.push(await readOverrideImage(this.storage, overrideKey, `第${i + 1}页`))
+        await new Promise<void>((r) => setImmediate(r))
+        continue
+      }
       const buf = await this.storage.readObject(doc.file_key)
       if (!buf || buf.length === 0) throw new Error(`第 ${i + 1} 张图片读取失败：${doc.name}`)
       images.push(await processOneImage(buf, preset, doc.name))
@@ -502,8 +512,9 @@ export class LibraryBatchProcessService {
         renderAll: true,
         renderDir: tmpDir,
         imageFormat: 'jpeg',
-        imageQuality: 86,
-        scale: 1.4,
+        imageQuality: 92,
+        // D-280：预览页与成品页同尺度（PDF_RENDER_SCALE）——手动调整过的页会直接进成品 PDF
+        scale: PDF_RENDER_SCALE,
         maxPages: MAX_PREVIEW_PAGES,
         timeoutMs: 90_000,
       })
@@ -551,6 +562,28 @@ export class LibraryBatchProcessService {
   }
 }
 
+/** D-280：解析 page_keys（非法直接 400，fail-closed） */
+function requirePageOverrides(raw: unknown, pageCount: number): Map<number, string> {
+  const r = parsePageOverrides(raw, pageCount, MAX_PROCESS_PAGES)
+  if (!r.ok) throw new BadRequestException(r.error)
+  return r.keys
+}
+
+/**
+ * D-280：读取一张「手动调整页」成品图并归一为可嵌 PDF 的 NormalizedImage（fullBleed：铺满 A4）。
+ * 读取/解码失败一律抛错（调用方整体失败、不写回）。
+ */
+export async function readOverrideImage(
+  storage: StorageService,
+  key: string,
+  tag: string,
+): Promise<NormalizedImage> {
+  const buf = await storage.readObject(key)
+  const norm = buf && buf.length ? await normalizeImageSource(buf, tag) : null
+  if (!norm) throw new Error(`「${tag}」手动调整图读取失败，请重新调整该页`)
+  return { ...norm, fullBleed: true }
+}
+
 /**
  * D-263：把一份 ≤20 页 PDF 逐页渲染 → 逐页套预设 → 重建 A4 一图一页 PDF。
  * 供编辑页的「批量编辑」保存使用（`editPdf({op:'preset'})`）：
@@ -563,6 +596,8 @@ export async function buildPresetPdfFromSource(
   source: Buffer,
   preset: ProcessPreset,
   totalPages: number,
+  /** D-280：预览里手动调整过的单页（0 基页序 → 已处理好的整页成品）；不传 = 全部按预设处理 */
+  overrides?: Map<number, NormalizedImage>,
 ): Promise<Buffer> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-pdf-preset-'))
   try {
@@ -585,6 +620,12 @@ export async function buildPresetPdfFromSource(
     const pageRows = [...rendered.data.pages].sort((a, b) => a.index - b.index)
     const images: NormalizedImage[] = []
     for (const p of pageRows) {
+      const override = overrides?.get(p.index)
+      if (override) {
+        images.push({ ...override, fullBleed: true })
+        await new Promise<void>((r) => setImmediate(r))
+        continue
+      }
       if (!p.image_path) throw new Error(`第 ${p.index + 1} 页没有渲染出图片`)
       const rawPage = fs.readFileSync(p.image_path)
       images.push(await processRenderedPage(rawPage, preset, `第${p.index + 1}页`))

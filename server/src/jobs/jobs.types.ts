@@ -200,4 +200,10 @@ export interface LibraryProcessJobParams {
   name?: string
   /** 仅 images：成品归档文件夹（缺省根目录） */
   folder_id?: string | null
+  /**
+   * D-280 / P-121：预览里手动调整过的单页覆盖。
+   * 仅 images：每项 `{ index: 0 基页序, key: 已上传成品页对象 key }`；
+   * 该页直接取成品图（不再套 preset），其余页照旧套 preset。
+   */
+  page_keys?: Array<{ index: number; key: string }>
 }

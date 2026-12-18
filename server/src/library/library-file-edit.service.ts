@@ -12,10 +12,13 @@ import { extractDocContent } from '../ocr/pdf-tool'
 import {
   PROCESS_PRESETS,
   MAX_PROCESS_PAGES,
+  PDF_RENDER_SCALE,
   buildPresetPdfFromSource,
   processRenderedPage,
+  readOverrideImage,
   type ProcessPreset,
 } from './library-batch-process.service'
+import { parsePageOverrides } from './page-overrides'
 
 /**
  * P-042：资料库 / 导出产物的文件内容编辑写回（PDF 加删页）。
@@ -65,7 +68,16 @@ export class LibraryFileEditService {
   /** PDF 加图（追加末尾）/ 删页 / D-263 批量编辑（整份套预设）。返回新页数与写回后的记录 id。 */
   async editPdf(
     userId: string,
-    body: { source?: Source; doc_id?: string; op?: string; keys?: string[]; page_indexes?: number[]; preset?: string },
+    body: {
+      source?: Source
+      doc_id?: string
+      op?: string
+      keys?: string[]
+      page_indexes?: number[]
+      preset?: string
+      /** D-280：预览里手动调整过的单页（0 基页序 → 已上传成品页 key） */
+      page_keys?: Array<{ index: number; key: string }>
+    },
   ): Promise<{ id: string; before: number; after: number }> {
     const source: Source = body?.source === 'document' ? 'document' : 'library'
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
@@ -98,7 +110,20 @@ export class LibraryFileEditService {
           `这份 PDF 共 ${totalPages} 页，超过批量编辑一次最多处理的 ${MAX_PROCESS_PAGES} 页，请先减少页数`,
         )
       }
-      const bytes = await buildPresetPdfFromSource(original, preset, totalPages)
+      // D-280：预览里手动调整过的单页（覆盖该页，不再套预设）；其余页仍按预设生成
+      const parsed = parsePageOverrides(body.page_keys, totalPages, MAX_PROCESS_PAGES)
+      if (!parsed.ok) throw new BadRequestException(parsed.error)
+      const overrides = new Map<number, NormalizedImage>()
+      for (const [idx, key] of parsed.keys) {
+        try {
+          overrides.set(idx, await readOverrideImage(this.storage, key, `第${idx + 1}页`))
+        } catch (e) {
+          throw new BadRequestException(e instanceof Error ? e.message : `第${idx + 1}页手动调整图读取失败，请重新调整`)
+        }
+      }
+      const bytes = overrides.size
+        ? await buildPresetPdfFromSource(original, preset, totalPages, overrides)
+        : await buildPresetPdfFromSource(original, preset, totalPages)
       result = { bytes, beforePages: totalPages, afterPages: totalPages }
     } else if (op === 'append') {
       const keys = Array.isArray(body.keys) ? body.keys : []
@@ -173,8 +198,9 @@ export class LibraryFileEditService {
         renderAll: true,
         renderDir: tmpDir,
         imageFormat: 'jpeg',
-        imageQuality: 82,
-        scale: 1.4,
+        // D-280：带 preset 的「预览效果」与成品同尺度渲染（手动调整的预览页可直接进成品 PDF）
+        imageQuality: preset ? 92 : 82,
+        scale: preset ? PDF_RENDER_SCALE : 1.4,
         maxPages,
         startPage,
         timeoutMs: 120_000,

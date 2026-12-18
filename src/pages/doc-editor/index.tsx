@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { HelpEntry } from '@/components/help-entry'
 import { Textarea } from '@/components/ui/textarea'
 import { PROCESS_PRESET_OPTIONS, type ProcessPreset } from '@/components/batch-process-sheet'
+import PagePreviewViewer from '@/components/page-preview-viewer'
 import { useCaret, type Caret } from '@/utils/use-caret'
 import { BRAND_TEXT, DANGER, INK } from '@/lib/theme'
 import { guardPolicy } from '@/services/policy-gate'
@@ -74,10 +75,13 @@ export default function DocEditorPage() {
   const [thumbsLoading, setThumbsLoading] = useState(false)
   // D-263：批量编辑（原「统一编辑」并入编辑内容页）——选择预设 → 预览前 5 页 → 回退 → 保存时应用
   const [batchPreset, setBatchPreset] = useState<ProcessPreset | null>(null)
+  // D-280：pages[].editedPath = 预览里对该页旋转/裁剪/调整后的本地成品；保存时上传覆盖该页
   const [batchHistory, setBatchHistory] = useState<
-    Array<{ preset: ProcessPreset; pages: Array<{ page: number; url: string }> }>
+    Array<{ preset: ProcessPreset; pages: Array<{ page: number; url: string; editedPath?: string }> }>
   >([])
   const [batchBusy, setBatchBusy] = useState(false)
+  /** D-280：点开预览缩略图进入的全屏查看/单页调整器（下标对应当前预览快照 pages） */
+  const [batchViewerIndex, setBatchViewerIndex] = useState<number | null>(null)
   const currentBatch = batchHistory.length ? batchHistory[batchHistory.length - 1] : null
   // Word 态
   const [paras, setParas] = useState<ParaState[]>([])
@@ -178,6 +182,7 @@ export default function DocEditorPage() {
   const batchPreview = async (preset: ProcessPreset) => {
     if (batchBusy || busy) return
     setBatchBusy(true); setError('')
+    setBatchViewerIndex(null)
     try {
       const r = await fetchPdfPageThumbs({
         source, doc_id: docId, start_page: 0, max_pages: BATCH_PREVIEW_PAGES, preset,
@@ -216,6 +221,27 @@ export default function DocEditorPage() {
     }
   }
 
+  /** D-280：点缩略图 → 全屏查看该组预览页（可左右滑动），并可在单页上旋转/裁剪/调整 */
+  const openBatchViewer = (page: number) => {
+    if (!currentBatch || batchBusy || busy) return
+    const idx = currentBatch.pages.findIndex((p) => p.page === page)
+    if (idx >= 0) setBatchViewerIndex(idx)
+  }
+
+  /** D-280：单页编辑结果写回当前预览快照的该页 */
+  const handleBatchPageEdited = (page: number, localPath: string) => {
+    setBatchHistory((prev) => {
+      if (!prev.length) return prev
+      const next = [...prev]
+      const top = next[next.length - 1]
+      next[next.length - 1] = {
+        ...top,
+        pages: top.pages.map((p) => (p.page === page ? { ...p, editedPath: localPath } : p)),
+      }
+      return next
+    })
+  }
+
   /** PDF 保存：追加图片 → 删页 →（D-263）批量编辑，顺序提交；全部成功后更新页数/清理状态 */
   const savePdf = async () => {
     if (!addedImages.length && !removedPages.length && !batchPreset) { flash('没有改动'); return }
@@ -238,11 +264,30 @@ export default function DocEditorPage() {
       }
       if (batchPreset) {
         // 放在追加/删除之后：整份成品 PDF（含追加页、已删页之后）统一套预设
-        last = await editPdfFile({ source, doc_id: docId, op: 'preset', preset: batchPreset })
+        // D-280：预览里手动调整过的单页 → 上传 temp 并把 key 交给后端覆盖该页（未改的页仍按预设）
+        const editedPages = (currentBatch?.pages || []).filter((p) => p.editedPath)
+        let pageKeys: Array<{ index: number; key: string }> | undefined
+        if (editedPages.length) {
+          const keys: Array<{ index: number; key: string }> = []
+          for (const p of editedPages) {
+            const origIdx = p.page - 1
+            // 同一保存里先删页会让页序左移：被删掉的页不提交，其余按删页后的新下标重算
+            if (removedPages.includes(origIdx)) continue
+            const shift = removedPages.filter((x) => x < origIdx).length
+            const up = await uploadFile(p.editedPath as string, { purpose: 'temp' })
+            if (!up?.key) throw new Error('手动调整页上传失败，请重试')
+            keys.push({ index: origIdx - shift, key: up.key })
+          }
+          if (keys.length) pageKeys = keys
+        }
+        last = await editPdfFile({
+          source, doc_id: docId, op: 'preset', preset: batchPreset,
+          ...(pageKeys ? { page_keys: pageKeys } : {}),
+        })
       }
       setPdfPages(last.after)
       setAddedImages([]); setRemovedPages([])
-      setBatchPreset(null); setBatchHistory([])
+      setBatchPreset(null); setBatchHistory([]); setBatchViewerIndex(null)
       // D-262：页数/页序已变，已展开的缩略图重拉第一页起（旧缩略图对应的页序已失效）
       if (thumbsOpen) void loadPdfThumbs(0, false)
       flash('已保存（覆盖原文件）')
@@ -383,13 +428,28 @@ export default function DocEditorPage() {
                   <Text className="block text-sm text-muted-foreground mb-2">
                     预览效果（前 {currentBatch.pages.length} 页）· 保存时应用到全部页面
                   </Text>
+                  <Text className="block text-xs text-muted-foreground mb-2">
+                    点缩略图可放大查看；旋转 / 裁剪 / 调整会写入最终 PDF（未改的页仍按所选效果）
+                  </Text>
                   <View className="flex flex-row flex-wrap">
                     {currentBatch.pages.map((t) => (
-                      <View key={t.page} style={{ width: '33.33%', paddingRight: 6, paddingBottom: 8 }}>
-                        <View className="rounded-lg overflow-hidden" style={{ border: '1px solid #ece8e0', backgroundColor: '#f3f4f0' }}>
-                          <TaroImage src={t.url} mode="aspectFit" style={{ width: '100%', height: 110 }} />
+                      <View
+                        key={t.page}
+                        style={{ width: '33.33%', paddingRight: 6, paddingBottom: 8 }}
+                        onClick={() => openBatchViewer(t.page)}
+                      >
+                        <View
+                          className="rounded-lg overflow-hidden"
+                          style={{ border: `1px solid ${t.editedPath ? BRAND_TEXT : '#ece8e0'}`, backgroundColor: '#f3f4f0' }}
+                        >
+                          <TaroImage src={t.editedPath || t.url} mode="aspectFit" style={{ width: '100%', height: 110 }} />
                         </View>
-                        <Text className="block text-xs text-center mt-1 text-muted-foreground">第 {t.page} 页</Text>
+                        <Text
+                          className="block text-xs text-center mt-1"
+                          style={{ color: t.editedPath ? BRAND_TEXT : undefined }}
+                        >
+                          第 {t.page} 页{t.editedPath ? ' · 已调整' : ''}
+                        </Text>
                       </View>
                     ))}
                   </View>
@@ -551,6 +611,18 @@ export default function DocEditorPage() {
           <Text className="block text-sm text-brand-foreground">{busy ? '保存中…' : '保存编辑'}</Text>
         </View>
       </View>
+
+      {/* D-280：点预览缩略图进入的全屏查看/单页调整器 */}
+      {batchViewerIndex !== null && currentBatch && (
+        <PagePreviewViewer
+          visible
+          pages={currentBatch.pages.map((p) => ({ page: p.page, src: p.editedPath || p.url }))}
+          index={batchViewerIndex}
+          onIndexChange={setBatchViewerIndex}
+          onClose={() => setBatchViewerIndex(null)}
+          onEdited={handleBatchPageEdited}
+        />
+      )}
 
       {toast ? (
         <View style={{ position: 'fixed', left: '10%', right: '10%', bottom: 100, zIndex: 300, backgroundColor: 'rgba(0,0,0,0.8)', borderRadius: 10, padding: '10px 16px' }}>

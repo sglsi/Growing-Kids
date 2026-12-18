@@ -128,8 +128,9 @@ m.test('C1 编辑页：批量编辑→添加图片到末尾→删除页，三块
   c.ok(/max_pages: BATCH_PREVIEW_PAGES, preset/.test(ed), '预览必须调用 pdf-page-thumbs 并带 preset')
   c.ok(/const handleBatchUndo = \(\) =>/.test(ed) && /预览效果/.test(ed) && /回退/.test(ed),
     '编辑页批量编辑须有「预览效果」「回退」')
-  c.ok(/editPdfFile\(\{ source, doc_id: docId, op: 'preset', preset: batchPreset \}\)/.test(ed),
-    '保存时必须调用 edit-pdf op=preset 提交批量编辑')
+  // D-280：保存时可附带手动调整页 page_keys（仍走 edit-pdf op=preset，不另开接口）
+  c.ok(/editPdfFile\(\{[\s\S]{0,200}op: 'preset', preset: batchPreset[\s\S]{0,120}\}\)/.test(ed),
+    '保存时必须调用 edit-pdf op=preset 提交批量编辑（D-280 起可带 page_keys）')
   c.ok(/batchPreset && pdfPages > 0/.test(ed) && /predicted > MAX_BATCH_PAGES/.test(ed),
     '保存前须预判最终页数 ≤20，避免先追加/删页后才失败')
   const iBatch = ed.indexOf('批量编辑</Text>')

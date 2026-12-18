@@ -81,7 +81,16 @@ export class LibraryController {
   @HttpCode(200)
   async editPdf(
     @Req() req: RequestWithUser,
-    @Body() body: { source?: 'library' | 'document'; doc_id?: string; op?: string; keys?: string[]; page_indexes?: number[] },
+    @Body() body: {
+      source?: 'library' | 'document'
+      doc_id?: string
+      op?: string
+      keys?: string[]
+      page_indexes?: number[]
+      preset?: string
+      /** D-280：预览里手动调整过的单页（0 基页序 → 已上传成品页 key） */
+      page_keys?: Array<{ index: number; key: string }>
+    },
   ) {
     const userId = requireUserId(req)
     const data = await this.fileEditService.editPdf(userId, body)

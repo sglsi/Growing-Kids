@@ -1074,6 +1074,8 @@ export function editPdfFile(payload: {
   keys?: string[]
   page_indexes?: number[]
   preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
+  /** D-280：预览里手动调整过的单页（0 基页序 → 已上传成品页 key）；覆盖该页、其余按 preset */
+  page_keys?: Array<{ index: number; key: string }>
 }) {
   return invalidateAfter(
     unwrap<{ id: string; before: number; after: number }>(

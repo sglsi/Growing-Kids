@@ -861,7 +861,7 @@ export default function LibraryPage() {
    * D-261：确认完成 → 异步任务（POST /api/jobs type=library-process）+ 轮询。
    * 结果落库后失效 lib 缓存并静默重拉；失败留在弹层里显示原因（原图未被改动，可重试）。
    */
-  const runBatchProcess = async (preset: ProcessPreset) => {
+  const runBatchProcess = async (preset: ProcessPreset, pageKeys?: Array<{ index: number; key: string }>) => {
     const t = processTarget
     if (!t || processBusy) return
     setProcessBusy(true)
@@ -871,6 +871,8 @@ export default function LibraryPage() {
       const params = {
         kind: 'images', preset, doc_ids: t.docIds, name: processName.trim(),
         ...(t.folderId ? { folder_id: t.folderId } : {}),
+        // D-280：预览里手动调整过的单页（0 基页序 → 临时成品页 key）；未传 = 全部按 preset 处理
+        ...(pageKeys && pageKeys.length ? { page_keys: pageKeys } : {}),
       }
       const result = await runJob<{ doc_id: string; name: string; pages: number; images: number; preset: string }>(
         'library-process',

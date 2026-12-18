@@ -4,7 +4,8 @@ import { Check } from 'lucide-react-taro'
 import { Input } from '@/components/ui/input'
 import { BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
 import { getSafeAreaInsets } from '@/lib/safe-area'
-import { fetchBatchImagesPreview } from '@/services/api'
+import { fetchBatchImagesPreview, uploadFile } from '@/services/api'
+import PagePreviewViewer from '@/components/page-preview-viewer'
 
 /** D-261：与后端 `PROCESS_PRESETS` 同口径（server/src/library/library-batch-process.service.ts） */
 export type ProcessPreset = 'brighten' | 'enhance' | 'gray' | 'bw'
@@ -23,7 +24,8 @@ export const DEFAULT_PROCESS_PRESET: ProcessPreset = 'brighten'
 interface PreviewSnapshot {
   preset: ProcessPreset
   pageCount: number
-  pages: Array<{ page: number; url: string }>
+  /** D-280：editedPath = 在预览里对该页旋转/裁剪/调整后的本地成品；确认时上传覆盖该页 */
+  pages: Array<{ page: number; url: string; editedPath?: string }>
 }
 
 interface Props {
@@ -39,7 +41,8 @@ interface Props {
   /** 上次提交失败的可读原因 */
   error?: string
   onCancel: () => void
-  onConfirm: (preset: ProcessPreset) => void
+  /** D-280：pageKeys = 预览里手动调整过的页（0 基页序 → 已上传临时成品页 key） */
+  onConfirm: (preset: ProcessPreset, pageKeys?: Array<{ index: number; key: string }>) => void
 }
 
 /**
@@ -66,9 +69,13 @@ export default function BatchProcessSheet({
   const [history, setHistory] = useState<PreviewSnapshot[]>([])
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewError, setPreviewError] = useState('')
+  /** D-280：确认前把手动调整过的页图上传为临时对象 */
+  const [preparing, setPreparing] = useState(false)
+  /** D-280：点开缩略图进入的全屏查看/调整器（下标对应当前快照 pages；null = 关闭） */
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null)
 
   const current = history.length ? history[history.length - 1] : null
-  const busyAll = busy || previewBusy
+  const busyAll = busy || previewBusy || preparing
   const shownError = previewError || error
 
   const presetLabel = (p: ProcessPreset) =>
@@ -117,6 +124,53 @@ export default function BatchProcessSheet({
     } else {
       setHistory([])
       setPendingPreset(DEFAULT_PROCESS_PRESET)
+    }
+  }
+
+  /** D-280：点缩略图 → 全屏查看该组预览页（可左右滑动），并可在单页上旋转/裁剪/调整 */
+  const openViewer = (page: number) => {
+    if (!current || busyAll) return
+    const idx = current.pages.findIndex((p) => p.page === page)
+    if (idx >= 0) setViewerIndex(idx)
+  }
+
+  /** D-280：单页编辑结果写回当前快照的该页（只改展示与提交覆盖，不改预设/其他页） */
+  const handlePageEdited = (page: number, localPath: string) => {
+    setHistory((prev) => {
+      if (!prev.length) return prev
+      const next = [...prev]
+      const top = next[next.length - 1]
+      next[next.length - 1] = {
+        ...top,
+        pages: top.pages.map((p) => (p.page === page ? { ...p, editedPath: localPath } : p)),
+      }
+      return next
+    })
+  }
+
+  /**
+   * D-280：完成并替换原图——有手动调整页则先逐张上传（purpose=temp），把 key 交给任务覆盖该页；
+   * 未调整的页后端仍按所选预设统一生成。上传失败留在弹层里如实提示，不提交任务。
+   */
+  const handleConfirmClick = async () => {
+    if (busyAll) return
+    const edited = current ? current.pages.filter((p) => p.editedPath) : []
+    if (!edited.length) { onConfirm(pendingPreset); return }
+    setPreparing(true)
+    setPreviewError('')
+    try {
+      const pageKeys: Array<{ index: number; key: string }> = []
+      for (const p of edited) {
+        const up = await uploadFile(p.editedPath as string, { purpose: 'temp' })
+        if (!up?.key) throw new Error('上传返回缺少 key')
+        pageKeys.push({ index: p.page - 1, key: up.key })
+      }
+      onConfirm(pendingPreset, pageKeys)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '请重试'
+      setPreviewError(`手动调整页上传失败：${msg.slice(0, 60)}`)
+    } finally {
+      setPreparing(false)
     }
   }
 
@@ -178,16 +232,28 @@ export default function BatchProcessSheet({
                   </Text>
                   <Text className="block text-xs text-muted-foreground">共 {current.pageCount} 页</Text>
                 </View>
+                <Text className="block text-xs text-muted-foreground mb-2">
+                  点缩略图可放大查看；旋转 / 裁剪 / 调整会写入最终 PDF（未调整的页仍按所选效果）
+                </Text>
                 <View className="flex flex-row flex-wrap mb-2">
                   {current.pages.map((t) => (
-                    <View key={t.page} style={{ width: '33.33%', paddingRight: 6, paddingBottom: 8 }}>
+                    <View
+                      key={t.page}
+                      style={{ width: '33.33%', paddingRight: 6, paddingBottom: 8 }}
+                      onClick={() => openViewer(t.page)}
+                    >
                       <View
                         className="rounded-lg overflow-hidden"
-                        style={{ border: '1px solid #ece8e0', backgroundColor: '#f3f4f0' }}
+                        style={{ border: `1px solid ${t.editedPath ? BRAND_TEXT : '#ece8e0'}`, backgroundColor: '#f3f4f0' }}
                       >
-                        <TaroImage src={t.url} mode="aspectFit" style={{ width: '100%', height: 108 }} />
+                        <TaroImage src={t.editedPath || t.url} mode="aspectFit" style={{ width: '100%', height: 108 }} />
                       </View>
-                      <Text className="block text-xs text-center mt-1 text-muted-foreground">第 {t.page} 页</Text>
+                      <Text
+                        className="block text-xs text-center mt-1"
+                        style={{ color: t.editedPath ? BRAND_TEXT : undefined }}
+                      >
+                        第 {t.page} 页{t.editedPath ? ' · 已调整' : ''}
+                      </Text>
                     </View>
                   ))}
                 </View>
@@ -256,10 +322,10 @@ export default function BatchProcessSheet({
                 <View
                   className="flex flex-row items-center justify-center h-11 rounded-xl bg-brand"
                   style={{ opacity: busyAll ? 0.55 : 1 }}
-                  onClick={() => { if (!busyAll) onConfirm(pendingPreset) }}
+                  onClick={() => { if (!busyAll) void handleConfirmClick() }}
                 >
                   <Text className="block text-sm font-medium" style={{ color: BRAND_FOREGROUND }}>
-                    {busy ? '处理中…' : '完成并替换原图'}
+                    {busy ? '处理中…' : preparing ? '正在上传调整页…' : '完成并替换原图'}
                   </Text>
                 </View>
                 <Text className="block text-xs text-muted-foreground text-center mt-2">
@@ -292,6 +358,20 @@ export default function BatchProcessSheet({
             )}
           </View>
         </ScrollView>
+
+        {/* D-280：点开缩略图的全屏查看/单页调整器（吞掉冒泡，避免点遮罩关掉整个弹层） */}
+        {viewerIndex !== null && current && (
+          <View onClick={(e) => e.stopPropagation?.()}>
+            <PagePreviewViewer
+              visible
+              pages={current.pages.map((p) => ({ page: p.page, src: p.editedPath || p.url }))}
+              index={viewerIndex}
+              onIndexChange={setViewerIndex}
+              onClose={() => setViewerIndex(null)}
+              onEdited={handlePageEdited}
+            />
+          </View>
+        )}
       </View>
     </View>
   )
