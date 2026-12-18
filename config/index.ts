@@ -229,6 +229,14 @@ export default defineConfig<'vite'>(async (merge, _env) => {
       ],
     },
     mini: {
+      // D-277（GK-SRS-25 P3）：帮助手册的 3 张示意图各 68–93KB，默认被内联成 base64 写进
+      // pages/guide/index.js（体积 ×1.33 且随页首渲染进 setData）。limit: 0 改为独立文件
+      // 产物（dist/assets/help/*.png），主包只增原始 230KB。
+      imageUrlLoaderOption: {
+        limit: 0,
+        // Taro 4.1.9 在 Windows 上对 limit:0 的 fileName 未剥离绝对路径（Rollup 报错），显式给相对 src 的产物名
+        name: (filePath: string) => path.relative(path.resolve(__dirname, '..', 'src'), filePath).replace(/\\/g, '/'),
+      },
       postcss: {
         pxtransform: {
           enable: true,

@@ -394,7 +394,7 @@ export const HELP_TOPIC_HINT: Record<HelpTaskId, string> // 页内「?」旁/空
 |---|---|---|
 | **P1 内容与直达（最小闭环）** | 8.1 数据模型扩 11 主题；guide 页任务卡五段 + 直达折叠 + 「去这里」；搜索加权 + 同义词；各页「?」主题校正；M187 门禁 | M122/M187 全过；20 问法 ≥18 命中；真机走查 11 主题均能两击内到达 |
 | **P2 首用路与空态**（已实施 D-276 / P-117） | 首页 3 步细条（本地状态机）；7.3 空态内联链接（8 处）；「我的 → 学习手册」底部「重新显示新手上路」；新增入口页（记忆、文档编辑；另补我的） | 手测：新号首用 3 步可走完、可关闭、5 题后不再出现；不拦任何操作 |
-| **P3 图文与同步**（已实施 D-277 / P-118） | 关键任务卡配 1 张静态示意图（3 张：拍照框选、汇总三入口、复习安排，合计 230,343 B ≤ 300KB）；`scripts/manual-from-help.mjs` 同步脚本（`--check` 进 M191）；简报式 FAQ 扩到 24 条（≥22） | 说明书 md/html 与 help-content 主题标题/步骤数/FAQ 一致（`manual:check`）；包体增量已记录 |
+| **P3 图文与同步**（已实施 D-277 / P-118） | 关键任务卡配 1 张静态示意图（3 张：拍照框选、汇总三入口、复习安排，合计 230,343 B ≤ 300KB）；`scripts/manual-from-help.mjs` 同步脚本（`--check` 进 M191）；简报式 FAQ 扩到 24 条（≥22） | 说明书 md/html 与 help-content 主题标题/步骤数/FAQ 一致（`manual:check`）；包体增量：dist +231,977 B（图片 230,343 B，独立文件不内联） |
 
 不做（明确排除）：AI 对话助手、视频、收藏/点赞/评论、UGC 反馈墙、全屏动画引导、气泡热点、后端埋点。
 
@@ -436,7 +436,7 @@ export const HELP_TOPIC_HINT: Record<HelpTaskId, string> // 页内「?」旁/空
 ## 实施记录（P3 / D-277，2026-12-18）
 
 - **P3 图文与同步已实施**（提案 P-118，决策 D-277）：
-  ① 3 张关键任务卡示意图 `src/assets/help/flow-{input,export,review}.png`（68,358 / 68,704 / 93,281 B，合计 230,343 B ≤ 300KB）；`guide/index.tsx` 新增 `HELP_FIGURES`（`input`/`export`/`review`），`TaskCard` 在「一句话」与「步骤」之间渲染 `<Image mode="widthFix" ariaLabel>` + 圆角描边容器 + `text-sm` 图注；`help-content.ts` 保持纯数据不 import 图片。
+  ① 3 张关键任务卡示意图 `src/assets/help/flow-{input,export,review}.png`（68,358 / 68,704 / 93,281 B，合计 230,343 B ≤ 300KB）；`guide/index.tsx` 新增 `HELP_FIGURES`（`input`/`export`/`review`），`TaskCard` 在「一句话」与「步骤」之间渲染 `<Image mode="widthFix" ariaLabel>` + 圆角描边容器 + `text-sm` 图注；`help-content.ts` 保持纯数据不 import 图片；`config/index.ts` 的 `mini.imageUrlLoaderOption` 设 `limit: 0` + `name` 相对路径，3 张图独立成 `dist/assets/help/*.png`（不内联 base64）。包体：dist 1,147,618 → 1,379,595 B（+231,977 B ≈ +226.5KB）。
   ② `scripts/manual-from-help.mjs`（新）从 `HELP_TASKS` 生成说明书「附录 A：11 个任务照着做（与「学习手册」同源）」并写入 md/html 的 `<!-- help-tasks:start/end -->` 标记块；`--check` 逐主题比对标题、步骤数与整块内容，不一致退出 1 并指出文件/主题；`package.json` 增 `manual:sync` / `manual:check`；说明书 md/html 同步目录入口与版本 2026-12-18，1–12 章手工内容不变。
   ③ 简报式 FAQ 21 → 24 条（≥22）：补齐 `split` / `import-doc` / `memory` 各 1 条；11 主题每主题 1–3 条。
   ④ 新增门禁 `M191`（6 条）；回归 `M187` / `M190` / `M189` / `M122` / `M103` 与 `manual:check` / `tsc` / `eslint` / `preset:check` / `method-gates` 结果见当日日志与 decision-log。

@@ -129,6 +129,11 @@ m.test('A2 示意图：3 张 PNG 合法且总计 ≤300KB；guide 步骤前渲�
   c.ok(stepsIdx > figIdx, '示意图须在「步骤」之前渲染')
   c.ok(/rounded-xl border border-border overflow-hidden/.test(g), '示意图容器须沿用圆角 + 描边令牌')
   c.ok(!/Taro\.request\(|wx\.request\(|\bfetch\(/.test(g), '手册页必须零网络请求')
+  // Taro 默认把图片内联成 base64 写进页面 JS；这里关掉内联，3 张图独立成 dist/assets/help/*.png
+  const cfg = read('config/index.ts')
+  c.ok(/imageUrlLoaderOption: \{[\s\S]{0,400}limit: 0/.test(cfg), 'mini 配置须关闭图片内联（imageUrlLoaderOption.limit: 0）')
+  c.ok(/name: \(filePath: string\) => path\.relative\(path\.resolve\(__dirname, '\.\.', 'src'\), filePath\)/.test(cfg),
+    'Windows 下须显式 name 返回相对 src 的产物路径（Taro 4.1.9 对 limit:0 未剥离绝对路径）')
 })
 
 m.test('A3 同步脚本：manual-from-help.mjs 存在，--check 通过且输出 11 主题 / 24 条 FAQ', (c) => {
