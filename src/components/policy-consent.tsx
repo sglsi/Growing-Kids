@@ -95,16 +95,16 @@ export default function PolicyConsent({ onAgreed }: { onAgreed?: () => void } = 
       <View className="w-full rounded-2xl bg-background px-5 pb-5 pt-5" style={{ maxWidth: 620 }}>
         <Text className="block text-base font-semibold text-foreground">隐私保护提示</Text>
 
-        <Text className="mt-3 block text-sm leading-[21px] text-foreground">{POLICY_CONSENT_TEXT}</Text>
+        <Text className="mt-3 block text-sm leading-normal text-foreground">{POLICY_CONSENT_TEXT}</Text>
 
         {/* 声明入口放在下部：点开是独立整页，读多细由用户自己决定 */}
         <View className="mt-3 flex flex-row flex-wrap items-center">
           <View onClick={openAgreement}>
-            <Text className="block text-sm leading-[22px] text-brand-text">《用户协议》</Text>
+            <Text className="block text-sm leading-normal text-brand-text">《用户协议》</Text>
           </View>
-          <Text className="block text-sm leading-[22px] text-muted-foreground"> 和 </Text>
+          <Text className="block text-sm leading-normal text-muted-foreground"> 和 </Text>
           <View onClick={openPolicy}>
-            <Text className="block text-sm leading-[22px] text-brand-text">《隐私政策》</Text>
+            <Text className="block text-sm leading-normal text-brand-text">《隐私政策》</Text>
           </View>
         </View>
 
@@ -120,12 +120,12 @@ export default function PolicyConsent({ onAgreed }: { onAgreed?: () => void } = 
           >
             {checked ? <Text className="text-xs text-[color:var(--brand-foreground)]">✓</Text> : null}
           </View>
-          <Text className="text-sm leading-[19px] text-foreground">
+          <Text className="text-sm leading-normal text-foreground">
             我已阅读并同意《用户协议》与《隐私政策》（我是该学习账号的监护人）
           </Text>
         </View>
 
-        <Text className="mt-2 block text-xs leading-[18px] text-muted-foreground">
+        <Text className="mt-2 block text-xs leading-normal text-muted-foreground">
           可随时在「我的 → 隐私与账号」中查看全文或撤回同意。
         </Text>
 

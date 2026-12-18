@@ -27,7 +27,7 @@ export default function AgreementPage() {
                 <LegalText
                   key={i}
                   text={p}
-                  className="mt-2 block text-sm leading-[21px] text-foreground"
+                  className="mt-2 block text-sm leading-normal text-foreground"
                 />
               ))}
             </View>

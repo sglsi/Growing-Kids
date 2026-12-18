@@ -160,7 +160,7 @@ m.test('A4 空态内联帮助：EmptyState/EmptyCard 支持文字链，8 处均�
   const sum = code(SUMMARY)
   c.ok(/helpLabel="怎么选出能打印的题"/.test(sum) && /helpTopic="export"/.test(sum), '汇总空态 → export')
   const lib = code(LIBRARY)
-  c.ok(/helpLabel="建索引有什么用"/.test(lib) && /helpTopic="library"/.test(lib), '资料库索引空/搜不到 → library')
+  c.ok(/helpLabel="怎样按内容搜"/.test(lib) && /helpTopic="library"/.test(lib), '资料库搜不到 → library（D-279 改用「怎样按内容搜」）')
   const rec = code(RECOGNIZE)
   c.ok(/setPaperOcrFailed\(true\)/.test(rec) && /<InlineHelpLink topic="input" label="识别不准怎么办"/.test(rec), '识别失败/空结果 → input')
   c.ok(/setDocError\(/.test(rec) && /<InlineHelpLink topic="import-doc" label="支持哪些文件、怎么导入"/.test(rec), '导入文档失败 → import-doc')

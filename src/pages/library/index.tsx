@@ -1,7 +1,7 @@
 import { View, Text, ScrollView, Image, Swiper, SwiperItem, Canvas } from '@tarojs/components'
 import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput, Pencil } from 'lucide-react-taro'
+import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput, Pencil, Wand } from 'lucide-react-taro'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import { logImageEntry } from '@/lib/image-entry-log'
 import { Card } from '@/components/ui/card'
@@ -22,7 +22,6 @@ import { openStorageFile, isPdfFile } from '@/services/net'
 import { runJob } from '@/services/jobs'
 import {
   fetchLibrary, deleteLibraryDoc, batchDeleteLibrary, fetchSubjects, uploadFile, renameLibraryDoc, updateLibraryDoc,
-  reindexLibraryDoc,
   combineLibraryImages, getSettings,
   fetchLibraryFolders, createLibraryFolder, renameLibraryFolder, moveLibraryFolder,
   deleteLibraryFolder, moveLibraryDocToFolder,
@@ -34,9 +33,7 @@ import { cacheGet, cacheSet, cacheListKey, invalidateDomain } from '@/services/c
 import { getSubjectColor, formatTime } from '@/types'
 // P-063 P3（D-171）：只记「显示全部年级」这一条容器类口径
 import { FILTER_KEYS, recallFlag, rememberFilter } from '@/lib/filter-memory'
-// P-065 / D-172：判定与文案放纯函数层，M125 才能真跑（散在 JSX 里没法测）
-import { canBuildIndex, describeIndexOutcome } from '@/utils/library-index-entry'
-import { INK, BRAND, BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
+import { INK, BRAND_FOREGROUND } from '@/lib/theme'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
 import { hideLoadingSafe } from '@/lib/loading'
@@ -60,33 +57,13 @@ function isImageDoc(mime: string | null): boolean {
 }
 
 /**
- * D-133 明示状态：检索只走「文件名/路径 + 已抽好的 text_content」。
- * 图片（以及没有文字层的扫描件）正文永远进不了检索，不能让用户以为「搜内容坏了」。
- * text_status === 'ok' 才是可按内容匹配；其余状态如实说明，不承诺「正在处理中」。
+ * D-279（思傅 2026-12-18）：索引在后台默认完成，不再在资料卡片上提示手动建索引，
+ * 也不给手动入口——PDF/Word/TXT 入库时 `library.service.ts` 自动抽正文，
+ * 图片/扫描件自动排夜间 OCR 队列（生产 LIBRARY_OCR_INDEX_ENABLED=1）。
+ * 搜索无结果时只如实说明边界与自动处理，不再指路去点按钮。
  */
-function contentIndexHint(d: LibraryDoc): string | null {
-  const st = (d.text_status || '').toLowerCase()
-  // D-133/P-046：机器补的 OCR 只用于检索、前端不展示，也不能冒充「文字内容准确」。
-  if (d.ocr_status === 'indexed' && d.ocr_source === 'reviewed') {
-    return '内容已按你校对的结果建立检索'
-  }
-  if (d.ocr_status === 'indexed') {
-    return '内容由机器识别，仅供检索；如需准确文字请用识别功能校对'
-  }
-  if (st === 'ok') return null
-  // P-065：识别过但没认出字（如整页模糊/纯图表），要如实说「试过了」，别让用户以为还没轮到
-  if (d.ocr_status === 'failed') return '上次识别没有认出文字，可以再试一次'
-  // P-065：不再只说「暂不能」——旁边就有按钮，文案要指向那个动作
-  if (st === 'skipped') return '这种格式不支持按内容搜索'
-  if (st === 'too_big') return '文件超过 40MB，暂不抽取文字（只能按文件名搜）'
-  if (isImageDoc(d.mime_type)) return '图片没有文字层，建立索引后可识别出文字供搜索'
-  if (st === 'none') return '扫描件没有文字层，建立索引后可识别出文字供搜索'
-  return '内容还没有文字索引，建立索引后可按内容搜'
-}
-
-/** D-133：搜索无结果时说清「搜不到」的边界，别把索引缺口说成「资料不在」。 */
 const SEARCH_NO_RESULT_HINT =
-  '目前只按资料名称和已抽取的文字匹配；图片、扫描件的正文要先在资料上点「建立索引」才会进检索。换个名称关键词，或先建索引再搜。'
+  '目前按资料名称和已提取的文字匹配；图片、扫描件的正文会在后台自动识别，稍后再搜。也可以换个名称关键词。'
 
 /** 生成图片默认名（chooseImage 不返回原始文件名，微信只给临时路径） */
 function genImageName(): string {
@@ -248,11 +225,6 @@ export default function LibraryPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [keyword, setKeyword] = useState('')
   const [busy, setBusy] = useState(false)
-  /**
-   * P-065 / D-172：正在建索引的那一条。
-   * 一次只允许一个——抽取是重活（PDF 解包 / 图片渲染），并发点会让服务端排队更难看清。
-   */
-  const [indexingId, setIndexingId] = useState<string | null>(null)
   const [renameTarget, setRenameTarget] = useState<LibraryDoc | null>(null)
   /**
    * P-063 P3（D-171）：批量命名的目标快照。
@@ -303,6 +275,8 @@ export default function LibraryPage() {
   /** D-068：预览页放大 / 左右转 90° / 裁剪（旋转与裁剪写回合成，放大仅查看不写回） */
   const [canvasSize, setCanvasSize] = useState({ w: 1, h: 1 })
   const [editorIndex, setEditorIndex] = useState<number | null>(null)
+  /** D-279：同一实例按模式打开——crop = 快裁（cropOnly）；adjust = 完整「裁剪与调整」（自动调正/智能高清/滤镜/四角/旋转/裁剪） */
+  const [editorMode, setEditorMode] = useState<'crop' | 'adjust' | null>(null)
   const [previewBusy, setPreviewBusy] = useState(false)
 
   /** D-068 无限层级文件夹：currentFolderId=null 表示根目录（未归类） */
@@ -993,43 +967,6 @@ export default function LibraryPage() {
   }
 
   /**
-   * P-065 / D-172：给某一条资料建文字索引。
-   *
-   * 同一件事两种结果，必须分开说：
-   *   · 有文字层的（PDF/Word/TXT）当场抽完，可以直接说「现在能搜了」；
-   *   · 扫描件/图片要走夜间队列，只能如实说「今晚几点后自动处理」——
-   *     🔴 不许说成「正在识别」，用户会盯着刷新半小时。
-   */
-  const handleBuildIndex = async (d: LibraryDoc, ev?: { stopPropagation?: () => void }) => {
-    // 卡片本身是「打开资料」，按钮必须掐掉冒泡，否则点索引会顺带打开文件
-    ev?.stopPropagation?.()
-    if (indexingId) return
-    setIndexingId(d.id)
-    try {
-      const r = await reindexLibraryDoc(d.id)
-      const copy = describeIndexOutcome(r.status, r.window)
-      if (copy.detail) {
-        // 要解释「什么时候能好」的时候才弹层，其余一句 Toast 就够
-        await Taro.showModal({
-          title: copy.toast,
-          content: copy.detail,
-          showCancel: false,
-          confirmText: '知道了',
-        })
-      } else {
-        Taro.showToast({ title: copy.toast, icon: 'none' })
-      }
-      // 状态变了（text_status 可能从 pending 变 ok），静默刷一次让提示跟着变
-      void load({ silent: true })
-    } catch (e) {
-      console.error('[library] 建立索引失败', d.id, e)
-      Taro.showToast({ title: '建立索引失败，请稍后再试', icon: 'none' })
-    } finally {
-      setIndexingId(null)
-    }
-  }
-
-  /**
    * P-063 P3：批量改名落地。
    *
    * 口径与「批量移动」一致：逐条 PATCH、个别失败不掩盖已成功的、不回滚——
@@ -1112,12 +1049,26 @@ export default function LibraryPage() {
   const openCropEditor = () => {
     if (previewIndex === null || composeBusy) return
     setEditorIndex(previewIndex)
+    setEditorMode('crop')
+    setPreviewIndex(null)
+  }
+
+  /**
+   * D-279（思傅 2026-12-18）：预览里除了旋转/裁剪，再给「调整」入口——打开完整
+   * ImageEditor（自动调正 / 智能高清四档效果与强度 / 四角透视 / 左右转 / 裁剪）。
+   * 与裁剪一样收起预览后打开；确认结果照旧写回 composeItems[idx].path，参与合成。
+   */
+  const openAdjustEditor = () => {
+    if (previewIndex === null || composeBusy) return
+    setEditorIndex(previewIndex)
+    setEditorMode('adjust')
     setPreviewIndex(null)
   }
 
   const handleCropConfirm = (path: string) => {
     const idx = editorIndex
     setEditorIndex(null)
+    setEditorMode(null)
     if (idx === null || !path) return
     setComposeImage(idx, path)
     setPreviewIndex(idx)
@@ -1401,7 +1352,6 @@ export default function LibraryPage() {
               {docs.map((d) => {
                 const checked = sel.selected.has(d.id)
                 const isImg = isImageDoc(d.mime_type)
-                const indexHint = contentIndexHint(d)
                 return (
                   <Card
                     key={d.id}
@@ -1437,28 +1387,6 @@ export default function LibraryPage() {
                         {/* 扩散时标出「不是本年级」的那份来自哪一档，避免用户以为是标错了 */}
                         {gradeScope?.spread && d.grade && d.grade !== gradeScope.requested ? ` · ${gradeLabel(d.grade)}` : ''}
                       </Text>
-                      {/* D-133：明示「内容未进检索」，免得家长以为按内容搜坏了 */}
-                      {indexHint ? (
-                        <View className="flex flex-row items-center gap-2 mt-1">
-                          <Text className="block text-sm flex-1" style={{ color: '#8A5A12' }}>{indexHint}</Text>
-                          {/* P-065：提示旁边就必须有动作——只说「暂不能」不给出口，等于告诉用户没救 */}
-                          {canBuildIndex(d) ? (
-                            <View
-                              className="px-2 py-1 rounded-md border flex-shrink-0"
-                              style={{
-                                borderColor: BRAND,
-                                backgroundColor: '#fff',
-                                opacity: indexingId === d.id ? 0.45 : 1,
-                              }}
-                              onClick={(e) => void handleBuildIndex(d, e)}
-                            >
-                              <Text className="block text-sm" style={{ color: BRAND_TEXT }}>
-                                {indexingId === d.id ? '建立中…' : '建立索引'}
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-                      ) : null}
                     </View>
                     {!sel.selecting && (
                       <View className="p-2" onClick={(e) => { e.stopPropagation?.(); handleMore(d) }}>
@@ -1476,7 +1404,7 @@ export default function LibraryPage() {
               hint={SEARCH_NO_RESULT_HINT}
               actionLabel="清空搜索"
               onAction={() => { setKeyword(''); void load({ keyword: '' }) }}
-              helpLabel="建索引有什么用"
+              helpLabel="怎样按内容搜"
               helpTopic="library"
             />
           ) : (
@@ -1845,7 +1773,7 @@ export default function LibraryPage() {
             ))}
           </Swiper>
           <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 11, textAlign: 'center', padding: '6px 0 2px' }}>
-            放大仅查看；旋转 / 裁剪会写入合成结果
+            放大仅查看；旋转 / 裁剪 / 调整会写入合成结果
           </Text>
           <View
             style={{
@@ -1875,6 +1803,11 @@ export default function LibraryPage() {
               label="裁剪"
               onClick={openCropEditor}
             />
+            <PreviewTool
+              icon={<Wand size={22} color="#ffffff" />}
+              label="调整"
+              onClick={openAdjustEditor}
+            />
           </View>
           {/* 离屏 Canvas：旋转烘焙用，CSS 尺寸与缓冲严格 1:1（同 image-editor 已验证口径） */}
           <Canvas
@@ -1887,13 +1820,13 @@ export default function LibraryPage() {
 
       {/* D-068 裁剪：复用通用图片编辑器（cropOnly）。收起预览后再开，避免两个 z-200 抢层 */}
       <ImageEditor
-        visible={editorIndex !== null}
+        visible={editorIndex !== null && editorMode !== null}
         src={editorIndex !== null ? (composeItems[editorIndex]?.path || '') : ''}
         maxSide={PRINT_MAX_SIDE}
-        cropOnly
+        cropOnly={editorMode === 'crop'}
         enableSaveToInbox={false}
         confirmText="用这张图"
-        onCancel={() => setEditorIndex(null)}
+        onCancel={() => { setEditorIndex(null); setEditorMode(null) }}
         onConfirm={handleCropConfirm}
       />
 

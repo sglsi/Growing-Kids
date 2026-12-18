@@ -18,7 +18,7 @@ import { pathToFileURL } from 'url'
 import { Module } from '../lib/harness.mjs'
 
 const require = createRequire(import.meta.url)
-const m = new Module('M125', 'P-065 资料建立索引入口 / 符号阈值下调')
+const m = new Module('M125', 'P-065 资料索引（D-279 起后台默认完成）/ 符号阈值下调')
 const ROOT = path.resolve(process.cwd(), '..')
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 const code = (f) => read(f)
@@ -75,7 +75,7 @@ m.test('A2 状态机：文字层同步抽，扫描件/图片只排队，已索�
     '抽取环境失败（pending）不能假装已排队：重试有意义，但排队等一夜也不会有结果')
 
   // 队列关掉时不许说「已排队」
-  c.ok(/private async enqueueOcrIfEnabled[\s\S]{0,120}if \(!OCR_INDEX_ENABLED\) return false/.test(svc),
+  c.ok(/(?:private )?async enqueueOcrIfEnabled[\s\S]{0,120}if \(!OCR_INDEX_ENABLED\) return false/.test(svc),
     '🔴 队列开关关闭时须返回 false，由调用方改说「没有可抽的文字」，不能给假承诺')
   c.ok(/queued \? 'queued' : 'none'/.test(svc), '入队失败必须落成 none，不是 queued')
 
@@ -148,54 +148,32 @@ m.test('B2 每种结果说不一样的话，且不承诺「正在识别」', asy
 })
 
 // ────────────────────────────────────────────────────────────
-// C. 前端接线
+// C. 前端接线（D-279：取消手动建索引提示/按钮，索引后台默认完成）
 // ────────────────────────────────────────────────────────────
 
-m.test('C1 列表提示旁就有按钮，点它不会顺手打开文件', (c) => {
+m.test('C1 资料库不再给手动建索引按钮/提示（索引后台默认完成）', (c) => {
   const lib = code('src/pages/library/index.tsx')
-  c.ok(/import \{ canBuildIndex, describeIndexOutcome \} from '@\/utils\/library-index-entry'/.test(lib),
-    '判定与文案须来自纯函数层（散在 JSX 里没法测）')
-  c.ok(/canBuildIndex\(d\) \? \(/.test(lib), '按钮只在能推进时渲染')
-  c.ok(/建立索引/.test(lib), '按钮文案须直白：建立索引')
-  c.ok(/建立中…/.test(lib), '进行中要给可见反馈，防重复点')
-  c.ok(/const \[indexingId, setIndexingId\] = useState<string \| null>\(null\)/.test(lib),
-    '须有单条进行中状态')
-
-  const fn = lib.slice(lib.indexOf('const handleBuildIndex'), lib.indexOf('const handleBuildIndex') + 1800)
-  c.ok(/ev\?\.stopPropagation\?\.\(\)/.test(fn),
-    '🔴 卡片点击是「打开资料」，按钮必须掐掉冒泡，否则点索引会顺带打开文件')
-  c.ok(/if \(indexingId\) return/.test(fn), '并发点同一条要挡住（抽取是重活）')
-  c.ok(/await reindexLibraryDoc\(d\.id\)/.test(fn), '须调单条接口，不是批量补抽')
-  c.ok(/describeIndexOutcome\(r\.status, r\.window\)/.test(fn), '文案须按状态分派')
-  c.ok(/void load\(\{ silent: true \}\)/.test(fn), '状态变了要静默刷新（提示才会跟着改）')
-  c.ok(/setIndexingId\(null\)/.test(fn), '失败/成功后都要解除进行中')
-
+  c.ok(!/library-index-entry/.test(lib), '页面不再引用建索引判定层')
+  c.ok(!/handleBuildIndex|describeIndexOutcome|canBuildIndex/.test(lib), '不得残留手动建索引处理函数')
+  c.ok(!/建立索引|建立中…|还没有文字索引/.test(lib), '列表不得再出现手动建索引的提示或按钮文案')
+  c.ok(!/const \[indexingId/.test(lib), '不得残留在建索引进行中状态')
+  c.ok(/SEARCH_NO_RESULT_HINT/.test(lib) && /后台自动识别/.test(lib), '搜索无结果须说明图片/扫描件正文由后台自动识别')
+  // 后端：入库即自动抽取正文，并按开关自动入夜间 OCR 队列
+  const svc = code('server/src/library/library.service.ts')
+  c.ok(/void this\.indexText\(/.test(svc), '上传入库后须自动抽取正文（异步，不阻塞上传）')
+  c.ok(/if \(OCR_INDEX_ENABLED\) void this\.enqueueOcr\(/.test(svc), '图片/扫描件须自动排入 OCR 队列')
+  // 接口保留（运维/旧版本兼容），不要求页面调用
   const api = code('src/services/api.ts')
-  c.ok(/url: `\/api\/library\/\$\{encodeURIComponent\(id\)\}\/index-text`/.test(api), '接口路径须与后端一致')
-  c.ok(/export function reindexLibraryDoc\(id: string\)/.test(api), '须有独立封装')
-  c.ok(/method: 'POST'/.test(api.slice(api.indexOf('export function reindexLibraryDoc'), api.indexOf('export function reindexLibraryDoc') + 500)),
-    '须 POST（会改数据，不能 GET）')
+  c.ok(/export function reindexLibraryDoc\(id: string\)/.test(api), '单条重索引接口封装须保留（兼容旧版/运维）')
 })
 
-m.test('C2 提示文案从「暂不能」改成「点这里就能」，失败要如实说', (c) => {
-  const lib = code('src/pages/library/index.tsx')
-  c.ok(/图片没有文字层，建立索引后可识别出文字供搜索/.test(lib), '图片提示要指向建立索引')
-  c.ok(/扫描件没有文字层，建立索引后可识别出文字供搜索/.test(lib), '扫描件提示要指向建立索引')
-  c.ok(/内容还没有文字索引，建立索引后可按内容搜/.test(lib), '兜底提示要说清下一步')
-  c.ok(/这种格式不支持按内容搜索/.test(lib), '不支持的格式要直说，别让人去点')
-  c.ok(/上次识别没有认出文字，可以再试一次/.test(lib), '识别失败要说「试过了」，不能继续显示「还没有索引」')
-  c.ok(/ocr_status === 'failed'/.test(lib), '须有 failed 分支')
-
-  // 后端：失败必须回写 doc 状态，否则前端永远显示 pending（「还没轮到」其实是「已放弃」）
-  const svc = code('server/src/library/library-ocr-index.service.ts')
-  c.ok(/if \(status === 'failed'\) \{[\s\S]{0,220}ocr_status: 'failed'/.test(svc),
-    '🔴 worker 彻底失败时须把 doc 的 ocr_status 标 failed')
-  c.ok(/\.or\('ocr_source\.is\.null,ocr_source\.neq\.reviewed'\)/.test(svc),
-    '标记 failed 时不能盖掉用户校对过的 reviewed')
-  c.ok(/点「建立索引」/.test(lib), '搜索无结果时的边界说明也要指路')
-  // 旧口径不得残留：只说「暂不能」而不给出口，正是这次要修的问题
-  const hintBlock = lib.slice(lib.indexOf('function contentIndexHint'), lib.indexOf('function contentIndexHint') + 900)
-  c.ok(!/暂不能按内容搜索/.test(hintBlock), '⛔ 「暂不能按内容搜索」旧文案必须清掉（用户会以为没救）')
+m.test('C2 帮助与说明书口径同步：不再指向手动建索引', (c) => {
+  const help = code('src/constants/help-content.ts')
+  c.ok(!/点「建立索引」|给资料点「建立索引」|先点「建立索引」/.test(help), '帮助内容不得再教用户点建索引')
+  c.ok(/索引会在后台自动完成|索引在后台自动完成/.test(help), '帮助内容须说明索引后台自动完成')
+  const manual = read('docs/用户使用操作说明书.md')
+  c.ok(!/建立索引/.test(manual), '说明书不得残留「建立索引」按钮指引')
+  c.ok(/后台自动完成/.test(manual) && /22:00/.test(manual) && /6:00/.test(manual), '说明书须说明后台自动与夜间识别窗口')
 })
 
 // ────────────────────────────────────────────────────────────
@@ -228,12 +206,13 @@ m.test('D1 「我常用」阈值＝1：插 1 个就出现，0 个不出现', asy
 // E. 文档口径
 // ────────────────────────────────────────────────────────────
 
-m.test('E1 手册写清「建立索引」怎么用、什么时候能好', (c) => {
+m.test('E1 手册写清索引后台自动完成、什么时候能好', (c) => {
   const manual = read('docs/design/GK-SRS-03-用户使用手册.md')
-  c.ok(/建立索引/.test(manual), 'SRS-03 须有「建立索引」的使用说明')
+  c.ok(/索引后台自动完成/.test(manual), 'SRS-03 须写明索引后台自动完成、不需要手动操作')
   c.ok(/22:00/.test(manual) && /6:00/.test(manual), '须写明扫描件的处理时段')
-  c.ok(/不用守着|第二天/.test(manual), '须说明不用守着刷新')
+  c.ok(/不用守着/.test(manual), '须说明不用守着刷新')
   c.ok(/不会展示|不外传/.test(manual), '须说明索引文本只用于自己搜、不展示')
+  c.ok(!/提示右边就有/.test(manual), '不得残留手动建索引按钮口径')
 
   const srs02 = read('docs/design/GK-SRS-02-交互与视觉设计规范.md')
   c.ok(/≥1 个符号/.test(srs02), 'SRS-02 阈值口径须同步为 ≥1')

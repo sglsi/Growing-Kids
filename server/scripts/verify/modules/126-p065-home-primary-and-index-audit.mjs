@@ -65,9 +65,10 @@ m.test('B1 已能搜的资料不给按钮，手册要写明这件事', (c) => {
   c.ok(/if \(d\.ocr_status === 'indexed'\) return false/.test(util),
     'ocr_status=indexed（已识别，含 reviewed/machine）不给按钮')
   const srs = read('docs/design/GK-SRS-03-用户使用手册.md')
-  c.ok(/已经建好、或你手动校对过的，不再显示这个按钮/.test(srs),
-    '手册须解释「没按钮＝已经能按内容搜」，否则用户会把正确状态当成功能缺失')
-  c.ok(/当场抽取|夜间低峰时段/.test(srs), '手册须说明两条建索引路径的耗时差别')
+  // D-279（思傅 2026-12-18）：取消手动建索引提示/按钮，索引改为后台默认完成。
+  c.ok(/索引后台自动完成/.test(srs), '手册须写明索引后台自动完成，不再让用户找按钮')
+  c.ok(/夜间低峰时段/.test(srs) && /22:00/.test(srs) && /6:00/.test(srs), '手册须说明图片/扫描件的夜间自动识别窗口')
+  c.ok(!/点一下就行/.test(srs) && !/提示右边就有/.test(srs), '不得残留手动建索引按钮口径')
 })
 
 export default m

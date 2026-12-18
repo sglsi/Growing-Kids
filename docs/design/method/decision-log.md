@@ -10983,3 +10983,14 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **边界**：不改 `server/src/**`、库表、API 契约、判定层；不改 `doc` 模式（无单张来源图）与 `recognizePaperByUrl`（无调用点）；不改 `resolveFigureMode`/汇总/PDF/Word 出卷判定；不改帮助/说明书正文。
 - **验证与构建（2026-12-18）**：`M192` **7/7**；`M48 A4` PASS（锚点改 `collectDocxImages`；M48 仍 11/15，B1/B3/B4/B5 既存失败）；回归 `M190/M189/M187/M122/M103/M114` 全过（合跑 67 用例 63 过，4 失败即既存 M48）；`tsc`(src)/`eslint`(改动文件)/`preset:check`/`manual:check`/`method-gates` 全过；提交 `a8a3e23`；`pnpm build:weapp` 成功（角标 12-18 12:45 · a8a3e23，dist 1,380,166 B，+577 B）；`release-check --dev` 14 通过/2 警告/0 阻断；开发版 **2026.12.18.4** 已上传（1,490,041 B，AppID wx48bf5ba9bae0bf39，取代 `.3` 1,489,308 B）。
 - ⚠️ **未真机复验**，不宣称已修复上线；未 push（等思傅指示）。
+
+## D-279（2026-12-18）：协议行高修复 · 资料库索引后台默认完成 · 多图合成预览「调整」入口（P-120）
+
+- **触发（思傅 2026-12-18）**：「隐私保护提示窗口、用户协议、隐私政策中的文字有重叠现象，请按照界面的美学要求进行修复；资料库上传文件后，不用提示建立索引功能，索引可在后台默认完成；多张图合成一份文件的操作中，当前点击图片能够进行旋转、裁剪操作，请将其他功能也加入其中」。
+- **① 行高重叠根因**：三处使用 `leading-[21px]` / `leading-[22px]` / `leading-[19px]` / `leading-[18px]`；weapp-tailwindcss 将 `px` 任意值转 `rpx`（`21px→21rpx≈10.5px`），`text-sm`=28rpx（14px）⇒ 行高小于字号，文字上下重叠。改：三文件 9 处统一 `leading-normal`（无单位 1.5，随字号与大字模式缩放）。红线：⛔ 本项目用 `leading-[Npx]` 写行高（转 rpx 减半）。
+- **② 资料库索引后台默认完成（纯前端移除手动入口，后端零改动）**：`src/pages/library/index.tsx` 移除卡片 `contentIndexHint` 提示行与「建立索引」按钮、`handleBuildIndex`、`indexingId` 状态，及 `canBuildIndex`/`describeIndexOutcome`/`reindexLibraryDoc` 引用；`SEARCH_NO_RESULT_HINT` 改为「按名称和已提取文字匹配；图片/扫描件正文后台自动识别，稍后再搜；可换名称关键词」；搜索空态 `helpLabel` 改「怎样按内容搜」。已核实生产 `/opt/gk/server/.env` `LIBRARY_OCR_INDEX_ENABLED=1`（窗口 22–6，100 页/时），`library.service.ts` `create()` 已有 `void this.indexText(...)` 与 `if (OCR_INDEX_ENABLED) void this.enqueueOcr(...)`——PDF/Word/TXT 自动抽取，图片/扫描件夜间队列自动识别。`library-index-entry.ts` 与 `reindexLibraryDoc` API 封装、后端 `/index-text` 路由保留（运维/旧版兼容）。
+- **③ 多图合成预览「调整」入口**：`library/index.tsx` 新增 `editorMode: 'crop' | 'adjust' | null`；预览工具条在裁剪后加 `PreviewTool`（Wand 图标，label「调整」）→ `openAdjustEditor`（收起预览、完整编辑器打开，含自动调正/智能高清四档+强度+高清扩展/四角透视/左右转/裁剪）；同一 `ImageEditor` 实例 `cropOnly={editorMode === 'crop'}`，裁剪仍是一步快裁；取消/确认复位 `editorMode`；确认结果 `setComposeImage(idx, path)` 写回参与合成；文案改「放大仅查看；旋转 / 裁剪 / 调整会写入合成结果」。
+- **文档同步**：`help-content.ts` library 主题（步骤 2 补调整入口；步骤 5 / 卡点改后台自动索引）；`GK-SRS-03` 第 8 章改写 + 变更记录 v1.9；`docs/用户使用操作说明书.md/.html`（8.2 点图预览补「调整」、8.4 改写、批量编辑句、Q13、速查表）；附录 A 由 `manual:sync` 重新生成（11 主题 / 24 FAQ）。
+- **门禁**：新增 `M193`（A1 行高全仓无 `leading-[Npx]` / B1 资料库无手动入口 / B2 入库自动索引 / B3 帮助与文档同步 / C1 调整入口与模式切换 / C2 复位与写回 / D1 台账）；修订 `M125 C1/C2/E1`（新口径：无手动入口、后台自动完成）、`M126 B1`、`M190 A4`（helpLabel 改「怎样按内容搜」）、`M52 A9`（提示文案加「调整」）。
+- **验证**：`M193` 7/7；`M125` 8/8（顺带修既存 A2 正则 `private` 失配）；`M126` 3/3；`M190` 8/8；`M191` 6/6；`M52` 8/10（A2/A7 为既存失败，本轮未动）；`tsc`/eslint/`preset:check`/`manual:check`/`method-gates`/`ui:check` 见当日日志；`pnpm build:weapp` 与开发版上传见下。
+- **边界**：不改 `server/src/**`、库表、API 契约、判定层；不改图片算法/ImageEditor 预置参数；不改合成 PDF 生成与上传链路；不改其他页面编辑器用法；不宣称真机已验收。

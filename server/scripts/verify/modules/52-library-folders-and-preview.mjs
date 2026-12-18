@@ -135,7 +135,7 @@ m.test('A9 预览编辑：放大只看 / 左右转写回 / 裁剪写回 / 左转
   const s = read(FE)
   const ed = read(EDITOR)
   const rot = read(ROT)
-  c.ok(s.includes('放大仅查看；旋转 / 裁剪会写入合成结果'), '须明示「放大不写回」口径')
+  c.ok(s.includes('放大仅查看；旋转 / 裁剪 / 调整会写入合成结果'), '须明示「放大不写回、旋转/裁剪/调整写回」口径（D-279）')
   c.ok(s.includes('setComposeImage(idx, out)') && s.includes('setComposeImage(idx, path)'), '旋转与裁剪结果都须写回')
   c.ok(s.includes("label=\"左转90°\"") && s.includes("label=\"右转90°\""), '合成页预览须有左转 + 右转')
   c.ok(s.includes('cropOnly') && s.includes('enableSaveToInbox={false}'), '裁剪须复用通用编辑器且只回传不落库')
