@@ -177,6 +177,70 @@ export class TimelineService {
     }
   }
 
+  /**
+   * D-282 / P-123（R8）：把保存内容里来自「临时裁图」的 tmp/ 开头 key 固化。
+   *  - 背景：自动分题页「看大图 / 裁出题图」走 `POST /api/image/crop-box` temp=true
+   *    ⇒ 落 tmp/（ref_count=0，24h 未保存由既有孤儿 GC 回收），不再永久占引用计数；
+   *  - 若这份内容随后真的被保存（存入收件箱 / 编辑保存），写路径必须把 tmp/ 转正成
+   *    常驻资产（blobs/），否则 24h 后对象被 GC 真删 ⇒ 已保存题目图裂开；
+   *  - 只在确有 tmp/ key 时才读对象 + ingest，没有则原样返回（零额外 IO）。
+   */
+  private async promoteTempKeys(keys?: string[]): Promise<string[]> {
+    if (!Array.isArray(keys) || !keys.length) return keys || []
+    let hasTmp = false
+    for (const k of keys) {
+      if (typeof k === 'string' && k.startsWith('tmp/')) { hasTmp = true; break }
+    }
+    if (!hasTmp) return keys
+    const out: string[] = []
+    for (const k of keys) {
+      if (typeof k === 'string' && k.startsWith('tmp/')) {
+        const p = await this.promoteTempFileKey(k)
+        out.push(p?.file_key || k)
+      } else out.push(k)
+    }
+    return out
+  }
+
+  private async promoteTempContent(c: QuestionContent): Promise<QuestionContent> {
+    if (!c || typeof c !== 'object') return c
+    const inline = Array.isArray(c.question_inline_figures) ? c.question_inline_figures : []
+    const atts = Array.isArray(c.answer_attachments) ? c.answer_attachments : []
+    const hasTmp = (v?: string[]) => Array.isArray(v) && v.some((k) => typeof k === 'string' && k.startsWith('tmp/'))
+    const anyTmp = hasTmp(c.images) || hasTmp(c.question_images) || hasTmp(c.answer_images)
+      || inline.some((f) => typeof f?.file_key === 'string' && f.file_key.startsWith('tmp/'))
+      || atts.some((a) => typeof a?.file_key === 'string' && a.file_key.startsWith('tmp/'))
+    if (!anyTmp) return c
+    const promoteOne = async (key: string): Promise<string> => {
+      if (typeof key !== 'string' || !key.startsWith('tmp/')) return key
+      const p = await this.promoteTempFileKey(key)
+      return p?.file_key || key
+    }
+    const next: QuestionContent = { ...c }
+    if (hasTmp(c.images)) next.images = await this.promoteTempKeys(c.images)
+    if (hasTmp(c.question_images)) next.question_images = await this.promoteTempKeys(c.question_images)
+    if (hasTmp(c.answer_images)) next.answer_images = await this.promoteTempKeys(c.answer_images)
+    if (inline.length) {
+      const figs: NonNullable<QuestionContent['question_inline_figures']> = []
+      for (const f of inline) {
+        const fk = await promoteOne(f.file_key)
+        figs.push(fk === f.file_key ? f : { ...f, file_key: fk })
+      }
+      next.question_inline_figures = figs
+    }
+    if (atts.length) {
+      const arr: NonNullable<QuestionContent['answer_attachments']> = []
+      for (const a of atts) {
+        if (typeof a?.file_key === 'string') {
+          const fk = await promoteOne(a.file_key)
+          arr.push(fk === a.file_key ? a : { ...a, file_key: fk })
+        } else arr.push(a)
+      }
+      next.answer_attachments = arr
+    }
+    return next
+  }
+
   /** 给条目补签名 URL（图片 file_key / 题目内 images） */
   async withUrls(items: TimelineItem[]): Promise<TimelineItem[]> {
     return Promise.all(
@@ -790,7 +854,8 @@ export class TimelineService {
       payload.file_hash = dto.file_hash ?? null
       payload.content = {}
     } else {
-      const c = dto.content || {}
+      // D-282（R8）：保存写路径把临时裁图（tmp/）转正为常驻资产
+      const c = await this.promoteTempContent(dto.content || {})
       payload.content = {
         question: c.question || '',
         answer: c.answer || '',
@@ -918,6 +983,8 @@ export class TimelineService {
       const curContent = (cur as { content?: QuestionContent } | null)?.content ?? {}
       mergedContent = { ...curContent, ...dto.content }
     }
+    // D-282（R8）：编辑保存同样把 content 内 tmp/ 临时对象转正（无 tmp/ 时零开销）
+    if (mergedContent !== undefined) mergedContent = await this.promoteTempContent(mergedContent)
     const payload: Record<string, unknown> = { updated_at: new Date().toISOString() }
     if (dto.title !== undefined) payload.title = dto.title
     // ⚠️ 思傅 2026-10-29 修「保存失败 … violates foreign key constraint

@@ -1627,12 +1627,16 @@ export class ImageService {
       .extract({ left, top, width, height })
       .png()
       .toBuffer()
-    const ing = await this.ingestService.ingest(cropBuf, 'image/png')
+    // D-282（R8）：temp=true ⇒ 临时对象（tmp/、ref_count=0，未保存 24h 后由孤儿 GC 回收），
+    // 默认仍正式 ingest（已保存链路不变）
+    const ing = dto.temp === true
+      ? await this.ingestService.ingestTemp(cropBuf, 'image/png')
+      : await this.ingestService.ingest(cropBuf, 'image/png')
     const url = await this.storageService.getPublicUrl(ing.key)
     const thumbUrl = ing.thumbKey ? await this.storageService.getPublicUrl(ing.thumbKey) : undefined
     console.log(
       `[crop-box] uid=${userId} src=${W}x${H} box=(${left},${top},${width},${height}) ` +
-        `n=${width}x${height} key=${ing.key}${width > 1365 ? ' (越过Canvas墙)' : ''}`,
+        `n=${width}x${height} key=${ing.key}${dto.temp === true ? ' temp' : ''}${width > 1365 ? ' (越过Canvas墙)' : ''}`,
     )
     return {
       key: ing.key,

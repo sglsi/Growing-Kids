@@ -1,25 +1,34 @@
 /**
- * D-281 / P-122：「自动分题」页的拍题区（照片 + 分题框叠加 + 序号条 + 单题操作）。
+ * D-281 / P-122 + D-282 / P-123：「自动分题」页的拍题区（照片 + 分题框叠加 + 序号条 + 单题操作 + 手动纠框）。
  *
- * 交互（思傅 2026-12-18 拍板）：
- *  - 拍照 / 选图后直接自动分题（由页面在选图确认后调 recognizeAutoSplit，本组件只负责展示与点选）；
+ * 交互（思傅 2026-12-18 拍板 / D-282 P2）：
+ *  - 拍照 / 选图后直接自动分题（由页面在选图确认后调 recognizeAutoSplit，本组件负责展示与点选）；
  *  - 框的粒度：一道题的框在一起（一道大题含多道小题 = 一个框 + 一个序号），不是一道题的不框在一起；
  *  - 点框或下方序号 → 选中该题 → 操作条对本题生效：编辑文字 / 看大图 / 裁出题图 / 移入·移出收件箱 / 删除本题；
- *  - 只读点选，不提供拖拽改框（手动纠框按思傅口径放 P2）。
+ *  - P2 手动纠框（D-282）：选中后可在框内拖动移动、拖四角手柄改大小（夹紧页内、最小边限制），
+ *    抬手才提交 `onAdjustBox`；只改「框」本身（看大图 / 裁出题图按新框裁），不动 OCR 文字、不重跑识别；
+ *  - 只有选中的框才有手势层（静态 catchMove 防滚动抢手势），未选中的框保持纯点击，不干扰页面滚动。
  * 坐标：后端 box 是页像素（OCR 输入图坐标系），本组件按 page 尺寸换算到屏上固定展示盒，
  * 与 wrongq-box-editor 同法（measureImageSize 量自然尺寸 → 盒宽高严格按原图比例）。
  */
 import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Camera } from 'lucide-react-taro'
 import { Card } from '@/components/ui/card'
 import { getWindowSize } from '@/lib/device-info'
 // 🔴 D-229：库内 webp 的尺寸测量（getImageInfo 读不出）
 import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
-import { circledNumber, type DraftBoxGroup } from '@/lib/question-box-groups'
+import { circledNumber, moveBoxBy, fitAdjustedBox, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
 
 export type AutoGroupAction = 'edit' | 'toggle' | 'crop' | 'preview' | 'delete'
+
+type DragMode = 'move' | 'tl' | 'tr' | 'bl' | 'br'
+
+/** 框最小边（页像素）：防止拖成退化框（裁图要求 ≥1px，这里给足可点大小） */
+const MIN_BOX_PAGE_PX = 12
+/** 起手位移阈值（屏幕 px）：小于它当点击，不进入拖拽 */
+const DRAG_START_PX = 4
 
 interface AutoSplitBoardProps {
   imageSrc: string
@@ -36,6 +45,8 @@ interface AutoSplitBoardProps {
   onReload: () => void
   onSelectGroup: (gi: number) => void
   onAction: (action: AutoGroupAction, gi: number) => void
+  /** D-282：手动拖拽纠框提交（页像素、已夹紧页内；只在该组被选中后可拖） */
+  onAdjustBox?: (gi: number, box: BoxRect) => void
 }
 
 function ActionChip({
@@ -77,6 +88,8 @@ function ActionChip({
   )
 }
 
+const CORNERS: DragMode[] = ['tl', 'tr', 'bl', 'br']
+
 export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const {
     imageSrc,
@@ -91,8 +104,21 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     onReload,
     onSelectGroup,
     onAction,
+    onAdjustBox,
   } = props
   const [nat, setNat] = useState({ w: 0, h: 0 })
+  /** 拖拽中的实时框（仅影响显示；抬手才提交） */
+  const [drag, setDrag] = useState<{ gi: number; box: BoxRect } | null>(null)
+  const dragRef = useRef<{
+    gi: number
+    mode: DragMode
+    startX: number
+    startY: number
+    startBox: BoxRect
+    moved: boolean
+  } | null>(null)
+  const dragLastRef = useRef<BoxRect | null>(null)
+  const suppressClickRef = useRef(false)
 
   useEffect(() => {
     if (!imageSrc) {
@@ -126,6 +152,73 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const sy = ph > 0 ? dispH / ph : 0
   const canPlace = !!imageSrc && pw > 0 && ph > 0
   const active = activeGroup !== null ? groups[activeGroup] : undefined
+  const canAdjust = !!onAdjustBox && !busy && canPlace
+
+  const onDragStart = (gi: number, mode: DragMode, e: any) => {
+    if (!canAdjust || activeGroup !== gi) return
+    const g = groups[gi]
+    const t = e?.touches?.[0]
+    if (!g || !t) return
+    if (mode !== 'move') e?.stopPropagation?.()
+    dragRef.current = {
+      gi,
+      mode,
+      startX: t.clientX,
+      startY: t.clientY,
+      startBox: { ...g.box },
+      moved: false,
+    }
+    dragLastRef.current = { ...g.box }
+  }
+
+  const onDragMove = (e: any) => {
+    const d = dragRef.current
+    if (!d) return
+    const t = e?.touches?.[0]
+    if (!t) return
+    const rawDx = t.clientX - d.startX
+    const rawDy = t.clientY - d.startY
+    if (!d.moved) {
+      if (Math.hypot(rawDx, rawDy) < DRAG_START_PX) return
+      d.moved = true
+    }
+    // 屏幕位移 → 页像素位移（按展示盒与实际页尺寸的比例换算，与框渲染互为逆运算）
+    const ddx = rawDx * (pw / dispW)
+    const ddy = rawDy * (ph / dispH)
+    const b = d.startBox
+    let nb: BoxRect
+    const pageDim = { w: pw, h: ph }
+    if (d.mode === 'move') {
+      nb = moveBoxBy(b, ddx, ddy, pageDim)
+    } else {
+      const raw: BoxRect = { ...b }
+      if (d.mode === 'tl' || d.mode === 'bl') raw.x0 = b.x0 + ddx
+      if (d.mode === 'tr' || d.mode === 'br') raw.x1 = b.x1 + ddx
+      if (d.mode === 'tl' || d.mode === 'tr') raw.y0 = b.y0 + ddy
+      if (d.mode === 'bl' || d.mode === 'br') raw.y1 = b.y1 + ddy
+      nb = fitAdjustedBox(raw, pageDim, MIN_BOX_PAGE_PX)
+    }
+    const last = dragLastRef.current
+    if (last && nb.x0 === last.x0 && nb.y0 === last.y0 && nb.x1 === last.x1 && nb.y1 === last.y1) return
+    dragLastRef.current = nb
+    setDrag({ gi: d.gi, box: nb })
+  }
+
+  const onDragEnd = () => {
+    const d = dragRef.current
+    dragRef.current = null
+    if (!d) return
+    const final = dragLastRef.current
+    dragLastRef.current = null
+    setDrag(null)
+    if (!d.moved || !final) return
+    // 拖完抬手浏览器可能补发一次 click：短暂吞掉，避免把刚调好的框重新点选成别的组
+    suppressClickRef.current = true
+    setTimeout(() => {
+      suppressClickRef.current = false
+    }, 80)
+    onAdjustBox?.(d.gi, final)
+  }
 
   return (
     <Card className="rounded-2xl border-border p-4 mb-4">
@@ -161,15 +254,18 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
               {canPlace
                 ? groups.map((g, gi) => {
                     const isActive = gi === activeGroup
-                    const left = Math.round(g.box.x0 * sx)
-                    const top = Math.round(g.box.y0 * sy)
-                    const w = Math.max(10, Math.round((g.box.x1 - g.box.x0) * sx))
-                    const h = Math.max(10, Math.round((g.box.y1 - g.box.y0) * sy))
+                    const liveBox = drag && drag.gi === gi ? drag.box : g.box
+                    const dragging = !!drag && drag.gi === gi
+                    const left = Math.round(liveBox.x0 * sx)
+                    const top = Math.round(liveBox.y0 * sy)
+                    const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
+                    const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
                     return (
                       <View
                         key={`box-${gi}`}
                         onClick={(e) => {
                           e?.stopPropagation?.()
+                          if (suppressClickRef.current) return
                           onSelectGroup(gi)
                         }}
                         style={{
@@ -181,7 +277,11 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                           borderWidth: isActive ? 2.5 : 1.5,
                           borderStyle: 'solid',
                           borderColor: isActive ? BRAND_TEXT : BRAND,
-                          backgroundColor: isActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(16, 185, 129, 0.05)',
+                          backgroundColor: isActive
+                            ? dragging
+                              ? 'rgba(16, 185, 129, 0.18)'
+                              : 'rgba(16, 185, 129, 0.12)'
+                            : 'rgba(16, 185, 129, 0.05)',
                           borderRadius: 4,
                           boxSizing: 'border-box',
                         }}
@@ -223,6 +323,68 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                     )
                   })
                 : null}
+              {/* D-282 P2 手动纠框：仅选中框上有手势层（静态 catchMove 防滚动抢手势），拖动移动 / 四角改大小 */}
+              {active && activeGroup !== null && canAdjust
+                ? (() => {
+                    const liveBox = drag && drag.gi === activeGroup ? drag.box : active.box
+                    const left = Math.round(liveBox.x0 * sx)
+                    const top = Math.round(liveBox.y0 * sy)
+                    const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
+                    const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
+                    return (
+                      <View
+                        catchMove
+                        onTouchStart={(e) => onDragStart(activeGroup, 'move', e)}
+                        onTouchMove={onDragMove}
+                        onTouchEnd={onDragEnd}
+                        onTouchCancel={onDragEnd}
+                        onClick={(e) => {
+                          e?.stopPropagation?.()
+                          if (suppressClickRef.current) return
+                          onSelectGroup(activeGroup)
+                        }}
+                        style={{
+                          position: 'absolute',
+                          left,
+                          top,
+                          width: w,
+                          height: h,
+                          zIndex: 3,
+                          backgroundColor: 'transparent',
+                          overflow: 'visible',
+                        }}
+                      >
+                        {CORNERS.map((corner) => {
+                          const pos: Record<string, number | string> = { position: 'absolute' }
+                          if (corner === 'tl' || corner === 'bl') pos.left = -11
+                          if (corner === 'tr' || corner === 'br') pos.right = -11
+                          if (corner === 'tl' || corner === 'tr') pos.top = -11
+                          if (corner === 'bl' || corner === 'br') pos.bottom = -11
+                          return (
+                            <View
+                              key={`handle-${corner}`}
+                              onTouchStart={(e) => onDragStart(activeGroup, corner, e)}
+                              onClick={(e) => {
+                                e?.stopPropagation?.()
+                              }}
+                              style={{
+                                ...pos,
+                                width: 22,
+                                height: 22,
+                                borderRadius: 6,
+                                backgroundColor: '#fff',
+                                borderWidth: 2,
+                                borderStyle: 'solid',
+                                borderColor: BRAND_TEXT,
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                          )
+                        })}
+                      </View>
+                    )
+                  })()
+                : null}
             </View>
           </View>
 
@@ -232,7 +394,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </Text>
           ) : groups.length > 0 ? (
             <Text className="block text-xs text-muted-foreground mt-2">
-              点框或下方序号选中题目；框内是一整道题（含小题），可编辑文字、看大图、裁出题图、移出收件箱或删除
+              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 裁出题图按新框），框内是一整道题（含小题）
             </Text>
           ) : (
             <Text className="block text-xs text-muted-foreground mt-2">
@@ -299,6 +461,9 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                 />
                 <ActionChip label="删除本题" danger onTap={() => onAction('delete', activeGroup)} />
               </View>
+              <Text className="block text-xs text-muted-foreground mt-2">
+                拖动框可移位置，拖四角可改范围；纠框只影响本题框（看大图 / 裁出题图按新框），不改文字
+              </Text>
             </View>
           ) : null}
 

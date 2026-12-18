@@ -80,6 +80,53 @@ export function boxToCropRect(
   }
 }
 
+/**
+ * D-282 / P-123（P2 手动纠框）：拖框体移动 —— 保持宽高、按页像素位移，夹紧页内。
+ * 非法框 / 无效页尺寸原样返回（调用方再兜底校验）。
+ */
+export function moveBoxBy(box: BoxRect, dx: number, dy: number, page: PageDim): BoxRect {
+  if (!isValidBox(box) || !page || !(page.w > 0) || !(page.h > 0)) return { ...box }
+  const w = Math.round(box.x1 - box.x0)
+  const h = Math.round(box.y1 - box.y0)
+  const x0 = Math.max(0, Math.min(Math.max(0, page.w - w), Math.round(box.x0 + dx)))
+  const y0 = Math.max(0, Math.min(Math.max(0, page.h - h), Math.round(box.y0 + dy)))
+  return { x0, y0, x1: x0 + w, y1: y0 + h }
+}
+
+/**
+ * D-282 / P-123（P2 手动纠框）：拖角改大小后的归整 —— 四边夹紧页内、反向拖动自动纠正、
+ * 最小边限制（防止拖成退化框；与 wrongq-box-editor 的 fit 同口径）。
+ */
+export function fitAdjustedBox(box: BoxRect, page: PageDim, minSide = 12): BoxRect {
+  if (!box || !page || !(page.w > 0) || !(page.h > 0)) return { ...box }
+  const clampV = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+  let x0 = clampV(Math.round(box.x0), 0, page.w)
+  let y0 = clampV(Math.round(box.y0), 0, page.h)
+  let x1 = clampV(Math.round(box.x1), 0, page.w)
+  let y1 = clampV(Math.round(box.y1), 0, page.h)
+  if (x1 < x0) {
+    const t = x0
+    x0 = x1
+    x1 = t
+  }
+  if (y1 < y0) {
+    const t = y0
+    y0 = y1
+    y1 = t
+  }
+  const minW = Math.min(Math.max(1, Math.round(minSide)), Math.max(1, Math.round(page.w)))
+  const minH = Math.min(Math.max(1, Math.round(minSide)), Math.max(1, Math.round(page.h)))
+  if (x1 - x0 < minW) {
+    x1 = Math.min(page.w, x0 + minW)
+    x0 = Math.max(0, x1 - minW)
+  }
+  if (y1 - y0 < minH) {
+    y1 = Math.min(page.h, y0 + minH)
+    y0 = Math.max(0, y1 - minH)
+  }
+  return { x0, y0, x1, y1 }
+}
+
 const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
 
 export function circledNumber(n: number): string {

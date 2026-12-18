@@ -1593,6 +1593,8 @@ export async function cropBoxHighRes(params: {
   image_url: string
   box: { x: number; y: number; w: number; h: number }
   rotation?: number
+  /** D-282（R8）：true = 临时对象（未保存 24h 回收），保存题目时后端自动转正；缺省沿用正式入库 */
+  temp?: boolean
 }): Promise<CropUploaded & { width: number; height: number }> {
   const data = await unwrapResponse<CropUploaded & { width: number; height: number }>(
     Network.request({

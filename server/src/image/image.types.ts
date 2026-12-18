@@ -210,6 +210,14 @@ export interface CropBoxDto {
   box: { x: number; y: number; w: number; h: number }
   /** 顺时针旋转角度（0/90/180/270）；源图若已烘焙旋转则为 0 */
   rotation?: number
+  /**
+   * D-282 / P-123（R8 风险处理）：true = 本次裁图只作「预览 / 待保存草稿」，
+   * 走 `ingestTemp`（tmp/ 前缀、ref_count=0，24h 未被保存转正即由既有孤儿 GC 回收），
+   * 不再像正式 ingest 那样永久占一份引用计数（未保存时留下收不回的孤儿 blob）。
+   * 保存题目时 timeline 写路径会把 content 里的 tmp/ key 自动转正为常驻资产。
+   * 缺省 false = 沿用原正式入库（详情页「从题面图裁图」等已保存链路不变）。
+   */
+  temp?: boolean
 }
 
 /** `POST /api/image/crop-box` 的响应体 */

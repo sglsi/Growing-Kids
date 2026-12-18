@@ -11023,3 +11023,18 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M195` 7 条（A1 分类 / A2 样张框映射 / A3 后端接线 / B1 纯函数 / B2 叠加层只读 / B3 页面接入与快速录入不变 / C1 台账文档）；回归见当日日志。
 - **边界**：不改快速录入（`paper`）/ 题答分传（`split`）/ 导入文档（`doc`）；不做手动拖拽纠框（P2）、不做多图分题；不改库表 / 接口契约 / 判定层；不宣称真机验收、不宣称识别提升。
 - **验证与构建（2026-12-18）**：`M195` **7/7**；回归 `M187 M89 M191 M193 M190 M192 M194 M195` 合跑 **55/55**，前一批 `M86 M90 M101 M103 M122 M125 M126 M175 M177 M178 M189` 全过；顺手修两处既有门禁（`M187 A2`：D-279 把 `library.steps[1]` 写到 74 字超 60 上限 → 压回 59 字仍 5 步 + `manual:sync`；`M89 C3`：断言仍锁 `sys.windowWidth` 而 `image-editor.tsx` 已改 `win.width` → 正则兼容，不改产品代码）；`M48`（B1/B3/B4/B5 既存）、`M52`（A2/A7 既存）未在本轮范围；前端 `tsc` / 后端 `tsc` / 改动文件 `eslint` / `preset:check` / `manual:check` / `method-gates`（H1 122 · H2 202 · H3 2）全过；`build-dist` 666 文件、树指纹 `d130ca3939df0d2b…`；提交 `0ddb01f` + `b63d53c`；`pnpm build:weapp` 成功（修复 24 处三元+小数歧义）；`release-check --dev` 14 通过/2 警告/0 阻断、角标 `b63d53c = HEAD`；开发版 **2026.12.18.7** 已上传（1,508,992 B，wx48bf5ba9bae0bf39，较 `.6` +13,466 B）；生产后端 `/opt/gk/server/dist/ocr` 备份 `backup-dist-D281-20261218/`，覆盖 `ocr-item-box.js` / `ocr-struct.js` / `ocr.service.js` / `ocr.types.js` 并双向 sha256 一致（`2b033b15…` / `e69716ba…` / `bdf75e67…` / `35e4f13e…`）、`gk:gk 644`、重启 `gk-api` active、`:3000` 与 `:8080` `/api/health` 200、生产 `node -e` 验证 `classifyQuestionLine`/`resolveQuestionBoxes` 行为通过、`/tmp/gk-d281` 已清；报告 `docs/reports/自动分题页-拍照直接分题与一题一框序号-D281-20261218.md`。⚠️ 未真机验收、未 push（等思傅指示）。
+
+## D-282（2026-12-18）：自动分题 P2 手动拖拽纠框 + R8 临时裁图回收（P-123）
+
+- **触发（思傅 2026-12-18）**：「进行风险处理，然后进行P2实施」；范围选择 **P2 ＝ 手动拖拽纠框**。
+- **风险处理 R8（临时裁图 + 保存转正，跨前后端）**：
+  ① `server/src/image/image.types.ts` `CropBoxDto` 增 `temp?: boolean`；`image.service.ts#cropByBox` `dto.temp === true` 走 `ingestTemp(cropBuf, 'image/png')`（tmp/、ref_count=0，未保存 24h 由既有孤儿 GC 回收），缺省仍 `ingest` 不变；日志附 ` temp`。
+  ② `server/src/timeline/timeline.service.ts` 新增 `promoteTempKeys` / `promoteTempContent`（复用 `promoteTempFileKey` 口径），保存写路径转正 content 里的 `tmp/` key：`buildPayload`（create/createBatch）与 `update`（合并后）均先 `await promoteTempContent(...)`；字段覆盖 `images` / `question_images` / `answer_images` / `question_inline_figures[].file_key` / `answer_attachments[].file_key`；无 `tmp/` 时零额外 IO；转正失败沿用原 key 不阻断。
+  ③ 前端 `api.ts` `cropBoxHighRes` 参数增 `temp?: boolean`；`recognize` 自动分题裁图传 `temp: true`（⛔ 未保存留永久孤儿；⛔ 保存路径漏转正 → 24h 后题图裂开）。
+- **P2 手动拖拽纠框（纯前端）**：
+  ① `src/lib/question-box-groups.ts` 新增纯函数 `moveBoxBy(box, dx, dy, page)`（保持宽高、页像素位移、夹紧页内）与 `fitAdjustedBox(box, page, minSide=12)`（夹紧页内、反向拖动纠正、最小边；与 `wrongq-box-editor` 的 fit 同口径）。
+  ② `src/components/auto-split-board.tsx`：新增 `onAdjustBox?: (gi, box) => void`；**仅选中框**上渲染手势层（静态 `catchMove` + `onTouchStart/Move/End/Cancel`），框体拖动＝移动、四角 22×22 手柄＝改大小；位移阈值 `DRAG_START_PX=4` 以下当点击；屏幕位移 × `(pw/dispW, ph/dispH)` 换算页像素；`setDrag` 实时预览、抬手才提交；拖后补发 click 用 `suppressClickRef` 吞 80ms；未选中框保持纯 `onClick` 不干扰滚动；提示「选中后可拖动框移动、拖四角改范围」。
+  ③ `pages/recognize/index.tsx`：`handleAutoAdjustBox(gi, box)` 取 `buildDraftBoxGroups(drafts)[gi]`，整数新框写回**同组全部成员** `box`（同坐标 ⇒ 同框同序号、草稿持久化自动带走），`setAutoGroupIdx(gi)`；校验页内与 `x1>x0 && y1>y0`；与别组框完全重合则 toast 拒绝（不静默吞并）；删旧框裁图缓存 `autoCropCacheRef.delete(oldKey)`；只改框 **不动文字、不重跑识别**；`AutoSplitBoard` 传 `onAdjustBox={handleAutoAdjustBox}`；「重新分题」还原自动框。
+- **边界**：不做调研 P2 其余项（多图 page_index / VLM 近似框 / 完整 ImageEditor 精修 / 三处叠加层统一）；不改判定层 / 库表 / 接口契约 / `crop-box` 缺省行为；不宣称真机验收 / 识别提升。
+- **门禁**：新增 `M196` 8 条；修订 `M195 B2/B3`（去掉「无拖拽」负断言、裁图断言加 `temp: true`）。
+- **验证与构建**：见当日日志与 `docs/reports/自动分题纠框与临时裁图回收-D282-20261218.md`；⚠️ 未真机验收、未 push（等思傅指示）。

@@ -31,6 +31,7 @@ import { measureImageSize } from '@/lib/image-measure'
 import { collectDocxImages, dedupeImageKeys } from '@/lib/recognize-image-keys'
 // D-281：「自动分题」页分题框分组（纯函数）
 import { buildDraftBoxGroups, boxToCropRect, circledNumber } from '@/lib/question-box-groups'
+import type { BoxRect } from '@/lib/question-box-groups'
 import { CheckDot } from '@/components/selection-bar'
 import AutoSplitBoard, { type AutoGroupAction } from '@/components/auto-split-board'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
@@ -764,6 +765,34 @@ export default function RecognizePage() {
     setAutoGroupIdx(gi)
   }
 
+  /**
+   * D-282 / P-123（P2 手动拖拽纠框）：把手动调整后的框写回同组全部成员（保持相同坐标 = 仍同框同序号），
+   * 清掉旧框的裁图缓存；「看大图 / 裁出题图」按新框裁图。只改框，不动 OCR 文字、不重跑识别。
+   */
+  const handleAutoAdjustBox = (gi: number, box: BoxRect) => {
+    const groups = buildDraftBoxGroups(drafts)
+    const group = groups[gi]
+    if (!group) return
+    const next: BoxRect = {
+      x0: Math.round(box.x0),
+      y0: Math.round(box.y0),
+      x1: Math.round(box.x1),
+      y1: Math.round(box.y1),
+    }
+    if (!(next.x1 > next.x0 && next.y1 > next.y0)) return
+    if (!(next.x0 >= 0 && next.y0 >= 0 && next.x1 <= (autoPage?.w || 0) && next.y1 <= (autoPage?.h || 0))) return
+    const idxSet = new Set(group.members)
+    autoCropCacheRef.current.delete(`${group.box.x0},${group.box.y0},${group.box.x1},${group.box.y1}`)
+    const oldAny = groups.some((g, i) => i !== gi && g.box.x0 === next.x0 && g.box.y0 === next.y0 && g.box.x1 === next.x1 && g.box.y1 === next.y1)
+    if (oldAny) {
+      // 与另一组框完全重合会合并成一组：不静默吞并，提示往回挪一点
+      Taro.showToast({ title: '调整后的框与另一题完全重合，请挪开一点', icon: 'none' })
+      return
+    }
+    setDrafts((prev) => prev.map((d, i) => (idxSet.has(i) ? { ...d, box: { ...next } } : d)))
+    setAutoGroupIdx(gi)
+  }
+
   /** D-281：对选中框（一道题，含同框小题）执行操作 */
   const handleAutoAction = async (action: AutoGroupAction, gi: number) => {
     const groups = buildDraftBoxGroups(drafts)
@@ -822,7 +851,8 @@ export default function RecognizePage() {
       const cacheKey = `${group.box.x0},${group.box.y0},${group.box.x1},${group.box.y1}`
       let crop = autoCropCacheRef.current.get(cacheKey)
       if (!crop) {
-        const res = await cropBoxHighRes({ image_url: autoSourceUrl, box: rect })
+        // D-282（R8）：自动分题的裁图可能是「只看 / 最后没保存」⇒ temp 临时对象，保存题目时服务端转正，未保存由孤儿 GC 回收
+        const res = await cropBoxHighRes({ image_url: autoSourceUrl, box: rect, temp: true })
         if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
         crop = { key: res.key, url: res.url }
         autoCropCacheRef.current.set(cacheKey, crop)
@@ -3400,6 +3430,7 @@ export default function RecognizePage() {
             onAction={(action, gi) => {
               void handleAutoAction(action, gi)
             }}
+            onAdjustBox={handleAutoAdjustBox}
           />
         ) : (
           <Card className="rounded-2xl border-border p-4 mb-4">

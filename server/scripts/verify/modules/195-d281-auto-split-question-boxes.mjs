@@ -264,12 +264,12 @@ m.test('B1 question-box-groups 纯函数：按相同 box 归组、归一化裁�
   c.ok(circledNumber(1) === '①' && circledNumber(20) === '⑳' && circledNumber(21) === '21', '序号 1→①…20→⑳，超出退回数字')
 })
 
-m.test('B2 AutoSplitBoard：照片叠加框 + 序号条 + 单题操作，只读点选（无拖拽改框）', (c) => {
+m.test('B2 AutoSplitBoard：照片叠加框 + 序号条 + 单题操作（手动纠框已按 D-282 接入，见 M196）', (c) => {
   c.ok(fs.existsSync(path.join(ROOT, BOARD)), `缺少 ${BOARD}`)
   const b = code(BOARD)
   c.ok(/measureImageSize\(imageSrc\)/.test(b), '展示盒尺寸须用 measureImageSize（D-229，不用 getImageInfo）')
   c.ok(!/getImageInfo/.test(b), '不得裸调 getImageInfo')
-  c.ok(/onClick=\{\(e\) => \{[\s\S]{0,120}onSelectGroup\(gi\)/.test(b), '分题框须可点击选中')
+  c.ok(/onClick=\{\(e\) => \{[\s\S]{0,260}onSelectGroup\(gi\)/.test(b), '分题框须可点击选中（D-282：选中框手势层会先拦补发 click）')
   c.ok(/onClick=\{\(\) => onSelectGroup\(gi\)\}/.test(b), '序号条须可点击选中')
   c.ok(/circledNumber\(gi \+ 1\)/.test(b), '框与序号条须用同一序号')
   for (const label of ['编辑文字', '看大图', '裁出题图', '删除本题']) {
@@ -280,7 +280,7 @@ m.test('B2 AutoSplitBoard：照片叠加框 + 序号条 + 单题操作，只读�
   c.ok(/含 \$\{active\.members\.length - 1\} 道小题，同框一起操作/.test(b), '同框多小题须明示一起操作')
   c.ok(/点击拍照 \/ 从相册选择/.test(b), '空态须提供拍照/选图入口')
   c.ok(/重拍 \/ 换图/.test(b) && /编辑裁剪/.test(b) && /重新分题/.test(b), '须有重拍换图/编辑裁剪/重新分题入口')
-  c.ok(!/catchMove|catchTouchMove|onTouchStart/.test(b), '只读点选，不引入拖拽/手势层（手动纠框放 P2）')
+  c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect\) => void/.test(b), 'D-282（P2）：须支持手动纠框回调 onAdjustBox（拖拽细节由 M196 锁）')
 })
 
 m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 api/恢复/清空', (c) => {
@@ -302,7 +302,7 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
   c.ok(/if \(action === 'toggle'\)[\s\S]{0,400}selected: !allSelected/.test(r), '选入/移出收件箱须作用于同框成员')
   c.ok(/if \(action === 'delete'\)[\s\S]{0,400}Taro\.showModal\([\s\S]{0,900}setAutoGroupIdx\(null\)/.test(r),
     '删除本题须确认并清理选中态')
-  c.ok(/cropBoxHighRes\(\{ image_url: autoSourceUrl, box: rect \}\)/.test(r), '裁出题图/看大图须复用 crop-box 高分裁图')
+  c.ok(/cropBoxHighRes\(\{ image_url: autoSourceUrl, box: rect, temp: true \}\)/.test(r), '裁出题图/看大图须复用 crop-box 高分裁图（D-282：temp 临时对象，未保存不留孤儿）')
   c.ok(/action === 'preview'[\s\S]{0,160}Taro\.previewImage\(\{ urls: \[crop\.url\], current: crop\.url \}\)/.test(r),
     '看大图须走原生 previewImage（只查看）')
   c.ok(/question_image_keys: \[crop!\.key\]/.test(r), '裁出题图须写回该组题目题图')

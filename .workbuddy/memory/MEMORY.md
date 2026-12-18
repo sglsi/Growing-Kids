@@ -58,3 +58,6 @@
 
 ## D-281 自动分题页（12-18）
 录入页第 4 模式 `auto`「自动分题」（与快速录入/题答分传/导入文档并列），选图确认即 `runAutoSplit` 直接分题；`paper` 快速录入一行不改。框粒度：**一道大题+小题同框同序号，异题不合并，卷头/节标题不出框**（后端纯函数 `ocr/ocr-item-box.ts`：`classifyQuestionLine` + `resolveQuestionBoxes`，同组回填相同坐标 box；无 page/无 meta/缺坐标/无框不出框，⛔ 拿相邻题顶替）；`recognizeImages(..., { withBoxes })` 单图本地才产框、`recognizeExam` 缓存 `extra: 'boxes-v1'`、返回 `{ items, page? }`；前端 `lib/question-box-groups.ts` + `components/auto-split-board.tsx`（照片叠框+序号条，只读点选，⛔ 触摸拖拽=P2）+ `recognizeAutoSplit`（`attachSourceImageKeys` 回填）；操作：编辑文字/看大图/裁出题图（`cropBoxHighRes` 写 `question_image_keys:[key]`）/移入·移出收件箱/删除本题；草稿 `autoImage/autoPage/autoSourceUrl`。门禁 `M195` 7 条。⛔ 宣称真机验收。
+
+## D-282 自动分题 P2 纠框 + R8 临时裁图（12-18）
+R8：`crop-box` 支持 `temp`（→ `ingestTemp` tmp/ ref_count=0，24h 孤儿 GC），自动分题裁图传 `temp: true`；保存写路径 `timeline` `promoteTempContent`（create/createBatch/update 都转正 content 里 tmp/ key，无 tmp 零 IO）⇒ 未保存不留孤儿、保存后可长存。P2：`question-box-groups` `moveBoxBy`/`fitAdjustedBox`；`auto-split-board` 仅选中框挂手势层（静态 catchMove、框体移动/四角手柄、4px 阈值、抬手 `onAdjustBox`、80ms 吞 click）；`recognize` `handleAutoAdjustBox` 写回同组同坐标、页内校验、重合拒绝、删旧裁图缓存、只改框不改文字不重跑识别。门禁 `M196`；⛔ 多图/VLM/三处统一未做。
