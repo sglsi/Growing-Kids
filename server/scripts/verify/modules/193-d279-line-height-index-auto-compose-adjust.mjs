@@ -90,7 +90,7 @@ m.test('B3 帮助 / 手册 / 说明书（md+html）口径同步', (c) => {
   c.ok(/后台自动完成/.test(userHtml), '说明书 html 须写明后台自动完成')
 })
 
-m.test('C1 合成预览新增「调整」：完整 ImagesEditor 与裁剪共用实例按模式切换', (c) => {
+m.test('C1 合成预览新增「调整」：完整 ImageEditor 与裁剪共用实例按模式切换', (c) => {
   const lib = code(LIB)
   c.ok(/Wand/.test(lib) && /label="调整"/.test(lib) && /openAdjustEditor/.test(lib), '预览工具条须有「调整」入口')
   c.ok(/const \[editorMode, setEditorMode\] = useState<'crop' \| 'adjust' \| null>\(null\)/.test(lib), '须有 crop/adjust 模式状态')
