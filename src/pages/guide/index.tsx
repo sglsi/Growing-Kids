@@ -1,11 +1,14 @@
 import { useState } from 'react'
-import { View, Text, ScrollView } from '@tarojs/components'
+import { View, Text, ScrollView, Image } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { useFontScaleClass } from '@/services/font-scale'
 import { BRAND_TEXT } from '@/lib/theme'
 import { resetOnboarding } from '@/lib/onboarding-store'
+import helpInputImg from '@/assets/help/flow-input.png'
+import helpExportImg from '@/assets/help/flow-export.png'
+import helpReviewImg from '@/assets/help/flow-review.png'
 import {
   HELP_TASKS,
   HELP_TOPIC_IDS,
@@ -94,14 +97,46 @@ const SECTIONS: Section[] = [
   },
 ]
 
-/** 任务卡：一句话 / 步骤 / 做完的样子 / 常见卡点（默认收起）/ 常见问题（默认收起）/ 去这里 */
+/**
+ * D-277（GK-SRS-25 P3 / §10）：关键任务卡配的静态示意图，只做 3 张（拍照框选 / 汇总三入口 / 复习安排）。
+ * - 图与文案的对应关系只在本页维护：`help-content.ts` 保持纯数据（Node 侧门禁可直接加载，不 import 图片）；
+ * - 体积上限 300KB（本组 3 张合计约 229KB），alt 用文字复述图意，图挂了也能读懂步骤。
+ */
+const HELP_FIGURES: Partial<Record<HelpTopic, { src: string; alt: string; caption: string }>> = {
+  input: {
+    src: helpInputImg,
+    alt: '拍照后系统自动框出题目，只勾选要存的题；识别不准可先点「只存图」',
+    caption: '图：框选要存的题；识别不准可先「只存图」',
+  },
+  export: {
+    src: helpExportImg,
+    alt: '三个汇总入口都通往同一张汇总页，选好用途和格式后成品存进复习本「我的文档」',
+    caption: '图：三个入口都能汇总；成品进复习本「我的文档」',
+  },
+  review: {
+    src: helpReviewImg,
+    alt: '到期后点「开始复习」，做对往后推一档，做错回到第二天并顺手记错因',
+    caption: '图：做对往后推一档，做错回到第二天重来',
+  },
+}
+
+/** 任务卡：一句话 / 示意图（有则显示）/ 步骤 / 做完的样子 / 常见卡点（默认收起）/ 常见问题（默认收起）/ 去这里 */
 function TaskCard({ t, onGo }: { t: HelpTask; onGo: (t: HelpTask) => void }) {
   const [showPitfalls, setShowPitfalls] = useState(false)
   const [showFaq, setShowFaq] = useState(false)
+  const fig = HELP_FIGURES[t.topic]
   return (
     <View id={`help-${t.topic}`} className="mt-5 rounded-2xl border border-border p-4">
       <Text className="block text-base font-semibold text-foreground">{t.title}</Text>
       <Text className="mt-1 block text-sm font-medium text-foreground">{t.lead}</Text>
+      {fig ? (
+        <View className="mt-3">
+          <View className="rounded-xl border border-border overflow-hidden">
+            <Image className="block w-full" src={fig.src} mode="widthFix" ariaLabel={fig.alt} />
+          </View>
+          <Text className="mt-1 block text-sm text-muted-foreground">{fig.caption}</Text>
+        </View>
+      ) : null}
       {t.steps.map((s, i) => (
         <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">{`${i + 1}. ${s}`}</Text>
       ))}

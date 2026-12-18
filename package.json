@@ -44,7 +44,9 @@
     "release:revert": "node scripts/release-check.mjs --revert",
     "ocr:gt": "cd server && node scripts/ocr-gt/run.mjs",
     "ocr:gt:gen": "cd server && node scripts/ocr-gt/gen.mjs",
-    "ocr:gt:baseline": "cd server && node scripts/ocr-gt/run.mjs --update-baseline"
+    "ocr:gt:baseline": "cd server && node scripts/ocr-gt/run.mjs --update-baseline",
+    "manual:sync": "node scripts/manual-from-help.mjs",
+    "manual:check": "node scripts/manual-from-help.mjs --check"
   },
   "lint-staged": {
     "src/**/*.{js,jsx,ts,tsx,css}": [
