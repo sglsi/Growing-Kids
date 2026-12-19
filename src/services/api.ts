@@ -21,6 +21,7 @@ import { runJob } from '@/services/jobs'
 import { tryMeasureImageSize } from '@/lib/image-measure'
 // D-278：整卷识别结果补来源图 key（纯函数，Node 门禁可单编直跑）
 import { attachSourceImageKeys } from '@/lib/recognize-image-keys'
+import { collapseAutoSplitItems } from '@/lib/question-box-groups'
 import type {
   ApiEnvelope, Paged, TimelineItem, Subject, LibraryDoc, DocItem, Overview, GradeScope,
   SimilarItem, ReviewPlan, ReviewSummary, AnswerAttachment, AnswerSource, ErrorAnalysis, DocumentFolder,
@@ -1497,10 +1498,13 @@ export async function recognizeAutoSplit(fileOrFiles: string | string[], subject
   const pages = rawPages.length === ups.length && rawPages.every(Boolean)
     ? (rawPages as Array<{ w: number; h: number }>)
     : undefined
-  // D-278 口径沿用：未裁出本题题图前，题面图默认挂本次上传的来源图；多图按 page_index 各挂各页
+  // D-283 口径沿用：未裁出本题题图前，题面图默认挂本次上传的来源图；多图按 page_index 各挂各页
   const withKeys = pages ? attachSourceImageKeys(items, keys) : attachSourceImageKeys(items, ups[0].key)
+  // D-284：自动分题按框归并 —— 同一框（含大题与小题）合并为一个 item、丢掉无框短噪点，
+  // 让「识别结果 N 题」与框/序号一一对应（快速录入走 recognizePaper，不受影响）。
+  const collapsed = collapseAutoSplitItems(withKeys)
   return {
-    items: withKeys,
+    items: collapsed,
     page,
     pages,
     sourceKeys: keys,

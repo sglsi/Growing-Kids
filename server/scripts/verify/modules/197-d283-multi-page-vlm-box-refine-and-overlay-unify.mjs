@@ -111,8 +111,8 @@ m.test('A1 后端接线：多图 page_index / pages 仅齐全时产 / boxes-v2 /
     && /const res = resolveVlmBoxes\(\{[\s\S]{0,200}items,[\s\S]{0,100}regions: loc\.text_regions,[\s\S]{0,80}layout: loc\.layout,[\s\S]{0,100}\.\.\.\(multi \? \{ pages: loc\.pages \} : \{ page: loc\.page \}\)/.test(svc),
     'VLM 语义切分路径须调 resolveVlmBoxes（R4）')
   c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'VLM 切分结果须经 vlmOut 补框')
-  const cacheV2 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v2' \}\)/g) || []).length
-  c.ok(cacheV2 === 2 && !/boxes-v1/.test(svc), `exam 缓存键须升 boxes-v2（实际 ${cacheV2} 处）`)
+  const cacheV3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v3' \}\)/g) || []).length
+  c.ok(cacheV3 === 2 && !/boxes-v1/.test(svc), `exam 缓存键须升 boxes-v3（D-283 升 boxes-v2；D-284 重排 OCR 行后再升一版；实际 ${cacheV3} 处）`)
 })
 
 m.test('A2 resolveQuestionBoxes 多页：按页归属、同坐标不同页各自成框、跨页不出框、图形块同页并入', async (c) => {

@@ -237,8 +237,8 @@ m.test('A3 后端接线：逐题行归属、单图 page、box 回填、缓存 bo
   c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'D-283（R4）：VLM 切分结果须经 vlmOut 补近似框')
   const examCalls = (svc.match(/recognizeImages\(urls, EXAM_TASK, \{ withBoxes: true \}\)/g) || []).length
   c.ok(examCalls === 2, 'recognizeExam 与 recognizeExamByUrls 均须开启 withBoxes（实际 ' + examCalls + '）')
-  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v2' \}\)/g) || []).length
-  c.ok(extraCalls === 2, 'exam 缓存键须加 boxes-v2（D-283：避免旧无框/无 page_index 缓存回放）（实际 ' + extraCalls + '）')
+  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v3' \}\)/g) || []).length
+  c.ok(extraCalls === 2, 'exam 缓存键须为 boxes-v3（D-283 升 boxes-v2；D-284 因 OCR 行按阅读序重排再升 boxes-v3）（实际 ' + extraCalls + '）')
   c.ok(/async recognizeExam\([\s\S]{0,260}page\?: \{ w: number; h: number \}[\s\S]{0,120}pages\?: Array<\{ w: number; h: number \}>/.test(svc),
     'recognizeExam 返回类型须带 page 与 pages')
 })
@@ -338,7 +338,9 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
   c.ok(/for \(const f of files\)[\s\S]{0,120}uploadFile\(f\)/.test(api), 'D-283：多图须串行上传（下标 = page_index）')
   c.ok(/rawPages\.length === ups\.length && rawPages\.every\(Boolean\)/.test(api), 'D-283：pages 仅在逐页尺寸齐全时采用')
   c.ok(/const withKeys = pages \? attachSourceImageKeys\(items, keys\)/.test(api), 'D-283：多图来源图 key 须按 page_index 各挂各页')
-  c.ok(/return \{[\s\S]{0,80}items: withKeys,[\s\S]{0,120}page,[\s\S]{0,60}pages,[\s\S]{0,80}sourceKeys: keys,[\s\S]{0,60}sourceUrls: urls,[\s\S]{0,60}sourceKey: ups\[0\]\.key,[\s\S]{0,60}sourceUrl: ups\[0\]\.url,/.test(api),
+  c.ok(/const collapsed = collapseAutoSplitItems\(withKeys\)/.test(api),
+    'D-284：自动分题结果须按框归并（同一框的题干+小题合并为一个 item、丢无框短噪点）')
+  c.ok(/return \{[\s\S]{0,80}items: collapsed,[\s\S]{0,120}page,[\s\S]{0,60}pages,[\s\S]{0,80}sourceKeys: keys,[\s\S]{0,60}sourceUrls: urls,[\s\S]{0,60}sourceKey: ups\[0\]\.key,[\s\S]{0,60}sourceUrl: ups\[0\]\.url,/.test(api),
     'recognizeAutoSplit 须返回 items/page/pages/sourceKeys/sourceUrls（保留 sourceKey/sourceUrl 兼容）')
   c.ok(/export async function recognizePaper\(filePath: string, subjectId: string\)/.test(api), '快速录入使用的 recognizePaper 签名须保持')
 })

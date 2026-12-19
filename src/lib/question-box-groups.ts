@@ -198,3 +198,101 @@ export function circledNumber(n: number): string {
   if (Number.isInteger(n) && n >= 1 && n <= CIRCLED.length) return CIRCLED[n - 1]
   return String(n)
 }
+
+// ---------------- D-284：自动分题结果按框归并（一框一题，含小题合并） ----------------
+
+type AutoMergeFields = {
+  question_content?: string
+  stem?: string
+  wrong_answer?: string
+  answer_content?: string
+  solution?: string
+  question_image_keys?: string[]
+  answer_image_keys?: string[]
+  box?: unknown
+  page_index?: number
+  parent_index?: number | null
+  level?: number
+}
+
+function joinTextFields<T extends AutoMergeFields>(members: T[], key: keyof AutoMergeFields): string {
+  const parts: string[] = []
+  for (const m of members) {
+    const v = m[key]
+    if (typeof v === 'string') {
+      const t = v.trim()
+      if (t) parts.push(t)
+    }
+  }
+  return parts.join('\n')
+}
+
+function uniqueKeys<T extends AutoMergeFields>(members: T[], key: 'question_image_keys' | 'answer_image_keys'): string[] {
+  const out: string[] = []
+  for (const m of members) {
+    const list = m[key]
+    if (!Array.isArray(list)) continue
+    for (const raw of list) {
+      const k = String(raw || '').trim()
+      if (k && !out.includes(k)) out.push(k)
+    }
+  }
+  return out
+}
+
+function mergeGroupMembers<T extends AutoMergeFields>(members: T[]): T {
+  if (members.length === 1) return { ...members[0] }
+  const out: Record<string, unknown> = { ...members[0] }
+  const q = joinTextFields(members, 'question_content')
+  if (q) out.question_content = q
+  for (const k of ['wrong_answer', 'answer_content', 'solution'] as const) {
+    const v = joinTextFields(members, k)
+    if (v) out[k] = v
+  }
+  const qKeys = uniqueKeys(members, 'question_image_keys')
+  if (qKeys.length) out.question_image_keys = qKeys
+  const aKeys = uniqueKeys(members, 'answer_image_keys')
+  if (aKeys.length) out.answer_image_keys = aKeys
+  out.parent_index = null
+  out.level = 1
+  return out as unknown as T
+}
+
+/** 无框且无中文的极短碎片（页码 / 空括号等 OCR 噪点）：整页已有框时丢弃，不当作一道题 */
+function isJunkUnboxedItem(it: AutoMergeFields): boolean {
+  const text = String(it.question_content || it.stem || '').trim()
+  return !/[\u4e00-\u9fa5]/.test(text) && text.replace(/\s+/g, '').length < 6
+}
+
+/**
+ * D-284（思傅 2026-12-19 实测报障）：「自动分题」结果按框归并成一框一题。
+ *
+ * 后端 `structureLocalItems` 会把大题下的小问（（1）（2）…）切成独立 items（快速录入需要层级），
+ * 但自动分题页以「框 = 一道题 = 一个序号」呈现；若不归并，界面会出现「上面框 5 道、下面识别结果 7 题」
+ * 且最后一道大题被拆成「题干 + （1） + （2）」3 题。本函数只在自动分题接口结果上调用（快速录入不动）：
+ *  - 同一框（同页 + 同坐标）的全部成员合并成一个 item：题干与小题文字按序用换行拼接，图片 key 去重，
+ *    保留首成员（题号 / box / page_index 等），`parent_index` 置空、`level=1`；
+ *  - 无框条目：短噪点（无中文且 < 6 字，如页码 `4` / 空括号 `()`）丢弃；有实质文字的保留（不丢用户内容）；
+ *  - 整页都没有框（框定位整体降级）→ 原样返回，不丢任何条目（无框仍可编辑）。
+ */
+export function collapseAutoSplitItems<T extends AutoMergeFields>(items: T[]): T[] {
+  if (!Array.isArray(items) || !items.length) return []
+  const groups = buildDraftBoxGroups(items)
+  if (!groups.length) return items.slice()
+  const groupOf = new Map<number, DraftBoxGroup>()
+  for (const g of groups) {
+    for (const mi of g.members) groupOf.set(mi, g)
+  }
+  const out: T[] = []
+  items.forEach((it, i) => {
+    const g = groupOf.get(i)
+    if (g) {
+      if (g.root !== i) return
+      out.push(mergeGroupMembers(g.members.map((mi) => items[mi])))
+      return
+    }
+    if (isJunkUnboxedItem(it)) return
+    out.push(it)
+  })
+  return out
+}

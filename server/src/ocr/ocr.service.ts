@@ -4,11 +4,14 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common'
-import { LLMClient, FetchClient, Config, type ContentPart } from '../ai/llm-provider'
 import * as http from 'http'
 import * as https from 'https'
 import { execFileSync } from 'child_process'
 import sharp from 'sharp'
+import {
+  Document, Packer, Paragraph, TextRun, ImageRun, HeadingLevel, AlignmentType, Footer, PageNumber,
+} from 'docx'
+import { LLMClient, FetchClient, Config, type ContentPart } from '../ai/llm-provider'
 import { toGuiPython } from './python-gui'
 import { OcrCacheService, contentHashFromRef, type OcrCacheRef, type OcrCacheKind } from './ocr-cache.service'
 import { StorageService } from '../storage/storage.service'
@@ -35,11 +38,8 @@ import { extractDocContent } from './pdf-tool'
 import { EnvRecoveryService } from './env-recovery.service'
 import { getDiagnoseProbeBuffer } from './diagnose-probe'
 import { inferHierarchy as inferHierarchyRules, linkHierarchy } from './ocr-hierarchy'
-import { structureLocalItems, type LocalStructResult } from './ocr-struct'
+import { structureLocalItems, orderRegionsForReading, type LocalStructResult } from './ocr-struct'
 import { resolveQuestionBoxes, resolveVlmBoxes } from './ocr-item-box'
-import {
-  Document, Packer, Paragraph, TextRun, ImageRun, HeadingLevel, AlignmentType, Footer, PageNumber,
-} from 'docx'
 
 const MODEL = 'doubao-seed-2-0-pro-260215'
 
@@ -84,9 +84,13 @@ function ppsv3RegionBox(t: Ppsv3TextRegion): OcrBox {
  *  - layout：PP-StructureV3 版面块（label/bbox/content），比 2.x 更语义化
  */
 export function ppsv3ToLocal(r: Ppsv3Result): LocalOcrResult {
-  const regions: LocalOcrTextRegion[] = (r.text_regions ?? [])
+  const rawRegions: LocalOcrTextRegion[] = (r.text_regions ?? [])
     .filter((t) => (t.text || '').trim().length > 0)
     .map((t) => ({ text: t.text, box: ppsv3RegionBox(t), score: t.score ?? 0 }))
+  const layout: LocalOcrLayoutBlock[] = (r.blocks ?? []).map((b) => ({ type: b.label ?? 'text', box: b.bbox, text: b.content }))
+  // D-284：text_regions 是检测序（同行左右碎片/跨题碎片会乱序）→ 按版面块阅读序重排，
+  // raw_text 与 text_regions 用同一顺序，保证 structureLocalItems 切题与分题框逐行对应。
+  const regions = orderRegionsForReading(rawRegions, layout)
   const rawFromRegions = regions.map((x) => x.text).join('\n')
   const rawFromBlocks = (r.blocks ?? []).map((b) => b.content).filter(Boolean).join('\n')
   const conf = regions.length ? regions.reduce((s, x) => s + (x.score ?? 0), 0) / regions.length : 0
@@ -98,7 +102,7 @@ export function ppsv3ToLocal(r: Ppsv3Result): LocalOcrResult {
   return {
     raw_text: rawFromRegions || rawFromBlocks,
     text_regions: regions,
-    layout: (r.blocks ?? []).map((b) => ({ type: b.label ?? 'text', box: b.bbox, text: b.content })),
+    layout,
     tables: [],
     formulas: [],
     confidence: conf,
@@ -798,8 +802,8 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     force = false,
   ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
     if (!imageKeys?.length) throw new BadRequestException('image_keys 不能为空')
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2（多图 page_index + VLM 近似框，避免回放旧无框结果）
-    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v2' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3（OCR 行按阅读序重排，避免回放旧乱序框/拆题结果）
+    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v3' })
     if (ref) {
       const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
       if (hit) return hit
@@ -818,8 +822,8 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
   ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
     if (!urls?.length) throw new BadRequestException('urls 不能为空')
     void subjectId
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2（多图 page_index + VLM 近似框）
-    const ref = this.refsFor('exam', urls, { extra: 'boxes-v2' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3（OCR 行按阅读序重排）
+    const ref = this.refsFor('exam', urls, { extra: 'boxes-v3' })
     if (ref) {
       const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
       if (hit) return hit

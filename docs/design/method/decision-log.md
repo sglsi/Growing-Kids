@@ -11056,3 +11056,13 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **边界**：不做单张多页 PDF 的 `page_index`（多图＝一页一张、≤9 张）；不做模型级 VLM 切分；不改判定层 / 库表 / 接口契约 / `crop-box` 缺省行为 / 像素与导出 / 错题圈定与题号提取交互；不宣称真机验收 / 识别提升。
 - **门禁**：新增 `M197` 10 条（A1 接线 / A2 多页纯函数 / A3 VLM 纯函数 / B1 分组页前缀 / B2 rect01ToBox 往返 / B3 角点与框内命中 / B4 错题圈定复用 / B5 前端多页与题图精修 / B6 attachSourceImageKeys 多页 / C1 台账文档）；修订 `M195 A3/B2/B3`、`M196 B4` 以匹配 D-283 新形状。
 - **验证与构建（2026-12-19）**：见报告 `docs/reports/自动分题P2其余项-多图分页与VLM近似框与题图精修与叠加层统一-D283-20261219.md` 与当日日志。⚠️ 未真机验收、未 push（等思傅指示）。
+
+## D-284（2026-12-19）：自动分题实测修复 —— OCR 行按阅读序重排 · 首噪点不成题 · 自动分题按框归并（P-125）
+
+- **触发（思傅 2026-12-19）**：实测样张（最近题目最新一条，828×1171，`04e5…/display.webp`）报 3 个现象：最上面题目未检出；页面 5 道题只显示 4 个框且第 4 框把 1–3 题都包住；下方识别结果 7 题（含最上面未框选那题，末题 2 问连同题干拆 3 题）。
+- **根因 1（OCR 行检测序非阅读序）**：PPSV3 `text_regions` 同行左右碎片乱序（右半行排到题号行前、第 6 题同行分式碎片排在题号行前）→ `structureLocalItems` 按行切题时顶题题号行起新题、上一题吞下一题首行、末题拆 3 项、框跨题重叠。修：`ocr-struct.ts` 新增纯函数 `orderRegionsForReading(regions, layout)`（按 `layout` 版面块阅读序分桶——行按最大交叠归块；块内按 y 行分组 `|y0-row.y0|≤max(8, min(h,row.h)*0.6)`、同行 x0 左→右；未归块碎片排块前；无版面整页按行序；只变顺序不改坐标）；`ppsv3ToLocal` 先建 `layout` 再重排，`raw_text` 由重排后 regions 生成、`text_regions` 同序（逐行对应）；exam 缓存键升 **`boxes-v3`**（⛔ 回放旧乱序框缓存）。
+- **根因 2（开头短噪点）**：排序后最前仍有 `()\n4` 无中文噪点块；`structureLocalItems` 仅在已有上一题时并碎片 ⇒ 开头噪点单独成 item（无框计数）。修：开头（`merged.length===0`）无中文且去空白 <6 字直接跳过，不单独成题（含中文标题不丢）。
+- **根因 3（一框多 items 计数不一致）**：`structureLocalItems` 为快速录入保留小题切分（22 题干 + (1) + (2) = 3 items），自动分题以「框=一道题=一个序号」呈现 ⇒ 框 5 个、下方 7 题。修：前端 `question-box-groups.ts` 新增纯函数 `collapseAutoSplitItems(items)`：整页无框原样返回；同框（同页+同坐标，复用 `buildDraftBoxGroups`）成员合并为一个 item（`question_content` 按序换行拼接、`wrong_answer/answer_content/solution` 非空拼接、题图/答案 key 去重、保留首成员 box/page_index、`level=1`、`parent_index=null`）；无框短噪点（无中文 <6 字）丢弃，实质无框文字保留；不同页同坐标不并。仅 `api.recognizeAutoSplit` 挂 key 后调用；`recognizePaper`（快速录入）一行不改。
+- **实测重放（夹具 `server/scripts/verify/fixtures/d284-auto-split-ppsv3.json`）**：重排后 `structureLocalItems` 7 items（顶题 `6、若a为整数…` 在首；末题仍 22+(1)+(2)）；`resolveQuestionBoxes` 7 项全部有框且 5 组框两两不重叠：顶题 y58–187 / 5题 y191–463 / 6题 y478–551 / 16题 y563–785 / 22题 y819–1144（22 框不再覆盖 1–3 题）；`collapseAutoSplitItems` 后 5 题 ↔ 5 框（末题含 `22.小明…` + `（1）` + `（2）`）。
+- **门禁**：新增 `M198` 6 条（A1 接线 / A2 实测样张重放 / A3 首噪点 / B1 归并纯函数 / B2 前端仅自动分题调用 / C1 台账文档）；修订 `M195 A3/B3`、`M197 A1`（`boxes-v3`、`collapseAutoSplitItems`）。
+- **验证与构建（2026-12-19）**：见报告 `docs/reports/自动分题实测修复-OCR阅读序与按框归并-D284-20261219.md` 与当日日志。⚠️ 未真机验收、未 push（等思傅指示）。

@@ -86,6 +86,100 @@ function toLines(rawText: string, regions?: LocalOcrTextRegion[]): string[] {
   return fromRegions.length ? fromRegions : fromText
 }
 
+type Quad = [number, number, number, number]
+
+function boxQuad(box: unknown): Quad | null {
+  if (!Array.isArray(box) || box.length < 4) return null
+  const nums = box.slice(0, 4).map((v) => Number(v))
+  if (!nums.every((v) => Number.isFinite(v))) return null
+  const [x0, y0, x1, y1] = nums
+  return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]
+}
+
+function overlapArea(a: Quad, b: Quad): number {
+  const w = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]))
+  const h = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]))
+  return w * h
+}
+
+/** 块内排序：先按行（中心 y 相近的同一行），同行再从左到右；避免多栏/同一行被拆成碎片时乱序 */
+function sortRegionsInBlock<T extends { box?: unknown }>(list: T[]): T[] {
+  const withRect = list
+    .map((r) => ({ r, rect: boxQuad((r as { box?: unknown })?.box) }))
+    .filter((x): x is { r: T; rect: Quad } => !!x.rect)
+    .sort((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0])
+  const rows: Array<{ y0: number; h: number; items: Array<{ r: T; rect: Quad }> }> = []
+  for (const it of withRect) {
+    const y0 = it.rect[1]
+    const h = it.rect[3] - it.rect[1]
+    const row = rows[rows.length - 1]
+    if (row && Math.abs(y0 - row.y0) <= Math.max(8, Math.min(h, row.h) * 0.6)) {
+      row.items.push(it)
+    } else {
+      rows.push({ y0, h, items: [it] })
+    }
+  }
+  const out: T[] = []
+  for (const row of rows) {
+    row.items.sort((a, b) => a.rect[0] - b.rect[0])
+    for (const it of row.items) out.push(it.r)
+  }
+  return out
+}
+
+/**
+ * D-284：把 OCR 行区域排成**阅读顺序**（供 `structureLocalItems` 按行切题前统一行序）。
+ *
+ * 根因（思傅 2026-12-19 实测图）：`PPSV3.text_regions` 是检测顺序而非阅读序——
+ * 同一行左右碎片会乱序（右半行排到题号行之前）、下一题首行碎片排到上一题里：
+ *  - 导致顶题题号行被当成新题、题面被拆成两题；上一题把下一题首行吞进去（框越界重叠）；
+ *  - 或最后一道大题的前两小问被拆成 3 题。
+ * 规则：优先按版面块（`layout` 数组即 PP-StructureV3 的阅读序）顺序，行按最大交叠归入所属块；
+ * 块内按 y 行分组、同行从左到右；未归入任何块的碎片排在块前（按 y/x）；无版面时整页按行排序。
+ * 只改变顺序，不增删区域、不改坐标；`raw_text` 与 `text_regions` 用同一顺序保证逐行对应。
+ */
+export function orderRegionsForReading<T extends { box?: unknown }>(
+  regions: T[],
+  layout?: Array<{ box?: unknown }>,
+): T[] {
+  if (!Array.isArray(regions) || regions.length <= 1) return Array.isArray(regions) ? regions.slice() : []
+  const blockQuads = (layout || []).map((b) => boxQuad((b as { box?: unknown })?.box))
+  const hasBlocks = blockQuads.some(Boolean)
+  const withoutBox = regions.filter((r) => !boxQuad((r as { box?: unknown })?.box))
+  if (!hasBlocks) {
+    return [...sortRegionsInBlock(regions), ...withoutBox]
+  }
+  const buckets = new Map<number, T[]>()
+  for (const r of regions) {
+    const rect = boxQuad((r as { box?: unknown })?.box)
+    if (!rect) continue
+    let best = -1
+    let bestArea = 0
+    for (let bi = 0; bi < blockQuads.length; bi++) {
+      const bb = blockQuads[bi]
+      if (!bb) continue
+      const area = overlapArea(rect, bb)
+      if (area > bestArea) {
+        bestArea = area
+        best = bi
+      }
+    }
+    const list = buckets.get(best)
+    if (list) list.push(r)
+    else buckets.set(best, [r])
+  }
+  const out: T[] = []
+  const unmatched = buckets.get(-1)
+  if (unmatched?.length) out.push(...sortRegionsInBlock(unmatched))
+  for (let bi = 0; bi < blockQuads.length; bi++) {
+    if (!blockQuads[bi]) continue
+    const list = buckets.get(bi)
+    if (list?.length) out.push(...sortRegionsInBlock(list))
+  }
+  out.push(...withoutBox)
+  return out
+}
+
 /** 判断该行是否开启一道新题：行首带题号，且不是选项行（A. B. C. D.） */
 function isQuestionStart(line: string): boolean {
   const p = parseQuestionNumber(line)
@@ -133,7 +227,7 @@ export function structureLocalItems(rawText: string, opts: StructureOptions = {}
   }
   if (cur.trim()) blocks.push({ text: cur.trim(), lineIdxs: curLineIdxs })
 
-  // 合并过短碎片到上一块（行归属一并合并）
+  // 合并过短碎片到上一块（行归属一并合并）；D-284：开头无中文的短噪点（页码 / 空括号等）不单独成题
   const merged: { text: string; lineIdxs: number[] }[] = []
   for (const b of blocks) {
     const meaningful = /[\u4e00-\u9fa5]/.test(b.text) && b.text.length >= 6
@@ -141,6 +235,8 @@ export function structureLocalItems(rawText: string, opts: StructureOptions = {}
       const prev = merged[merged.length - 1]
       prev.text += `\n${b.text}`
       prev.lineIdxs = prev.lineIdxs.concat(b.lineIdxs)
+    } else if (!meaningful && !/[\u4e00-\u9fa5]/.test(b.text) && b.text.replace(/\s+/g, '').length < 6) {
+      continue
     } else {
       merged.push({ text: b.text, lineIdxs: b.lineIdxs.slice() })
     }
