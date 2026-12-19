@@ -21,7 +21,7 @@ import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
 import { circledNumber, moveBoxBy, fitAdjustedBox, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
 
-export type AutoGroupAction = 'edit' | 'toggle' | 'crop' | 'preview' | 'delete'
+export type AutoGroupAction = 'edit' | 'toggle' | 'crop' | 'preview' | 'delete' | 'refine'
 
 type DragMode = 'move' | 'tl' | 'tr' | 'bl' | 'br'
 
@@ -35,6 +35,11 @@ interface AutoSplitBoardProps {
   page?: { w: number; h: number }
   groups: DraftBoxGroup[]
   activeGroup: number | null
+  /**
+   * D-283 / P-124（多图/多页）：各组在**全部页**中的全局序号（1 起；缺省按 groups 下标 gi+1）。
+   * 多页时第 2 页的①接着第 1 页往下编号，与草稿卡片序号一致。
+   */
+  groupNumbers?: number[]
   busy: boolean
   /** 本次是否已识别出文字结果（无框时用于区分「没分出题」与「有文字但没定位到框」） */
   hasDrafts: boolean
@@ -96,6 +101,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     page,
     groups,
     activeGroup,
+    groupNumbers,
     busy,
     hasDrafts,
     activeAllSelected,
@@ -153,6 +159,11 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const canPlace = !!imageSrc && pw > 0 && ph > 0
   const active = activeGroup !== null ? groups[activeGroup] : undefined
   const canAdjust = !!onAdjustBox && !busy && canPlace
+  /** D-283：多页全局序号（缺省 gi+1） */
+  const groupNo = (gi: number): number => {
+    const v = groupNumbers ? groupNumbers[gi] : 0
+    return v && v > 0 ? v : gi + 1
+  }
 
   const onDragStart = (gi: number, mode: DragMode, e: any) => {
     if (!canAdjust || activeGroup !== gi) return
@@ -316,7 +327,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                               color: isActive ? BRAND_FOREGROUND : BRAND_TEXT,
                             }}
                           >
-                            {circledNumber(gi + 1)}
+                            {circledNumber(groupNo(gi))}
                           </Text>
                         </View>
                       </View>
@@ -434,7 +445,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                         className="block text-xs whitespace-nowrap"
                         style={{ color: isActive ? BRAND_FOREGROUND : BRAND_TEXT, fontWeight: isActive ? 600 : 400 }}
                       >
-                        {circledNumber(gi + 1)}
+                        {circledNumber(groupNo(gi))}
                         {g.members.length > 1 ? `·${g.members.length}小题` : ''}
                       </Text>
                     </View>
@@ -448,13 +459,14 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
           {activeGroup !== null && active && !busy ? (
             <View className="mt-3 rounded-xl border border-border p-3">
               <Text className="block text-sm font-medium text-foreground">
-                已选 {circledNumber(activeGroup + 1)}
+                已选 {circledNumber(groupNo(activeGroup))}
                 {active.members.length > 1 ? `（含 ${active.members.length - 1} 道小题，同框一起操作）` : ''}
               </Text>
               <View className="flex flex-row flex-wrap gap-2 mt-2">
                 <ActionChip label="编辑文字" onTap={() => onAction('edit', activeGroup)} />
                 <ActionChip label="看大图" onTap={() => onAction('preview', activeGroup)} />
                 <ActionChip label="裁出题图" onTap={() => onAction('crop', activeGroup)} />
+                <ActionChip label="调整题图" onTap={() => onAction('refine', activeGroup)} />
                 <ActionChip
                   label={activeAllSelected ? '移出收件箱' : '选入收件箱'}
                   onTap={() => onAction('toggle', activeGroup)}
@@ -462,7 +474,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                 <ActionChip label="删除本题" danger onTap={() => onAction('delete', activeGroup)} />
               </View>
               <Text className="block text-xs text-muted-foreground mt-2">
-                拖动框可移位置，拖四角可改范围；纠框只影响本题框（看大图 / 裁出题图按新框），不改文字
+                拖动框可移位置，拖四角可改范围；纠框只影响本题框（看大图 / 裁出题图按新框），不改文字。「调整题图」可用完整编辑器裁剪 / 旋转 / 灰度 / 高清后再设为本题题图
               </Text>
             </View>
           ) : null}

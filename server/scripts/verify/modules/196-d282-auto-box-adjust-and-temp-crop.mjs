@@ -173,8 +173,8 @@ m.test('B4 recognize 页：handleAutoAdjustBox 写回同组同坐标、页内校
   const end = r.indexOf('const handleAutoAction = async', start)
   c.ok(start > 0 && end > start, 'handleAutoAdjustBox 须位于 handleAutoAction 之前')
   const body = r.slice(start, end)
-  c.ok(/const groups = buildDraftBoxGroups\(drafts\)/.test(body) && /const idxSet = new Set\(group\.members\)/.test(body),
-    '须按当前分组把新框写回同组全部成员')
+  c.ok(/const groups = buildDraftBoxGroups\(drafts, autoActivePage\)/.test(body) && /const idxSet = new Set\(group\.members\)/.test(body),
+    '须按当前页分组把新框写回同组全部成员')
   c.ok(/Math\.round\(box\.x0\)/.test(body) && /Math\.round\(box\.x1\)/.test(body), '新框须取整（同框坐标字符串一致）')
   c.ok(/next\.x1 > next\.x0 && next\.y1 > next\.y0/.test(body), '须拒绝退化框')
   c.ok(/next\.x1 <= \(autoPage\?\.w \|\| 0\) && next\.y1 <= \(autoPage\?\.h \|\| 0\)/.test(body), '须校验框在页内')

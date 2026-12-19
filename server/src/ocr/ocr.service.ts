@@ -36,7 +36,7 @@ import { EnvRecoveryService } from './env-recovery.service'
 import { getDiagnoseProbeBuffer } from './diagnose-probe'
 import { inferHierarchy as inferHierarchyRules, linkHierarchy } from './ocr-hierarchy'
 import { structureLocalItems, type LocalStructResult } from './ocr-struct'
-import { resolveQuestionBoxes } from './ocr-item-box'
+import { resolveQuestionBoxes, resolveVlmBoxes } from './ocr-item-box'
 import {
   Document, Packer, Paragraph, TextRun, ImageRun, HeadingLevel, AlignmentType, Footer, PageNumber,
 } from 'docx'
@@ -249,17 +249,20 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         if (r) results.push(ppsv3ToLocal(r))
       }
       if (!results.length) return null
+      const allHavePage = results.every((r) => !!r.page && r.page.w > 0 && r.page.h > 0)
       return {
         raw_text: results.map((r) => r.raw_text).join('\n\n'),
-        layout: results.flatMap((r) => r.layout),
-        text_regions: results.flatMap((r) => r.text_regions),
+        // D-283 / P-124（多图/多页）：逐图打 page_index（0 起），供分题框按页归属与按页坐标解析
+        layout: results.flatMap((r, pi) => r.layout.map((b) => ({ ...b, page_index: pi }))),
+        text_regions: results.flatMap((r, pi) => r.text_regions.map((t) => ({ ...t, page_index: pi }))),
         tables: results.flatMap((r) => r.tables as unknown[]),
         formulas: results.flatMap((r) => r.formulas as unknown[]),
         confidence: results.reduce((s, r) => s + r.confidence, 0) / results.length,
         engine_used: results.flatMap((r) => r.engine_used),
         low_confidence: results.some((r) => r.low_confidence),
-        // D-281：只有单图时坐标才有统一页归属；多图合并后不产 page
+        // D-281：只有单图时坐标才有统一页归属；D-283：多图且每页尺寸齐全时改产 pages（下标 = page_index）
         ...(results.length === 1 && results[0].page ? { page: results[0].page } : {}),
+        ...(results.length > 1 && allHavePage ? { pages: results.map((r) => r.page as { w: number; h: number }) } : {}),
       }
     } catch {
       return null
@@ -387,37 +390,59 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     urls: string[],
     task: string,
     opts: { withBoxes?: boolean } = {},
-  ): Promise<{ items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number } }> {
+  ): Promise<{ items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
     const local = await this.recognizeLocalByUrls(urls)
     const { vlmMode, allowVlm, minAvgLen } = this.vlmPolicy()
+    type ItemsOut = { items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }
 
     /**
-     * D-281 / P-122：本地结构化产物按需补「自动分题」框。
-     * 仅当调用方要求（recognize-exam）+ 单图 + 行归属可信 + page 合法且至少一框时下发；
-     * VLM 路径 / 多图 / 映射不成立 → 不带 box 也不带 page（前端自动隐藏叠加层，列表照旧）。
+     * D-281 / P-122 + D-283 / P-124：本地结构化产物按需补「自动分题」框。
+     * 仅当调用方要求（recognize-exam）且行归属可信、页尺寸合法、至少一框时下发；
+     * 单图回 page；多图回 pages + 每题 page_index（D-283 R5）；映射不成立 → 不带框也不带页（前端隐藏叠加层）。
      */
-    const localOut = (
-      loc: LocalOcrResult,
-      struct: LocalStructResult,
-    ): { items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number } } => {
-      const base: { items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number } } = {
-        items: struct.items,
-        rawText: loc.raw_text,
-      }
-      if (!opts.withBoxes || urls.length !== 1) return base
+    const localOut = (loc: LocalOcrResult, struct: LocalStructResult): ItemsOut => {
+      const base: ItemsOut = { items: struct.items, rawText: loc.raw_text }
+      if (!opts.withBoxes) return base
+      const multi = urls.length > 1
       const res = resolveQuestionBoxes({
         items: struct.items,
         meta: struct.lineMeta,
         regions: loc.text_regions,
         layout: loc.layout,
-        page: loc.page,
+        ...(multi ? { pages: loc.pages } : { page: loc.page }),
       })
-      if (!res.page || !res.boxes.some(Boolean)) return base
+      if (!res.pages || !res.boxes.some(Boolean)) return base
       for (let i = 0; i < struct.items.length; i++) {
         const b = res.boxes[i]
-        if (b) struct.items[i].box = b
+        if (!b) continue
+        struct.items[i].box = b
+        if (multi) struct.items[i].page_index = res.boxPages?.[i] ?? 0
       }
-      return { ...base, page: res.page }
+      return multi ? { ...base, pages: res.pages } : { ...base, page: res.pages[0] }
+    }
+
+    /**
+     * D-283 / P-124（R4）：VLM 语义切分路径的近似框 —— 按锚点文本匹配 OCR 行（resolveVlmBoxes）。
+     * 只匹配本地 OCR 行（VLM 直接看图路径无行可挂，不产框）；匹配不到/跨页不出框（不编框）。
+     */
+    const vlmOut = (loc: LocalOcrResult, items: RecognizedItem[]): ItemsOut => {
+      const base: ItemsOut = { items, rawText: loc.raw_text }
+      if (!opts.withBoxes) return base
+      const multi = urls.length > 1
+      const res = resolveVlmBoxes({
+        items,
+        regions: loc.text_regions,
+        layout: loc.layout,
+        ...(multi ? { pages: loc.pages } : { page: loc.page }),
+      })
+      if (!res.pages || !res.boxes.some(Boolean)) return base
+      for (let i = 0; i < items.length; i++) {
+        const b = res.boxes[i]
+        if (!b) continue
+        items[i].box = b
+        if (multi) items[i].page_index = res.boxPages?.[i] ?? 0
+      }
+      return multi ? { ...base, pages: res.pages } : { ...base, page: res.pages[0] }
     }
 
     // ① 本地结构化（主路径）
@@ -444,7 +469,7 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
       // ② 不达标 → VLM 用本地文字做语义切分（VLM 不看图，更稳更快）
       try {
         const r = await this.structureWithVlm(local, task, '请识别上面的题目、学生错误作答与批改后的正确答案，按题目顺序输出。')
-        return { items: r.items, rawText: local.raw_text }
+        return vlmOut(local, r.items)
       } catch (e) {
         console.warn('[ocr] VLM 语义切分失败，转 VLM 直接看图:', String(e))
       }
@@ -771,12 +796,12 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     subjectId: string,
     imageKeys: string[],
     force = false,
-  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number } }> {
+  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
     if (!imageKeys?.length) throw new BadRequestException('image_keys 不能为空')
-    // D-281：缓存键升版（boxes-v1），避免回放旧的无框结果
-    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v1' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2（多图 page_index + VLM 近似框，避免回放旧无框结果）
+    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v2' })
     if (ref) {
-      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number } }>(ref, { force })
+      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
       if (hit) return hit
     }
     const urls = await Promise.all(imageKeys.map((k) => this.storageService.getPublicUrl(k)))
@@ -790,13 +815,13 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     subjectId: string,
     urls: string[],
     force = false,
-  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number } }> {
+  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
     if (!urls?.length) throw new BadRequestException('urls 不能为空')
     void subjectId
-    // D-281：缓存键升版（boxes-v1），避免回放旧的无框结果
-    const ref = this.refsFor('exam', urls, { extra: 'boxes-v1' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2（多图 page_index + VLM 近似框）
+    const ref = this.refsFor('exam', urls, { extra: 'boxes-v2' })
     if (ref) {
-      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number } }>(ref, { force })
+      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
       if (hit) return hit
     }
     const out = await this.recognizeImages(urls, EXAM_TASK, { withBoxes: true })

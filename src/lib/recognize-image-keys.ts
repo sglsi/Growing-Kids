@@ -19,8 +19,23 @@ type ImageKeyCarrier = {
 /**
  * 给缺少题面图 key 的识别结果补上来源图 key（已有 key 的保持不变，如题答分传/切块流程）。
  * 空 key 时原样返回——宁可不挂图，也不写进一个空字符串污染 `question_images`。
+ * D-283 / P-124（多图/多页）：第二个参数可为 key 数组（下标 = page_index），每题挂自己那页的来源图；
+ * 页面下标缺 key 时该题不挂（不拿别的页图顶替）。
  */
-export function attachSourceImageKeys<T extends { question_image_keys?: string[] }>(items: T[], key: string): T[] {
+export function attachSourceImageKeys<T extends { question_image_keys?: string[]; page_index?: number }>(
+  items: T[],
+  key: string | string[],
+): T[] {
+  if (Array.isArray(key)) {
+    if (!key.length) return items
+    return items.map((it) => {
+      if (it.question_image_keys && it.question_image_keys.length) return it
+      const piRaw = Number(it.page_index ?? 0)
+      const pi = Number.isFinite(piRaw) && piRaw >= 0 ? Math.floor(piRaw) : 0
+      const k = (key[pi] || '').trim()
+      return k ? { ...it, question_image_keys: [k] } : it
+    })
+  }
   const k = (key || '').trim()
   if (!k) return items
   return items.map((it) => (

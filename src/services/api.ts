@@ -1376,6 +1376,8 @@ export interface RecognizeResult {
   answer_image_keys?: string[]
   /** P2：该题在题面页上的像素框（叠加视图 + 用户改框基线） */
   box?: { x0: number; y0: number; x1: number; y1: number }
+  /** D-283 / P-124（多图/多页）：该题框所在页下标（0 起，对应返回的 pages[i]）；单图缺省 0 */
+  page_index?: number
   /** P2：系统判定（wrong=错题；叠加视图颜色编码） */
   verdict?: 'wrong' | 'correct' | 'blank' | 'unknown'
   /** P1：规范题号标签（如 "预习案·Ⅱ.汉译英 18"） */
@@ -1410,6 +1412,7 @@ function normalizeItem(raw: RecognizeResult): RecognizeResult {
     parent_index: raw.parent_index ?? null,
     stem: raw.stem || '',
     box: raw.box,
+    page_index: typeof raw.page_index === 'number' ? raw.page_index : undefined,
     verdict: raw.verdict,
     question_label: raw.question_label,
     figure_mode: raw.figure_mode,
@@ -1442,20 +1445,42 @@ export async function recognizePaper(filePath: string, subjectId: string) {
 
 // D-281 / P-122：「自动分题」页专用 —— 与 recognizePaper 同一识别接口，但带回
 // 页面尺寸 page（单图本地结构化时后端同趟下发）与来源图 key/url（供叠加框定位与「裁出本题题图」）。
+// D-283 / P-124（多图/多页 R5）：可一次传多张图；后端回 pages[]（每页尺寸）+ items[].page_index，
+// 前端按上传顺序保留 sourceKeys / sourceUrls（下标 = page_index）。
 export interface AutoSplitResult {
   items: RecognizeResult[]
+  /** 单图页尺寸（仅单图识别时携带） */
   page?: { w: number; h: number }
+  /** 多图每页尺寸（下标 = page_index；仅多图且每页尺寸齐全时携带） */
+  pages?: Array<{ w: number; h: number }>
+  /** 单图来源（兼容旧调用方；多图时为第 0 页） */
   sourceKey: string
   sourceUrl: string
+  /** 全部上传来源（下标 = page_index） */
+  sourceKeys: string[]
+  sourceUrls: string[]
 }
 
-export async function recognizeAutoSplit(filePath: string, subjectId: string): Promise<AutoSplitResult> {
-  const up = await uploadFile(filePath)
-  const data = await unwrapResponse<{ items: RecognizeResult[]; page?: { w: number; h: number } }>(
+export async function recognizeAutoSplit(fileOrFiles: string | string[], subjectId: string): Promise<AutoSplitResult> {
+  const files = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).filter((f) => !!f)
+  if (!files.length) throw new Error('请先拍照或选择图片')
+  // 多图：串行上传，按上传顺序作为 page_index 对应的来源页
+  const ups: Array<{ key: string; url: string }> = []
+  for (const f of files) {
+    const up = await uploadFile(f)
+    ups.push({ key: up.key, url: up.url })
+  }
+  const keys = ups.map((u) => u.key)
+  const urls = ups.map((u) => u.url)
+  const data = await unwrapResponse<{
+    items: RecognizeResult[]
+    page?: { w: number; h: number }
+    pages?: Array<{ w: number; h: number }>
+  }>(
     Network.request({
       url: '/api/ocr/recognize-exam',
       method: 'POST',
-      data: { subject_id: subjectId, image_keys: [up.key] },
+      data: { subject_id: subjectId, image_keys: keys },
       header: authHeaders(),
     }),
   )
@@ -1463,13 +1488,26 @@ export async function recognizeAutoSplit(filePath: string, subjectId: string): P
   if (items.length === 0) {
     throw new Error('未识别到题目，请确认图片清晰、内容为题目，或裁剪后重试')
   }
-  const rawPage = data?.page
-  const page =
-    rawPage && Number(rawPage.w) > 0 && Number(rawPage.h) > 0
-      ? { w: Number(rawPage.w), h: Number(rawPage.h) }
-      : undefined
-  // D-278 口径沿用：未裁出本题题图前，题面图默认挂本次上传的整页原图
-  return { items: attachSourceImageKeys(items, up.key), page, sourceKey: up.key, sourceUrl: up.url }
+  const toDim = (p: unknown): { w: number; h: number } | undefined => {
+    const o = p as { w?: unknown; h?: unknown } | null
+    return o && Number(o.w) > 0 && Number(o.h) > 0 ? { w: Number(o.w), h: Number(o.h) } : undefined
+  }
+  const page = toDim(data?.page)
+  const rawPages = Array.isArray(data?.pages) ? data.pages.map(toDim) : []
+  const pages = rawPages.length === ups.length && rawPages.every(Boolean)
+    ? (rawPages as Array<{ w: number; h: number }>)
+    : undefined
+  // D-278 口径沿用：未裁出本题题图前，题面图默认挂本次上传的来源图；多图按 page_index 各挂各页
+  const withKeys = pages ? attachSourceImageKeys(items, keys) : attachSourceImageKeys(items, ups[0].key)
+  return {
+    items: withKeys,
+    page,
+    pages,
+    sourceKeys: keys,
+    sourceUrls: urls,
+    sourceKey: ups[0].key,
+    sourceUrl: ups[0].url,
+  }
 }
 
 // 题目/答案分传：题目图（带红笔批改）+ 答案图，切块→逐块识别→按题号关联成多道题

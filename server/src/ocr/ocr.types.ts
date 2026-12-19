@@ -64,8 +64,16 @@ export interface RecognizedItem {
    * 与 wrongq 引擎同口径（flatBuf 像素空间）。落库时不消费（存储只取内容字段）。
    * D-281 / P-122：「自动分题」页由 recognize-exam 同趟下发：同一道题（含各小题）的
    * 全部 items 共用一个框（相同坐标），未定位到的题无此字段（不编框、不拿相邻题顶替）。
+   * D-283 / P-124（多图/多页）：多图识别时坐标属于 `page_index` 那一页（0 起）；
+   * 单图缺省按第 0 页解释（页面尺寸见 `page`）。VLM 语义切分路径由锚点文本匹配
+   * OCR 行得出近似框（定位不到仍不下发，不拿相邻题顶替）。
    */
   box?: { x0: number; y0: number; x1: number; y1: number }
+  /**
+   * D-283 / P-124（R5 多图/多页）：该题分题框所在页下标（0 起，对应 `pages[i]`）。
+   * 仅多图识别且有框时下发；单图缺省 = 0。
+   */
+  page_index?: number
   /** P2：系统/用户判定（wrong=错题；供叠加视图颜色编码） */
   verdict?: 'wrong' | 'correct' | 'blank' | 'unknown'
   /** P1：规范题号标签（如 "预习案·Ⅱ.汉译英 18"；两节重号时可唯一指认题目） */
@@ -156,12 +164,19 @@ export interface LocalOcrTextRegion {
   text: string
   box: OcrBox
   score: number
+  /**
+   * D-283 / P-124（多图/多页）：该行来自第几张图（0 起）。
+   * 单图时缺省 = 0；多图合并时逐图打标，供分题框按页归属与按页坐标解析。
+   */
+  page_index?: number
 }
 
 export interface LocalOcrLayoutBlock {
   type: string
   box: OcrBox
   text: string
+  /** D-283 / P-124：该图形块来自第几张图（0 起） */
+  page_index?: number
 }
 
 export interface LocalOcrResult {
@@ -175,7 +190,12 @@ export interface LocalOcrResult {
   low_confidence: boolean
   /**
    * D-281 / P-122：本次 OCR 输入图的实际像素尺寸（PPSV3 返回值透传）。
-   * 只有单图识别时才携带；多图合并后坐标无页归属，不产 page（分题框不下发）。
+   * 单图识别时携带；多图合并时部分图缺 page 则不下发（见 `pages`）。
    */
   page?: { w: number; h: number }
+  /**
+   * D-283 / P-124（R5 多图/多页）：多图合并时每张输入图的实际像素尺寸，下标即 page_index。
+   * 只有**每张图都有合法 page** 时才整体携带；缺任一页尺寸则不产 `pages`（分题框按拿不准不下发）。
+   */
+  pages?: Array<{ w: number; h: number }>
 }

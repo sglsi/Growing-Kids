@@ -5,6 +5,15 @@ import { getWindowSize } from '@/lib/device-info'
 // 🔴 D-229：库内 webp 的尺寸测量（getImageInfo 读不出）
 import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT } from '@/lib/theme'
+// D-283 / P-124（R9 三处叠加层口径统一）：夹紧/角点/框内命中全部走共享纯函数（与自动分题同一真源）
+import {
+  fitAdjustedBox,
+  hitBoxCorner,
+  boxContainsPoint,
+  type PageBox,
+} from '@/lib/question-box-groups'
+
+export type { PageBox }
 
 /**
  * P2（#130 / 设计文档 §4.7）：错题圈定结果页的「原图 + 系统圈框叠加」编辑器。
@@ -16,13 +25,6 @@ import { BRAND, BRAND_TEXT } from '@/lib/theme'
  * 坐标口径：box 一律**页图像素**（与后端 blocks[].box 同口径），
  * 显示层按 contain 缩放换算（s = page.w / imgW）。
  */
-
-export interface PageBox {
-  x0: number
-  y0: number
-  x1: number
-  y1: number
-}
 
 export interface BoxEditorItem {
   /** 系统块 id（drafts 与 blocks 共用同一 id 指认） */
@@ -121,32 +123,15 @@ export default function WrongqBoxEditor(props: Props) {
 
   const clampV = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
-  /** 夹紧到页面 + 最小边（页像素） */
-  const fit = (b: PageBox): PageBox => {
-    let x0 = clampV(Math.round(b.x0), 0, Math.max(0, pw - 1))
-    let y0 = clampV(Math.round(b.y0), 0, Math.max(0, ph - 1))
-    let x1 = clampV(Math.round(b.x1), 0, Math.max(0, pw - 1))
-    let y1 = clampV(Math.round(b.y1), 0, Math.max(0, ph - 1))
-    if (x1 < x0) [x0, x1] = [x1, x0]
-    if (y1 < y0) [y0, y1] = [y1, y0]
-    if (x1 - x0 < MIN_PAGE_PX) x1 = Math.min(pw - 1, x0 + MIN_PAGE_PX)
-    if (y1 - y0 < MIN_PAGE_PX) y1 = Math.min(ph - 1, y0 + MIN_PAGE_PX)
-    return { x0, y0, x1, y1 }
-  }
+  /** 夹紧到页面 + 最小边（页像素）—— D-283：复用共享 fitAdjustedBox（与自动分题纠框同口径） */
+  const fit = (b: PageBox): PageBox => fitAdjustedBox(b, { w: pw, h: ph }, MIN_PAGE_PX)
 
-  const inBox = (b: PageBox, px: number, py: number, pad = 0) =>
-    px >= b.x0 - pad && px <= b.x1 + pad && py >= b.y0 - pad && py <= b.y1 + pad
+  /** 命中框内（含容差）—— 共享 boxContainsPoint（D-283） */
+  const inBox = (b: PageBox, px: number, py: number, pad = 0) => boxContainsPoint(b, px, py, pad)
 
-  /** 命中选中框的角点（命中半径换算成页像素） */
-  const hitCorner = (b: PageBox, dx: number, dy: number): Corner | null => {
-    const r = CORNER_HIT * s
-    const near = (v: number, edge: number) => Math.abs(v - edge) <= r
-    if (near(dx, b.x0) && near(dy, b.y0)) return 'tl'
-    if (near(dx, b.x1) && near(dy, b.y0)) return 'tr'
-    if (near(dx, b.x0) && near(dy, b.y1)) return 'bl'
-    if (near(dx, b.x1) && near(dy, b.y1)) return 'br'
-    return null
-  }
+  /** 命中选中框的角点（命中半径换算成页像素）—— 共享 hitBoxCorner（D-283） */
+  const hitCorner = (b: PageBox, dx: number, dy: number): Corner | null =>
+    hitBoxCorner(b, dx, dy, CORNER_HIT * s) as Corner | null
 
   const clearLongPress = () => {
     if (lpTimerRef.current) { clearTimeout(lpTimerRef.current); lpTimerRef.current = null }

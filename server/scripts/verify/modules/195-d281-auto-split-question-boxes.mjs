@@ -212,21 +212,35 @@ m.test('A3 后端接线：逐题行归属、单图 page、box 回填、缓存 bo
   c.ok(/D-281/.test(boxComment) && /共用/.test(boxComment), 'RecognizedItem.box 注释须写明 D-281 同题共用框口径')
 
   const svc = code(OCR_SVC)
-  c.ok(/import \{ resolveQuestionBoxes \} from '\.\/ocr-item-box'/.test(svc), 'ocr.service 须接入 resolveQuestionBoxes')
+  c.ok(/import \{ resolveQuestionBoxes, resolveVlmBoxes \} from '\.\/ocr-item-box'/.test(svc),
+    'ocr.service 须接入 resolveQuestionBoxes 与 resolveVlmBoxes')
   c.ok(/const pw = Number\(r\.width\)[\s\S]{0,800}\.\.\.\(page \? \{ page \} : \{\}\)/.test(svc), 'ppsv3ToLocal 须透传 width/height 为 page')
   c.ok(/results\.length === 1 && results\[0\]\.page \? \{ page: results\[0\]\.page \} : \{\}/.test(svc),
-    'recognizeLocalByUrls 仅单图才产 page')
+    'recognizeLocalByUrls 仅单图才产 page（D-283：多图改产 pages）')
+  c.ok(/results\.length > 1 && allHavePage \? \{ pages: results\.map\(\(r\) => r\.page as \{ w: number; h: number \}\) \} : \{\}/.test(svc),
+    'D-283：多图且每页尺寸合法时须产 pages（下标 = page_index）')
+  c.ok(/layout: results\.flatMap\(\(r, pi\) => r\.layout\.map\(\(b\) => \(\{ \.\.\.b, page_index: pi \}\)\)\)/.test(svc)
+    && /text_regions: results\.flatMap\(\(r, pi\) => r\.text_regions\.map\(\(t\) => \(\{ \.\.\.t, page_index: pi \}\)\)\)/.test(svc),
+    'D-283：多图须逐图打 page_index（layout 与 text_regions 均打）')
   c.ok(/withLineMeta: !!opts\.withBoxes/.test(svc), '仅 withBoxes 路径记录行归属')
-  c.ok(/if \(!opts\.withBoxes \|\| urls\.length !== 1\) return base/.test(svc), '多图/VLM 路径不得下发框')
-  c.ok(/const res = resolveQuestionBoxes\(\{[\s\S]{0,220}meta: struct\.lineMeta,[\s\S]{0,160}regions: loc\.text_regions,[\s\S]{0,80}layout: loc\.layout,[\s\S]{0,60}page: loc\.page,/.test(svc),
-    '本地结构化产物须交给 resolveQuestionBoxes（含 layout 图形块与 page）')
-  c.ok(/if \(b\) struct\.items\[i\]\.box = b/.test(svc), '解析出的框须回填到 items[].box')
-  c.ok(/if \(!res\.page \|\| !res\.boxes\.some\(Boolean\)\) return base/.test(svc), '没有任一框时不下发 page')
+  c.ok(/if \(!opts\.withBoxes\) return base/.test(svc) && /const multi = urls\.length > 1/.test(svc),
+    'D-283：localOut/vlmOut 仅在 withBoxes 时产框，并按 multi 分派 pages/page')
+  c.ok(/const res = resolveQuestionBoxes\(\{[\s\S]{0,220}meta: struct\.lineMeta,[\s\S]{0,160}regions: loc\.text_regions,[\s\S]{0,100}layout: loc\.layout,[\s\S]{0,100}\.\.\.\(multi \? \{ pages: loc\.pages \} : \{ page: loc\.page \}\)/.test(svc),
+    '本地结构化产物须交给 resolveQuestionBoxes（含 layout 图形块与 page/pages）')
+  c.ok(/if \(!b\) continue\s*\n\s*struct\.items\[i\]\.box = b/.test(svc), '解析出的框须回填到 items[].box')
+  c.ok(/if \(multi\) struct\.items\[i\]\.page_index = res\.boxPages\?\.\[i\] \?\? 0/.test(svc),
+    'D-283：多图须回填每题 page_index')
+  c.ok(/if \(!res\.pages \|\| !res\.boxes\.some\(Boolean\)\) return base/.test(svc), '没有任一框时不下发 page/pages')
+  c.ok(/const vlmOut = \(loc: LocalOcrResult, items: RecognizedItem\[\]\): ItemsOut =>/.test(svc)
+    && /const res = resolveVlmBoxes\(\{[\s\S]{0,220}items,[\s\S]{0,160}regions: loc\.text_regions,[\s\S]{0,100}layout: loc\.layout/.test(svc),
+    'D-283（R4）：VLM 语义切分路径须调 resolveVlmBoxes 产出近似框')
+  c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'D-283（R4）：VLM 切分结果须经 vlmOut 补近似框')
   const examCalls = (svc.match(/recognizeImages\(urls, EXAM_TASK, \{ withBoxes: true \}\)/g) || []).length
   c.ok(examCalls === 2, 'recognizeExam 与 recognizeExamByUrls 均须开启 withBoxes（实际 ' + examCalls + '）')
-  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v1' \}\)/g) || []).length
-  c.ok(extraCalls === 2, 'exam 缓存键须加 boxes-v1（避免旧无框缓存回放）（实际 ' + extraCalls + '）')
-  c.ok(/async recognizeExam\([\s\S]{0,260}page\?: \{ w: number; h: number \}/.test(svc), 'recognizeExam 返回类型须带 page')
+  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v2' \}\)/g) || []).length
+  c.ok(extraCalls === 2, 'exam 缓存键须加 boxes-v2（D-283：避免旧无框/无 page_index 缓存回放）（实际 ' + extraCalls + '）')
+  c.ok(/async recognizeExam\([\s\S]{0,260}page\?: \{ w: number; h: number \}[\s\S]{0,120}pages\?: Array<\{ w: number; h: number \}>/.test(svc),
+    'recognizeExam 返回类型须带 page 与 pages')
 })
 
 m.test('B1 question-box-groups 纯函数：按相同 box 归组、归一化裁图框、序号', async (c) => {
@@ -271,7 +285,7 @@ m.test('B2 AutoSplitBoard：照片叠加框 + 序号条 + 单题操作（手动�
   c.ok(!/getImageInfo/.test(b), '不得裸调 getImageInfo')
   c.ok(/onClick=\{\(e\) => \{[\s\S]{0,260}onSelectGroup\(gi\)/.test(b), '分题框须可点击选中（D-282：选中框手势层会先拦补发 click）')
   c.ok(/onClick=\{\(\) => onSelectGroup\(gi\)\}/.test(b), '序号条须可点击选中')
-  c.ok(/circledNumber\(gi \+ 1\)/.test(b), '框与序号条须用同一序号')
+  c.ok(/circledNumber\(groupNo\(gi\)\)/.test(b), '框与序号条须用同一序号（D-283：全局序号经 groupNumbers）')
   for (const label of ['编辑文字', '看大图', '裁出题图', '删除本题']) {
     c.ok(new RegExp(`label="${label}"`).test(b), `操作条缺「${label}」`)
   }
@@ -293,8 +307,8 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
   c.ok(/mode === 'auto' \? \(/.test(r) && /<AutoSplitBoard/.test(r), '须渲染 AutoSplitBoard 作为自动分题页')
 
   c.ok(/import AutoSplitBoard, \{ type AutoGroupAction \} from '@\/components\/auto-split-board'/.test(r), '须接入 AutoSplitBoard')
-  c.ok(/import \{ buildDraftBoxGroups, boxToCropRect, circledNumber \} from '@\/lib\/question-box-groups'/.test(r), '须接入分题框纯函数')
-  c.ok(/recognizeAutoSplit/.test(r) && /const runAutoSplit = async \(path\?: string\)/.test(r), '须有 runAutoSplit')
+  c.ok(/import \{ buildDraftBoxGroups, boxToCropRect, rect01ToBox, boxToRect01, circledNumber \} from '@\/lib\/question-box-groups'/.test(r), '须接入分题框纯函数')
+  c.ok(/recognizeAutoSplit/.test(r) && /const runAutoSplit = async \(pathOrPaths\?: string \| string\[\]\)/.test(r), '须有 runAutoSplit（D-283：可传单张/多张）')
   c.ok(/void runAutoSplit\(path\)/.test(r), '选图/编辑确认后须直接自动分题（无需再点识别文字）')
   c.ok(/const handleAutoAction = async \(action: AutoGroupAction, gi: number\)/.test(r), '须有单题操作处理')
   c.ok(/if \(action === 'edit'\)[\s\S]{0,200}revealRecognitionResult\(`#ocr-q-\$\{group\.root\}`\)/.test(r),
@@ -307,18 +321,25 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
     '看大图须走原生 previewImage（只查看）')
   c.ok(/question_image_keys: \[crop!\.key\]/.test(r), '裁出题图须写回该组题目题图')
   c.ok(/boxToCropRect\(group\.box, autoPage\)/.test(r), '裁图框须按页尺寸归一化')
-  c.ok(/groups=\{autoPage \? autoGroups : \[\]\}/.test(r), '无 page 时不显示叠加层')
+  c.ok(/groups=\{autoPage \? autoPageGroups : \[\]\}/.test(r), '无 page 时不显示叠加层（只画当前页分组）')
   c.ok(/autoCardStyle\(idx\)/.test(r) && /autoBoxLabel\(idx\)/.test(r), '自动分题页卡片须与选中框联动（高亮 + 同框序号）')
   c.ok(/autoImage\?: string/.test(read(RECOG)) && /autoPage\?: \{ w: number; h: number \}/.test(read(RECOG)),
     '草稿恢复结构须包含自动分题状态')
-  c.ok(/setAutoImage\(''\)[\s\S]{0,200}setAutoSourceUrl\(''\)/.test(r) && /autoCropCacheRef\.current\.clear\(\)/.test(r),
+  c.ok(/autoPages\?: AutoSplitPage\[\]/.test(read(RECOG)) && /autoActivePage\?: number/.test(read(RECOG)),
+    'D-283：草稿恢复结构须含多页列表与当前页（兼容旧单页字段兜底）')
+  c.ok(/setAutoPages\(\[\]\)[\s\S]{0,400}autoCropCacheRef\.current\.clear\(\)/.test(r),
     '保存/清空工作区须清掉自动分题状态与裁图缓存')
 
   const api = code(API)
-  c.ok(/export async function recognizeAutoSplit\(/.test(api), 'api.ts 须新增 recognizeAutoSplit')
-  c.ok(/url: '\/api\/ocr\/recognize-exam'[\s\S]{0,260}image_keys: \[up\.key\]/.test(api), 'recognizeAutoSplit 须走现有 recognize-exam 接口')
-  c.ok(/return \{ items: attachSourceImageKeys\(items, up\.key\), page, sourceKey: up\.key, sourceUrl: up\.url \}/.test(api),
-    'recognizeAutoSplit 须返回 items/page/sourceKey/sourceUrl')
+  c.ok(/export async function recognizeAutoSplit\(fileOrFiles: string \| string\[\], subjectId: string\)/.test(api),
+    'api.ts 须新增 recognizeAutoSplit（D-283：支持单张或多张）')
+  c.ok(/url: '\/api\/ocr\/recognize-exam'[\s\S]{0,260}data: \{ subject_id: subjectId, image_keys: keys \}/.test(api),
+    'recognizeAutoSplit 须走现有 recognize-exam 接口（多图按上传顺序传 image_keys）')
+  c.ok(/for \(const f of files\)[\s\S]{0,120}uploadFile\(f\)/.test(api), 'D-283：多图须串行上传（下标 = page_index）')
+  c.ok(/rawPages\.length === ups\.length && rawPages\.every\(Boolean\)/.test(api), 'D-283：pages 仅在逐页尺寸齐全时采用')
+  c.ok(/const withKeys = pages \? attachSourceImageKeys\(items, keys\)/.test(api), 'D-283：多图来源图 key 须按 page_index 各挂各页')
+  c.ok(/return \{[\s\S]{0,80}items: withKeys,[\s\S]{0,120}page,[\s\S]{0,60}pages,[\s\S]{0,80}sourceKeys: keys,[\s\S]{0,60}sourceUrls: urls,[\s\S]{0,60}sourceKey: ups\[0\]\.key,[\s\S]{0,60}sourceUrl: ups\[0\]\.url,/.test(api),
+    'recognizeAutoSplit 须返回 items/page/pages/sourceKeys/sourceUrls（保留 sourceKey/sourceUrl 兼容）')
   c.ok(/export async function recognizePaper\(filePath: string, subjectId: string\)/.test(api), '快速录入使用的 recognizePaper 签名须保持')
 })
 

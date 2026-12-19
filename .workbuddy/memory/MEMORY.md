@@ -61,3 +61,6 @@
 
 ## D-282 自动分题 P2 纠框 + R8 临时裁图（12-18）
 R8：`crop-box` 支持 `temp`（→ `ingestTemp` tmp/ ref_count=0，24h 孤儿 GC），自动分题裁图传 `temp: true`；保存写路径 `timeline` `promoteTempContent`（create/createBatch/update 都转正 content 里 tmp/ key，无 tmp 零 IO）⇒ 未保存不留孤儿、保存后可长存。P2：`question-box-groups` `moveBoxBy`/`fitAdjustedBox`；`auto-split-board` 仅选中框挂手势层（静态 catchMove、框体移动/四角手柄、4px 阈值、抬手 `onAdjustBox`、80ms 吞 click）；`recognize` `handleAutoAdjustBox` 写回同组同坐标、页内校验、重合拒绝、删旧裁图缓存、只改框不改文字不重跑识别。门禁 `M196`；⛔ 多图/VLM/三处统一未做。
+
+## D-283 自动分题 P2 其余项（12-18）
+多图/多页 `page_index`（`ocr.types` 打标、`recognizeLocalByUrls` 全合法才产 `pages`、`composeBoxesFromGroups` 同页才出框、旧版 `boxes-v1` 升 `boxes-v2`；前端 `buildDraftBoxGroups(items,pageIndex)` 页前缀分组、`autoPages/autoActivePage`、`MAX_AUTO_PAGES=9` 多选直分、页切换条、全局序号 `groupNumbers`、缓存 key 页前缀、`recognizeAutoSplit` 多图串行、`attachSourceImageKeys` 数组按页挂）；VLM 近似框 `resolveVlmBoxes`（归一锚点 ≥4 字、游标不复用、不编框、同页几何）；调整题图 `refine`（`cropBoxHighRes temp` → 完整 `ImageEditor` → `handleAutoEditConfirm` 写回同组题图 + 缓存）；R9 `rect01ToBox`/`hitBoxCorner`/`boxContainsPoint` 共享，`wrongq-box-editor` 与题号提取 `seqCropInitialRect` 复用。门禁 `M197` 10 条；`M195/M196` 断言随形状修订。⛔ 单张多页 PDF、模型 VLM 切分、真机验收。
