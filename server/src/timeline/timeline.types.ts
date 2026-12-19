@@ -85,6 +85,12 @@ export interface QuestionContent {
    * 老数据无此字段；有值时详情页可一键「恢复识别原文」。
    */
   raw_ocr_text?: string
+  /**
+   * D-285：隐藏 OCR 文本（自动分题按框入库时随题保存）。
+   * 不随列表/详情下发前端（withUrls 剥离），只作关键词检索依据；
+   * 详情页点图片「识别」时经 GET /api/timeline/:id/ocr-text 直接取回展示，不再跑 OCR。
+   */
+  ocr_text?: string
   /** 层级：1=大题/父题，2=小题/子题 */
   level?: number
   /** 所属父题在识别结果数组中的下标；顶层题为 null */

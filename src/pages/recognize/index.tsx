@@ -2422,6 +2422,83 @@ export default function RecognizePage() {
   ]
 
   const handleSave = async () => {
+    // D-285：自动分题页按「框」入库——每题用框内高清裁图作为题面图（question_images），
+    // OCR 文字只放进隐藏字段 ocr_text 随题保存（不展示、供检索、详情页「识别」直接取回）。
+    // 无框时（框定位整体降级）仍走下方原文字卡片保存路径，不丢用户内容。
+    if (mode === 'auto') {
+      const boxGroups = buildDraftBoxGroups(drafts)
+      if (boxGroups.length) {
+        const pickedGroups = boxGroups.filter((g) => g.members.some((i) => drafts[i] && isDraftSelected(drafts[i])))
+        if (!pickedGroups.length) {
+          Taro.showToast({ title: '请先勾选要存入收件箱的题目', icon: 'none' })
+          return
+        }
+        if (!(await guardPolicy('存入收件箱'))) return
+        setSaving(true)
+        try {
+          const cropKeys: string[] = []
+          for (const g of pickedGroups) {
+            const rootDraft = drafts[g.root]
+            const pageNoRaw = Number(rootDraft?.page_index ?? 0)
+            const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
+            const pageInfo = autoPages[pageNo]
+            const pageDim = pageInfo?.page
+            const srcUrl = pageInfo?.sourceUrl || autoSourceUrl
+            if (!pageDim || !srcUrl) throw new Error('来源图未就绪，请重新分题后再试')
+            const rect = boxToCropRect(g.box, pageDim)
+            if (!rect) throw new Error('本题框位置不完整，请重新分题后再试')
+            const cacheKey = `${pageNo}:${g.box.x0},${g.box.y0},${g.box.x1},${g.box.y1}`
+            let crop = autoCropCacheRef.current.get(cacheKey)
+            if (!crop) {
+              const res = await cropBoxHighRes({ image_url: srcUrl, box: rect, temp: true })
+              if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
+              crop = { key: res.key, url: res.url }
+              autoCropCacheRef.current.set(cacheKey, crop)
+            }
+            cropKeys.push(crop.key)
+          }
+          const payloads: CreateTimelinePayload[] = pickedGroups.map((g, gi) => {
+            const d = drafts[g.root]
+            const ocrText = [...new Set(
+              g.members.map((i) => String(drafts[i]?.question_content || '').trim()).filter(Boolean),
+            )].join('\n')
+            return {
+              kind: 'question' as const,
+              subject_id: d.subject_id,
+              source: d.source,
+              content: {
+                // D-285：题面用框内裁图保存；OCR 文字不展示，只作隐藏检索层 + 「识别」直接取回
+                question: '',
+                answer: '',
+                solution: '',
+                wrong_answer: '',
+                status: 'pending' as const,
+                question_images: [cropKeys[gi]],
+                answer_images: [],
+                figure_mode: 'whole' as const,
+                question_inline_figures: [],
+                ocr_text: ocrText,
+                level: 1,
+                parent_index: null,
+                stem: '',
+                question_label: d.question_label,
+              },
+            }
+          })
+          await createTimelineBatch(payloads)
+          nudgeLoginIfAnonymous()
+          setSaving(false)
+          clearWorkspaceAfterSave()
+          Taro.showToast({ title: `已存入收件箱 ${payloads.length} 题`, icon: 'success' })
+          setTimeout(() => Taro.navigateBack(), 700)
+        } catch (e) {
+          console.error('自动分题按框保存失败', e)
+          Taro.showToast({ title: e instanceof Error ? e.message.slice(0, 40) : '保存失败，请重试', icon: 'none' })
+          setSaving(false)
+        }
+        return
+      }
+    }
     // #109：只存勾选题（默认全选）。一张卷子只录有错题的题——序号/勾选两种入口都汇到这里
     const picked = drafts.filter((d) => isDraftSelected(d))
     if (!picked.length) {
@@ -3599,6 +3676,7 @@ export default function RecognizePage() {
               activeGroup={autoGroupIdx}
               busy={autoSplitting}
               hasDrafts={drafts.length > 0}
+              textHidden={autoAllGroups.length > 0}
               activeAllSelected={autoActiveAllSelected}
               onPick={() => {
                 void chooseImage('auto')
@@ -3616,6 +3694,11 @@ export default function RecognizePage() {
               }}
               onAdjustBox={handleAutoAdjustBox}
             />
+            {autoAllGroups.length > 0 ? (
+              <Text className="block text-xs text-muted-foreground mt-2 mb-2">
+                已按框自动分题：点「存入收件箱」把每题框内图片存为一道题；识别文字随题保存、不在此展示，详情页点图片「识别」可直接查看
+              </Text>
+            ) : null}
           </>
         ) : (
           <Card className="rounded-2xl border-border p-4 mb-4">
@@ -3713,7 +3796,8 @@ export default function RecognizePage() {
           </Card>
         )}
 
-        {drafts.length > 0 && (
+        {/* D-285：自动分题有框时不再展示/核对 OCR 文字卡片（按框裁图入库，文字隐藏随题保存） */}
+        {drafts.length > 0 && !(mode === 'auto' && autoAllGroups.length > 0) && (
           <>
             <View className="mb-3 flex flex-row items-center justify-between" id="recognition-results">
               <Text className="block text-sm font-semibold text-foreground">
@@ -3857,14 +3941,16 @@ export default function RecognizePage() {
           <Text className="block text-xs text-muted-foreground shrink-0">
             已选 {drafts.filter(isDraftSelected).length}/{drafts.length} 题
           </Text>
-          <Button
-            className="flex-1 h-11 rounded-xl"
-            variant="outline"
-            disabled={exporting || saving}
-            onClick={handleExportDocx}
-          >
-            <Text className="block text-sm">{exporting ? '生成中…' : '导出 Word'}</Text>
-          </Button>
+          {!(mode === 'auto' && autoAllGroups.length > 0) ? (
+            <Button
+              className="flex-1 h-11 rounded-xl"
+              variant="outline"
+              disabled={exporting || saving}
+              onClick={handleExportDocx}
+            >
+              <Text className="block text-sm">{exporting ? '生成中…' : '导出 Word'}</Text>
+            </Button>
+          ) : null}
           <Button
             className="flex-1 h-11 rounded-xl"
             disabled={saving || !drafts.some(isDraftSelected)}

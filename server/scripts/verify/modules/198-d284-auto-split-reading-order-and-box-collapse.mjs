@@ -11,7 +11,7 @@
 //   1) PPSV3 text_regions 是检测序不是阅读序（同行左右碎片/跨题碎片乱序）→ 顶题题号行被拆到后一题
 //      （顶题变无框噪点）、上一题吞下一题首行、末题拆成 3 题、22 题框包住上面 1–3 题。
 //      修：ocr-struct#orderRegionsForReading（按 layout 版面块阅读序 + 块内按 y 行分组、同行从左到右）；
-//      ppsv3ToLocal 用重排后的 regions 生成 raw_text（与 text_regions 同序逐行对应）；缓存键升 boxes-v3。
+//      ppsv3ToLocal 用重排后的 regions 生成 raw_text（与 text_regions 同序逐行对应）；缓存键升 boxes-v4。
 //   2) 排序后开头仍有 `()\n4` 无中文短噪点单独成题（无框 item 被计数）；修：structureLocalItems 开头
 //      无中文且 < 6 字碎片不入题（不丢已有题内容）。
 //   3) 自动分题以「框 = 一道题 = 一个序号」呈现，但 structureLocalItems 为快速录入保留小题切分：
@@ -90,7 +90,7 @@ const overlap = (a, b) => {
   return w * h
 }
 
-m.test('A1 后端接线：orderRegionsForReading + ppsv3ToLocal 同序重排 + 首噪点丢弃 + 缓存 boxes-v3', (c) => {
+m.test('A1 后端接线：orderRegionsForReading + ppsv3ToLocal 同序重排 + 首噪点丢弃 + 缓存 boxes-v4', (c) => {
   const st = code(STRUCT)
   const svc = code(OCR_SVC)
   c.ok(/export function orderRegionsForReading<T extends \{ box\?: unknown \}>/.test(st),
@@ -104,8 +104,8 @@ m.test('A1 后端接线：orderRegionsForReading + ppsv3ToLocal 同序重排 + �
     'ppsv3ToLocal 须先构造 layout 再重排（版面块顺序即阅读序）')
   c.ok(/else if \(!meaningful && !\/\[\\u4e00-\\u9fa5\]\/\.test\(b\.text\) && b\.text\.replace\(\/\\s\+\/g, ''\)\.length < 6\) \{\s*\n\s*continue/.test(st),
     'structureLocalItems 须丢弃开头无中文且 < 6 字的短噪点（不单独成题）')
-  const v3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v3' \}\)/g) || []).length
-  c.ok(v3 === 2 && !/boxes-v2/.test(svc), `exam 缓存键须升 boxes-v3（实际 ${v3} 处）`)
+  const v3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v4' \}\)/g) || []).length
+  c.ok(v3 === 2 && !/boxes-v2/.test(svc), `exam 缓存键须升 boxes-v4（实际 ${v3} 处）`)
 })
 
 m.test('A2 实测样张重放：阅读序重排 → 7 items 全部有框且互不重叠 → 按框归并 5 题', async (c) => {
@@ -138,7 +138,7 @@ m.test('A2 实测样张重放：阅读序重排 → 7 items 全部有框且互�
   const res = resolveQuestionBoxes({ items: struct.items, meta: struct.lineMeta, regions: ordered, layout, page })
   c.ok(res.boxes.length === 7 && res.boxes.every(Boolean), '重排后 7 项须全部有框（不再出现无框顶题）')
   const [b0, b1, b2, b3, b4, b5, b6] = res.boxes
-  c.ok(b0.y0 >= 50 && b0.y0 <= 70 && b0.y1 >= 180 && b0.y1 <= 195, `顶题框须位于页面上部（实际 y ${b0.y0}-${b0.y1}）`)
+  c.ok(b0.y0 >= 50 && b0.y0 <= 70 && b0.y1 >= 145 && b0.y1 <= 165, `顶题框须位于页面上部且不含节标题（实际 y ${b0.y0}-${b0.y1}）`)
   c.ok(b1.y0 >= 190 && b1.y1 <= 470 && b2.y0 >= 470, `第 5 题框不得吞入第 6 题首行（b1 y ${b1.y0}-${b1.y1} / b2 y0 ${b2.y0}）`)
   c.ok(b3.y0 >= 555 && b3.y1 <= 790 && b4.y0 >= 800, '16 题与 22 题框须各守本区')
   c.ok(JSON.stringify(b4) === JSON.stringify(b5) && JSON.stringify(b4) === JSON.stringify(b6), '22 题干与 (1)(2) 须同框同坐标')
@@ -218,7 +218,7 @@ m.test('C1 台账与文档：P-125 / D-284 / 规则 04 / MEMORY / 手册 v2.4 / 
   c.ok(/D-284/.test(read(RULE04)), '规则 04 须记录 D-284')
   c.ok(/D-284/.test(read(MEMORY)), 'MEMORY.md 须记录 D-284')
   const srs = read(SRS03)
-  c.ok(/版本：v2\.4/.test(srs) && /\| v2\.4 \| 2026-12-19 \|/.test(srs), 'GK-SRS-03 须升 v2.4 并有变更记录')
+  c.ok(/版本：v2\.5/.test(srs) && /\| v2\.4 \| 2026-12-19 \|/.test(srs), 'GK-SRS-03 须含 v2.4 变更记录（当前版本 v2.5，D-285 续升）')
   const md = read(MANUAL_MD)
   const html = read(MANUAL_HTML)
   c.ok(/识别结果.*与框.*一一对应|一框一题/.test(md), '说明书 md 须说明自动分题一框一题/计数与框一致')

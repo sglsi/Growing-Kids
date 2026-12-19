@@ -246,6 +246,12 @@ export class TimelineService {
     return Promise.all(
       items.map(async (it) => {
         const enriched: TimelineItemWithUrl = { ...it }
+        // D-285：ocr_text 是隐藏检索层（只作后端搜索 / 详情页「识别」按需取），不随列表/详情下发
+        if (enriched.content && 'ocr_text' in enriched.content) {
+          const visibleContent = { ...(enriched.content as Record<string, unknown>) }
+          delete visibleContent.ocr_text
+          enriched.content = visibleContent as typeof enriched.content
+        }
         if (it.file_key) enriched.url = await this.storageService.getPublicUrl(it.file_key)
         // ⭐ 缩略图一致性自愈（思傅 2026-10-22 反馈「列表是老图、详情是新图」）：
         //    对象 key 形如 `blobs/<hash前2位>/<内容哈希>/<variant>.ext`，
@@ -387,7 +393,7 @@ export class TimelineService {
       if (query.keyword) {
         const kw = `%${query.keyword}%`
         // 题目按题干/答案/题号标签搜；图片按 title 搜（content->>question / content->>question_label / title）
-        out = out.or(`title.ilike.${kw},content->>question.ilike.${kw},content->>answer.ilike.${kw},content->>question_label.ilike.${kw}`)
+        out = out.or(`title.ilike.${kw},content->>question.ilike.${kw},content->>answer.ilike.${kw},content->>question_label.ilike.${kw},content->>ocr_text.ilike.${kw}`)
       }
       if (query.since) {
         if (scope === 'review') {
@@ -497,6 +503,13 @@ export class TimelineService {
   }
 
   // ---------- 单条 ----------
+  /** D-285：取题目隐藏 OCR 文本（详情页点「识别」直接展示；不随正常列表/详情返回） */
+  async getHiddenOcrText(userId: string, id: string): Promise<string> {
+    const item = await this.findOne(userId, id)
+    const text = item?.content?.ocr_text
+    return typeof text === 'string' ? text : ''
+  }
+
   async findOne(userId: string, id: string): Promise<TimelineItem> {
     // 读缓存 30s（详情页重复进入/编辑后回显都不再打 Supabase）
     const cacheKey = `${TL_ITEM_PREFIX}${userId}:${id}`
@@ -871,6 +884,8 @@ export class TimelineService {
         question_inline_figures: Array.isArray(c.question_inline_figures) ? c.question_inline_figures : [],
         // P2：原始识别快照只写一次；后续 update 的 content 浅合并不带此字段 ⇒ 不会被编辑覆盖。
         ...(typeof c.raw_ocr_text === 'string' && c.raw_ocr_text ? { raw_ocr_text: c.raw_ocr_text } : {}),
+        // D-285：自动分题按框入库时随题保存的隐藏 OCR 文本（供检索 + 详情页「识别」直接取回）
+        ...(typeof c.ocr_text === 'string' && c.ocr_text ? { ocr_text: c.ocr_text } : {}),
         level: typeof c.level === 'number' ? c.level : null,
         parent_index: c.parent_index ?? null,
         stem: c.stem || '',

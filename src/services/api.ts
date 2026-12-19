@@ -578,6 +578,18 @@ export function fetchTimelineDetail(id: string) {
   )
 }
 
+/**
+ * D-285：取题目隐藏 OCR 文本（自动分题按框入库时随题保存）。
+ * 详情页点图片「识别」时先取它直接展示；返回空串再回退到实时 OCR。
+ * 常规列表/详情不返回 ocr_text（后端 withUrls 剥离）。
+ */
+export async function fetchQuestionOcrText(id: string): Promise<string> {
+  const data = await unwrap<{ text?: string }>(
+    Network.request({ url: `/api/timeline/${id}/ocr-text`, method: 'GET', header: authHeaders() }),
+  )
+  return typeof data?.text === 'string' ? data.text : ''
+}
+
 export interface TimelineContentPayload {
   question?: string
   answer?: string
@@ -599,6 +611,8 @@ export interface TimelineContentPayload {
   stem?: string
   /** P3：规范题号标签（如 "预习案·Ⅱ.汉译英 18"），收件箱唯一指认题目 */
   question_label?: string
+  /** D-285：隐藏 OCR 文本（自动分题按框入库时随题保存；不展示，供检索/「识别」直接取回） */
+  ocr_text?: string
   /** P-034 §3.4：家长/孩子在「做错了」后选的错因（写入由 recordMistakeReason 负责） */
   error_analysis?: ErrorAnalysis
   /** P-034 §3.4：当时有多确信（可选，高信心错误优先纠正 M4） */

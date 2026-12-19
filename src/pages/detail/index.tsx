@@ -9,7 +9,7 @@ import { Switch } from '@/components/ui/switch'
 import {
   fetchTimelineDetail, fetchSubjects, updateQuestion, updateTimeline, exportDocument,
   addToReviewBook, removeFromReviewBook, deleteTimeline,
-  fetchSimilar, markReviewed, uploadImage, ocrPage, warmupQuiet,
+  fetchSimilar, markReviewed, uploadImage, ocrPage, warmupQuiet, fetchQuestionOcrText,
   type Subject, type TimelineItem, type PageTextSegment, type CropUploaded,
 } from '@/services/api'
 import { cacheGet, cacheSet } from '@/services/cache'
@@ -530,6 +530,25 @@ export default function DetailPage() {
     setOcrError('')
     setOcrSegments([])
     try {
+      // D-285：自动分题按框入库的题目带隐藏 OCR 文本——点「识别」直接给出上次结果，不再跑 OCR
+      if (target === 'question' && item?.id) {
+        try {
+          const stored = (await fetchQuestionOcrText(item.id)).trim()
+          if (stored) {
+            const segs: PageTextSegment[] = stored
+              .split(/\r?\n+/)
+              .map((t) => t.trim())
+              .filter(Boolean)
+              .map((text) => ({ text, box: { x0: 0, y0: 0, x1: 0, y1: 0 }, col: 0 }))
+            if (segs.length) {
+              setOcrSegments(segs)
+              return
+            }
+          }
+        } catch (e) {
+          console.warn('[detail] 读取隐藏识别文字失败，回退实时 OCR', e)
+        }
+      }
       // D-079：统一先烘热 OCR 侧车（冷启动 ~15s，别算进识别请求的 60s 预算）
       await warmupQuiet()
       const r = await ocrPage(url, 'fast', { rectify: false })

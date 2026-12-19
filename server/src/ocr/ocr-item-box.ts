@@ -178,6 +178,12 @@ function pageOfRegion(regions: LocalOcrTextRegion[], i: number): number {
  * 每个组必须：全部行有有效坐标、全部行在同一页且页尺寸合法；跨页/缺坐标 → 该组不出框。
  * 图形块并入仅在同页内按纵向带 + 横向同栏判定。D-283 / P-124（R9 口径统一）。
  */
+function overlapArea(a: ItemBox, b: ItemBox): number {
+  const w = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0))
+  const h = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0))
+  return w * h
+}
+
 function composeBoxesFromGroups(args: {
   itemCount: number
   groups: BoxGroupInput[]
@@ -191,6 +197,45 @@ function composeBoxesFromGroups(args: {
   if (!itemCount || !groups.length) return { boxes, boxPages }
 
   const lineRects: Array<ItemBox | null> = regions.map((r) => tupleToBox(r.box))
+
+  // D-285：版面文本块外扩——同一版面块（如整道题的段落块）里 OCR 漏检了一行（实测顶题首行被
+  // PP-StructureV3 漏掉时），块 bbox 仍覆盖完整题面；只要该块内的全部 OCR 行都属于本题组，
+  // 就把块 bbox 并入本题框（不跨题、不吞并任何别的题的行）。图形块仍由下方纵向带规则并入。
+  const expandById = new Map<number, { rect: ItemBox; pageIdx: number }>()
+  ;(args.layout || []).forEach((b, bi) => {
+    const rect = tupleToBox(b.box)
+    if (!rect) return
+    const type = String(b?.type || '').toLowerCase()
+    if (!/^(text|formula|figure_title|caption)$/.test(type)) return
+    const p = Number(b.page_index ?? 0)
+    const pageIdx = Number.isFinite(p) && p >= 0 ? Math.floor(p) : 0
+    if (pageIdx < pages.length) expandById.set(bi, { rect, pageIdx })
+  })
+  const lineBlock: number[] = new Array(regions.length).fill(-1)
+  const blockLines = new Map<number, number[]>()
+  if (expandById.size) {
+    for (let li = 0; li < regions.length; li++) {
+      const r = lineRects[li]
+      if (!r) continue
+      const p = pageOfRegion(regions, li)
+      let best = -1
+      let bestScore = 0
+      for (const [bi, eb] of expandById) {
+        if (eb.pageIdx !== p) continue
+        const score = overlapArea(r, eb.rect)
+        if (score > bestScore) {
+          bestScore = score
+          best = bi
+        }
+      }
+      lineBlock[li] = best
+      if (best >= 0) {
+        const arr = blockLines.get(best)
+        if (arr) arr.push(li)
+        else blockLines.set(best, [li])
+      }
+    }
+  }
 
   interface Draft {
     members: number[]
@@ -221,8 +266,25 @@ function composeBoxesFromGroups(args: {
       heightsByPage[pageIdx].push(r.y1 - r.y0)
     }
     if (!ok) continue
-    const union = unionBoxes(rects)
-    if (union) drafts.push({ members: g.members.slice(), rect: union, pageIdx })
+    let union = unionBoxes(rects)
+    if (!union) continue
+    // D-285：若本题组完整拥有某个版面文本块（块内全部 OCR 行都在本题组），并入块 bbox
+    if (lineBlock.length) {
+      const groupSet = new Set(g.lineIdxs)
+      const seen = new Set<number>()
+      for (const li of g.lineIdxs) {
+        const bi = lineBlock[li] ?? -1
+        if (bi < 0 || seen.has(bi)) continue
+        seen.add(bi)
+        const eb = expandById.get(bi)
+        const all = blockLines.get(bi)
+        if (!eb || eb.pageIdx !== pageIdx || !all || !all.length) continue
+        if (!all.every((x) => groupSet.has(x))) continue
+        const merged = unionBoxes([union, eb.rect])
+        if (merged) union = merged
+      }
+    }
+    drafts.push({ members: g.members.slice(), rect: union, pageIdx })
   }
   if (!drafts.length) return { boxes, boxPages }
 
@@ -298,6 +360,27 @@ function composeBoxesFromGroups(args: {
 }
 
 /**
+ * D-285：实测（2026-12-19 新样张 828x1171）OCR 漏检卷首第一题的题号行
+ * （`6、若a为整数，关于x的不等式组…` 整行没进 text_regions），结构化后卷首题成为无题号的首项。
+ * 只要这个首项具备「题目特征」（≥2 个 A-D 选项行，或 ≥3 行 + 含数学符号 + ≥8 个汉字），
+ * 仍按一道主题出框（卷头/标题不会同时长这样）；非首项不适用（不把碎片当题）。
+ */
+function looksLikeUnnumberedQuestion(text: string): boolean {
+  const t = (text || '').trim()
+  if (!t) return false
+  const cjk = (t.match(/[\u4e00-\u9fa5]/g) || []).length
+  if (cjk < 6) return false
+  const lines = t.split(/\r?\n+/).map((s) => s.trim()).filter(Boolean)
+  const optLetters = new Set<string>()
+  for (const ln of lines) {
+    const m = /^([A-D])[\s.．、)）:：]/.exec(ln)
+    if (m) optLetters.add(m[1])
+  }
+  if (optLetters.size >= 2) return true
+  return lines.length >= 3 && /[0-9xX≤≥=<>√△∠]/.test(t) && cjk >= 8
+}
+
+/**
  * 解析每题分题框（本地结构化路径）。任何前提不满足（无 page / 无 lineMeta / 行与 text_regions
  * 数量不一致 / 全部题都没有可靠坐标）时返回全 null 且不带 page —— 调用方据此不下发框。
  */
@@ -322,6 +405,12 @@ export function resolveQuestionBoxes(input: ResolveQuestionBoxesInput): ResolveQ
     return ''
   }
 
+  const itemTextOf = (i: number): string =>
+    (meta.itemLines[i] || [])
+      .map((li) => (meta.lines[li] || '').trim())
+      .filter(Boolean)
+      .join('\n')
+
   interface GroupDraft {
     root: number
     members: number[]
@@ -330,7 +419,10 @@ export function resolveQuestionBoxes(input: ResolveQuestionBoxesInput): ResolveQ
   const groups: GroupDraft[] = []
   let current = -1
   for (let i = 0; i < n; i++) {
-    const kind = classifyQuestionLine(firstLineOf(i))
+    let kind = classifyQuestionLine(firstLineOf(i))
+    if (kind === 'none' && i === 0 && groups.length === 0 && looksLikeUnnumberedQuestion(itemTextOf(i))) {
+      kind = 'main'
+    }
     if (kind === 'section' || kind === 'none') {
       current = -1
       continue

@@ -237,8 +237,8 @@ m.test('A3 后端接线：逐题行归属、单图 page、box 回填、缓存 bo
   c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'D-283（R4）：VLM 切分结果须经 vlmOut 补近似框')
   const examCalls = (svc.match(/recognizeImages\(urls, EXAM_TASK, \{ withBoxes: true \}\)/g) || []).length
   c.ok(examCalls === 2, 'recognizeExam 与 recognizeExamByUrls 均须开启 withBoxes（实际 ' + examCalls + '）')
-  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v3' \}\)/g) || []).length
-  c.ok(extraCalls === 2, 'exam 缓存键须为 boxes-v3（D-283 升 boxes-v2；D-284 因 OCR 行按阅读序重排再升 boxes-v3）（实际 ' + extraCalls + '）')
+  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v4' \}\)/g) || []).length
+  c.ok(extraCalls === 2, 'exam 缓存键须为 boxes-v4（D-283 升 boxes-v2；D-284 因 OCR 行按阅读序重排再升 boxes-v4）（实际 ' + extraCalls + '）')
   c.ok(/async recognizeExam\([\s\S]{0,260}page\?: \{ w: number; h: number \}[\s\S]{0,120}pages\?: Array<\{ w: number; h: number \}>/.test(svc),
     'recognizeExam 返回类型须带 page 与 pages')
 })

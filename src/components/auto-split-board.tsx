@@ -43,6 +43,8 @@ interface AutoSplitBoardProps {
   busy: boolean
   /** 本次是否已识别出文字结果（无框时用于区分「没分出题」与「有文字但没定位到框」） */
   hasDrafts: boolean
+  /** D-285：自动分题按框入库模式下文字不对用户展示（隐藏随题保存）⇒ 不渲染「编辑文字」入口 */
+  textHidden?: boolean
   /** 当前选中组的成员是否全部勾选（决定按钮文案「移出收件箱 / 选入收件箱」） */
   activeAllSelected: boolean
   onPick: () => void
@@ -104,6 +106,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     groupNumbers,
     busy,
     hasDrafts,
+    textHidden = false,
     activeAllSelected,
     onPick,
     onEditImage,
@@ -463,7 +466,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                 {active.members.length > 1 ? `（含 ${active.members.length - 1} 道小题，同框一起操作）` : ''}
               </Text>
               <View className="flex flex-row flex-wrap gap-2 mt-2">
-                <ActionChip label="编辑文字" onTap={() => onAction('edit', activeGroup)} />
+                {!textHidden ? <ActionChip label="编辑文字" onTap={() => onAction('edit', activeGroup)} /> : null}
                 <ActionChip label="看大图" onTap={() => onAction('preview', activeGroup)} />
                 <ActionChip label="裁出题图" onTap={() => onAction('crop', activeGroup)} />
                 <ActionChip label="调整题图" onTap={() => onAction('refine', activeGroup)} />
@@ -474,7 +477,9 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                 <ActionChip label="删除本题" danger onTap={() => onAction('delete', activeGroup)} />
               </View>
               <Text className="block text-xs text-muted-foreground mt-2">
-                拖动框可移位置，拖四角可改范围；纠框只影响本题框（看大图 / 裁出题图按新框），不改文字。「调整题图」可用完整编辑器裁剪 / 旋转 / 灰度 / 高清后再设为本题题图
+                {textHidden
+                  ? '拖动框可移位置，拖四角可改范围；存入收件箱时按框裁图作为本题题图（识别文字随题隐藏保存）。「调整题图」可用完整编辑器裁剪 / 旋转 / 灰度 / 高清后再设为本题题图'
+                  : '拖动框可移位置，拖四角可改范围；纠框只影响本题框（看大图 / 裁出题图按新框），不改文字。「调整题图」可用完整编辑器裁剪 / 旋转 / 灰度 / 高清后再设为本题题图'}
               </Text>
             </View>
           ) : null}

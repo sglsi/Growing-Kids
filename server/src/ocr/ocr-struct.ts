@@ -12,7 +12,7 @@
  * 输入：本地 OCR 的 raw_text（优先）+ text_regions（用于无换行时按 y 坐标恢复行序）。
  */
 import type { RecognizedItem, LocalOcrTextRegion } from './ocr.types'
-import { inferHierarchy, linkHierarchy, parseQuestionNumber } from './ocr-hierarchy'
+import { inferHierarchy, isMajorKind, linkHierarchy, parseQuestionNumber } from './ocr-hierarchy'
 
 /** 本地结构化的质量自评：供调用方决定是否需要 VLM 兜底 */
 export interface LocalStructQuality {
@@ -189,6 +189,24 @@ function isQuestionStart(line: string): boolean {
   return true
 }
 
+/**
+ * D-285：**无标题的裸节标题行**（如单独一行「（二）」「一、」）——不是题目，也不能并进上一题。
+ * 旧实现把它当短碎片并进上一题：既污染上一题 OCR 文本，又把上一题框向下扩到节标题。
+ * 带标题的节标题（「一、选择题（每题5分）」）仍按原逻辑成独立项（resolveQuestionBoxes 不出框）。
+ */
+function isSectionHeaderLine(line: string): boolean {
+  const p = parseQuestionNumber(line)
+  if (p.kind === 'none' || !isMajorKind(p.kind)) return false
+  return line.replace(p.raw, '').trim().length < 2
+}
+
+/** D-285：只含标点/空白、长度 ≤3 的 OCR 边角噪点（如 `）`），块首直接跳过，不并入题目 */
+function isNoiseOnlyLine(line: string): boolean {
+  const t = line.trim()
+  if (!t || t.length > 3) return false
+  return /^[\s\-—–_=~·.。,，、;；:：!?！？'"“”‘’()（）\[\]【】{}<>《》|/\\]+$/.test(t)
+}
+
 export interface StructureOptions {
   regions?: LocalOcrTextRegion[]
   confidence?: number
@@ -212,20 +230,32 @@ export function structureLocalItems(rawText: string, opts: StructureOptions = {}
   const lines = toLines(rawText, opts.regions)
   // D-281：切题的同时记住每题来自哪些原始行（只做记录，不改变任何切题规则）
   const blocks: { text: string; lineIdxs: number[] }[] = []
-  let cur = ''
+  let curLines: string[] = []
   let curLineIdxs: number[] = []
+  const flushBlock = () => {
+    const text = curLines.join('\n').trim()
+    if (text) blocks.push({ text, lineIdxs: curLineIdxs })
+    curLines = []
+    curLineIdxs = []
+  }
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i]
+    // D-285：节标题单独断题且不入题；新块开头的标点噪点跳过（不污染题目内容/框）
+    if (isSectionHeaderLine(ln)) {
+      flushBlock()
+      continue
+    }
+    if (!curLines.length && isNoiseOnlyLine(ln)) continue
     if (isQuestionStart(ln)) {
-      if (cur.trim()) blocks.push({ text: cur.trim(), lineIdxs: curLineIdxs })
-      cur = ln
+      flushBlock()
+      curLines = [ln]
       curLineIdxs = [i]
     } else {
-      cur += (cur ? '\n' : '') + ln
+      curLines.push(ln)
       curLineIdxs.push(i)
     }
   }
-  if (cur.trim()) blocks.push({ text: cur.trim(), lineIdxs: curLineIdxs })
+  flushBlock()
 
   // 合并过短碎片到上一块（行归属一并合并）；D-284：开头无中文的短噪点（页码 / 空括号等）不单独成题
   const merged: { text: string; lineIdxs: number[] }[] = []

@@ -198,6 +198,15 @@ export class TimelineController {
     return { code: 200, msg: 'success', data }
   }
 
+  /** D-285：取题目隐藏 OCR 文本（详情页点图片「识别」直接给出上次识别结果；不跑 OCR） */
+  @Get(':id/ocr-text')
+  @HttpCode(200)
+  async hiddenOcrText(@Req() req: RequestWithUser, @Param('id') id: string) {
+    const userId = requireUserId(req)
+    const text = await this.timelineService.getHiddenOcrText(userId, id)
+    return { code: 200, msg: 'success', data: { text } }
+  }
+
   @Get(':id')
   @HttpCode(200)
   async findOne(@Req() req: RequestWithUser, @Param('id') id: string) {
