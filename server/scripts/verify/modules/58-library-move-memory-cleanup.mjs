@@ -43,7 +43,7 @@ m.test('A2 识别页按钮：两个并列主操作等宽同款 + 文案更新', 
   c.ok(/以图片形式保存/.test(s), '须有「以图片形式保存」新文案')
   // 两个按钮须在同一个 flex row 容器内、都用 flex-1 等宽、都用 Button。
   // 用跨越真实按钮块的多行正则（注释里也提到文案，indexOf 会误命中）。
-  const bm = s.match(/<View className="flex flex-row gap-3">\s*<Button className="flex-1 h-11 rounded-xl"[\s\S]{0,400}?<\/View>/)
+  const bm = s.match(/<View className="flex flex-row gap-3">\s*<Button className="flex-1 h-11 rounded-xl"[\s\S]{0,650}?<\/View>/)
   c.ok(!!bm, '两按钮须在同一 flex flex-row gap-3 容器')
   const block = bm ? bm[0] : ''
   const flexBtnCount = (block.match(/<Button className="flex-1 h-11 rounded-xl"/g) || []).length

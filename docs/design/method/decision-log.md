@@ -11079,3 +11079,15 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **详情页「识别」直接给出**：`detail/index.tsx#handleOcrImage` 在 `target==='question' && item?.id` 时先 `fetchQuestionOcrText(item.id)`，trim 非空按行拆 `PageTextSegment[]`（box 全 0）→ `setOcrSegments` 并 `return`（不跑 OCR）；空/失败回退原 `warmupQuiet()` + `ocrPage`。
 - **门禁**：新增 `M199` 7 条（A1 后端接线 / A2 夹具重放 7 项全出框+顶题框 y1 145–165+5 组框不重叠+归并 5 题 5 框 / A3 兜底边界 / A4 隐藏 OCR 通道 / B1 前端按框入库接线 / B2 详情识别顺序 / C1 台账文档）；修订 `M195/M197/M198` 缓存版本断言 `boxes-v4`、`M198 A2` 顶题框 y1 `145..165`。
 - **验证与构建（2026-12-19）**：见报告 `docs/reports/自动分题按框入库与卷首漏检框修复-隐藏OCR随题保存-D285-20261219.md` 与当日日志。⚠️ 未真机验收、未 push（等思傅指示）。
+
+
+## D-286（2026-12-19）：低对比像素预设改自适应文档色阶 · 整图存母卷不算题（P-127）
+
+- **触发**：思傅同一张 828×1171 低对比样张实测——先「增强并锐化」再自动分题，PP-StructureV3 丢整行 `6.若关于x的方程…` ⇒ 5/6 题合并（7→6 项）；增亮/黑白把浅墨洗淡；另报整图被存成一道题（`kind=image`），要求按方案 A 把整图存为母卷/来源图、不算题。
+- **根因**：D-265/D-267 参数按高对比白底标定；低对比照片归一化后墨迹仍 ~190–215、纸面 ~228，固定文档曲线(222)压白 + 对比/锐化把 >128 的浅墨推白（p5 232→252）。整图由 `purpose=save` 图片落到 timeline `kind=image` 普通条目。
+- **像素修法**（`server/src/shared/preset-pixels.ts`，`preset:sync` 同步前端）：新增 `applyLowContrastDocTone`——`lowF=lowContrastFactor(d,n)>0` 且 preset≠gray 时先 `normalizeIllumination(0.65, ILLUM_ADAPTIVE)`，取本图直方图 `lo=p1 (LOW_DOC_LO_PCT 0.01) / hi=p75 (LOW_DOC_HI_PCT 0.75)`（`LOW_DOC_MIN_SPAN 16`），`t=clamp((g-lo)/(hi-lo))`，`out=255·t^γ`（2048 项 LUT + `gammaLutApply`，⛔ 逐像素 Math.pow）；γ 增亮 `0.7+0.6s`、增强 `1.1+1.0s`、黑白 `1.4+1.4s`（s=0.5 ⇒ 1.0/1.6/2.1）；低对比 enhance **不锐化**；gray 零改动；高对比 `lowF=0` 走原链逐字节不变（D-267 加性项保留但 lowMix=0）。
+- **实测（同一低对比样张，生产 PPSV3，WebP q80）**：原图 7 题 539 字/0.824；旧 enhance 6 题 456/0.713 ⇒ 新 enhance 7 题 558/0.815（顶题恢复）；旧 brighten 526/0.772 ⇒ 新 561/0.818；旧 bw 517/0.712 ⇒ 新 564/0.819；正常高对比样张 1050×1409 各档仍 4 题。
+- **整图母卷（Option A）**：`library.types.ts` `LIBRARY_SOURCE_PAPER='paper_source'`/tag「母卷」；`LibraryService.createSource`（user+file_key+source 幂等）+ `POST /api/library/source`；`/api/upload` 本 `archive_to=source`（purpose=save）图片只建母卷资料库条目、不建 timeline；`timeline.service#buildPayload` 落 `content.source_doc_id/source_image_key`；前端 `api.ts` `archiveTo:'source'`+`createLibrarySource`；`recognize` 快速录入「以图片形式保存」与自动分题按框保存（逐页登母卷并引用）、`image-editor` 保存、首页/学科页「高清/调正另存」全部改存母卷，⛔ 不再 `saveQuestionAsImage`/`createTimeline(kind=image)`。
+- **存量**：生产 `1699c948…`（10:53 整图题）未自动处置，待思傅确认；历史 `kind=image` 不批量迁移。
+- **门禁**：新增 `M200`；修订 `M179 A3/B1`、`M181 A3/B1/C1/D1`、`M135 A3`、`M192 B1`、`M48 B5`、`M58 A2` 窗口；补 D-267 报告未真机标注。
+- **验证**：`preset:check` 双端一致、`tsc` 通过、相关门禁通过；⚠️ 未真机验收、未 push（等思傅指示）。详见 `docs/reports/D-286-低对比像素预设与整图母卷-20261219.md`。

@@ -39,7 +39,7 @@ import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-p
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import {
   fetchSubjects, recognizePaper, recognizeAutoSplit, recognizeSeparate,
-  recognizeDocumentByUrl, uploadFile, uploadImage, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
+  recognizeDocumentByUrl, uploadFile, uploadImage, createLibrarySource, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
   recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
   cropBoxHighRes,
   warmupOcr, warmupQuiet,
@@ -2437,6 +2437,9 @@ export default function RecognizePage() {
         setSaving(true)
         try {
           const cropKeys: string[] = []
+          // 🔴 D-286（Option A）：整张来源图存为「母卷」（资料库 paper_source 条目，不算题），
+          //    拆出的每道题只引用母卷（source_doc_id / source_image_key）。同一页只登记一次。
+          const sourceRefByPage = new Map<number, { docId: string; key: string }>()
           for (const g of pickedGroups) {
             const rootDraft = drafts[g.root]
             const pageNoRaw = Number(rootDraft?.page_index ?? 0)
@@ -2445,6 +2448,17 @@ export default function RecognizePage() {
             const pageDim = pageInfo?.page
             const srcUrl = pageInfo?.sourceUrl || autoSourceUrl
             if (!pageDim || !srcUrl) throw new Error('来源图未就绪，请重新分题后再试')
+            const srcKey = pageInfo?.sourceKey || ''
+            if (srcKey && !sourceRefByPage.has(pageNo)) {
+              const doc = await createLibrarySource({
+                file_key: srcKey,
+                name: `母卷 · ${new Date().toISOString().slice(0, 10)} 第${pageNo + 1}页`,
+                ...(pageDim.w ? { width: pageDim.w } : {}),
+                ...(pageDim.h ? { height: pageDim.h } : {}),
+                mime_type: 'image/webp',
+              })
+              if (doc?.id) sourceRefByPage.set(pageNo, { docId: doc.id, key: srcKey })
+            }
             const rect = boxToCropRect(g.box, pageDim)
             if (!rect) throw new Error('本题框位置不完整，请重新分题后再试')
             const cacheKey = `${pageNo}:${g.box.x0},${g.box.y0},${g.box.x1},${g.box.y1}`
@@ -2462,6 +2476,9 @@ export default function RecognizePage() {
             const ocrText = [...new Set(
               g.members.map((i) => String(drafts[i]?.question_content || '').trim()).filter(Boolean),
             )].join('\n')
+            const pageNoRaw = Number(d?.page_index ?? 0)
+            const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
+            const srcRef = sourceRefByPage.get(pageNo)
             return {
               kind: 'question' as const,
               subject_id: d.subject_id,
@@ -2478,6 +2495,8 @@ export default function RecognizePage() {
                 figure_mode: 'whole' as const,
                 question_inline_figures: [],
                 ocr_text: ocrText,
+                // D-286：引用母卷（整图在资料库，不算题）
+                ...(srcRef ? { source_doc_id: srcRef.docId, source_image_key: srcRef.key } : {}),
                 level: 1,
                 parent_index: null,
                 stem: '',
@@ -2618,17 +2637,15 @@ export default function RecognizePage() {
       Taro.showToast({ title: '请先拍照或选择图片', icon: 'none' })
       return
     }
-    const subs = await ensureSubjects()
-    const sid = defaultSubject || subs[1]?.id || subs[0]?.id
     setSaving(true)
     try {
-      // purpose 必须是 save：这张图要被正式存档（进入「最近题目」并计入引用计数）。
-      // 若用默认的 temp 上传，它会被登记为「用完即弃的中间态」并在 24h 后被 GC 回收
-      // ⇒ 已保存的题目图片会裂掉。
-      const up = await uploadImage(paperImage, { purpose: 'save' })
-      // 后端 /api/upload 已为图片自动建立 timeline(kind=image) 条目，直接用其 id 补学科
-      await saveQuestionAsImage(sid, up.key, up.url, up.timeline_id)
-      Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
+      // 🔴 D-286（思傅 2026-12-19 Option A）：整图不再存成普通题目条目（⛔ 不再计为一道题），
+      //    改存为「母卷/来源图」→ 资料库条目（archive_to=source，source=paper_source、tag=母卷），
+      //    不进最近题目/复习本计数/汇总打印；后续拆题引用母卷。
+      //    purpose 仍必须是 save（正式归档并计入引用计数，不能被 24h 临时 GC 回收）。
+      const up = await uploadImage(paperImage, { purpose: 'save', archiveTo: 'source' })
+      if (!up || !(up.library_id || up.key)) throw new Error('保存未生效，请重试')
+      Taro.showToast({ title: '已存为母卷（资料库）', icon: 'success' })
       nudgeLoginIfAnonymous()
       // D-125/D-142：这张图已正式归档 ⇒ 工作台整体清空。
       // 只清 paperImage 时，拍完图又点过「识别文字」的 boardPages/drafts 仍在，

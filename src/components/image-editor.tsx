@@ -7,7 +7,7 @@ import { RotateCw, RotateCcw, Crop, Undo2, X, Wand, Sparkles, Database, Maximize
 import { isRemoteImageUrl } from '@/utils/url'
 import { buildHeaders } from '@/services/net'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT, DANGER, INK, INK_MUTED } from '@/lib/theme'
-import { processImage, processImageViaJob, uploadImage, fetchImageCapabilities, cropBoxHighRes, createTimeline, ApiError, type ImageAction, type CropUploaded, type ProcessImageOpts } from '@/services/api'
+import { processImage, processImageViaJob, uploadImage, fetchImageCapabilities, cropBoxHighRes, createLibrarySource, ApiError, type ImageAction, type CropUploaded, type ProcessImageOpts } from '@/services/api'
 // P-076 / D-199：x2 与 auto 的等待方式切换（jobs 轮询 vs 同步请求）
 import { readImageJobs } from '@/lib/image-jobs-flag'
 import { shouldUseImageJob, toImageJobError } from '@/lib/image-jobs-policy'
@@ -2316,43 +2316,39 @@ export default function ImageEditor({
       // 打开已有图 / 原样返回的那张，交给后端按 file_hash 去重（否则点一次多一条）。
       const reusable = !!cur.key && cur.fresh && cur.src === currentSrc
       if (reusable && savedRef.current && savedRef.current.src === currentSrc) {
-        // 同一张图连点两次保存：不重复建条目（旧路径靠后端按 hash 去重，这条没有）
+        // 同一张图连点两次保存：不重复建条目（后端 createSource 也按 file_key 幂等）
         hideLoadingSafe()
-        Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
+        Taro.showToast({ title: '已存为母卷（资料库）', icon: 'success' })
         return
       }
       if (reusable) {
-        const payload: Parameters<typeof createTimeline>[0] = {
-          kind: 'image',
-          file_key: cur.key as string,
-          source: 'album',
-        }
-        // 缩略图 key 后端给了才带；没有就让列表回退主图（绝不拿主图冒充缩略图）
-        if (cur.thumbKey) payload.thumb_key = cur.thumbKey
-        // 归档元数据（列表排版 + 用量统计要用）：后端没给就不写，绝不编造
+        // 🔴 D-286（思傅 2026-12-19 Option A）：整图存为「母卷/来源图」（资料库条目），
+        //    ⛔ 不再 createTimeline(kind=image) 建普通题目条目（否则多出一道整图题）。
         const m = cur.meta
-        if (m) {
-          if (typeof m.width === 'number') payload.width = m.width
-          if (typeof m.height === 'number') payload.height = m.height
-          if (typeof m.size_bytes === 'number') payload.size_bytes = m.size_bytes
-          if (m.file_hash) payload.file_hash = m.file_hash
-          if (m.mime_type) payload.mime_type = m.mime_type
-        }
-        const item = await createTimeline(payload)
-        if (!item?.id) throw new Error('保存未生效，请重试')
-        savedRef.current = { src: currentSrc, id: item.id }
+        const doc = await createLibrarySource({
+          file_key: cur.key as string,
+          ...(cur.thumbKey ? { thumb_key: cur.thumbKey } : {}),
+          ...(m?.width ? { width: m.width } : {}),
+          ...(m?.height ? { height: m.height } : {}),
+          ...(typeof m?.size_bytes === 'number' ? { size_bytes: m.size_bytes } : {}),
+          ...(m?.file_hash ? { file_hash: m.file_hash } : {}),
+          ...(m?.mime_type ? { mime_type: m.mime_type } : {}),
+        })
+        if (!doc?.id) throw new Error('保存未生效，请重试')
+        savedRef.current = { src: currentSrc, id: doc.id }
         console.log(`[editor] 保存复用库内对象 key=${(cur.key as string).slice(0, 12)}…（未重传，原始分辨率保真）`)
         hideLoadingSafe()
-        Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
+        Taro.showToast({ title: '已存为母卷（资料库）', icon: 'success' })
         return
       }
       const imgSrc = await toLocalIfRemote(currentSrc)
       if (!imgSrc) throw new Error('图片处理失败，请重试')
-      const up = await uploadImage(imgSrc, { purpose: 'save' })
-      const saved = !!(up && (up.timeline_id || up.key))
+      // D-286：整图存母卷（archive_to=source）→ 资料库条目，不算题
+      const up = await uploadImage(imgSrc, { purpose: 'save', archiveTo: 'source' })
+      const saved = !!(up && (up.library_id || up.key))
       if (!saved) throw new Error('保存未生效，请重试')
       hideLoadingSafe()
-      Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
+      Taro.showToast({ title: '已存为母卷（资料库）', icon: 'success' })
     } catch (err: any) {
       hideLoadingSafe()
       console.error('保存图片失败', err)

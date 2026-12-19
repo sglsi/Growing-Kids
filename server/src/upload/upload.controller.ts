@@ -191,6 +191,10 @@ export class UploadController {
     const archiveToRaw = b.archive_to ?? q.archive_to ?? ''
     const archiveTo = String(Array.isArray(archiveToRaw) ? archiveToRaw[0] : archiveToRaw).trim()
     const imageToLibrary = archiveTo === 'library'
+    // 🔴 D-286（思傅 2026-12-19 按 Option A）：archive_to=source ⇒ 整图存为「母卷/来源图」
+    //    （资料库条目 source=paper_source、tag=母卷），⛔ 不建 timeline(kind=image) 条目
+    //    ⇒ 不进最近题目/复习本计数/汇总打印；拆出的题只引用它。默认分流不动。
+    const imageToSource = archiveTo === 'source'
 
     // D-068：资料库文件夹归属。与 purpose 同样双读（query + formData），
     // 只影响 purpose=save 且归档到 library 的分支；不传 = 根目录（旧行为）。
@@ -208,7 +212,8 @@ export class UploadController {
       || ''
     // ── purpose 语义表（新增调用场景务必照此选，选错会多建/少建记录）──
     //   save | 1 | true  → 归档：图片建 timeline(kind=image)、文档建 library 条目；
-    //                       配 archive_to=library 时图片也建 library 条目
+    //                       配 archive_to=library 时图片也建 library 条目（普通资料）；
+    //                       配 archive_to=source 时图片只建「母卷」library 条目（D-286，不算题）
     //   temp             → 临时：ingestTemp，ref_count=0，24h 后由孤儿 GC 回收
     //   memory           → 持久化但不建条目（成长记忆，key 由 memory_media 关联）
     //   attach 及其他值  → 持久化但不建条目：作为**附件**被别处引用，
@@ -269,8 +274,9 @@ export class UploadController {
     // hash 口径与 IngestService 一致：都对**原始字节**算 sha256 ⇒ 同文件恒定同值。
     const contentHash = sha256(buffer)
     if (archive && !isMemory && contentHash) {
-      // 图片默认进收件箱；archive_to=library 的图片与文档进资料库（与下方建条目口径一致）
-      const target: 'timeline' | 'library' = isImage && !imageToLibrary ? 'timeline' : 'library'
+      // 图片默认进收件箱；archive_to=library 的图片与文档进资料库；
+      // D-286：archive_to=source 的整图也进资料库（母卷），只是不建题条目
+      const target: 'timeline' | 'library' = isImage && !imageToLibrary && !imageToSource ? 'timeline' : 'library'
       const hit =
         target === 'timeline'
           ? await this.timelineService.findByHash(userId, contentHash)
@@ -325,7 +331,22 @@ export class UploadController {
     let libraryId = ''
 
     if (archive && !isMemory) {
-      if (isImage && imageToLibrary) {
+      if (isImage && imageToSource) {
+        // 🔴 D-286：整图 → 母卷/来源图（资料库条目，source=paper_source，tag=母卷）
+        //    ⛔ 不建 timeline(kind=image) 普通题条目（否则最近题目/复习本多出一道「整图题」）
+        const doc = await this.libraryService.createSource(userId, {
+          name: displayName ? `母卷 · ${displayName}` : undefined,
+          file_key: key,
+          thumb_key: ing.thumbKey,
+          mime_type: ing.mimeType,
+          width: ing.width || undefined,
+          height: ing.height || undefined,
+          size_bytes: ing.sizeBytes,
+          file_hash: fileHash,
+          folder_id: folderId,
+        })
+        libraryId = doc.id
+      } else if (isImage && imageToLibrary) {
         // 图片按 archive_to=library 指定归档到资料库（与默认分流并存）
         const doc = await this.libraryService.create(userId, {
           name: displayName || fileName,
@@ -383,7 +404,7 @@ export class UploadController {
       userId,
       key,
       purpose,
-      archiveTo: imageToLibrary ? 'library' : undefined,
+      archiveTo: imageToSource ? 'source' : imageToLibrary ? 'library' : undefined,
       quotaMode: this.quotaService.mode,
       archive,
       timelineId,

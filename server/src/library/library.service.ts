@@ -6,7 +6,10 @@ import { BaiduNetdiskService } from '../storage/baidu-netdisk.service'
 import { extractDocContent } from '../ocr/pdf-tool'
 import { gradeSpread, normalizeGrade } from '../shared/grade'
 import { LibraryFolderService } from './library-folder.service'
-import type { LibraryDoc, CreateLibraryDocDto, LibraryQuery } from './library.types'
+import {
+  LIBRARY_SOURCE_PAPER, LIBRARY_SOURCE_PAPER_TAG,
+  type LibraryDoc, type CreateLibraryDocDto, type CreateLibrarySourceDto, type LibraryQuery,
+} from './library.types'
 
 const TABLE = 'library_docs'
 
@@ -193,6 +196,41 @@ export class LibraryService {
       /* 取不到按未标注处理 */
       return null
     }
+  }
+
+  /**
+   * D-286：整图登记为「母卷/来源图」（思傅 2026-12-19 按 Option A）。
+   * 只落资料库（source=paper_source、tag=母卷），⛔ 不建 timeline 条目 ⇒
+   * 不进最近题目/复习本计数/汇总打印；拆分出的题目只引用它作来源/裁图源。
+   * 幂等：同一用户同一 file_key 已有母卷直接复用（同一张卷反复保存不会刷多条）。
+   */
+  async createSource(userId: string, dto: CreateLibrarySourceDto): Promise<LibraryDoc> {
+    const fileKey = String(dto?.file_key ?? '').trim()
+    if (!fileKey) throw new BadRequestException('母卷缺少 file_key')
+    const client = getSupabaseClient()
+    const { data: hit } = await client
+      .from(TABLE)
+      .select('*, subjects:subject_id(id, name, color)')
+      .eq('user_id', userId)
+      .eq('file_key', fileKey)
+      .eq('source', LIBRARY_SOURCE_PAPER)
+      .is('deleted_at', null)
+      .maybeSingle()
+    if (hit) return hit as unknown as LibraryDoc
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ')
+    return this.create(userId, {
+      name: (typeof dto.name === 'string' && dto.name.trim()) || `母卷 · ${stamp}`,
+      file_key: fileKey,
+      thumb_key: dto.thumb_key,
+      mime_type: dto.mime_type ?? '',
+      width: dto.width,
+      height: dto.height,
+      size_bytes: dto.size_bytes,
+      file_hash: dto.file_hash,
+      source: LIBRARY_SOURCE_PAPER,
+      tags: [LIBRARY_SOURCE_PAPER_TAG],
+      folder_id: dto.folder_id ?? null,
+    })
   }
 
   async create(userId: string, dto: CreateLibraryDocDto): Promise<LibraryDoc> {

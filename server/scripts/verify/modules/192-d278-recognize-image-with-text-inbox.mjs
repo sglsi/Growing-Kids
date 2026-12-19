@@ -156,10 +156,11 @@ m.test('A5 接线：api 补 key / paper 草稿 figure_mode none / 另存 Word �
   c.ok(/setFigEditorSrc\(urls\[0\]\)/.test(addFig), '单张题面图须直接进入裁图编辑器')
 })
 
-m.test('B1 边界：只存图路径不变、不新增网络请求', (c) => {
+m.test('B1 边界：只存图路径 D-286 起改存母卷（不算题）；不新增网络请求', (c) => {
   const rec = code(RECOGNIZE)
-  c.ok(/uploadImage\(paperImage, \{ purpose: 'save' \}\)/.test(rec), '「以图片形式保存」仍须 purpose=save + saveQuestionAsImage')
-  c.ok(/saveQuestionAsImage\(sid, up\.key, up\.url, up\.timeline_id\)/.test(rec), '只存图路径不得被本轮改动')
+  c.ok(/uploadImage\(paperImage, \{ purpose: 'save', archiveTo: 'source' \}\)/.test(rec),
+    'D-286：「以图片形式保存」整图须存母卷（purpose=save + archiveTo=source，资料库条目不算题）')
+  c.ok(!/saveQuestionAsImage\(sid/.test(rec), 'D-286：⛔ 不再把整图存为 timeline 普通题条目（否则多出一道整图题）')
   c.ok(!/Taro\.request\(|wx\.request\(/.test(code(LIB)), '纯函数不得发请求')
 })
 

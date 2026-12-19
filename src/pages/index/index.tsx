@@ -19,7 +19,7 @@ import SelectionBar from '@/components/selection-bar'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
 import {
   fetchOverview, fetchTimeline, batchDeleteTimeline, addToReviewBook, removeFromReviewBook,
-  fetchSubjects, updateTimeline, replaceTimelineImage, replaceTimelineImageByKey, uploadImage, updateQuestion, getSettings, saveQuestionAsImage,
+  fetchSubjects, updateTimeline, replaceTimelineImage, replaceTimelineImageByKey, uploadImage, updateQuestion, getSettings, createLibrarySource,
   type Overview, type TimelineItem, type Subject, type ImageAction, type Paged, type GradeScope, type CropUploaded,
 } from '@/services/api'
 import { gradeLabel } from '@/constants/grades'
@@ -714,10 +714,19 @@ export default function IndexPage() {
         // 智能高清 / 自动调正的结果另存为新图片，原图不覆盖。
         // 设计红线「始终保留原图可回退」（自动调正与智能高清重构方案 §3.4）：
         // 处理可能把图改得不适合阅读，覆盖后用户就再也回不到原图。
-        const up = await asUpload('save')
-        await saveQuestionAsImage(item.subject_id || '', up.key, up.url, up.timeline_id)
+        // 🔴 D-286（Option A）：整图另存为「母卷/来源图」（资料库条目）⛔ 不建普通题目条目
+        if (typeof result === 'string') {
+          const up = await uploadImage(result, { purpose: 'save', archiveTo: 'source' })
+          if (!up?.key) throw new Error('保存未生效，请重试')
+        } else {
+          const doc = await createLibrarySource({
+            file_key: result.key,
+            ...(result.thumb_key ? { thumb_key: result.thumb_key } : {}),
+          })
+          if (!doc?.id) throw new Error('保存未生效，请重试')
+        }
         hideLoadingSafe()
-        Taro.showToast({ title: '已另存新图片，原图保留', icon: 'success' })
+        Taro.showToast({ title: '已另存为母卷（资料库），原图保留', icon: 'success' })
       } else if (typeof result === 'string') {
         await replaceTimelineImage({ id: item.id, subject_id: item.subject_id }, result)
         hideLoadingSafe()

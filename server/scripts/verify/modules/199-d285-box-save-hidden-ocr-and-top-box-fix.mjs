@@ -255,7 +255,7 @@ m.test('C1 台账与文档：P-126 / D-285 / 规则 04 / MEMORY / 手册 v2.5 / 
   c.ok(/D-285/.test(read(RULE04)), '规则 04 须记录 D-285')
   c.ok(/D-285/.test(read(MEMORY)), 'MEMORY.md 须记录 D-285')
   const srs = read(SRS03)
-  c.ok(/版本：v2\.5/.test(srs) && /\| v2\.5 \| 2026-12-19 \|/.test(srs), 'GK-SRS-03 须升 v2.5 并有变更记录')
+  c.ok(/版本：v2\.[5-9]/.test(srs) && /\| v2\.5 \| 2026-12-19 \|/.test(srs), 'GK-SRS-03 须含 v2.5 变更记录（当前版本 ≥ v2.5，D-286 续升 v2.6）')
   const md = read(MANUAL_MD)
   const html = read(MANUAL_HTML)
   c.ok(/按框.*入库|框内图片.*存为/.test(md), '说明书 md 须说明自动分题按框入库')

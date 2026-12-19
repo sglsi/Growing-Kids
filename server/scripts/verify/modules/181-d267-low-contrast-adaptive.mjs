@@ -104,21 +104,29 @@ m.test('A2 lowContrastFactor：原图抽样直方图 + 白底闸门 + spread 判
   c.ok(/return f > 1 \? 1 : f < 0 \? 0 : f/.test(fn), 'f 须夹在 [0,1]')
 })
 
-m.test('A3 接线：lowMix 在归一化前计算，三档传参，gray 不引用', (c) => {
+m.test('A3 接线：门控在归一化前计算，D-286 低对比支路接管（gray 不引用），常规图仍走原链', (c) => {
   const s = stripComments(read(TRUTH))
-  const a = s.indexOf('const lowMix = lowContrastFactor(d, n) * Math.min(1, slider * 2)')
+  const a = s.indexOf('const lowF = lowContrastFactor(d, n)')
   const b = s.indexOf('normalizeIllumination(d, w, h, illumStrength, illumAdaptive)')
-  c.ok(a > 0 && b > a, 'lowMix 必须在 normalizeIllumination 之前以原图计算（归一化会改直方图）')
-  c.ok(/if \(preset === 'brighten'\) \{[\s\S]{0,120}applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(s),
-    'brighten 分支须把 lowMix 传给 applyReflectanceBrighten')
+  c.ok(a > 0 && b > a, 'lowF 必须在 normalizeIllumination 之前以原图计算（归一化会改直方图）')
+  c.ok(/const lowMix = lowF \* Math\.min\(1, slider \* 2\)/.test(s),
+    'lowMix 仍由 lowF × min(1, slider×2) 计算')
+  // D-286：低对比图不再走 D-267 加性加成，而是早退走自适应文档色阶（brighten / enhance+bw 两处）
+  c.ok(/if \(preset === 'brighten'\) \{\s*if \(lowF > 0\) \{[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(s),
+    'D-286：低对比 brighten 必须早退走 applyLowContrastDocTone（不再走 D-267 加性项）')
+  c.ok(/if \(lowF > 0\) \{\s*applyLowContrastDocTone\(d, n, w, h, preset, slider\)\s*return\s*\}/.test(s),
+    'D-286：低对比 enhance/bw 必须走 applyLowContrastDocTone（不锐化）')
   const gi = s.indexOf("if (preset === 'gray')")
+  const lowM = s.match(/if \(lowF > 0\) \{\s*applyLowContrastDocTone\(d, n, w, h, preset, slider\)/)
+  const lowIdx = lowM ? lowM.index : -1
   const gj = s.indexOf("if (preset === 'enhance')", gi)
   const gray = gi > 0 && gj > gi ? s.slice(gi, gj) : ''
   c.ok(gray && !/lowMix/.test(gray), '🔴 gray 档不得引用 lowMix（思傅 2026-12-17：灰度感觉可以，零改动）')
+  c.ok(gi > 0 && lowIdx > gi, 'gray 分支必须在 lowF 早退之前返回（灰度不走 D-286 文档色阶）')
   c.ok(/sharpen3x3\(d, w, h, Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)\)/.test(s),
-    'enhance 锐化须带 lowMix 加性项')
+    'enhance 常规链锐化项保留（D-286 低对比早退后 lowMix 恒 0，常规图不变）')
   c.ok(/applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(s),
-    'bw 分支须把 lowMix 传给 applyDocumentBwPixels')
+    'bw 常规链参数保留（D-286 低对比早退，常规图 lowMix=0 不变）')
 })
 
 m.test('A4 公式：brighten gamma 乘性 / bw 三项加性 / enhance 对比加性', (c) => {
@@ -133,10 +141,11 @@ m.test('A4 公式：brighten gamma 乘性 / bw 三项加性 / enhance 对比加�
     'enhance 对比 a 须带 0.15·lowMix 加性项')
 })
 
-m.test('B1 真跑：门控值 + 低对比生效 / 滑块 0 不加成 / 高对比与白底等价 lowMix=0', (c) => {
+m.test('B1 真跑：门控值 + 低对比走 D-286 自适应文档色阶 / 常规与白底保持 D-265', (c) => {
   const P = loadTs(TRUTH, 'preset-pixels.cjs')
   c.eq(typeof P.lowContrastFactor, 'function', 'lowContrastFactor 须导出')
   c.eq(typeof P.applyReflectanceBrighten, 'function', 'applyReflectanceBrighten 须导出')
+  c.eq(typeof P.applyLowContrastDocTone, 'function', 'applyLowContrastDocTone 须导出（D-286）')
 
   const w = 32, h = 32, n = w * h
   const low = makeImg(w, h, 150, 95)     // spread 55，无白底
@@ -150,25 +159,28 @@ m.test('B1 真跑：门控值 + 低对比生效 / 滑块 0 不加成 / 高对比
   c.eq(fHigh, 0, '高对比图（spread 185）f 必须 0')
   c.eq(fWhite, 0, '白底图（≥250 占比≥50%）f 必须 0')
 
-  // 低对比 + s=0.5：applyPresetPixels 应等价于 lowMix=1
-  const dLow = new Uint8ClampedArray(low)
-  P.applyPresetPixels(dLow, n, w, h, 'brighten', 'medium', 0.5)
-  const dLowRef = new Uint8ClampedArray(low)
-  P.applyReflectanceBrighten(dLowRef, n, w, h, 0.5, 1)
-  c.ok(samePixels(dLow, dLowRef), '低对比图 f=1 且 s=0.5 ⇒ brighten 须等价于 lowMix=1')
-  const dLowNo = new Uint8ClampedArray(low)
-  P.applyReflectanceBrighten(dLowNo, n, w, h, 0.5, 0)
-  const mean = (arr) => { let s = 0; for (let i = 0; i < n; i++) s += arr[4 * i]; return s / n }
-  c.ok(mean(dLow) < mean(dLowNo), '低对比图加门控后必须比 lowMix=0 更暗（防灰字被洗淡）')
+  // D-286：低对比图三档（brighten/enhance/bw）s=0.5 与 s=0 均等价于 归一化 + 自适应文档色阶
+  const illum = { maxStrength: 0.78, darkRatio: 0.60, flatLimit: 0.40, gainMax: 2.6 }
+  const ref = (img, preset, s) => {
+    const dRef = new Uint8ClampedArray(img)
+    P.normalizeIllumination(dRef, w, h, 0.65, illum)
+    P.applyLowContrastDocTone(dRef, n, w, h, preset, s)
+    return dRef
+  }
+  for (const [preset, s] of [['brighten', 0.5], ['brighten', 0], ['enhance', 0.5], ['enhance', 0], ['bw', 0.5], ['bw', 0]]) {
+    const d = new Uint8ClampedArray(low)
+    P.applyPresetPixels(d, n, w, h, preset, 'medium', s)
+    c.ok(samePixels(d, ref(low, preset, s)),
+      `低对比图 f=1 ⇒ ${preset}(s=${s}) 须等价于 normalizeIllumination + applyLowContrastDocTone（D-286）`)
+  }
+  // 与 D-267 旧加性路径不同（证明确实换链，不是叠在旧路径上）
+  const dLowOld = new Uint8ClampedArray(low)
+  P.applyReflectanceBrighten(dLowOld, n, w, h, 0.5, 1)
+  const dLowNew = new Uint8ClampedArray(low)
+  P.applyPresetPixels(dLowNew, n, w, h, 'brighten', 'medium', 0.5)
+  c.ok(!samePixels(dLowNew, dLowOld), 'D-286 低对比 brighten 不得仍等价于 D-267 加性低对比支路')
 
-  // s=0：lowMix 乘 min(1, 0)=0 ⇒ 等价 lowMix=0
-  const dLow0 = new Uint8ClampedArray(low)
-  P.applyPresetPixels(dLow0, n, w, h, 'brighten', 'medium', 0)
-  const dLow0Ref = new Uint8ClampedArray(low)
-  P.applyReflectanceBrighten(dLow0Ref, n, w, h, 0, 0)
-  c.ok(samePixels(dLow0, dLow0Ref), '滑杆 s=0 时 lowMix 必须 0（不改变弱档语义）')
-
-  // 高对比 / 白底：f=0 ⇒ 等价 lowMix=0（逐字节）
+  // 高对比 / 白底：f=0 ⇒ brighten 仍等价 D-265 lowMix=0（逐字节）
   for (const [name, img] of [['高对比', high], ['白底', white]]) {
     const dA = new Uint8ClampedArray(img)
     P.applyPresetPixels(dA, n, w, h, 'brighten', 'medium', 0.5)
@@ -185,10 +197,12 @@ m.test('C1 前端副本同步 + preset:check 零差异', (c) => {
   const s = stripComments(read(FRONT))
   c.ok(/export function lowContrastFactor/.test(s) &&
     /export const LOW_CONTRAST_SPREAD = 100\b/.test(s) &&
-    /const lowMix = lowContrastFactor\(d, n\) \* Math\.min\(1, slider \* 2\)/.test(s) &&
+    /const lowF = lowContrastFactor\(d, n\)/.test(s) &&
+    /const lowMix = lowF \* Math\.min\(1, slider \* 2\)/.test(s) &&
     /applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(s) &&
-    /applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(s),
-    '前端副本须由 sync-preset-pixels.mjs 生成且含 D-267（落后 = 预览与成品分裂）')
+    /applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(s) &&
+    /export function applyLowContrastDocTone/.test(s),
+    '前端副本须由 sync-preset-pixels.mjs 生成且含 D-267 门控 + D-286 自适应文档色阶（落后 = 预览与成品分裂）')
   try {
     execFileSync(process.execPath, [path.join(ROOT, SYNC), '--check'], { stdio: 'pipe' })
   } catch (e) {

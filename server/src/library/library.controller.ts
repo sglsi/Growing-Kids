@@ -7,7 +7,7 @@ import { LibraryFileEditService } from './library-file-edit.service'
 import { LibraryDocxEditService } from './library-docx-edit.service'
 import { LibraryBatchProcessService } from './library-batch-process.service'
 import { requireUserId, type RequestWithUser } from '../shared/user-context'
-import type { CreateLibraryDocDto } from './library.types'
+import type { CreateLibraryDocDto, CreateLibrarySourceDto } from './library.types'
 import type { DocEditOp } from '../document/ooxml-docx-edit'
 
 interface IdsBody { ids?: string[] }
@@ -45,6 +45,19 @@ export class LibraryController {
     })
     data.list = await this.libraryService.withUrls(data.list)
     return { code: 200, msg: 'success', data }
+  }
+
+  /**
+   * D-286：整图登记为「母卷/来源图」（资料库条目，不算题、不进最近题目/复习本/汇总）。
+   * 用于自动分题已上传的来源图（`uploadFile` 不带 purpose）登记母卷并由拆题引用。
+   */
+  @Post('source')
+  @HttpCode(200)
+  async createSource(@Req() req: RequestWithUser, @Body() dto: CreateLibrarySourceDto) {
+    const userId = requireUserId(req)
+    const doc = await this.libraryService.createSource(userId, dto)
+    const [withUrl] = await this.libraryService.withUrls([doc])
+    return { code: 200, msg: 'success', data: withUrl }
   }
 
   @Post()

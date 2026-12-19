@@ -1,0 +1,16 @@
+{
+  "note": "D-286 低对比样张（828x1171，原图 p5=156/p95=209/spread=53）经生产 PP-StructureV3 侧车的实测摘要；输出均入库 q80 WebP 后输入。仅作单张样本方向，不代表召回率。",
+  "original": { "items": 7, "chars": 539, "avgScore": 0.824 },
+  "legacy": {
+    "enhance": { "items": 6, "chars": 456, "avgScore": 0.713 },
+    "brighten": { "items": 7, "chars": 526, "avgScore": 0.772 },
+    "bw": { "items": 6, "chars": 517, "avgScore": 0.712 }
+  },
+  "d286": {
+    "enhance": { "items": 7, "chars": 558, "avgScore": 0.815 },
+    "brighten": { "items": 7, "chars": 561, "avgScore": 0.818 },
+    "bw": { "items": 7, "chars": 564, "avgScore": 0.819 }
+  },
+  "normalControl": { "items": 4, "chars": 484, "avgScore": 0.863 },
+  "legacyNormalControl": { "items": 4 }
+}

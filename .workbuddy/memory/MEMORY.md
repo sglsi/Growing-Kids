@@ -70,3 +70,5 @@ R8：`crop-box` 支持 `temp`（→ `ingestTemp` tmp/ ref_count=0，24h 孤儿 G
 
 ## D-285 自动分题按框入库 + 隐藏 OCR（12-19）
 第二轮实测：标 4 框、顶题仍无框、下方 5 题。根因：PP-StructureV3 漏检顶题首行但版面块覆盖整题；首项 kind=none 不出框；裸节标题「（二）」并入顶题。修：`ocr-struct` `isSectionHeaderLine`（major 且去题号 raw <2 字）断题、`isNoiseOnlyLine` 块首跳过；`ocr-item-box` 版面块全行属本题组才并入块 bbox + 首项 none 具题目特征（≥6 汉字且≥2选项行/≥3行+数学符号）兜底成 main；exam 缓存 `boxes-v4`。入库：自动分题有框时 `handleSave` 按框裁图入库（`question_images:[cropBoxHighRes(temp:true)]`、`question:''`、`figure_mode:'whole'`、`ocr_text` 组内去重文字），隐藏文字卡片/导出 Word/编辑文字入口；无框回退文字卡片。隐藏 OCR：`content.ocr_text` 落库、`content->>ocr_text.ilike` 可搜、`withUrls` 剥离开（不下发）、`GET /api/timeline/:id/ocr-text` 取回；详情页点图片「识别」优先取隐藏文本直接展示不跑 OCR。门禁 `M199` 7 条；`M195/M197/M198` 改 `boxes-v4`、`M198` 顶题框 y1 145..165。⛔ 改判定层/DDL/快速录入/像素/宣称识别提升或真机验收。
+
+- **D-286（12-19，P-127）**：低对比像素改 `applyLowContrastDocTone`（lo=p1/hi=p75、γ 增亮0.7+0.6s/增强1.1+1.0s/黑白1.4+1.4s、enhance 不锐化、gray/高对比不动，`M200`）；整图存资料库母卷（`paper_source`/`POST /api/library/source`/`archive_to=source`）不算题，拆题引用 `content.source_doc_id/source_image_key`；⛔ 整图再建 timeline kind=image；未真机/未 push。

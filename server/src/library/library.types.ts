@@ -38,6 +38,11 @@ export interface LibraryDoc {
   subjects?: { id: string; name: string; color: string } | null
 }
 
+/** D-286：整图母卷（来源记录，存资料库不算题）的 library_docs.source 取值 */
+export const LIBRARY_SOURCE_PAPER = 'paper_source'
+/** D-286：母卷默认标签 */
+export const LIBRARY_SOURCE_PAPER_TAG = '母卷'
+
 export interface CreateLibraryDocDto {
   name: string
   file_key: string
@@ -53,6 +58,20 @@ export interface CreateLibraryDocDto {
   /** 年级快照；不传 ⇒ 取用户当前年级（`P-005` 决策 4） */
   grade?: number | null
   /** D-068：归档到指定文件夹；不传 / null = 根目录（未归类） */
+  folder_id?: string | null
+}
+
+/** D-286：把已上传的整图登记为「母卷/来源图」（不重传、不建 timeline 条目） */
+export interface CreateLibrarySourceDto {
+  file_key: string
+  thumb_key?: string
+  mime_type?: string
+  width?: number
+  height?: number
+  size_bytes?: number
+  file_hash?: string
+  /** 显示名；不传 = `母卷 · <时间>` */
+  name?: string
   folder_id?: string | null
 }
 

@@ -81,16 +81,20 @@ m.test('A2 applyReflectanceBrighten：网格估纸面 → 反射率白点 → ga
   c.ok(/writeGrayToRgba\(d, g, n\)/.test(fn), '必须写回灰阶（与旧 brighten 输出口径一致）')
 })
 
-m.test('A3 仅 brighten 走新链；gray/enhance/bw 与 normalizeIllumination 本体未动（D-267 只加 lowMix 门控参数）', (c) => {
+m.test('A3 仅 brighten 走反射率链（常规图）；低对比图 D-286 先归一并走自适应文档色阶；gray/enhance/bw 与 normalizeIllumination 本体未动', (c) => {
   const s = stripComments(read(TRUTH))
   const i = s.indexOf("if (preset === 'brighten')")
   const j = s.indexOf("if (preset === 'gray')", i)
   c.ok(i > 0 && j > i, '找不到 brighten 早退分支（结构变了要同步本断言）')
   const branch = s.slice(i, j)
-  c.ok(/if \(preset === 'brighten'\) \{[^}]*applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)[^}]*return[^}]*\}/.test(s),
-    '🔴 D-265/D-267：brighten 必须早退走 applyReflectanceBrighten，不再掉进下方共用前置；低对比加成只经 lowMix')
-  c.ok(!/if \(preset === 'brighten'\) \{[^}]*normalizeIllumination/.test(s),
-    '⛔ brighten 分支不许再调 normalizeIllumination（旧链与新链会叠加）')
+  c.ok(/if \(lowF > 0\) \{[\s\S]{0,160}normalizeIllumination\(d, w, h, 0\.65, ILLUM_ADAPTIVE\)[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(branch),
+    '🔴 D-286：低对比图明确早退走「归一化 + 自适应文档色阶」（取代 D-267 加性加成，灰度不动）')
+  c.ok(/applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(branch),
+    '🔴 D-265：常规图（lowF=0，lowMix=0）仍走 applyReflectanceBrighten，输出逐字节不变')
+  // 常规路径不得在反射率链之后再叠旧链（文档曲线/自适应）：
+  const after = branch.slice(branch.indexOf('applyReflectanceBrighten'))
+  c.ok(!/applyDocumentCurve|stretchPercentileGray/.test(after),
+    '⛔ brighten 常规路径不得再叠旧链文档曲线/百分位拉伸（旧链与新链会叠加）')
   // 其余三档保持旧链：共用前置段（brighten 早退之后、gray 分支之前）仍须有归一化调用
   c.ok(/const illumStrength = 0\.65\b/.test(s) &&
     /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
@@ -115,8 +119,9 @@ m.test('B1 前端生成副本同步（同一实现 + 常量）', (c) => {
   c.ok(/export const REFLECT_WHITE_POINT = 0\.86\b/.test(s) &&
     /export function applyReflectanceBrighten/.test(s) &&
     /gammaLutApply\(gammaLut, u\)/.test(s) &&
-    /if \(preset === 'brighten'\)[\s\S]{0,160}applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(s),
-    '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 手机预览与后端成品再次分裂')
+    /applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(s) &&
+    /applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)/.test(s),
+    '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 手机预览与后端成品再次分裂（D-286 低对比支路也须同步）')
   c.ok(/const GAMMA_LUT_SIZE = 2048/.test(s), '前端副本的 2048 项 LUT 约束不变（D-233）')
 })
 

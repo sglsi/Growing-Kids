@@ -73,20 +73,21 @@ m.test('A2 各路径的 key 赋值：后端结果带 key，本地加工置空', 
   c.ok(/lastGoodSrc === before\.src \? before\.key : null/.test(s), '失败回退时若中途被预压过（已不是库里那份）必须置空，宁可重传也不存错图')
 })
 
-m.test('A3 保存复用 key：不重传、不重复建条目、元数据写全', (c) => {
+m.test('A3 保存复用 key：不重传、不重复建条目、元数据写全（D-286 起存母卷不算题）', (c) => {
   const s = read(EDITOR)
   const save = fnBody(s, 'const handleSave = async () =>')
   c.ok(/const reusable = !!cur\.key && cur\.fresh && cur\.src === currentSrc/.test(save), '双保险 + 幂等守卫：key 非空、**本次新产出**、且 ref.src 与当前 state 一致')
-  c.ok(/createTimeline\(payload\)/.test(save), '复用路径按 key 建 timeline（后端已有该对象，无需再传一次）')
+  c.ok(/createLibrarySource\(/.test(save), 'D-286：复用路径改登记母卷（资料库条目），⛔ 不再 createTimeline(kind=image) 建普通题条目')
+  c.ok(!/createTimeline\(payload\)/.test(save), 'D-286：编辑器的「保存」不得再建最近题目普通条目（否则多出一道整图题）')
   const reuseAt = save.indexOf('if (reusable) {')
   const reuseBody = save.slice(reuseAt, save.indexOf('const imgSrc = await toLocalIfRemote'))
   c.ok(reuseAt > 0 && !/uploadImage\(/.test(reuseBody), '复用分支里绝不能出现 uploadImage：那一传就是拿 display 档覆盖 original 高分')
   c.ok(/savedRef\.current && savedRef\.current\.src === currentSrc/.test(save), '同一张图连点保存不得建出两条（上传路径有后端 hash 去重，这条没有）')
-  c.ok(/payload\.thumb_key = cur\.thumbKey/.test(save), '缩略图 key 必须带上')
+  c.ok(/cur\.thumbKey \? \{ thumb_key: cur\.thumbKey \}/.test(save), '缩略图 key 必须带上')
   for (const f of ['width', 'height', 'size_bytes', 'file_hash', 'mime_type']) {
-    c.ok(new RegExp(`payload\\.${f} =`).test(save), `归档元数据 ${f} 必须写入：timeline 的它参与列表排版与用量统计`)
+    c.ok(new RegExp(`${f}\\s*:`).test(reuseBody), `归档元数据 ${f} 必须写入（母卷资料库条目排版/用量统计要用）`)
   }
-  c.ok(/toLocalIfRemote\(currentSrc\)[\s\S]{0,200}uploadImage\(imgSrc, \{ purpose: 'save' \}\)/.test(save), '无 key 时保持原路径（本地拍照图行为不得改变）')
+  c.ok(/toLocalIfRemote\(currentSrc\)[\s\S]{0,220}uploadImage\(imgSrc, \{ purpose: 'save', archiveTo: 'source' \}\)/.test(save), '无 key 时走上传并 archive_to=source 存母卷（D-286）')
 })
 
 m.test('A3b 幂等守卫：打开已有图 / 原样返回不得直接建条目', (c) => {

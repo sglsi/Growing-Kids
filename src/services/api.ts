@@ -160,11 +160,13 @@ export interface UploadOpts {
    */
   purpose?: 'save' | 'temp' | 'memory' | 'attach'
   /**
-   * 归档目标（思傅 2026-10-24：资料库导入图片）。仅 purpose='save' 时有意义：
+   * 归档目标（思傅 2026-10-24：资料库导入图片；D-286 新增 'source' 母卷）：
    *  - 不传    ：默认分流——图片进 timeline 收件箱、文档进 library
    *  - 'library'：图片也归档到资料库（library 条目而非 timeline 条目）
+   *  - 'source' ：整图存为「母卷/来源图」（资料库条目 source=paper_source/tag=母卷），
+   *               ⛔ 不建 timeline 条目（不算题、不进最近题目/复习本/汇总）
    */
-  archiveTo?: 'library'
+  archiveTo?: 'library' | 'source'
   /**
    * 原始文件名（思傅 2026-10-23 修「资料库文档中文名不显示」）：
    * 微信 uploadFile 的 multipart filename 取的是**临时文件路径名**（tmp_xxx.pdf），
@@ -420,14 +422,14 @@ export async function uploadFile(
 export async function uploadImage(
   filePathOrUrl: string,
   opts: UploadOpts = {},
-): Promise<{ key: string; url: string; thumb_key?: string; thumb_url?: string; timeline_id?: string }> {
+): Promise<{ key: string; url: string; thumb_key?: string; thumb_url?: string; timeline_id?: string; library_id?: string }> {
   // ⚠️ 必须用 isRemoteImageUrl：开发者工具的 tempFilePath 是 `http://tmp/…`，
   // 若当成远程 URL 复用 → 根本不上传 → 后端拿到 `http://tmp/…` →
   // `getaddrinfo ENOTFOUND tmp`（全页 OCR / 智能高清全线失败的元凶）。
   const isRemote = isRemoteImageUrl(filePathOrUrl)
   if (!isRemote) {
     const up = await uploadFile(filePathOrUrl, opts)
-    return { key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url, timeline_id: up.timeline_id }
+    return { key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url, timeline_id: up.timeline_id, library_id: up.library_id }
   }
 
   // 远程图：只有在需要落库（save）时才下载再上传；否则直接复用 URL
@@ -439,7 +441,7 @@ export async function uploadImage(
   const localPath = (dl as any)?.tempFilePath
   if (!localPath) throw new Error('处理结果下载失败，无法保存')
   const up = await uploadFile(localPath, opts)
-  return { key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url, timeline_id: up.timeline_id }
+  return { key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url, timeline_id: up.timeline_id, library_id: up.library_id }
 }
 
 // ============================================================
@@ -613,6 +615,9 @@ export interface TimelineContentPayload {
   question_label?: string
   /** D-285：隐藏 OCR 文本（自动分题按框入库时随题保存；不展示，供检索/「识别」直接取回） */
   ocr_text?: string
+  /** D-286：来源母卷引用（母卷在资料库不算题；拆出的题只引用它作来源/裁图源） */
+  source_doc_id?: string
+  source_image_key?: string
   /** P-034 §3.4：家长/孩子在「做错了」后选的错因（写入由 recordMistakeReason 负责） */
   error_analysis?: ErrorAnalysis
   /** P-034 §3.4：当时有多确信（可选，高信心错误优先纠正 M4） */
@@ -1049,6 +1054,30 @@ export function createLibraryDoc(payload: {
   return invalidateAfter(
     unwrap<LibraryDoc>(
       Network.request({ url: '/api/library', method: 'POST', data: payload, header: authHeaders() }),
+    ),
+    'lib',
+  )
+}
+
+/**
+ * D-286：把已上传的整图登记为「母卷/来源图」（资料库条目，source=paper_source、tag=母卷）。
+ * ⛔ 不建 timeline 条目 ⇒ 不算题、不进最近题目/复习本/汇总；拆出的题目只引用它。
+ * 幂等：同一 file_key 重复登记由后端复用已有母卷。失效 'lib' 缓存域。
+ */
+export function createLibrarySource(payload: {
+  file_key: string
+  thumb_key?: string
+  mime_type?: string
+  width?: number
+  height?: number
+  size_bytes?: number
+  file_hash?: string
+  name?: string
+  folder_id?: string | null
+}) {
+  return invalidateAfter(
+    unwrap<LibraryDoc>(
+      Network.request({ url: '/api/library/source', method: 'POST', data: payload, header: authHeaders() }),
     ),
     'lib',
   )

@@ -118,7 +118,7 @@ m.test('B4 黑白模式需二次确认，且 OCR 校验失败回退原图', (c) 
 m.test('B5 高清结果不覆盖原图', (c) => {
   for (const [name, f] of [['首页', INDEX], ['复习本', SUBJECT]]) {
     const s = read(f)
-    c.ok(s.includes("purpose: 'save'") && s.includes('saveQuestionAsImage'), `${name}：增强结果须另存新条目`)
+    c.ok(s.includes("archiveTo: 'source'") && s.includes('createLibrarySource'), `${name}：增强结果须另存为母卷/来源图（D-286，不再建普通题目条目）`)
     c.ok(s.includes("confirmText=\"另存为新图片\""), `${name}：按钮文案不得再承诺替换原图`)
     c.ok(s.includes("editorAction === 'enhance' || editorAction === 'auto'"), `${name}：仅增强类动作另存`)
   }

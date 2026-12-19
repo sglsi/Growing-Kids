@@ -886,6 +886,9 @@ export class TimelineService {
         ...(typeof c.raw_ocr_text === 'string' && c.raw_ocr_text ? { raw_ocr_text: c.raw_ocr_text } : {}),
         // D-285：自动分题按框入库时随题保存的隐藏 OCR 文本（供检索 + 详情页「识别」直接取回）
         ...(typeof c.ocr_text === 'string' && c.ocr_text ? { ocr_text: c.ocr_text } : {}),
+        // D-286：来源母卷引用（母卷存资料库不算题，拆出的题只引用它作来源/裁图源）
+        ...(typeof c.source_doc_id === 'string' && c.source_doc_id ? { source_doc_id: c.source_doc_id } : {}),
+        ...(typeof c.source_image_key === 'string' && c.source_image_key ? { source_image_key: c.source_image_key } : {}),
         level: typeof c.level === 'number' ? c.level : null,
         parent_index: c.parent_index ?? null,
         stem: c.stem || '',

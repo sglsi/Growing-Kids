@@ -1,5 +1,21 @@
 // ⚠️ 此文件由 scripts/sync-preset-pixels.mjs 从 server/src/shared/preset-pixels.ts 生成，请勿手改。
 // 修改请改真源后执行 pnpm preset:sync；一致性由 pnpm preset:check 校验（上传门禁会跑）。
+// ============================================================================
+// 预设像素引擎（单一真源）
+//
+// 为什么要有这个文件（D-200 / P-077）：
+//   2026-12-01 真机取证证实——同一档「增亮」，前端本地预览与后端成品是**两套算法**：
+//     本地：去色 + 强白平衡 → 背景纯白（亮像素 90.96%，彩度 0）
+//     后端：保色 → 保留纸张黄（亮 86.20%，彩度 16.8），暗像素反升到 3 倍
+//   用户观感就是「点确定后图变成另一个效果、有文字的地方背景变黑」。
+//   本文件是唯一实现：前端预览 import 生成副本，后端成品直接调用它。
+//
+// ⛔ 不要在前端另写一份：`src/lib/preset-pixels.ts` 由 `scripts/sync-preset-pixels.mjs`
+//    从本文件生成，`npm run preset:check` 会校验两者零差异。
+//
+// 纯函数、零依赖、无 Node API —— 前端 Canvas 与后端 Node 都能跑。
+// ============================================================================
+
 /** 滑杆默认值（0~1，0.5 为基准） */
 export const PRESET_SLIDER_DEFAULT = 0.5
 
@@ -482,6 +498,100 @@ export function lowContrastFactor(d: Uint8ClampedArray, n: number): number {
   return f > 1 ? 1 : f < 0 ? 0 : f
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 🔴 D-286（2026-12-19）：低对比照片专用「自适应文档色阶」——取代 D-267 的加性加成
+//
+// 触发（思傅 12-19 实测 828×1171 低对比手机样张：原图 p5=156 / p95=209、spread=53、无白底）：
+//   同一张图经「增强并锐化」默认档（medium, s=0.5）处理后，PP-StructureV3 丢掉整行题号
+//   「6.若关于x的方程…」⇒ 第 5、6 题并成一题（7 项→6 项）；增亮/黑白也把字洗淡。
+//   根因：normalizeIllumination 0.65 后墨迹仍 ~190–215、纸面 ~228；固定文档曲线
+//   (thetaHigh=222) 把纸压白时也把浅墨抬到 208+，D-267 的对比/锐化加成又围绕 128 把
+//   >128 的浅墨推得更白（p5 232→252）。旧曲线是按「深墨 ≤60 + 亮纸 ≥214」标定的，
+//   对「浅墨 + 灰纸」的结构性低对比照片必然把字洗掉。
+// 处置（lowContrastFactor>0 且 preset ≠ gray）：
+//   ① 仍先 normalizeIllumination(0.65, ILLUM_ADAPTIVE) 去阴影（D-234/D-255 不变）
+//   ② 在归一化后的灰度直方图上取锚点：lo = p1（墨迹参考）、hi = p75（纸面参考）
+//      —— 按**每张图自己的**墨/纸电平定标，不再假设绝对灰度；hi-lo<16 时兜底 16
+//   ③ t = clamp((g-lo)/(hi-lo), 0, 1)，out = 255·t^γ（γ 随档位/滑杆：
+//      增亮 0.7+0.6s、增强 1.1+1.0s、黑白 1.4+1.4s；s=0.5 ⇒ 1.0 / 1.6 / 2.1）
+//   ④ 低对比支路不做锐化：实测 enhance 0.10 锐化令平均置信 0.826→0.785（放大纸纹/白晕）
+//   ⑤ 实现走 2048 项 LUT + 线性插值（等价实现，不逐像素 Math.pow；D-233 同口径）
+// ⛔ 不用于 gray（思傅 12-17：灰度感觉可以；零改动）
+// ⛔ 高对比图（lowF=0）仍走原链（D-265/D-258/D-267 参数按高对比标定，实测未退化）
+// 实测（同一低对比样张 828×1171，入库 q80 WebP 后过 PPSV3，夹具 M200）：
+//   原图 7 题 539 字 / 0.824；旧 enhance 6 题 456 字 / 0.713 ⇒ 新 enhance 7 题 558 字 / 0.815
+//   （顶题恢复「若a为整数…不等式组」）；旧 brighten 526/0.772 ⇒ 新 561/0.818；
+//   旧 bw 517/0.712 ⇒ 新 564/0.819。正常高对比样张（1050×1409）各档仍 4 题不变。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** D-286 自适应色阶：墨迹参考分位（p1） */
+export const LOW_DOC_LO_PCT = 0.01
+/** D-286 自适应色阶：纸面参考分位（p75） */
+export const LOW_DOC_HI_PCT = 0.75
+/** D-286 锚点最小跨度（防全图同色时除零） */
+export const LOW_DOC_MIN_SPAN = 16
+/** D-286 增亮档 gamma：0.7 + 0.6·s（s=0.5 ⇒ 1.0） */
+export const LOW_DOC_BRIGHTEN_GAMMA_BASE = 0.7
+export const LOW_DOC_BRIGHTEN_GAMMA_SLOPE = 0.6
+/** D-286 增强档 gamma：1.1 + 1.0·s（s=0.5 ⇒ 1.6） */
+export const LOW_DOC_ENHANCE_GAMMA_BASE = 1.1
+export const LOW_DOC_ENHANCE_GAMMA_SLOPE = 1.0
+/** D-286 黑白档 gamma：1.4 + 1.4·s（s=0.5 ⇒ 2.1） */
+export const LOW_DOC_BW_GAMMA_BASE = 1.4
+export const LOW_DOC_BW_GAMMA_SLOPE = 1.4
+
+/**
+ * D-286 低对比图自适应文档色阶：按图内直方图分位定标（lo=p1 / hi=p75），
+ * 输出 255·clamp((g-lo)/(hi-lo))^γ 的灰阶。只由 applyPresetPixels 的 lowF>0 分支调用。
+ */
+export function applyLowContrastDocTone(
+  d: Uint8ClampedArray,
+  n: number,
+  w: number,
+  h: number,
+  preset: string,
+  slider: number = PRESET_SLIDER_DEFAULT,
+) {
+  void w
+  void h
+  const g = readGray(d, n)
+  const hist = new Uint32Array(256)
+  for (let i = 0; i < n; i++) {
+    const v = Math.round(g[i])
+    hist[v < 0 ? 0 : v > 255 ? 255 : v]++
+  }
+  const at = (p: number): number => {
+    const target = n * p
+    let acc = 0
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v]
+      if (acc >= target) return v
+    }
+    return 255
+  }
+  const lo = at(LOW_DOC_LO_PCT)
+  let hi = at(LOW_DOC_HI_PCT)
+  if (hi - lo < LOW_DOC_MIN_SPAN) hi = lo + LOW_DOC_MIN_SPAN
+  const gamma = preset === 'enhance'
+    ? LOW_DOC_ENHANCE_GAMMA_BASE + slider * LOW_DOC_ENHANCE_GAMMA_SLOPE
+    : preset === 'bw'
+      ? LOW_DOC_BW_GAMMA_BASE + slider * LOW_DOC_BW_GAMMA_SLOPE
+      : LOW_DOC_BRIGHTEN_GAMMA_BASE + slider * LOW_DOC_BRIGHTEN_GAMMA_SLOPE
+  const lut = new Float32Array(GAMMA_LUT_SIZE + 1)
+  for (let i = 0; i <= GAMMA_LUT_SIZE; i++) {
+    const t = i / GAMMA_LUT_SIZE
+    lut[i] = 255 * Math.pow(t, gamma)
+  }
+  const span = hi - lo
+  for (let i = 0; i < n; i++) {
+    let t = (g[i] - lo) / span
+    if (t < 0) t = 0
+    else if (t > 1) t = 1
+    g[i] = gammaLutApply(lut, t * 255)
+  }
+  writeGrayToRgba(d, g, n)
+}
+
 /**
  * D-265 增亮档唯一实现：反射率归一化 + 轻度墨迹加深（纯函数、零依赖）。
  * 只由 `applyPresetPixels` 的 brighten 分支调用；其余三档不经过本函数。
@@ -611,12 +721,19 @@ export function applyPresetPixels(
   //   spread=p95-p5<100 且白底率<50% ⇒ f∈(0,1]；乘 min(1, slider*2) 做滑杆联动。
   //   常规白底/高对比图 f=0 ⇒ 下方三档加成为 0，输出与 D-265 逐字节一致。
   //   gray 档不参与（思傅 2026-12-17：灰度感觉可以）。
-  const lowMix = lowContrastFactor(d, n) * Math.min(1, slider * 2)
+  const lowF = lowContrastFactor(d, n)
+  const lowMix = lowF * Math.min(1, slider * 2)
 
   // 🔴 D-265（2026-12-16）：brighten 改走「反射率归一化 + 墨迹加深」独立链
   //    （见 applyReflectanceBrighten）。旧链的 normalizeIllumination + 文档曲线 214
   //    保留给下方 gray/enhance/bw 三档，一字未动。⛔ 别把 brighten 塞回旧链。
+  // 🔴 D-286（2026-12-19）：低对比图（lowF>0）三档改走自适应文档色阶（取代 D-267 加性加成）
   if (preset === 'brighten') {
+    if (lowF > 0) {
+      normalizeIllumination(d, w, h, 0.65, ILLUM_ADAPTIVE)
+      applyLowContrastDocTone(d, n, w, h, 'brighten', slider)
+      return
+    }
     applyReflectanceBrighten(d, n, w, h, slider, lowMix)
     return
   }
@@ -658,6 +775,13 @@ export function applyPresetPixels(
     const contrast = 1.0 + slider * 0.55
     for (let i = 0; i < n; i++) g[i] = (g[i] - 128) * contrast + 128
     writeGrayToRgba(d, g, n)
+    return
+  }
+
+  // 🔴 D-286：低对比图（lowF>0）的 enhance / bw 改走自适应文档色阶（不锐化），
+  //    高对比图（lowF=0）仍走原链；gray 不参与（上方已返回）。
+  if (lowF > 0) {
+    applyLowContrastDocTone(d, n, w, h, preset, slider)
     return
   }
 

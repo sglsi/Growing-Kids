@@ -1,8 +1,8 @@
+import type { ErrorAnalysis } from '../ocr/ocr.types'
+
 export type TimelineKind = 'image' | 'question'
 
 export type TimelineScope = 'recent' | 'review'
-
-import type { ErrorAnalysis } from '../ocr/ocr.types'
 
 // ---------- 答案附件（思傅 2026-10-21：答案支持图片 / 文档 / 文本多类型） ----------
 
@@ -91,6 +91,13 @@ export interface QuestionContent {
    * 详情页点图片「识别」时经 GET /api/timeline/:id/ocr-text 直接取回展示，不再跑 OCR。
    */
   ocr_text?: string
+  /**
+   * D-286：来源母卷引用（整图存资料库母卷，⛔ 不是题；拆出的题只引用它）。
+   * source_doc_id = library_docs.id（source=paper_source），source_image_key = 母卷原图 key。
+   * content 是 jsonb 浅合并 ⇒ 免迁移；老数据无此字段。
+   */
+  source_doc_id?: string | null
+  source_image_key?: string | null
   /** 层级：1=大题/父题，2=小题/子题 */
   level?: number
   /** 所属父题在识别结果数组中的下标；顶层题为 null */

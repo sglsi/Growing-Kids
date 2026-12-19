@@ -30,7 +30,7 @@ import { confirmDelete, useSelection } from '@/lib/use-selection'
 import { FILTER_KEYS, recallFilter, rememberFilter } from '@/lib/filter-memory'
 import {
   fetchSubjects, fetchTimeline, batchDeleteTimeline, removeFromReviewBook,
-  updateTimeline, updateQuestion, uploadImage, replaceTimelineImage, replaceTimelineImageByKey, fetchReviewSummary, saveQuestionAsImage,
+  updateTimeline, updateQuestion, uploadImage, replaceTimelineImage, replaceTimelineImageByKey, fetchReviewSummary, createLibrarySource,
   fetchDocuments, batchDeleteDocuments, deleteDocument, renameDocument,
   fetchDocumentFolders, createDocumentFolder, renameDocumentFolder, moveDocumentFolder, deleteDocumentFolder, moveDocumentToFolder,
   fetchPaused, restorePaused, fetchGraduateStages, setGraduateStages, pauseFromReviewBook,
@@ -917,10 +917,19 @@ export default function SubjectPage() {
         Taro.showToast({ title: '图片已更新', icon: 'success' })
       } else if (editorAction === 'enhance' || editorAction === 'auto') {
         // 智能高清 / 自动调正：结果另存为新图片，原图保留（见首页同款说明）
-        const up = await asUpload('save')
-        await saveQuestionAsImage(item.subject_id || '', up.key, up.url, up.timeline_id)
+        // D-286（Option A）：整图另存为母卷/来源图（资料库条目），⛔ 不建普通题目条目
+        if (typeof result === 'string') {
+          const up = await uploadImage(result, { purpose: 'save', archiveTo: 'source' })
+          if (!up?.key) throw new Error('保存未生效，请重试')
+        } else {
+          const doc = await createLibrarySource({
+            file_key: result.key,
+            ...(result.thumb_key ? { thumb_key: result.thumb_key } : {}),
+          })
+          if (!doc?.id) throw new Error('保存未生效，请重试')
+        }
         hideLoadingSafe()
-        Taro.showToast({ title: '已另存新图片，原图保留', icon: 'success' })
+        Taro.showToast({ title: '已另存为母卷（资料库），原图保留', icon: 'success' })
       } else if (typeof result === 'string') {
         // replaceTimelineImage 内部会同步换 thumb_key（否则列表仍显示旧缩略图）
         await replaceTimelineImage({ id: item.id, subject_id: item.subject_id }, result)
