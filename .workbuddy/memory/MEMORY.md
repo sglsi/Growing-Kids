@@ -74,3 +74,5 @@ R8：`crop-box` 支持 `temp`（→ `ingestTemp` tmp/ ref_count=0，24h 孤儿 G
 - **D-286（12-19，P-127）**：低对比像素改 `applyLowContrastDocTone`（lo=p1/hi=p75、γ 增亮0.7+0.6s/增强1.1+1.0s/黑白1.4+1.4s、enhance 不锐化、gray/高对比不动，`M200`）；整图存资料库母卷（`paper_source`/`POST /api/library/source`/`archive_to=source`）不算题，拆题引用 `content.source_doc_id/source_image_key`；⛔ 整图再建 timeline kind=image；未真机/未 push。
 
 - **D-287（12-20，P-128）**：修 D-286——`applyLowContrastDocTone` 白场=纸面直方图众数（p50±25 峰值）−9（原 p75 留 75% 灰带）、黑场 p1；低对比非 gray 归一化 `LOW_DOC_ILLUM_STRENGTH=0.78`（gray/高对比仍 0.65）；γ 增亮 0.75+1.0s（1.25）/增强1.6/黑白2.1；低对比不锐化、lowF=0 逐字节不变；实测增亮 582字/5框（修顶题无框）、三档≥250 91.6–91.9%；`M200/M181/M179` 更新；未真机/未 push。
+
+- **D-288（12-20，P-129）**：录入页 Tab 顺序改 快速录入→自动分题→题答分传→导入文档；`ImageEditor` `flowMode` 可选（仅 `slot∈{paper,auto}` 整图编辑器传）顶栏下渲染三档切换条，`onChange(next, currentSrc)` 把当前成品交给 `recognize#handleFlowModeChange`（`lib/recognize-mode-handoff.ts` `planEditorFlowSwitch` 带走：清来源图/drafts、快速录入 setPaperImage·自动分题 autoPages→runAutoSplit·题答分传 `addBoardPageFromPath` 上传为来源页）；顶部 Tab `handleModeTabChange`/`planModeTabCarry` 借用（仅目标无图时接上、不覆盖已有、来源保留）；其它编辑器不传 `flowMode`；门禁 `M201`；未真机/未 push。

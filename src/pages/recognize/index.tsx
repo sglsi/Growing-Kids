@@ -29,6 +29,8 @@ import { normalizeEntryImage, ENTRY_MAX_SIDE } from '@/lib/image-entry'
 import { measureImageSize } from '@/lib/image-measure'
 // D-278：整卷识别「图片随文字入库」——另存 Word 图片去重 + 合并题图片 key 去重（纯函数）
 import { collectDocxImages, dedupeImageKeys } from '@/lib/recognize-image-keys'
+// D-288 / P-129：录入页功能切换（裁剪与调整内切换 / 顶部 Tab 切功能）「图跟着走」的纯决策
+import { planEditorFlowSwitch, planModeTabCarry, type FlowMode, type EditorFlowSlot } from '@/lib/recognize-mode-handoff'
 // D-281：「自动分题」页分题框分组（纯函数）；D-283：叠加层坐标/换算统一到同一真源
 import { buildDraftBoxGroups, boxToCropRect, rect01ToBox, boxToRect01, circledNumber } from '@/lib/question-box-groups'
 import type { BoxRect } from '@/lib/question-box-groups'
@@ -1519,6 +1521,115 @@ export default function RecognizePage() {
   }
 
   /**
+   * D-288 / P-129：把一张本地图（裁剪与调整里的当前成品）上传并作为「题答分传」的来源页。
+   * 供编辑器内切换功能 / 顶部切到题答分传时沿用当前图（⛔ 让用户重新拍照/重选）。
+   * 与 addBoardPages 的区别：不弹选图，图片已定；上传成功后提示语由调用方给。
+   */
+  const addBoardPageFromPath = async (path: string, toastText?: string) => {
+    const room = MAX_BOARD_PAGES - boardPages.length
+    if (room <= 0) {
+      // D-181：别只说「最多 9 页」——Word/PDF 来源上限是 60，用户会以为彻底加不了
+      Taro.showToast({ title: `拍照/相册最多 ${MAX_BOARD_PAGES} 页，Word/PDF 可从资料库继续导入`, icon: 'none' })
+      return
+    }
+    setBoardBusy(true)
+    Taro.showLoading({ title: '正在加入来源页…', mask: true })
+    try {
+      const up = await uploadImage(path)
+      const added: BoardPage = { id: ++boardIdRef.current, url: up.url, w: 0, h: 0, segments: [], ocr: 'idle' }
+      const firstNew = boardPages.length
+      setBoardPages((prev) => [...prev, added])
+      setActivePage(firstNew)
+      // D-086：先关 loading 再 toast（否则 toast 顶掉 loading，finally 里的 hideLoading 会报错）
+      hideLoadingSafe()
+      if (toastText) Taro.showToast({ title: toastText, icon: 'none' })
+    } catch (e) {
+      console.error('页面图上传失败', e)
+      hideLoadingSafe()
+      Taro.showToast({ title: '图片上传失败，请重试', icon: 'none' })
+    } finally {
+      hideLoadingSafe()
+      setBoardBusy(false)
+    }
+  }
+
+  /**
+   * D-288 / P-129：在「裁剪与调整」里直接切换功能（快速录入 / 自动分题 / 题答分传）。
+   * 把当前预览成品原样移交给目标功能并立即进入该功能流程（自动分题直接开始分题、
+   * 题答分传上传为来源页、快速录入回到拍照存题卡片），⛔ 退出重选功能/重新拍照。
+   * 语义是「带走」：来源模式的图与未保存的识别结果清掉，同一张图只留在目标功能里。
+   */
+  const handleFlowModeChange = async (next: FlowMode, path: string) => {
+    const cur = editor?.slot
+    if ((cur !== 'paper' && cur !== 'auto') || !path) return
+    const plan = planEditorFlowSwitch(cur as EditorFlowSlot, next)
+    if (!plan) return
+    setEditor(null)
+    if (plan.clearPaper) {
+      setPaperImage('')
+      setPaperOcrFailed(false)
+    }
+    if (plan.clearAuto) {
+      setAutoPages([])
+      setAutoActivePage(0)
+      setAutoGroupIdx(null)
+      setAutoEditImg(null)
+      autoCropCacheRef.current.clear()
+    }
+    setDrafts([])
+    setSeqInput('')
+    setUnmatched([])
+    setMode(next)
+    if (next === 'paper') {
+      setPaperImage(path)
+      Taro.showToast({ title: '已切到快速录入，沿用当前图片', icon: 'none' })
+      return
+    }
+    if (next === 'auto') {
+      setAutoPages([{ src: path, sourceKey: '', sourceUrl: '' }])
+      setAutoActivePage(0)
+      void runAutoSplit(path)
+      return
+    }
+    await addBoardPageFromPath(path, '已切到题答分传，沿用当前图片')
+  }
+
+  /**
+   * D-288 / P-129：顶部分段 Tab 切功能时也把当前这张整图借给还没图的目标功能
+   * （判定在 `planModeTabCarry`）：快速录入 → 自动分题（直接开始分题）、
+   * 快速录入/自动分题 → 题答分传（上传为来源页）、自动分题 → 快速录入（沿用当前页图）。
+   * 目标功能已有内容不动（⛔ 覆盖已有工作）；来源功能的图保留（切 Tab 是浏览意图，不丢内容）。
+   */
+  const handleModeTabChange = (v: Mode) => {
+    if (v === mode) return
+    const carry = planModeTabCarry({
+      mode,
+      next: v,
+      paperImage,
+      autoPages: autoPages.length,
+      boardPages: boardPages.length,
+      autoImage,
+    })
+    setMode(v)
+    if (!carry) return
+    if (carry.kind === 'auto-from-paper') {
+      setAutoGroupIdx(null)
+      setAutoEditImg(null)
+      autoCropCacheRef.current.clear()
+      setAutoPages([{ src: paperImage, sourceKey: '', sourceUrl: '' }])
+      setAutoActivePage(0)
+      void runAutoSplit(paperImage)
+      return
+    }
+    if (carry.kind === 'paper-from-auto') {
+      setPaperImage(autoImage)
+      return
+    }
+    const src = carry.source === 'paper' ? paperImage : autoImage
+    void addBoardPageFromPath(src, '已切到题答分传，沿用当前图片')
+  }
+
+  /**
    * P-031：导入 PDF → 逐页图（含文字层页面）加入来源页。
    * 加入后仍要用户先点「识别」，才有段落框可供按题号定位——不自动跑，避免选完文件长时间无反馈。
    */
@@ -2983,14 +3094,16 @@ export default function RecognizePage() {
           <View className="flex-1">
             <SegmentedTabs<Mode>
               value={mode}
-              onValueChange={(v) => setMode(v)}
+              onValueChange={handleModeTabChange}
               options={[
                 // D-127（思傅 2026-11-21 拍板）：术语统一 —— 「错题提取」在系统里并无独立功能，
                 // 它就是这个页面的 split 模式，名字与首页旧入口「题答分传」打架，现统一为**题答分传**；
                 // paper 模式改叫**快速录入**（产品主路径：拍一张就存，不强制识别）。
+                // D-288（思傅 2026-12-20）：自动分题提到题答分传前（与说明书/用户心智一致：
+                // 先「拍完直接分题」再「一图题答分开」），顺序＝快速录入 / 自动分题 / 题答分传 / 导入文档。
                 { value: 'paper', label: '快速录入' },
-                { value: 'split', label: '题答分传' },
                 { value: 'auto', label: '自动分题' },
+                { value: 'split', label: '题答分传' },
                 { value: 'doc', label: '导入文档' },
               ]}
             />
@@ -4061,6 +4174,11 @@ export default function RecognizePage() {
         visible={!!editor}
         src={editor?.src || ''}
         autoAction={editor?.autoAction || null}
+        // D-288 / P-129：只有「快速录入 / 自动分题」的整图编辑器给功能切换条
+        // （裁剪/题图精修等其它用途的编辑器不传，避免在非录入整图上下文切模式）。
+        flowMode={editor && (editor.slot === 'paper' || editor.slot === 'auto')
+          ? { value: editor.slot, onChange: (next, path) => { void handleFlowModeChange(next, path) } }
+          : undefined}
         // 思傅 2026-11-01：这个编辑器里只需要一个出口。
         // ① 工具栏那只「保存图片」是「存进最近题目」，与主按钮的两个「保存」并排出现，
         //    实测中我本人就在这里点错过（点了它以为图会回传，结果页面停在编辑器）；

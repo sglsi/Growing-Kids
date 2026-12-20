@@ -11104,3 +11104,14 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **实测**（同一低对比样张，original q80 WebP → display q80 双重入库编码，生产 PPSV3 + `resolveQuestionBoxes`/`buildDraftBoxGroups`）：D-287 增亮 7 项 582 字/0.815/5 框（顶题「6、若a为整数…不等式组」有框）；增强 7 项 558 字/0.825/5 框；黑白 7 项 554 字/0.847/5 框；三档 ≥250 91.89/91.79/91.64%，200–249 仅 2.52/2.31/2.13%（D-286 为 45.0%/48.9%）；高对比 1050×1409 样张 lowF=0 四档逐字节不变。
 - **门禁**：更新 `M200 A1/A2/B1/C3/D1`、`M181 A3/B1`、`M179 A3`；夹具 `d286-low-contrast-tone.json` 增补 `d286Defect` 与 `d287` 两组实测。
 - **验证**：`preset:check` 双端一致、前后端 `tsc`、方法三门、`manual:check`、相关门禁通过；⚠️ 未真机验收、未 push（等思傅指示）。详见 `docs/reports/D-287-低对比纸面净化与增亮顶题-20261220.md`。
+
+
+## D-288（2026-12-20）：录入页功能切换沿用当前图（裁剪与调整内切换 + Tab 带图）· 自动分题排到题答分传前（P-129）
+
+- **触发**：思傅 12-20 提出——① 把「自动分题」放到「题答分传」前；② 用户默认在快速录入拍照，进「裁剪与调整」才发现想用自动分题，旧流程要退出→重选功能→重新拍照/重选图；要求把快速录入/自动分题/题答分传三个功能放进「裁剪与调整」页内直接切换。
+- **Tab 顺序**（`src/pages/recognize/index.tsx`）：`SegmentedTabs<Mode>` 改为 快速录入 → 自动分题 → 题答分传 → 导入文档（与手册/操作说明书一致）；切换走 `handleModeTabChange`。
+- **编辑器内切换（带走）**：`ImageEditor` 新增可选 `flowMode?: { value: 'paper'|'auto'|'split'; onChange: (next, currentPath) => void }`；只在 `editor.slot ∈ {paper, auto}` 整图编辑器传入（裁剪入题/题图精修/来源页编辑/按题号裁剪等不传、界面不变）；顶栏下渲染 `SegmentedTabs<'paper'|'auto'|'split'>`（快速录入/自动分题/题答分传）+ 提示「切换功能会沿用当前这张图，不用重新拍照」；`handleFlowSwitch` 同功能忽略、`busy||aiBusy` 提示稍候、否则 `onChange(next, currentSrc)`。`recognize#handleFlowModeChange` 按 `planEditorFlowSwitch` 清来源功能的图与未保存结果（`paperImage=''`/`paperOcrFailed=false` 或 `autoPages=[]`+缓存清空 + `drafts=[]/seqInput=''/unmatched=[]`），`setMode(next)`：快速录入 `setPaperImage(path)`；自动分题 `setAutoPages([{src:path}])`→`runAutoSplit(path)`；题答分传 `addBoardPageFromPath(path)`（`uploadImage`→`BoardPage{ocr:'idle'}`→设当前页，不自动 OCR、与 `addBoardPages` 同口径）。
+- **顶部 Tab 切换（借用）**：纯函数 `src/lib/recognize-mode-handoff.ts`（`planEditorFlowSwitch` / `planModeTabCarry`，零依赖）：仅目标功能无图时借当前图（快速录入→自动分题直接分题；快速录入/自动分题→题答分传上传为来源页；自动分题→快速录入沿用当前页图）；目标已有内容不覆盖，来源保留（切 Tab 是浏览意图）。题答分传→快速录入/自动分题不借（来源页是云端 URL）。
+- **不改**：`handleRecognizePaper`、`runAutoSplit` 本体、`recognizePaper`、`recognizeAutoSplit`、`addBoardPages`、自动分题按框入库/母卷、像素算法、后端/DDL/判定层；其它编辑器不传 `flowMode`。
+- **门禁**：新增 `M201`（A1 Tab 顺序 / A2 `flowMode` 契约与守卫 / A3 接线与上传 / A4 顶部 Tab 借用 / B1 纯函数真跑 / C1 台账文档）；回归 `M195/M197/M189/M90/M122`。
+- **验证**：见报告 `docs/reports/D-288-录入页功能切换与模式顺序-20261220.md`（构建/门禁结果回填）；⚠️ 未真机验收、未 push（等思傅指示）。

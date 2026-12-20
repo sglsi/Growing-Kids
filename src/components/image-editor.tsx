@@ -2,6 +2,7 @@ import { View, Text, Canvas, Slider, ScrollView, Image as TaroImage } from '@tar
 import Taro from '@tarojs/taro'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import SegmentedTabs from '@/components/segmented-tabs'
 import { Network } from '@/network'
 import { RotateCw, RotateCcw, Crop, Undo2, X, Wand, Sparkles, Database, Maximize2 } from 'lucide-react-taro'
 import { isRemoteImageUrl } from '@/utils/url'
@@ -91,6 +92,19 @@ interface ImageEditorProps {
    *    上传侧 `UPLOAD_MAX_SIDE` 也必须 ≥ 本值，否则会被下一道压回去（P0-1 三道闸）。
    */
   maxSide?: number
+  /**
+   * D-288 / P-129：录入页「裁剪与调整」内的功能切换（快速录入 / 自动分题 / 题答分传）。
+   *
+   * 背景：用户在快速录入里点拍照 → 进到本页才发现其实是整页多题、想用自动分题，
+   * 旧流程要退出编辑器 → 切功能 → 重新拍照。现在只在本页给一条分段切换：
+   * 点另一功能时把**当前预览成品**（已裁剪/旋转/转档的结果，即 currentSrc）原样交给
+   * 父组件，由父组件关编辑器并进入目标功能（沿用这张图，⛔ 重新拍照/重选）。
+   * 只有「录入整图」入口（快速录入 / 自动分题的整图编辑器）传；其它精修/裁剪入口不传。
+   */
+  flowMode?: {
+    value: 'paper' | 'auto' | 'split'
+    onChange: (next: 'paper' | 'auto' | 'split', currentPath: string) => void
+  }
 }
 
 interface Rect {
@@ -421,6 +435,7 @@ const SR_MODES: { value: SRMode; label: string; hint: string }[] = [
 export default function ImageEditor({
   visible, src, onCancel, onConfirm, onConfirmUploaded, highResCrop = false, autoAction = null, enableSaveToInbox = true,
   cropOnly = false, confirmText, cropTargetLabel, initialCrop, cropKey, maxSide = DEFAULT_MAX_SIDE,
+  flowMode,
 }: ImageEditorProps) {
   const [currentSrc, setCurrentSrc] = useState(src)
   const [naturalW, setNaturalW] = useState(0)
@@ -2803,6 +2818,20 @@ export default function ImageEditor({
     runBackendPreset()
   }
 
+  /**
+   * D-288 / P-129：在编辑器里直接切换功能（快速录入 / 自动分题 / 题答分传）。
+   * 处理中（busy/aiBusy）不切换，避免把半成品或旧结果交出去；点当前功能不做事。
+   */
+  const handleFlowSwitch = (next: 'paper' | 'auto' | 'split') => {
+    if (!flowMode || next === flowMode.value) return
+    if (busy || aiBusy) {
+      Taro.showToast({ title: '正在处理图片，请稍候再切换', icon: 'none' })
+      return
+    }
+    if (!currentSrc) return
+    flowMode.onChange(next, currentSrc)
+  }
+
   return (
     <View className="fixed inset-0 bg-background z-[200] flex flex-col">
       {/* 顶部栏 */}
@@ -2827,6 +2856,24 @@ export default function ImageEditor({
           </View>
         </View>
       </View>
+
+      {/* D-288 / P-129：功能切换（快速录入 / 自动分题 / 题答分传）——进到「裁剪与调整」后
+          发现想换一种录入方式时，直接在这里切，当前图片（含已做的裁剪/旋转/增强）原样带走，
+          不用退出重选功能、也不用重新拍照。 */}
+      {flowMode ? (
+        <View className="px-4 pt-2 pb-2 bg-card border-b border-border">
+          <SegmentedTabs<'paper' | 'auto' | 'split'>
+            value={flowMode.value}
+            onValueChange={handleFlowSwitch}
+            options={[
+              { value: 'paper', label: '快速录入' },
+              { value: 'auto', label: '自动分题' },
+              { value: 'split', label: '题答分传' },
+            ]}
+          />
+          <Text className="block text-xs text-muted-foreground mt-1 text-center">切换功能会沿用当前这张图，不用重新拍照</Text>
+        </View>
+      ) : null}
 
       {/* 预览区：直接用 <TaroImage> 显示，稳定不黑屏；Canvas 仅离屏用于导出 */}
       {/* D-126：左右留 EDGE_SAFE_PADDING 手势安全带（图片内移），裁剪框才能框到图边却不贴屏幕边 */}
