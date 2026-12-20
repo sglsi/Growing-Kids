@@ -11126,3 +11126,11 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **首页接线**：`snapshotDeleteScroll` 删前查原生 `scrollOffset`+容器 top+各项 `#tl-item-<id>` rect；`armDeleteScrollFix` 在 `handleMoreDelete`（`batchDeleteTimeline`→toast→arm→`load`）与 `handleDelete`（`batchDeleteTimeline`→toast→arm→`sel.exit()`→`load`）调用，挂 8 秒过期保险；`useEffect([inbox])` 双帧写回（`target<=0?1:target-1`→40ms→`target`）→ 查原生 `scrollOffset`（有锚点查锚点 rect）→ `decideScrollFix`（`stay` 120ms 复检 / `write` 重写 / `done` 清 pending）；`onTouchStart`/`useDidHide` 清 pending 让步；移除旧 `measureDeletedHeight`/`{px,pending}` 补丁。
 - **实测（模拟器，mock 30 条）**：关闭面板不删 150.4 保持；删可见项 150 保持、700 保持；删上方项 1500→1299.2（1500-200.6）；半遮挡 550→350.4（mock-02 屏幕 top 176.5→175.9）；批量删上方 2 项（选择态 157.1）滚 1200→908.8（锚点闭环吸收高度恢复，mock-05 屏幕 top≈18.7 = 删除前 18.6）；批量删可见+下方滚 100 保持。
 - **门禁**：新增 `M202`（A1 首页接线 / A2 复习本页同步 / B1 `planDeleteScroll` 真值表 / B2 `targetFromAnchor`+`decideScrollFix` 真值表 / C1 台账）；回归见报告。⚠️ 未真机验收、未 push（等思傅指示）。详见 `docs/reports/D-289-首页删除滚动保持-20261220.md`。
+
+
+## D-290（2026-12-20）：快速录入存储恢复普通题目——母卷只归整卷/自动分题（P-131）
+
+- **触发**：思傅 12-20 反馈快速录入「以图片形式保存」（原图直存 / 编辑优化后回填再存）均提示「已存为母卷（资料库）」，最近题目列表不显示录入图片；要求修复，并保留自动分题的母卷语义（自动分题拆出题目显示，母卷不单独显示）。
+- **根因**：D-286 把「整图存母卷不算题」套到了快速录入直存入口 `handleSaveImageDirect`：`uploadImage(paperImage,{purpose:'save',archiveTo:'source'})` ⇒ 后端只建 `library_docs(source=paper_source, tag=母卷)`、不建 `timeline(kind=image)` ⇒ 最近题目无条目；识别页主编辑器 `enableSaveToInbox={false}`，编辑优化确认后 `handleEditorConfirm` 只回填 `paperImage`，仍走同一入口 ⇒ 两条路径同坏。
+- **修复**：`handleSaveImageDirect` 恢复 `uploadImage(paperImage,{purpose:'save'})`（无 archiveTo）+ `saveQuestionAsImage(sid, up.key, up.url, up.timeline_id)` + toast「已保存到最近题目」，恢复 `ensureSubjects/defaultSubject` 与 `saveQuestionAsImage` 导入；校验 `!up || (!up.timeline_id && !up.key)`；保留 `nudgeLoginIfAnonymous` / `clearWorkspaceAfterSave` / 返回。**保留**自动分题 `createLibrarySource` 母卷 + 每题 `source_doc_id/source_image_key`、图片编辑器保存与首页/复习本「高清/调正另存」母卷、后端 `archive_to=source`（只建母卷不建 timeline）与默认 `purpose=save` 建 timeline。
+- **门禁**：新增 `M203` 6 条（A1 直存恢复 / A2 原图与优化后同入口 / B1 自动分题母卷保留 / B2 其它母卷保留 / C1 后端默认建 timeline / D1 台账）；同步修订 `M200 C2`、`M192 B1` 为 D-290 口径。`pnpm tsc` 通过；后端零改动。⚠️ 未真机验收、未 push（等思傅指示）。详见 `docs/reports/D-290-快速录入存储恢复普通题目-20261220.md`。

@@ -156,11 +156,14 @@ m.test('A5 接线：api 补 key / paper 草稿 figure_mode none / 另存 Word �
   c.ok(/setFigEditorSrc\(urls\[0\]\)/.test(addFig), '单张题面图须直接进入裁图编辑器')
 })
 
-m.test('B1 边界：只存图路径 D-286 起改存母卷（不算题）；不新增网络请求', (c) => {
+m.test('B1 边界：D-290 起快速录入只存图恢复为普通题目（母卷只归整卷/自动分题）；不新增网络请求', (c) => {
   const rec = code(RECOGNIZE)
-  c.ok(/uploadImage\(paperImage, \{ purpose: 'save', archiveTo: 'source' \}\)/.test(rec),
-    'D-286：「以图片形式保存」整图须存母卷（purpose=save + archiveTo=source，资料库条目不算题）')
-  c.ok(!/saveQuestionAsImage\(sid/.test(rec), 'D-286：⛔ 不再把整图存为 timeline 普通题条目（否则多出一道整图题）')
+  const direct = rec.slice(rec.indexOf('const handleSaveImageDirect'), rec.indexOf('const subjectIndex ='))
+  c.ok(/uploadImage\(paperImage, \{ purpose: 'save' \}\)/.test(direct) && !/archiveTo/.test(direct),
+    'D-290：「以图片形式保存」须 purpose=save 建 timeline(kind=image) 题条目（⛔ archiveTo=source 母卷）')
+  c.ok(/saveQuestionAsImage\(sid, up\.key, up\.url, up\.timeline_id\)/.test(direct) &&
+    /已保存到最近题目/.test(direct),
+    'D-290：直存后须补学科建档并提示「已保存到最近题目」')
   c.ok(!/Taro\.request\(|wx\.request\(/.test(code(LIB)), '纯函数不得发请求')
 })
 

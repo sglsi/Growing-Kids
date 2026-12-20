@@ -41,7 +41,7 @@ import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-p
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import {
   fetchSubjects, recognizePaper, recognizeAutoSplit, recognizeSeparate,
-  recognizeDocumentByUrl, uploadFile, uploadImage, createLibrarySource, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
+  recognizeDocumentByUrl, uploadFile, uploadImage, createLibrarySource, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
   recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
   cropBoxHighRes,
   warmupOcr, warmupQuiet,
@@ -2748,15 +2748,21 @@ export default function RecognizePage() {
       Taro.showToast({ title: '请先拍照或选择图片', icon: 'none' })
       return
     }
+    // 🔴 D-290（思傅 2026-12-20）：**只有整卷/自动分题才存母卷，快速录入必须入最近题目。**
+    //    D-286 把「以图片形式保存」（原图直存 / 编辑优化后回填再存）一并改成母卷（资料库
+    //    paper_source 条目）⇒ 不建 timeline(kind=image) ⇒ 最近题目列表不显示录入的图，
+    //    而且 toast 误报「已存为母卷」。自动分题按框保存（拆出多道题，母卷不单独显示）
+    //    才按母卷处理（见上方 mode === 'auto' 分支），快速录入整图本身就是要存的那道题。
+    //    purpose 必须是 save：正式归档并计入引用计数，否则 24h 后被临时 GC 回收 ⇒ 已存图裂掉。
+    const subs = await ensureSubjects()
+    const sid = defaultSubject || subs[1]?.id || subs[0]?.id
     setSaving(true)
     try {
-      // 🔴 D-286（思傅 2026-12-19 Option A）：整图不再存成普通题目条目（⛔ 不再计为一道题），
-      //    改存为「母卷/来源图」→ 资料库条目（archive_to=source，source=paper_source、tag=母卷），
-      //    不进最近题目/复习本计数/汇总打印；后续拆题引用母卷。
-      //    purpose 仍必须是 save（正式归档并计入引用计数，不能被 24h 临时 GC 回收）。
-      const up = await uploadImage(paperImage, { purpose: 'save', archiveTo: 'source' })
-      if (!up || !(up.library_id || up.key)) throw new Error('保存未生效，请重试')
-      Taro.showToast({ title: '已存为母卷（资料库）', icon: 'success' })
+      const up = await uploadImage(paperImage, { purpose: 'save' })
+      if (!up || (!up.timeline_id && !up.key)) throw new Error('保存未生效，请重试')
+      // 后端 /api/upload 已为图片自动建立 timeline(kind=image) 条目，直接用其 id 补学科
+      await saveQuestionAsImage(sid, up.key, up.url, up.timeline_id)
+      Taro.showToast({ title: '已保存到最近题目', icon: 'success' })
       nudgeLoginIfAnonymous()
       // D-125/D-142：这张图已正式归档 ⇒ 工作台整体清空。
       // 只清 paperImage 时，拍完图又点过「识别文字」的 boardPages/drafts 仍在，

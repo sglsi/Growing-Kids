@@ -239,14 +239,17 @@ m.test('C2 前端：快速录入/自动分题/编辑器/首页/学科页改存�
   c.ok(/archiveTo\?: 'library' \| 'source'/.test(api) && /library_id: up\.library_id/.test(api),
     'UploadOpts.archiveTo 支持 source 且 uploadImage 回传 library_id')
   const rec = stripComments(read(RECOGNIZE))
-  const direct = rec.slice(rec.indexOf('const handleSaveImageDirect'))
-  c.ok(/uploadImage\(paperImage, \{ purpose: 'save', archiveTo: 'source' \}\)/.test(direct),
-    '快速录入「以图片形式保存」须存母卷（archiveTo=source）')
-  c.ok(!/saveQuestionAsImage\(/.test(rec), '⛔ 识别页不得再把整图存为普通 timeline 题条目')
+  const direct = rec.slice(rec.indexOf('const handleSaveImageDirect'), rec.indexOf('const subjectIndex ='))
+  // D-290（2026-12-20）修订：快速录入恢复为普通题目（只有整卷/自动分题才存母卷）
+  c.ok(/uploadImage\(paperImage, \{ purpose: 'save' \}\)/.test(direct) && !/archiveTo/.test(direct),
+    'D-290：快速录入「以图片形式保存」须入最近题目（purpose=save，⛔ archiveTo=source 存母卷）')
+  c.ok(/saveQuestionAsImage\(sid, up\.key, up\.url, up\.timeline_id\)/.test(direct) &&
+    /已保存到最近题目/.test(direct),
+    'D-290：快速录入直存须补学科建档并提示「已保存到最近题目」')
   const save = rec.slice(rec.indexOf('const handleSave = async () =>'), rec.indexOf('const handleSaveImageDirect'))
   c.ok(/createLibrarySource\(\{[\s\S]{0,200}file_key: srcKey/.test(save) &&
     /source_doc_id: srcRef\.docId, source_image_key: srcRef\.key/.test(save),
-    '自动分题按框保存：先登记来源页母卷，每题 payload 带 source_doc_id/source_image_key')
+    '自动分题按框保存：先登记来源页母卷，每题 payload 带 source_doc_id/source_image_key（D-290 保留）')
   const editor = stripComments(read(EDITOR))
   const edSave = editor.slice(editor.indexOf('const handleSave = async () =>'), editor.indexOf('const handleConfirm = async () =>'))
   c.ok(/createLibrarySource\(/.test(edSave) && !/createTimeline\(payload\)/.test(edSave) &&
