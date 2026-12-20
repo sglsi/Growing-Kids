@@ -18,6 +18,10 @@ import SubjectBadge from '@/components/subject-badge'
 import SelectionBar from '@/components/selection-bar'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
 import {
+  planDeleteScroll, targetFromAnchor, decideScrollFix,
+  type ScrollItemRect,
+} from '@/lib/list-scroll-fix'
+import {
   fetchOverview, fetchTimeline, batchDeleteTimeline, addToReviewBook, removeFromReviewBook,
   fetchSubjects, updateTimeline, replaceTimelineImage, replaceTimelineImageByKey, uploadImage, updateQuestion, getSettings, createLibrarySource,
   type Overview, type TimelineItem, type Subject, type ImageAction, type Paged, type GradeScope, type CropUploaded,
@@ -175,6 +179,8 @@ export default function IndexPage() {
   // 列表内操作（加入复习本/删除/编辑保存/筛选）一律不触发回滚，停在当前位置。
   const [scrollTop, setScrollTop] = useState(0)
   const scrollRef = useRef(0) // 当前实际滚动位（onScroll 持续更新）
+  /** 用户滚动后把受控 scrollTop state 同步回原生位置的防抖计时器（D-289 根因修复） */
+  const scrollSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const restoredRef = useRef(false) // 防止每次 show 都被强行拉回旧位置
   /** 离开首页去详情前，记录点的是哪道题，回来时按 id 锚回原题 */
   const restoreItemIdRef = useRef<string>('')
@@ -189,14 +195,41 @@ export default function IndexPage() {
   /** 离开首页时的原始 scrollTop（px）。返回时先还原它，再跑闭环精修 */
   const leaveScrollTopRef = useRef(0)
   /**
-   * 思傅 2026-11-17：删除列表项后的滚动补偿。
-   * 根因：删除前用户已滚到某处，删掉上面的题后 load() 重拉列表，少一项 ⇒ 下面各项上移，
-   * 而受控 scrollTop 没变 ⇒ 视觉上"跳到下面那道题的位置"。
-   * 修法：删除前量出被删项的总高度（含卡片间距）存起来；列表重排后把 scrollTop 扣掉这段高度，
-   * 用户正在看的那一屏内容就留在原地。pending 防重复消费，且与"详情页返回锚定"互不干扰
-   * （那条走 restoreItemIdRef，删除时它是空的）。
+   * 删除后的滚动保持（D-289 重做，替代 D-076 的「重渲染后读 scrollRef − px」补丁）。
+   *
+   * 🔴 旧补丁为什么让人回到顶端（三处叠加，2026-12-20 模拟器实测 + 代码复核）：
+   *  ① **受控 scrollTop 长期停在 0**（真根因）：用户滚动只写 scrollRef，从不回写
+   *     `scrollTop` state。Taro 把 `scroll-top="{{i.p32}}"` 绑定到原生 scroll-view，
+   *     页面因关闭操作面板/确认删除等重渲染时把 0 重新下发 ⇒ 原生位置被打回 0
+   *     （实测：滚到 150 → 仅点开再取消面板就归 0；与删不删无关）。
+   *     旧补偿在重渲染后延时 60ms 才读 `scrollRef.current` 算目标；重置的 onScroll 先到，
+   *     ref 已是 0 ⇒ `target = max(0, 0 - px) = 0` ⇒ 永远回顶端。
+   *     ✅ 现在 onScroll 防抖把原生位置同步回 `scrollTop` state（见下方 onScroll），
+   *        重渲染下发的始终是当前位置而非 0；程序写回期间（pending）不参与同步。
+   *  ② 受控 `ScrollView` 在 children（列表项）变化时也会把 native scrollTop 打回 0
+   *     （D-081 同源记录；模拟器实测删前 scrollTop=700 → 列表更新瞬间 0）。
+   *  ③ 旧公式对被删项**一律扣高度**：删可见项也扣（scrollTop 小于卡片高时 clamp 到 0），
+   *     批量多选更容易超过 scrollTop；而删视口下方的项根本不该扣。
+   *
+   * ✅ 现在（纯计算见 `lib/list-scroll-fix.ts`）：
+   *  - 删除前快照**原生 scrollTop + 各项 rect**（绝不读重渲染后的 scrollRef）；
+   *  - 只扣「已滚出视口上沿」的被删项高度（含间距）；删可见项/下方项 scrollTop 不动；
+   *  - 有上方删除项时锚定首条幸存项的删除前视觉偏移，重排后按它回算目标；
+   *  - 重渲染后双帧写回并用原生 scrollOffset 闭环校验（被重置/未生效就重写），
+   *    用户一触摸立即让步（见 onTouchStart / useDidHide）。
    */
-  const deleteScrollFixRef = useRef<{ px: number; pending: boolean }>({ px: 0, pending: false })
+  const deleteScrollFixRef = useRef<{
+    pending: boolean
+    seq: number
+    target: number
+    anchorId: string | null
+    anchorOffset: number
+    tries: number
+    stable: number
+    armedAt: number
+  }>({ pending: false, seq: 0, target: 0, anchorId: null, anchorOffset: 0, tries: 0, stable: 0, armedAt: 0 })
+  /** 删除补偿的过期保险（load 失败/异常时别把旧目标留到下一次列表变化再乱滚） */
+  const deleteScrollExpireRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
   /**
    * 在途 load 计数（思傅 2026-10-29）：骨架屏由「最后一个请求」解除。
@@ -283,38 +316,144 @@ export default function IndexPage() {
   }
 
   /**
-   * 删除补偿（思傅 2026-11-17）：列表数据重排后，把 scrollTop 扣掉被删项的高度，
-   * 让用户原本在看的内容保持在视口同一位置，不再"跳到下面题目"。
-   * 只在删除流程置了 pending 时消费一次；双帧触发（Taro 受控值相同不滚动）。
+   * 删除前快照：原生 scrollTop + scroll-view 顶 + 列表各项 rect → 删除后的目标滚动计划。
+   * 🔴 必须在列表 DOM 变化（setInbox）之前调用：变化后 ScrollView 会被打回 0，量到的全废。
+   */
+  const snapshotDeleteScroll = (
+    ids: string[],
+  ): Promise<{ target: number; anchorId: string | null; anchorOffset: number } | null> =>
+    new Promise((resolve) => {
+      if (!ids.length) { resolve(null); return }
+      const list = inboxRef.current
+      const q = Taro.createSelectorQuery()
+      q.select('#list-scroll').scrollOffset()
+      q.select('#list-scroll').boundingClientRect()
+      list.forEach((it) => q.select(`#tl-item-${it.id}`).boundingClientRect())
+      q.exec((res: any) => {
+        const so = res?.[0] as { scrollTop?: number } | null
+        const sv = res?.[1] as { top?: number } | null
+        const rects: ScrollItemRect[] = []
+        for (let i = 0; i < list.length; i++) {
+          const r = res?.[2 + i] as { top?: number; height?: number } | null
+          if (r && typeof r.top === 'number' && typeof r.height === 'number' && r.height > 0) {
+            rects.push({ id: list[i].id, top: r.top, height: r.height })
+          }
+        }
+        if (!rects.length) { resolve(null); return }
+        const nativeTop = typeof so?.scrollTop === 'number' && so.scrollTop >= 0 ? so.scrollTop : scrollRef.current
+        const viewportTop = typeof sv?.top === 'number' ? sv.top : 0
+        const plan = planDeleteScroll({ scrollTop: nativeTop, viewportTop, rects, deletingIds: ids })
+        resolve({ target: plan.fallbackTarget, anchorId: plan.anchorId, anchorOffset: plan.anchorOffset })
+      })
+    })
+
+  /**
+   * 删除成功后、触发列表刷新前调用：把快照目标挂起（arm）。
+   * 量不到 rect 时退回「保持当前 scrollRef」——至少也要把被重置到 0 的滚动位写回来。
+   */
+  const armDeleteScrollFix = async (ids: string[]) => {
+    const plan = await snapshotDeleteScroll(ids)
+    const seq = deleteScrollFixRef.current.seq + 1
+    deleteScrollFixRef.current = {
+      pending: true,
+      seq,
+      target: plan ? plan.target : Math.max(0, Math.round(scrollRef.current)),
+      anchorId: plan?.anchorId ?? null,
+      anchorOffset: plan?.anchorOffset ?? 0,
+      tries: 0,
+      stable: 0,
+      armedAt: Date.now(),
+    }
+    if (deleteScrollExpireRef.current) clearTimeout(deleteScrollExpireRef.current)
+    deleteScrollExpireRef.current = setTimeout(() => {
+      const cur = deleteScrollFixRef.current
+      if (cur.seq === seq && cur.pending) cur.pending = false
+    }, 8000)
+  }
+
+  /**
+   * 删除后的滚动写回 + 闭环校验（D-289）：
+   * 受控 ScrollView 的 children 一变就回 0（D-081；本轮模拟器实测 700→0、150→0）。
+   * 所以不能只写一次：写完查**原生** scrollOffset，偏离目标就重写（双帧防「同值不触发滚动」），
+   * 连续稳定两轮才收工；用户一触摸（onTouchStart）或离开页面（useDidHide）立即让步。
+   * 删可见项/下方项时计划目标就是原 scrollTop——不额外滚动，只负责把原生重置的 0 钉回去。
    */
   useEffect(() => {
     const fix = deleteScrollFixRef.current
-    if (!fix.pending || fix.px <= 0) return
-    // 等一帧让新列表先渲染（缩略图容器占位已确定），再校正滚动位
-    const timer = setTimeout(() => {
-      const target = Math.max(0, scrollRef.current - fix.px)
-      setScrollTop(Math.max(0, target - 1))
-      setTimeout(() => {
+    if (!fix.pending) return
+    if (Date.now() - fix.armedAt > 8000) { fix.pending = false; return }
+    // 列表都清空了：内容不足一屏会被原生钳到 0，无需补偿
+    if (inboxRef.current.length === 0) { fix.pending = false; return }
+    const seq = fix.seq
+    let stopped = false
+    const timers: Array<ReturnType<typeof setTimeout>> = []
+    const isStale = () => {
+      const cur = deleteScrollFixRef.current
+      return cur.seq !== seq || !cur.pending
+    }
+    const later = (fn: () => void, ms: number) => {
+      const t = setTimeout(() => { if (!stopped && !isStale()) fn() }, ms)
+      timers.push(t)
+    }
+    function writeAndVerify(target: number) {
+      // 双帧：目标 0 也要先跳 1 再回 0（受控值同值不触发滚动）
+      setScrollTop(target <= 0 ? 1 : target - 1)
+      later(() => {
         setScrollTop(target)
-        scrollRef.current = target
-        deleteScrollFixRef.current = { px: 0, pending: false }
+        later(step, 40)
       }, 40)
-    }, 60)
-    return () => clearTimeout(timer)
+    }
+    function step() {
+      if (stopped || isStale()) return
+      const anchorId = deleteScrollFixRef.current.anchorId
+      const q = Taro.createSelectorQuery()
+      q.select('#list-scroll').scrollOffset()
+      q.select('#list-scroll').boundingClientRect()
+      if (anchorId) q.select(`#tl-item-${anchorId}`).boundingClientRect()
+      q.exec((res: any) => {
+        if (stopped || isStale()) return
+        const cur = deleteScrollFixRef.current
+        const actualRaw = Number((res?.[0] as any)?.scrollTop)
+        const actual = Number.isFinite(actualRaw) ? actualRaw : NaN
+        let target = cur.target
+        if (cur.anchorId) {
+          const svTop = Number((res?.[1] as any)?.top)
+          const anchorTop = Number((res?.[2] as any)?.top)
+          if (Number.isFinite(actual) && Number.isFinite(svTop) && Number.isFinite(anchorTop)) {
+            target = targetFromAnchor(actual, anchorTop - svTop, cur.anchorOffset)
+            cur.target = target
+          }
+        }
+        const decision = decideScrollFix(actual, target, cur.stable, cur.tries)
+        if (decision === 'done') {
+          cur.pending = false
+          if (deleteScrollExpireRef.current) { clearTimeout(deleteScrollExpireRef.current); deleteScrollExpireRef.current = null }
+          if (Number.isFinite(actual)) scrollRef.current = actual
+          return
+        }
+        if (decision === 'stay') {
+          cur.stable += 1
+          later(step, 120)
+          return
+        }
+        cur.stable = 0
+        cur.tries += 1
+        writeAndVerify(target)
+      })
+    }
+    // 立刻量一轮：没被重置且已在目标位（删可见项/下方项）⇒ 不写任何 scrollTop，两次校验后收工
+    later(step, 0)
+    return () => {
+      stopped = true
+      timers.forEach((t) => clearTimeout(t))
+    }
   }, [inbox])
 
-  /** 量出待删项在列表里占的像素高度（含卡片间距），供删除后补偿 scrollTop。 */
-  const measureDeletedHeight = (ids: string[]): Promise<number> =>
-    new Promise((resolve) => {
-      if (!ids.length) { resolve(0); return }
-      const q = Taro.createSelectorQuery()
-      ids.forEach((id) => q.select(`#tl-item-${id}`).boundingClientRect())
-      q.exec((res: any) => {
-        const px = (res || []).reduce((sum: number, r: any) => sum + (r && r.height > 0 ? r.height : 0), 0)
-          + ids.length * 8 // 卡片间距 mb-2 ≈ 8px，只对实际量到的项计；量不到时宁可不补也不乱跳
-        resolve(px > ids.length * 8 ? px : 0)
-      })
-    })
+  // 卸载时清掉过期保险与滚动同步计时器
+  useEffect(() => () => {
+    if (deleteScrollExpireRef.current) { clearTimeout(deleteScrollExpireRef.current); deleteScrollExpireRef.current = null }
+    if (scrollSyncTimerRef.current) { clearTimeout(scrollSyncTimerRef.current); scrollSyncTimerRef.current = null }
+  }, [])
 
   /**
    * 加载列表。
@@ -556,6 +695,7 @@ export default function IndexPage() {
   /** 离开首页（再进详情/识别页等）：停掉闭环，别在后台页面里量布局 */
   useDidHide(() => {
     restoreCancelledRef.current = true
+    if (deleteScrollFixRef.current.pending) deleteScrollFixRef.current.pending = false
   })
 
   const goRecognize = () => {
@@ -805,16 +945,14 @@ export default function IndexPage() {
       labels: [item.title || (item.content?.question || '').slice(0, 24) || '图片条目'],
     })
     if (!ok) return
-    // 删除前先量高度：删后列表少一项会整体上移，凭这段高度把视口拉回原位
-    const px = await measureDeletedHeight([item.id])
     try {
       await batchDeleteTimeline([item.id])
       Taro.showToast({ title: '已删除', icon: 'success' })
-      if (px > 0) deleteScrollFixRef.current = { px, pending: true }
+      // D-289：先快照（旧列表还在 DOM 里，ScrollView 还没重置）→ 再触发 reload
+      await armDeleteScrollFix([item.id])
       load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       console.error(e)
-      if (px > 0) deleteScrollFixRef.current = { px: 0, pending: false }
       Taro.showToast({ title: '删除失败', icon: 'none' })
     }
   }
@@ -876,24 +1014,23 @@ export default function IndexPage() {
 
   const handleDelete = async () => {
     if (sel.isEmpty) return
+    const ids = Array.from(sel.selected)
     const ok = await confirmDelete(sel.count, '条', {
       labels: inbox
         .filter((i) => sel.selected.has(i.id))
         .map((i) => i.title || (i.content?.question || '').slice(0, 24) || '图片条目'),
     })
     if (!ok) return
-    // 删除前先量高度（只对当前页可见的被选项量得到；跨页选的项量不到则不计，不硬凑）
-    const px = await measureDeletedHeight(Array.from(sel.selected))
     setBusy(true)
     try {
-      await batchDeleteTimeline(Array.from(sel.selected))
+      await batchDeleteTimeline(ids)
       Taro.showToast({ title: '已删除', icon: 'success' })
+      // D-289：先在当前列表布局下快照（此时还没退出选择态/没换列表）→ 再退出选择态并 reload
+      await armDeleteScrollFix(ids)
       sel.exit()
-      if (px > 0) deleteScrollFixRef.current = { px, pending: true }
       load(subjectFilter, { silent: true, pages: inboxPageRef.current })
     } catch (e) {
       console.error(e)
-      if (px > 0) deleteScrollFixRef.current = { px: 0, pending: false }
       Taro.showToast({ title: '删除失败', icon: 'none' })
     } finally {
       setBusy(false)
@@ -958,10 +1095,27 @@ export default function IndexPage() {
         id="list-scroll"
         scrollY
         scrollTop={scrollTop}
-        // 用户手指一碰就放弃「返回后锚回原题」的自动校正：宁可他停在想看的
-        // 位置，也不要程序在他滚动时把列表拽回去（详见 scrollToItemById 注释）
-        onTouchStart={() => { restoreCancelledRef.current = true }}
-        onScroll={(e) => { scrollRef.current = (e as any)?.detail?.scrollTop || 0 }}
+        // 用户手指一碰就放弃「返回后锚回原题」与「删除后滚动写回」的自动校正：
+        // 宁可他停在想看的位置，也不要程序在他滚动时把列表拽回去
+        onTouchStart={() => {
+          restoreCancelledRef.current = true
+          if (deleteScrollFixRef.current.pending) deleteScrollFixRef.current.pending = false
+        }}
+        onScroll={(e) => {
+          const v = (e as any)?.detail?.scrollTop || 0
+          scrollRef.current = v
+          // D-289 根因修复：受控 scrollTop 必须跟上用户滚动，否则 Taro 重渲染会把
+          // 旧的 0 重新下发给原生 scroll-view（关闭浮层/删除前就已被打回顶部）。
+          // 防抖 80ms 收敛，避免滚动每帧 setState；关闭浮层等停止滚动后的重渲染拿到的已是新值。
+          if (scrollSyncTimerRef.current) clearTimeout(scrollSyncTimerRef.current)
+          scrollSyncTimerRef.current = setTimeout(() => {
+            scrollSyncTimerRef.current = null
+            // 程序写回（删除保持/返回锚定）进行中时由闭环自己写，别被中间值覆盖
+            if (deleteScrollFixRef.current.pending) return
+            const cur = scrollRef.current
+            setScrollTop((prev) => (Math.abs(prev - cur) < 0.5 ? prev : cur))
+          }, 80)
+        }}
         // D-268：上拉触底加载下一页最近题目（原来只有前 20 条，后面没有任何入口）
         onScrollToLower={() => { void loadMoreInbox() }}
         style={{ height: '100vh' }}

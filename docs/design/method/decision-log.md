@@ -11115,3 +11115,14 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **不改**：`handleRecognizePaper`、`runAutoSplit` 本体、`recognizePaper`、`recognizeAutoSplit`、`addBoardPages`、自动分题按框入库/母卷、像素算法、后端/DDL/判定层；其它编辑器不传 `flowMode`。
 - **门禁**：新增 `M201`（A1 Tab 顺序 / A2 `flowMode` 契约与守卫 / A3 接线与上传 / A4 顶部 Tab 借用 / B1 纯函数真跑 / C1 台账文档）；回归 `M195/M197/M189/M90/M122`。
 - **验证**：见报告 `docs/reports/D-288-录入页功能切换与模式顺序-20261220.md`（构建/门禁结果回填）；⚠️ 未真机验收、未 push（等思傅指示）。
+
+
+## D-289（2026-12-20）：首页「最近题目」删除后保持滚动位置 · 受控 scrollTop 位同步修根因（P-130）
+
+- **触发**：思傅 12-20 报——首页最近题目删除后直接回到顶端而不是删除时所在位置；D-076/D-081 修过仍复发，要求全面核查真根因、避免再犯。
+- **彻底核查（模拟器逐帧）**：① **真根因：受控 `scrollTop` state 长期停在 0**（`ScrollView scrollTop={scrollTop}` 初值 0，`onScroll` 只写 `scrollRef` 不回写 state）；Taro `scroll-top="{{i.p32}}"` 在页面移除子节点（关操作面板/确认弹窗/退出选择态）时重新下发 0 ⇒ 原生位置被打回 0（实测滚 150 → 只点开再取消面板就归 0；静置 3s 不归零、打开面板不归零）⇒ **删除还没到旧快照就已 0**；② 受控 ScrollView children 变化也归 0（D-081 同源），旧补偿 60ms 后读 `scrollRef` 已被重置 onScroll 写 0 ⇒ `target=max(0,0-px)=0`；③ 旧公式对被删项一律扣高度（可见/下方项也扣），批量更易超过 scrollTop，间距写死 8px（实际 `space-y-3`=12px）。
+- **根因修复**：首页 `onScroll` 防抖 80ms 把原生位置同步回 `scrollTop` state（差 <0.5px 不 setState；删除闭环 `pending` 期间不参与；卸载清计时器 `scrollSyncTimerRef`）；复习本页 `pages/subject/index.tsx` 同款「只写 ref」写法同步加同一防抖（防复发）。
+- **纯计算模块** `src/lib/list-scroll-fix.ts`：`planDeleteScroll({scrollTop,viewportTop,rects,deletingIds,gap?})` 只扣 `rect.top < viewportTop` 的被删项 `height+gap`（首项不扣 gap）、`fallbackTarget=max(0,round(scrollTop-removedAbove))`、有上方删除时锚定删除前视口上沿起第一条幸存项（`anchorId/anchorOffset`）；`targetFromAnchor(cur, now, before)` 按锚点视觉偏移回算（吸收选择态 157.1→正常 188.6 高度恢复）；`decideScrollFix(actual,target,stable,tries)` 容差 2px、稳定 2 轮 done、最多重写 6 次、次数用尽 done。
+- **首页接线**：`snapshotDeleteScroll` 删前查原生 `scrollOffset`+容器 top+各项 `#tl-item-<id>` rect；`armDeleteScrollFix` 在 `handleMoreDelete`（`batchDeleteTimeline`→toast→arm→`load`）与 `handleDelete`（`batchDeleteTimeline`→toast→arm→`sel.exit()`→`load`）调用，挂 8 秒过期保险；`useEffect([inbox])` 双帧写回（`target<=0?1:target-1`→40ms→`target`）→ 查原生 `scrollOffset`（有锚点查锚点 rect）→ `decideScrollFix`（`stay` 120ms 复检 / `write` 重写 / `done` 清 pending）；`onTouchStart`/`useDidHide` 清 pending 让步；移除旧 `measureDeletedHeight`/`{px,pending}` 补丁。
+- **实测（模拟器，mock 30 条）**：关闭面板不删 150.4 保持；删可见项 150 保持、700 保持；删上方项 1500→1299.2（1500-200.6）；半遮挡 550→350.4（mock-02 屏幕 top 176.5→175.9）；批量删上方 2 项（选择态 157.1）滚 1200→908.8（锚点闭环吸收高度恢复，mock-05 屏幕 top≈18.7 = 删除前 18.6）；批量删可见+下方滚 100 保持。
+- **门禁**：新增 `M202`（A1 首页接线 / A2 复习本页同步 / B1 `planDeleteScroll` 真值表 / B2 `targetFromAnchor`+`decideScrollFix` 真值表 / C1 台账）；回归见报告。⚠️ 未真机验收、未 push（等思傅指示）。详见 `docs/reports/D-289-首页删除滚动保持-20261220.md`。

@@ -177,6 +177,11 @@ export default function SubjectPage() {
   // 列表滚动位置（思傅 2026-10-21 / 2026-10-22 增强：与首页同一规则，按 id 锚回原题）
   const [scrollTop, setScrollTop] = useState(0)
   const scrollRef = useRef(0)
+  /** D-289：用户滚动后把受控 scrollTop state 同步回原生位置的防抖计时器（与首页同根因修复） */
+  const scrollSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => {
+    if (scrollSyncTimerRef.current) { clearTimeout(scrollSyncTimerRef.current); scrollSyncTimerRef.current = null }
+  }, [])
   const restoredRef = useRef(false)
   /** 待恢复的题目 id（仅「从详情返回」路径写入；列表内操作不写 → 不会误滚） */
   const pendingRestoreIdRef = useRef<string>('')
@@ -1383,7 +1388,17 @@ export default function SubjectPage() {
           id="list-scroll"
           scrollY
           scrollTop={scrollTop}
-          onScroll={(e) => { scrollRef.current = (e as any)?.detail?.scrollTop || 0 }}
+          onScroll={(e) => {
+            const v = (e as any)?.detail?.scrollTop || 0
+            scrollRef.current = v
+            // D-289：受控 scrollTop 跟上用户滚动，避免重渲染把旧的 0 下发给原生 scroll-view（删除后回顶）
+            if (scrollSyncTimerRef.current) clearTimeout(scrollSyncTimerRef.current)
+            scrollSyncTimerRef.current = setTimeout(() => {
+              scrollSyncTimerRef.current = null
+              const cur = scrollRef.current
+              setScrollTop((prev) => (Math.abs(prev - cur) < 0.5 ? prev : cur))
+            }, 80)
+          }}
           style={{ height: '100vh', paddingTop: headerH }}
           onScrollToLower={() => {
             if (canLoadMore && !loadingMore && !loading) {
