@@ -12,6 +12,7 @@ import { IngestService } from '../storage/ingest.service'
 import type { IngestResult } from '../storage/ingest.service'
 import { resolveHdDisplayMaxEdge } from '../storage/image-pipeline'
 import { assertSafeHttpUrl } from '../shared/ssrf-guard'
+import { PRESET_ENGINE_VERSION } from '../shared/preset-pixels'
 import { TimelineService } from '../timeline/timeline.service'
 import type { ImageAction, ProcessImageDto, ImageProcessResult, ExtractWrongDto, ExtractWrongResult, WrongqBlockSource, RecropWrongDto, RecropWrongResult, BoxFeedback, PageBox, PageTextSegment, OcrPageDto, OcrPageResult, CropBoxDto, CropBoxResult, ImageNotice } from './image.types'
 import {
@@ -1914,6 +1915,15 @@ export class ImageService {
   ): Promise<ImageProcessResult & { debug?: Record<string, unknown> }> {
     if (!dto.image_url) throw new BadRequestException('image_url 不能为空')
 
+    // 🔴 D-292：像素引擎版本握手（不拒旧版请求 —— 旧前端不带版本号必须仍可用）。
+    // 后端只负责**如实回报**：实际用哪个引擎 + 本端 `PRESET_ENGINE_VERSION` + 请求声明值；
+    // 新前端比对不一致（含旧后端缺字段）即丢弃本次成品并回退本机处理 + 提示。
+    const wantShared = dto.preset_engine === 'shared'
+    const requestedEngineVersion =
+      typeof dto.preset_engine_version === 'string' && dto.preset_engine_version.trim()
+        ? dto.preset_engine_version.trim()
+        : undefined
+
     const fwd = HeaderUtils.extractForwardHeaders(forwardHeaders)
     const srcBuffer = await this.fetchImage(dto.image_url, fwd)
     const srcMeta = await readMeta(srcBuffer)
@@ -2055,7 +2065,7 @@ export class ImageService {
         preset,
         strength,
         // D-200/P-077：前端声明 shared 时走与预览同源的像素引擎，并带上用户拖到的强度
-        engine: dto.preset_engine === 'shared' ? 'shared' : 'legacy',
+        engine: wantShared ? 'shared' : 'legacy',
         slider: normalizePresetSlider(dto.preset_slider),
       })
     } finally {
@@ -2140,6 +2150,13 @@ export class ImageService {
         mode: result.mode,
         preset,
         strength,
+        // 🔴 D-292：像素引擎版本握手字段（前端据此判定后端是否与预览同版）
+        presetEngine: wantShared ? 'shared' : 'legacy',
+        presetEngineVersion: wantShared ? PRESET_ENGINE_VERSION : undefined,
+        presetEngineRequested: requestedEngineVersion,
+        presetEngineMatch: wantShared
+          ? requestedEngineVersion === undefined || requestedEngineVersion === PRESET_ENGINE_VERSION
+          : undefined,
         // ⭐ 智能默认档（P1 后续）：前端可据此提示「已按黑白件自动选了黑白模式」
         autoPreset,
         mono,

@@ -412,6 +412,12 @@ export class JobsService implements OnModuleInit {
       if (p.sr_mode) dto.sr_mode = p.sr_mode
       if (p.enhance_preset) dto.enhance_preset = p.enhance_preset
       if (p.enhance_strength) dto.enhance_strength = p.enhance_strength
+      // 🔴 D-292：滑杆 + 共享引擎 + 版本握手（此前漏挑 ⇒ x2 高清扩展跑旧 legacy 管线）
+      if (typeof p.preset_slider === 'number') dto.preset_slider = p.preset_slider
+      if (p.preset_engine === 'shared') dto.preset_engine = 'shared'
+      if (p.preset_engine === 'shared' && typeof p.preset_engine_version === 'string') {
+        dto.preset_engine_version = p.preset_engine_version
+      }
       // 🔴 原样透传：'未传' ≠ false。⛔ 不要写成 `dto.verify_ocr = p.verify_ocr === true`
       if (typeof p.verify_ocr === 'boolean') dto.verify_ocr = p.verify_ocr
     } else {

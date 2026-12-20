@@ -2411,6 +2411,8 @@ export interface ProcessImageOpts {
   preset_slider?: number
   /** D-200/P-077：像素引擎。传 shared 表示用与预览同一份实现出图；不传走旧管线（可回滚） */
   preset_engine?: 'shared'
+  /** 🔴 D-292：像素引擎版本（= PRESET_ENGINE_VERSION）；后端 debug.presetEngineVersion 须一致 */
+  preset_engine_version?: string
   /** true=处理完成后归档进「最近题目」；默认 false=仅预览 */
   save?: boolean
   /**
@@ -2524,6 +2526,10 @@ export function buildProcessImageBody(
     // 后端据此走 shared 引擎（server/src/shared/preset-pixels.ts），而不是它自己那套；
     // 不传则维持旧行为（可回滚）。
     if (opts.preset_engine) extra.preset_engine = opts.preset_engine
+    // 🔴 D-292：仅声明 shared 时同发版本号（后端据此回报是否同版；缺字段=旧后端）
+    if (opts.preset_engine === 'shared' && opts.preset_engine_version) {
+      extra.preset_engine_version = opts.preset_engine_version
+    }
     // 🔴 P-075 D1：只有「enhance + sr_scale=1 + 调用点显式声明」才跳过 OCR 守门。
     //    x2 高清扩展（runEnhance）永不进这个分支；后端无需改动，契约早已存在。
     const skipOcr = resolveVerifyOcrFlag({

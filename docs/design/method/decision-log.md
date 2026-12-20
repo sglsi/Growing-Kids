@@ -11159,3 +11159,13 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M204`（8 条：A1 单一管线与旧符号退场 / A2 每图锚点与禁固定灰阶 / B1 四类图真跑 / B2 锚点随图不同 / B3 退化稳健 / B4 性能结构 / C1 双端同步 / D1 文档闭环）；修订 `M150/M165/M166/M167/M168/M174/M179/M181/M200`（`M175/M178` 回归待跑）；`node server/scripts/method-gates.mjs`（P-132 六栏）；`pnpm preset:check`；`pnpm tsc`；`pnpm release-check --dev`；`pnpm build:weapp`。
 - **文档**：提案 `P-132`、报告 `docs/reports/D-291-统一像素预设引擎-20261220.md`、规则 04、项目 MEMORY、使用手册 v3.0。
 - **边界与未做**：OCR 侧车（9301/后端 3001）未启动未复跑，**不宣称识别率提升**；已被旧链洗坏/脏污过重的成品无法完全恢复（残留浅灰边缘）；极端低光/高反光/重度透视仍受前端裁剪与 UI 约束；⚠️ **未真机验收、未 push**（等思傅指示）。
+
+## D-292（2026-12-20）：像素引擎版本握手——后端回报版本 + 前端校验不一致回退本机（P-133）
+
+- **触发**：思傅 21:08「给后端加个像素引擎版本号，前端校验不一致提示或回退」；直接起因是当晚「预览好、点确定后变差、拖强度恢复」事故（D-291 只发了前端包，生产 `/opt/gk/server/dist/shared/preset-pixels.js` 仍是旧引擎；已手工覆盖重启恢复，但无运行时机制防再发）。
+- **设计**：`server/src/shared/preset-pixels.ts` 导出 `PRESET_ENGINE_VERSION = 'd291.1'`（`pnpm preset:sync` 生成前端副本；改算法必须 bump）。前端 shared 请求带 `preset_engine_version`；后端 `enhance` 在 `debug` 如实回报 `presetEngine`（shared/legacy）、`presetEngineVersion`（shared 时=常量）、`presetEngineRequested`、`presetEngineMatch`。前端拿 data 后、下载成品前用纯函数 `isPresetEngineMatch(debug, PRESET_ENGINE_VERSION)` 校验（shared 且版本逐字相等才 true；旧后端缺字段=false）；不一致即丢弃后端成品，用本机 `renderLocalPreset(baseSrc, preset, slider)` 从原始底稿重算、`applyImage(out, null)`、同步 history/base/preset、弹窗「已改用本机处理结果」（高清扩展注明未放大）；不可回退则报错绝不采用。
+- **顺带修复**：`jobs.types.ts` / `jobs.service.ts` 的 `executeImageEnhance` 此前只挑 `sr_scale/sr_mode/enhance_*/verify_ocr`，漏传 `preset_slider/preset_engine` ⇒ x2 高清扩展一直走 legacy 管线（与预览不同源）；已透传 `preset_slider`、`preset_engine`、`preset_engine_version`。
+- **兼容与取舍**：不做后端 409（同步/异步统一由前端校验回退，旧前端不传版本仍可用）；代价是版本漂移时后端仍会算完并 ingest 一份未采用图（ref_count=0 由孤儿 GC 回收）。`preset_engine` 缺省=legacy 旧行为不变。
+- **验证**：`pnpm preset:sync`（前端副本 433 行）、`pnpm preset:check`、前端 `pnpm tsc --noEmit`、后端 `npx tsc --noEmit -p tsconfig.json` 全过；新增门禁 `M205`（A1 版本常量 + 握手纯函数真跑 / B1 前端接线 / B2 回退顺序与安全 / C1 后端回报与 jobs 透传 / D1 文档闭环）；回归 `M150`/`M149`/`M204` 与全量结果见报告回填。
+- **文档**：提案 `P-133`、报告 `docs/reports/D-292-像素引擎版本握手-20261220.md`、规则 04、项目 MEMORY。
+- **边界**：⚠️ **未真机验收、未 push**；未改像素算法（版本仍 `d291.1`）、未改判定层/OCR/库表。回退分支真机复测待思傅升级开发版后确认。

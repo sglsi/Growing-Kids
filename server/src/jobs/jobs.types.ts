@@ -177,6 +177,14 @@ export interface ImageEnhanceJobParams {
   sr_mode?: 'classical' | 'espcn'
   enhance_preset?: 'original' | 'enhance' | 'bw' | 'brighten' | 'gray'
   enhance_strength?: 'weak' | 'medium' | 'strong'
+  /**
+   * 🔴 D-292：x2 高清扩展也走共享像素引擎（与预览同源）+ 版本握手。
+   * 此前执行器只挑了 sr_scale / sr_mode / enhance_*，把 preset_slider/preset_engine 丢掉 ⇒ 高清扩展实际
+   * 跑的是旧 legacy 管线（与预览不同算法）；现与同步端点同字段透传。
+   */
+  preset_slider?: number
+  preset_engine?: 'shared'
+  preset_engine_version?: string
   /** 缺省=不传（后端默认开 OCR 一致性校验） */
   verify_ocr?: boolean
   manual_corners?: [[number, number], [number, number], [number, number], [number, number]]

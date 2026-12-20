@@ -25,7 +25,9 @@ import { planHighResExport, planConfirmReturn, planPresetConfirm, type EnhanceMo
 // P-073 §五/§七：灰度开关（默认 on，关闭即免发版回滚到本地导出）
 import { readEditorBackendExport } from '@/lib/editor-export-flag'
 // P-075 / D-198：微信 60s 硬顶下的超时判据与面客文案（与 api.ts 同源）
-import { applyPresetPixels, PRESET_SLIDER_DEFAULT } from '@/lib/preset-pixels'
+import { applyPresetPixels, PRESET_SLIDER_DEFAULT, PRESET_ENGINE_VERSION } from '@/lib/preset-pixels'
+// 🔴 D-292：后端像素引擎版本握手（纯函数，与预览同版才采用后端成品）
+import { isPresetEngineMatch, fallbackNoticeFor } from '@/lib/preset-engine-handshake'
 import { IMAGE_TIMEOUT_MESSAGE, isImageTimeoutError } from '@/lib/image-request-policy'
 // D-201：缩略图 → 展示档（编辑器绝不在 400px 的 thumb 上动刀）
 import { upgradeThumbUrl } from '@/lib/media-variant'
@@ -1910,6 +1912,8 @@ export default function ImageEditor({
        */
       preset_slider?: number
       preset_engine?: 'shared'
+      /** 🔴 D-292：像素引擎版本（= PRESET_ENGINE_VERSION），后端须回报同版本才会采用成品 */
+      preset_engine_version?: string
     },
     /** true = 本次为「限流降级重试」，不再二次降级（防循环） */
     degradedRetry = false,
@@ -2006,6 +2010,80 @@ export default function ImageEditor({
           })
         : await processImage(action, sourceUrl, reqOpts)
       if (!data?.url) throw new Error('处理服务未返回图片')
+
+      /**
+       * 🔴 D-292：像素引擎版本握手 —— 后端成品必须回报「shared 引擎 + 与本机一致的
+       * PRESET_ENGINE_VERSION」。不一致（含旧后端根本没有 presetEngineVersion 字段，
+       * 即 2026-12-20「预览好、点确定后变差」事故）时：丢弃后端成品，回退本机同一份
+       * 引擎按当前档位/滑杆重算（与预览一致），保存走本地图重新上传，并明确提示用户。
+       * ⛔ 不允许静默采用版本不明的后端成品。
+       */
+      if (opts?.preset_engine === 'shared' && action === 'enhance') {
+        const dbgVer = (data as any)?.debug?.presetEngineVersion
+        const dbgEngine = (data as any)?.debug?.presetEngine
+        if (!isPresetEngineMatch((data as any)?.debug, PRESET_ENGINE_VERSION)) {
+          console.warn('[D-292] 服务端像素引擎版本不一致，回退本机处理', {
+            local: PRESET_ENGINE_VERSION,
+            server: dbgVer,
+            serverEngine: dbgEngine,
+            label,
+          })
+          const preset = String(opts.enhance_preset || '')
+          const baseSrc = sourceOverride || srcBefore
+          const sliderVal =
+            typeof opts.preset_slider === 'number' ? opts.preset_slider : PRESET_SLIDER_DEFAULT
+          if (['brighten', 'enhance', 'gray', 'bw'].includes(preset)) {
+            try {
+              const out = await renderLocalPreset(baseSrc, preset, sliderVal)
+              if (myRun !== aiSeqRef.current) {
+                console.log(`[editor] ${label} 已作废（期间退出/重置/换图），丢弃本机回退结果`)
+                setAiBusy(false)
+                hideLoadingSafe()
+                return
+              }
+              // 本机结果没有后端归档 key ⇒ 置空（保存时按原链路重新上传）
+              applyImage(out, null)
+              setRotation(0)
+              setCrop(DEFAULT_CROP)
+              setQuad(DEFAULT_QUAD)
+              setCornerMode('rect')
+              try {
+                const info = await measureImageSize(out)
+                if (info?.width && info?.height) resetBox(info.width, info.height)
+              } catch { /* 尺寸量取失败不影响展示 */ }
+              commitHistory(before)
+              setFraming(false)
+              // 底稿仍保留原始图，保证「切回原图」可用
+              setEnhanceBase(baseSrc)
+              enhanceBaseKeyRef.current = sourceOverride
+                ? (sourceOverride === enhanceBase ? enhanceBaseKeyRef.current : null)
+                : before.key
+              setActivePreset(preset)
+              hideLoadingSafe()
+              await Taro.showModal({
+                title: '已改用本机处理结果',
+                content: fallbackNoticeFor(opts.sr_scale === 2),
+                confirmText: '知道了',
+                showCancel: false,
+              })
+            } catch (e) {
+              console.warn('[D-292] 本机回退处理失败', e)
+              hideLoadingSafe()
+              await Taro.showModal({
+                title: '图片处理未完成',
+                content: '服务端的图片处理组件与当前版本不一致，本机处理也未能完成，请稍后重试。',
+                confirmText: '知道了',
+                showCancel: false,
+              })
+            }
+            setAiBusy(false)
+            hideLoadingSafe()
+            return
+          }
+          // 未携带可本地回退的档位（正常请求不会走到）：走通用失败提示，绝不采用后端成品
+          throw new Error('图片处理组件版本不一致，请联系更新后再试')
+        }
+      }
 
       // 后端自动检测未命中且未提供四角 → 不静默返回原图，提示用户手动拉四角（方案 §2.3）
       const needManual = (data as any)?.debug?.needManual === true
@@ -2713,6 +2791,8 @@ export default function ImageEditor({
         // D-200/P-077：放大后的成品同样走共享像素引擎，保证与预览同源
         preset_slider: sliderFor(hdPreset),
         preset_engine: 'shared',
+        // 🔴 D-292：带上版本号，后端不一致即回退本机处理（不再静默接受旧引擎成品）
+        preset_engine_version: PRESET_ENGINE_VERSION,
       })
     } else {
       // 基础画面模式已改为前端本地实时处理（见 pickEnhanceModeLocal），
@@ -2792,6 +2872,8 @@ export default function ImageEditor({
         // 否则用户在面板里拖到的强度根本到不了成品（此前后端连承接字段都没有）。
         preset_slider: sliderFor(preset),
         preset_engine: 'shared',
+        // 🔴 D-292：版本握手（后端回报不同版或旧后端缺字段 ⇒ 回退本机处理并提示）
+        preset_engine_version: PRESET_ENGINE_VERSION,
         // D-131：失败按人话提示，不露阈值/一致性/OCR/识别率
         gentle_fallback: true,
         // P-075 / D-198：S3 四档确认 = 用户已看本地预览并主动选档 + sr_scale=1 不放大

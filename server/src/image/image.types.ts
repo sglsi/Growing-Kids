@@ -341,6 +341,12 @@ export interface ProcessImageDto {
    */
   preset_engine?: 'shared'
   /**
+   * 🔴 D-292：前端声明的像素引擎版本（= 请求侧 `PRESET_ENGINE_VERSION`）。
+   * 后端在 `debug.presetEngineVersion` 回报自身版本；前端比对不一致（含旧后端缺字段）
+   * 即丢弃后端成品并回退本机处理 + 提示。缺省 = 旧前端，按旧行为处理（不拒绝）。
+   */
+  preset_engine_version?: string
+  /**
    * 【P1 后续：多模式并列输出】—— **已弃用，勿用**。
    *
    * @deprecated 2026-11-30（思傅决定）：前端改本地 Canvas 实时预览后从不传本字段。
