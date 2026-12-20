@@ -22,7 +22,11 @@ import { execFileSync } from 'child_process'
 import { createRequire } from 'module'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M200', 'D-286/D-287 低对比自适应文档色阶（众数白场）+ 整图母卷不算题（Option A）')
+// ── 2026-12-20 D-291 同步：低对比专用色阶 applyLowContrastDocTone / LOW_DOC_* 已随统一引擎退场；
+//   本模块 A1/A2/B1 改锁统一锚点（纸面峰左肩白场 + p1 黑场）与四档同管线；
+//   C1/C2/C3/D1（整图母卷不算题 + 历史夹具 + 台账）不变。
+//
+const m = new Module('M200', 'D-286/D-287 低对比自适应文档色阶 + 整图母卷不算题（D-291 统一引擎口径）')
 
 const ROOT = path.resolve(process.cwd(), '..')
 const OUT = path.join(process.cwd(), '.tmp', 'verify-200')
@@ -87,128 +91,121 @@ function makeLevels(w, h, levels) {
 }
 const grayAt = (d, i) => d[4 * i]
 
-m.test('A1 真源常量与公式：白场=众数−9 + 低对比归一化 0.78 + 三档 γ + 2048 LUT（⛔ 逐像素 Math.pow）', (c) => {
+m.test('A1 真源：D-291 统一锚点常量 + 2048 LUT（旧 LOW_DOC 低对比专用曲线已退场）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/export const LOW_DOC_LO_PCT = 0\.01\b/.test(s), 'D-286/D-287：黑场锚点 lo=p1（0.01）')
-  c.ok(/export const LOW_DOC_WHITE_MARGIN = 9\b/.test(s), '🔴 D-287：白场=纸面众数−9（取代 D-286 的 p75 白场）')
-  c.ok(/export const LOW_DOC_MODE_RADIUS = 25\b/.test(s), 'D-287：众数搜索半径 p50±25')
-  c.ok(/export const LOW_DOC_MIN_SPAN = 16\b/.test(s), 'D-286：最小跨度 16（防全图同色除零）')
-  c.ok(/export const LOW_DOC_ILLUM_STRENGTH = 0\.78\b/.test(s), '🔴 D-287：低对比支路归一化强度 0.78（D-255 上界）')
-  c.ok(!/LOW_DOC_HI_PCT/.test(s), '⛔ D-287：不得保留 p75 白场常量（纸面会留 75% 灰带）')
-  c.ok(/export const LOW_DOC_BRIGHTEN_GAMMA_BASE = 0\.75\b/.test(s) &&
-    /export const LOW_DOC_BRIGHTEN_GAMMA_SLOPE = 1\.0\b/.test(s), 'D-287：增亮 γ=0.75+1.0s（s=0.5 ⇒ 1.25）')
-  c.ok(/export const LOW_DOC_ENHANCE_GAMMA_BASE = 1\.1\b/.test(s) &&
-    /export const LOW_DOC_ENHANCE_GAMMA_SLOPE = 1\.0\b/.test(s), '增强 γ=1.1+1.0s（s=0.5 ⇒ 1.6）')
-  c.ok(/export const LOW_DOC_BW_GAMMA_BASE = 1\.4\b/.test(s) &&
-    /export const LOW_DOC_BW_GAMMA_SLOPE = 1\.4\b/.test(s), '黑白 γ=1.4+1.4s（s=0.5 ⇒ 2.1）')
-  const i = s.indexOf('export function applyLowContrastDocTone')
-  const j = s.indexOf('export function applyReflectanceBrighten', i)
-  c.ok(i > 0 && j > i, 'applyLowContrastDocTone 必须位于 applyReflectanceBrighten 之前（M167/M179 切片约定）')
-  const fn = i > 0 && j > i ? s.slice(i, j) : ''
-  c.ok(/new Float32Array\(GAMMA_LUT_SIZE \+ 1\)/.test(fn) && /gammaLutApply\(lut, t \* 255\)/.test(fn),
-    '色阶必须走 2048 项 LUT + gammaLutApply（D-233 同口径）')
-  c.ok(!/Math\.pow\(\s*g\[i\]/.test(fn), '⛔ 不许逐像素 Math.pow')
-  c.ok(/const lo = at\(LOW_DOC_LO_PCT\)/.test(fn) &&
-    /const p50 = at\(0\.5\)/.test(fn) &&
-    /for \(let v = m0; v <= m1; v\+\+\)/.test(fn) &&
-    /let white = mode - LOW_DOC_WHITE_MARGIN/.test(fn),
-    'D-287：必须按本图直方图 p1 定黑场 + p50±25 找纸面众数并减余量定白场')
-  c.ok(/if \(white - lo < LOW_DOC_MIN_SPAN\) white = lo \+ LOW_DOC_MIN_SPAN/.test(fn) &&
-    /const span = white - lo > 0 \? white - lo : 1/.test(fn),
-    '最小跨度兜底与 span 守卫须在场')
-  c.ok(/let t = \(g\[i\] - lo\) \/ span/.test(fn) && /if \(t < 0\) t = 0/.test(fn) && /else if \(t > 1\) t = 1/.test(fn),
-    't = clamp((g-lo)/span, 0, 1)')
+  c.ok(/export const PRESET_PAPER_LO = 0\.75\b/.test(s) && /export const PRESET_PAPER_HI = 1\.08\b/.test(s),
+    'D-291：纸面峰搜索区间 [0.75,1.08]（每图自适应锚点取代低对比专用色阶）')
+  c.ok(/export const PRESET_SHOULDER_FRAC = 0\.06\b/.test(s),
+    '白场=纸面峰左肩密度降到峰值的 6% 处（取代旧「众数−9 / p75」）')
+  c.ok(/export const PRESET_INK_PCT = 0\.01\b/.test(s) && /export const PRESET_MIN_SPAN = 0\.08\b/.test(s),
+    '黑场=反射率 p1；最小跨度 0.08 兜底（防全图同色除零）')
+  c.ok(/export const PRESET_LUT_SIZE = 2048\b/.test(s), '色阶 LUT 2048 项（D-233 同口径）')
+  c.ok(!/LOW_DOC_ILLUM_STRENGTH|LOW_DOC_WHITE_MARGIN|LOW_DOC_LO_PCT|LOW_DOC_HI_PCT|applyLowContrastDocTone/.test(s),
+    '⛔ D-291：旧 LOW_DOC_* 低对比专用常量/函数必须已删除（按图分类另开曲线是「修一张坏另一张」根因）')
+  const i2 = s.indexOf('export function applyPresetPixels')
+  const fn = s.slice(i2)
+  c.ok((fn.match(/Math\.pow\(/g) || []).length === 1 && /255 \* Math\.pow\(t, gamma\)/.test(fn),
+    '色阶 LUT 建表只允许一次 Math.pow（2049 项），⛔ 逐像素 Math.pow')
+  c.ok(/const LUTN = PRESET_LUT_SIZE/.test(fn) && /if \(k >= LUTN\) \{\s*out = lut\[LUTN\]/.test(fn),
+    'LUT 末桶边界必须直取 lut[LUTN]（防越界 NaN）')
 })
 
-m.test('A2 分发：lowF>0 且非 gray 用 0.78 归一化 + 新色阶（不锐化）；gray/高对比仍 0.65 原链不变', (c) => {
+m.test('A2 分发：四档同一条管线（仅 PRESET_GAMMA / enhance 末尾锐化不同），无 lowF 早退', (c) => {
   const s = stripComments(read(TRUTH))
-  const bi = s.indexOf("if (preset === 'brighten')")
-  const bj = s.indexOf("if (preset === 'gray')", bi)
-  const brighten = bi > 0 && bj > bi ? s.slice(bi, bj) : ''
-  c.ok(/if \(lowF > 0\) \{[\s\S]{0,160}normalizeIllumination\(d, w, h, LOW_DOC_ILLUM_STRENGTH, ILLUM_ADAPTIVE\)[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(brighten),
-    '低对比 brighten：先按 0.78 归一化 + 自适应文档色阶并早退')
-  c.ok(/applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(brighten),
-    '常规 brighten 仍走 D-265 反射率链（lowF=0 ⇒ lowMix=0 不变）')
-  const gi = s.indexOf("if (preset === 'gray')")
-  const gEnd = s.indexOf('if (lowF > 0)', gi)
-  const gray = gi > 0 && gEnd > gi ? s.slice(gi, gEnd) : ''
-  c.ok(gray.length > 100 && /stretchPercentileGray\(g, n\)/.test(gray) && !/applyLowContrastDocTone|lowMix/.test(gray),
-    'gray 档零改动（不引用新色阶/lowMix）')
-  c.ok(/const illumStrength = preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65/.test(s) &&
-    /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
-    '🔴 D-287：illumStrength 仅 lowF>0 且非 gray 取 0.78；gray 与高对比链仍 0.65（D-234/258 未动）')
-  c.ok(/const illumStrength = [^\n]*: 0\.65/.test(s), '高对比原链常量 0.65 必须仍在')
-  const lowM = s.match(/if \(lowF > 0\) \{\s*applyLowContrastDocTone\(d, n, w, h, preset, slider\)\s*return\s*\}/)
-  c.ok(!!lowM && lowM.index > gi, 'enhance/bw 低对比支路必须在 gray 分支之后、原链之前早退')
-  const after = lowM ? s.slice(lowM.index + lowM[0].length) : ''
-  c.ok(/if \(preset === 'enhance'\) \{/.test(after) && /sharpen3x3\(/.test(after),
-    '低对比 enhance 已早退 ⇒ 不会走到 sharpen3x3（不锐化）')
+  const fn = s.slice(s.indexOf('export function applyPresetPixels'))
+  const branches = fn.match(/preset === '[a-z]+'/g) || []
+  c.eq(branches.join(','), "preset === 'original',preset === 'enhance'",
+    '🔴 D-291：applyPresetPixels 内只允许 original 守卫与 enhance 末尾锐化；⛔ 无 gray/brighten/bw/lowF 早退')
+  c.ok(!/lowContrastFactor|lowF|lowMix|applyLowContrastDocTone|applyReflectanceBrighten|applyDocumentBwPixels|normalizeIllumination/.test(fn),
+    '⛔ 四档不得各走一条旧链；全部走同一反射率 → 自适应锚点 → LUT')
+  c.ok(/PRESET_PAPER_LO = 0\.75\b/.test(s) && /PRESET_SHOULDER_FRAC = 0\.06\b/.test(s),
+    '锚点四档统一（无按档肩部倍率/专属曲线）')
+  const ei = s.indexOf("if (preset === 'enhance')")
+  const tail = ei >= 0 ? s.slice(ei) : ''
+  c.ok(/sharpen3x3\(d, w, h, sharpen\)/.test(tail) && /PRESET_SHARPEN_MAX/.test(s),
+    'enhance 只在统一色阶之后锐化（D-231 上限 0.45），其余三档不锐化')
 })
 
-m.test('B1 真跑：白场众数−9 压白（纸面峰值 255）/ γ 序 / 滑杆 / 兜底 + 0.78 分发等价 + 高对比不变', (c) => {
+m.test('B1 真跑：锚点压白/墨深/单调/滑杆联动/强度统一/退化图安全', (c) => {
   const P = loadTs(TRUTH, 'preset-pixels.cjs')
-  c.eq(typeof P.applyLowContrastDocTone, 'function', 'applyLowContrastDocTone 须导出')
-
-  // 1600 像素：5% 深墨 100、10% 灰 150、10% 中间调 180、15% 肩部 220、60% 纸面 230
-  // ⇒ lo=p1=100，p50=230，众数=230，白场 white=221（D-287）
-  const w = 40, h = 40, n = w * h
-  const img = makeLevels(w, h, [[100, 80], [150, 160], [180, 160], [220, 240], [230, 960]])
-  const atVal = (d, v) => {
-    for (let i = 0; i < n; i++) if (img[4 * i] === v) return d[4 * i]
-    return -1
+  c.eq(typeof P.applyPresetPixels, 'function', 'applyPresetPixels 须导出')
+  const mk = () => {
+    const w = 64, h = 64, n = w * h
+    const d = new Uint8ClampedArray(n * 4)
+    const tag = new Uint8Array(n)
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x
+        let v = 230, tg = 0
+        if (y >= 8 && y < 16 && x >= 8 && x < 56) { v = 100; tg = 1 }
+        else if (y >= 24 && y < 32 && x >= 8 && x < 28) { v = 160; tg = 2 }
+        else if (y >= 24 && y < 32 && x >= 30 && x < 52) { v = 200; tg = 3 }
+        d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = v
+        d[4 * i + 3] = 255
+        tag[i] = tg
+      }
+    }
+    return { w, h, n, d, tag }
   }
-  const run = (preset, slider) => {
-    const d = new Uint8ClampedArray(img)
-    P.applyLowContrastDocTone(d, n, w, h, preset, slider)
-    return d
+  const meanOf = (d, tag, t) => {
+    let sum = 0, cnt = 0
+    for (let i = 0; i < tag.length; i++) if (tag[i] === t) { sum += d[4 * i]; cnt++ }
+    return cnt ? sum / cnt : 0
   }
-  const dB = run('brighten', 0.5), dE = run('enhance', 0.5), dBw = run('bw', 0.5)
-  for (const [name, d] of [['brighten', dB], ['enhance', dE], ['bw', dBw]]) {
-    // 🔴 D-287 核心回归：纸面主峰（230 ≥ 白场 221）必须全部压纯白，不得留 200–249 灰云
-    let whitePeak = true
-    for (let i = 0; i < n; i++) if (img[4 * i] === 230 && d[4 * i] !== 255) whitePeak = false
-    c.ok(whitePeak, `${name}：纸面主峰（230）必须 100% 映射到 255（白场=众数−9，消掉灰云）`)
-    c.eq(atVal(d, 100), 0, `${name}：低于黑场的深墨须压到 0`)
-    const shoulder = atVal(d, 220)
-    c.ok(shoulder >= 240 && shoulder < 255, `${name}：白场下的肩部（220）应接近白（240–254，实测 ${shoulder}）`)
-    c.ok(atVal(d, 150) < atVal(d, 180) && atVal(d, 180) < shoulder, `${name}：灰度映射须单调（150 < 180 < 220）`)
+  const run = (preset, slider, strength = 'medium') => {
+    const im = mk()
+    const d = new Uint8ClampedArray(im.d)
+    const anc = P.applyPresetPixels(d, im.n, im.w, im.h, preset, strength, slider)
+    return { d, tag: im.tag, anc }
   }
-  const vB = (d) => atVal(d, 180)
-  c.ok(vB(dB) > vB(dE) && vB(dE) > vB(dBw), `γ 越大中间调越暗（增亮 ${vB(dB)} > 增强 ${vB(dE)} > 黑白 ${vB(dBw)}）`)
-  c.ok(Math.abs(vB(dB) - 152) <= 4 && Math.abs(vB(dE) - 132) <= 4 && Math.abs(vB(dBw) - 107) <= 4,
-    `s=0.5 理论中间调（180 输入）：增亮 152 / 增强 132 / 黑白 107（实测 ${vB(dB)}/${vB(dE)}/${vB(dBw)}）`)
-  // 滑杆联动（增亮 γ=0.75+1.0s：s=0 更亮、s=1 更暗）
-  const m0 = vB(run('brighten', 0)), m1 = vB(run('brighten', 1))
-  c.ok(m0 > vB(dB) && vB(dB) > m1, `增亮滑杆联动：s=0 中间调 ${m0} > s=0.5 ${vB(dB)} > s=1 ${m1}`)
-  // 全图同色不产生 NaN/越界（跨度兜底）
-  const flat = makeLevels(w, h, [[180, n]])
-  P.applyLowContrastDocTone(flat, n, w, h, 'enhance', 0.5)
+  for (const preset of ['brighten', 'enhance', 'gray', 'bw']) {
+    const r = run(preset, 0.5)
+    c.ok(r.anc && r.anc.white > r.anc.inkLevel && r.anc.white <= 1.01 && r.anc.white >= 0.75,
+      `${preset}：自适应锚点须满足 0.75 ≤ white ≤ 1.01 且 white > ink（实测 white=${r.anc?.white.toFixed(3)} ink=${r.anc?.inkLevel.toFixed(3)}）`)
+    c.eq(meanOf(r.d, r.tag, 0), 255, `${preset}：纸面主峰（230）须全部压纯白（消掉灰云）`)
+    c.eq(meanOf(r.d, r.tag, 1), 0, `${preset}：深墨（100）须压到 0`)
+    c.ok(meanOf(r.d, r.tag, 2) < meanOf(r.d, r.tag, 3) && meanOf(r.d, r.tag, 3) < 255,
+      `${preset}：中间调须单调且低于纸面（160 < 200 < 纸面）`)
+  }
+  // 中间调（取块内部避开锐化边缘）：γ 越小越亮 ⇒ 灰度(1.025) > 增亮(1.425) > 增强(1.675) > 黑白(1.900)
+  const interiorMid = (preset) => {
+    const r = run(preset, 0.5)
+    let sum = 0, cnt = 0
+    for (let y = 26; y <= 29; y++) {
+      for (let x = 11; x <= 25; x++) {
+        const i = y * 64 + x
+        if (r.tag[i] === 2) { sum += r.d[4 * i]; cnt++ }
+      }
+    }
+    return cnt ? sum / cnt : 0
+  }
+  const gOrder = ['brighten', 'enhance', 'gray', 'bw'].map((p) => run(p, 0.5).anc.gamma)
+  c.ok(gOrder[2] < gOrder[0] && gOrder[0] < gOrder[1] && gOrder[1] < gOrder[3],
+    `gamma 表序（灰度 ${gOrder[2].toFixed(3)} < 增亮 ${gOrder[0].toFixed(3)} < 增强 ${gOrder[1].toFixed(3)} < 黑白 ${gOrder[3].toFixed(3)}）`)
+  const mid = (p) => interiorMid(p)
+  c.ok(mid('gray') > mid('brighten') && mid('brighten') > mid('enhance') && mid('enhance') > mid('bw'),
+    `gamma 越小中间调越亮（实测 灰度 ${mid('gray').toFixed(0)} > 增亮 ${mid('brighten').toFixed(0)} > 增强 ${mid('enhance').toFixed(0)} > 黑白 ${mid('bw').toFixed(0)}）`)
+  // 滑杆联动：s=0 更亮、s=1 更暗
+  for (const preset of ['brighten', 'enhance', 'gray', 'bw']) {
+    const v0 = meanOf(run(preset, 0).d, mk().tag, 2)
+    const v5 = meanOf(run(preset, 0.5).d, mk().tag, 2)
+    const v1 = meanOf(run(preset, 1).d, mk().tag, 2)
+    c.ok(v0 > v5 && v5 > v1, `${preset} 滑杆须单调（s0 ${v0.toFixed(0)} > s.5 ${v5.toFixed(0)} > s1 ${v1.toFixed(0)}）`)
+  }
+  // 强度档四档统一 ±0.05 gamma：weak 更亮 > medium > strong 更暗
+  const vm = (st) => meanOf(run('gray', 0.5, st).d, mk().tag, 2)
+  c.ok(vm('weak') > vm('medium') && vm('medium') > vm('strong'),
+    `强度档须四档统一（weak ${vm('weak').toFixed(0)} > medium ${vm('medium').toFixed(0)} > strong ${vm('strong').toFixed(0)}）`)
+  // 全图同色不产生 NaN/越界
+  const flat = new Uint8ClampedArray(40 * 40 * 4)
+  for (let i = 0; i < 40 * 40; i++) { flat[4 * i] = flat[4 * i + 1] = flat[4 * i + 2] = 180; flat[4 * i + 3] = 255 }
+  P.applyPresetPixels(flat, 1600, 40, 40, 'enhance', 'medium', 0.5)
   let okFlat = true
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < 1600; i++) {
     const v = flat[4 * i]
     if (!Number.isFinite(v) || v < 0 || v > 255) okFlat = false
   }
-  c.ok(okFlat, '全图同色时兜底跨度 16，不得产生 NaN/越界（原实现会除零）')
-
-  // 分发等价：低对比三档等价于 normalizeIllumination(0.78) + applyLowContrastDocTone
-  const low = makeLevels(32, 32, [[95, 256], [150, 256], [150, 256], [150, 256], [150, 256], [150, 256], [150, 256], [150, 256]])
-  const lw = 32, lh = 32, ln = lw * lh
-  const illum = { maxStrength: 0.78, darkRatio: 0.60, flatLimit: 0.40, gainMax: 2.6 }
-  for (const preset of ['brighten', 'enhance', 'bw']) {
-    const d = new Uint8ClampedArray(low)
-    P.applyPresetPixels(d, ln, lw, lh, preset, 'medium', 0.5)
-    const ref = new Uint8ClampedArray(low)
-    P.normalizeIllumination(ref, lw, lh, 0.78, illum)
-    P.applyLowContrastDocTone(ref, ln, lw, lh, preset, 0.5)
-    c.ok(samePixels(d, ref), `低对比 ${preset} 须等价于 normalizeIllumination(0.78) + applyLowContrastDocTone（D-287）`)
-  }
-  // 高对比图：brighten f=0 仍等价反射率链 lowMix=0（逐字节）
-  const high = makeLevels(32, 32, [[235, 768], [50, 256]])
-  const hd = new Uint8ClampedArray(high)
-  P.applyPresetPixels(hd, ln, lw, lh, 'brighten', 'medium', 0.5)
-  const hr = new Uint8ClampedArray(high)
-  P.applyReflectanceBrighten(hr, ln, lw, lh, 0.5, 0)
-  c.ok(samePixels(hd, hr), '高对比图 brighten 仍走 D-265 反射率链且 lowMix=0 逐字节一致')
+  c.ok(okFlat, '全图同色时最小跨度兜底，不得产生 NaN/越界')
 })
 
 m.test('C1 后端：archive_to=source 只建母卷资料库条目（不算题），题目引用母卷字段落库', (c) => {

@@ -32,6 +32,10 @@
 //   B1 前端生成副本同步
 //   C1 台账 D-234 在场且记录 0.8 掉段实测
 
+// ── 2026-12-20 D-291 同步：
+//   旧「0.65 统一 / 低对比 0.78」力度与各档专属曲线退场；四档共用一条反射率管线，
+//   只在 PRESET_GAMMA 表（+ enhance 末尾锐化）不同。D-234「0.8 会饱和吃浅字」的教训保留。
+
 import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
@@ -53,30 +57,35 @@ const stripComments = (src) =>
     })
     .join('\n')
 
-m.test('A1 真源：三档统一 0.65，⛔ 不许退回按档 0.5', (c) => {
+m.test('A1 真源：四档共用同一条管线，仅 PRESET_GAMMA / enhance 锐化不同', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const illumStrength = preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65\b/.test(s),
-    '🔴 D-234/D-287：gray 与高对比图（lowF=0）必须保持 0.65（黑块就是 0.5 拉不平原图梯度）；仅低对比非 gray 支路取 LOW_DOC_ILLUM_STRENGTH')
-  c.ok(/export const LOW_DOC_ILLUM_STRENGTH = 0\.78\b/.test(s),
-    'D-287：低对比支路归一化强度 0.78（D-255 上界，不得 ≥0.8）')
-  c.ok(!/illumStrength\s*=\s*preset\s*===/.test(s),
-    '⛔ 不许再按档分流到 0.5；D-234 实测统一 0.65 后 OCR 零劣化')
+  c.ok(/export const PRESET_GAMMA: Record<string, \[number, number\]> = \{\s*brighten: \[0\.95, 0\.95\],\s*enhance: \[1\.15, 1\.05\],\s*gray: \[0\.85, 0\.35\],\s*bw: \[1\.25, 1\.30\],\s*\}/.test(s),
+    '🔴 D-291：四档唯一差异收进 PRESET_GAMMA（brighten 0.95+0.95s / enhance 1.15+1.05s / gray 0.85+0.35s / bw 1.25+1.30s）')
+  c.ok(/const gammaPair = PRESET_GAMMA\[preset\]/.test(s) && /if \(!gammaPair\) return null/.test(s),
+    '档位分发只查参数表，未知档直接放行（⛔ 不再按档写多套 if 分支）')
+  c.ok(!/preset === 'gray'|preset === 'brighten'|preset === 'bw'/.test(s),
+    '⛔ 除 enhance 末尾锐化外，不得再出现按档专属分支（gray/brighten/bw 不再单列管线）')
+  c.ok(!/illumStrength|LOW_DOC_ILLUM_STRENGTH|normalizeIllumination/.test(s),
+    '⛔ 旧「0.65 归一化 / 低对比 0.78」按档力度变量全部退场')
 })
 
-m.test('A2 ⛔ enhance 不许单独抬到 ≥0.8（饱和会吃掉极浅印刷行）', (c) => {
+m.test('A2 ⛔ enhance 不许单独抬强度或走专属曲线（统一锚点四档一致）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(!/illumStrength\s*=\s*[^;\n]*0\.8[05]?/.test(s),
-    '🔴 实测 enhance 0.8 稳定漏「面积/1600/1200」整段（23/26，3 次重复一致）：' +
-      '该档无文档曲线，背景要白只能大幅提增益 ⇒ 高亮先饱和、极浅印刷行对比被吃平。' +
-      'enhance 的残留淡灰是本取舍的已知边界，⛔ 不许靠单独抬力度「修」')
-  c.ok(!/preset === 'enhance' \? 0\.[89]/.test(s), '⛔ 别给 enhance 加私有力度分支')
+  c.ok(!/preset === 'enhance' \?/.test(s), '⛔ 别给 enhance 加私有光照/曲线分支')
+  c.ok(!/if \(preset === 'gray'\)|if \(preset === 'brighten'\)|if \(preset === 'bw'\)/.test(s),
+    '⛔ 旧三档早退分支必须已删除')
+  c.ok(/PRESET_PAPER_LO = 0\.75\b/.test(s) && /PRESET_SHOULDER_FRAC = 0\.06\b/.test(s),
+    '白/黑场由每图直方图锚点（纸面峰左肩 + p1）统一决定，四档共用一套参数')
+  c.ok(!/applyDocumentCurve|stretchPercentileGray|applyLowContrastDocTone/.test(s),
+    '⛔ 固定文档曲线（214/222/205）与百分位拉伸必须退场')
 })
 
-m.test('B1 前端生成副本必须同步（手机预览与后端同一力度）', (c) => {
+m.test('B1 前端生成副本必须同步统一参数表（手机预览与后端同一算法）', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/const illumStrength = preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65\b/.test(s),
+  c.ok(/export const PRESET_GAMMA: Record<string, \[number, number\]>/.test(s) &&
+    /const gammaPair = PRESET_GAMMA\[preset\]/.test(s) &&
+    /export const PRESET_PAPER_LO = 0\.75\b/.test(s),
     '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 预览与成品分裂')
-  c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s), '调用点必须吃该变量')
 })
 
 m.test('C1 决策台账 D-234 在场且记录 0.8 掉段实测', (c) => {

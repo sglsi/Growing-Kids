@@ -23,6 +23,10 @@
 //   C 前端生成副本同步
 //   D 决策台账在场
 
+// ── 2026-12-20 D-291 同步：
+//   旧「按档 strength 0.5/0.65/0.78 + 固定文档曲线」全部退场，改锁统一局部纸面估计
+//   与每图自适应黑白场（D-232 的教训「⛔ 固定阈值硬切伤字」仍成立）。
+
 import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
@@ -44,43 +48,45 @@ const stripComments = (src) =>
     })
     .join('\n')
 
-m.test('A1 真源：brighten 用 0.65 归一化力度（D-234 起三档统一 0.65）', (c) => {
+m.test('A1 真源：四档共用同一局部纸面估计（1/4 网格 maxFilter+boxBlur），不再按档设归一化力度', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const illumStrength = (?:preset === 'brighten' \? 0\.65 : 0\.5|0\.65|preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65)/.test(s),
-    '🔴 D-232/D-234：brighten 常规链 0.65 —— 消块状阴影；D-287 起低对比非 gray 支路用 LOW_DOC_ILLUM_STRENGTH(0.78)，gray/高对比仍 0.65，⛔ 不许退回 0.5')
-  c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
-    '前置归一化必须吃这个按档力度变量（D-255 起还带 adaptive 参数），而不是写死 0.5')
+  c.ok(/export const PRESET_DS = 4\b/.test(s) &&
+    /export const PRESET_DIL_DIV = 80\b/.test(s) && /export const PRESET_DIL_MIN = 3\b/.test(s) && /export const PRESET_DIL_MAX = 9\b/.test(s) &&
+    /export const PRESET_BLUR_DIV = 25\b/.test(s) && /export const PRESET_BLUR_MIN = 7\b/.test(s) && /export const PRESET_BLUR_MAX = 15\b/.test(s),
+    '🔴 D-291：纸面估计核参数统一成常量（膨胀 short/80 夹 3..9、平滑 short/25 夹 7..15，1/4 网格）')
+  c.ok(/maxFilter\(small, gw, gh, kDil, t1, dil\)/.test(s) && /boxBlur\(dil, gw, gh, kBlur, t1, bg\)/.test(s),
+    '局部纸面背景须由 maxFilter（抹墨）+ boxBlur（抹纸纹）估计，四档同一实现')
+  c.ok(!/illumStrength|normalizeIllumination|LOW_DOC_ILLUM_STRENGTH|lowMix/.test(s),
+    '⛔ D-291：不许再按档设归一化力度（0.5/0.65/0.78）或按 lowF 分叉——固定力度正是「修一张坏另一张」的根因')
 })
 
-m.test('A2 ⛔ 不许退回全局写死 0.5 / 0.9', (c) => {
+m.test('A2 ⛔ 不许退回任何固定强度/固定阈值硬压白', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(!/normalizeIllumination\(d, w, h, 0\.5\)/.test(s),
-    '🔴 全局写死 0.5 = 回到块状阴影；0.9 = 洗掉浅色笔迹（D-200 教训）')
-  c.ok(!/normalizeIllumination\(d, w, h, 0\.9\)/.test(s), '⛔ 0.9 不许回来')
+  c.ok(!/normalizeIllumination\(d, w, h, (?:0\.5|0\.65|0\.78|0\.9)/.test(s),
+    '🔴 固定强度 0.5/0.65/0.78/0.9 全部退场：背景归一化在反射率域逐像素相除，无全局 strength 标量')
+  c.ok(!/thetaHigh|applyDocumentCurve|REFLECT_WHITE_POINT/.test(s),
+    '⛔ 固定白场/固定文档曲线（214/222/205/0.86）正是换图落点漂移的根因，不得回来')
 })
 
-m.test('B1 brighten 由 D-265 反射率链接管（旧 214 文档曲线已退场）；⛔ 不许用降 thetaHigh 修阴影', (c) => {
+m.test('B1 白场由本图纸面直方图众数左肩决定（非固定 214/222/205），锚点随图自适应', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf("if (preset === 'brighten')")
-  const j = s.indexOf("if (preset === 'gray')", i)
-  c.ok(i > 0 && j > i, '找不到 brighten 分支边界（结构变了要同步本断言）')
-  const branch = s.slice(i, j)
-  // 🔴 D-265（2026-12-16）：brighten 改走反射率归一化 + 墨迹加深（背景净化），
-  //    D-232 的文档曲线(214/90/0.55/30)随之退场；D-232 的教训（⛔ 压阈值修阴影会掉字）仍锁。
-  c.ok(/applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(branch),
-    '🔴 D-265/D-267：brighten 必须走反射率归一化链 applyReflectanceBrighten（固定白点 214 已被实测取代；低对比加成走 lowMix 参数）')
-  c.ok(!/applyDocumentCurve\(g, n, (?:214|190|170|180|200)\b/.test(branch),
-    '⛔ D-232：thetaHigh 降到 190/170 实测数学图掉到 24/26、CER 0.069；214 硬压白也被 D-265 取代（阴影/背透压不净）')
-  c.ok(!/applyDocumentCurve\(g, n, (?:190|170|180|200)\b/.test(s),
-    '⛔ 全源不许出现 190/170/180/200 论文档曲线（D-232 实测掉字）')
+  c.ok(/let modeB = b0/.test(s) && /for \(let b = b0; b <= b1; b\+\+\)/.test(s),
+    '纸面峰须在 [PRESET_PAPER_LO, PRESET_PAPER_HI] 区间扫直方图众数')
+  c.ok(/while \(leftB > b0 && sm\(leftB\) >= peak \* PRESET_SHOULDER_FRAC\) leftB--/.test(s) &&
+    /if \(white < PRESET_PAPER_LO\) white = PRESET_PAPER_LO/.test(s),
+    '白场须取纸面峰左肩密度降到峰值的 PRESET_SHOULDER_FRAC 处，并有下沿兜底')
+  c.ok(/const inkTarget = n \* PRESET_INK_PCT/.test(s) || /n \* PRESET_INK_PCT/.test(s),
+    '黑场须取反射率直方图 p1（每图自适应，不写死）')
 })
 
-m.test('C1 前端生成副本必须同步按档力度', (c) => {
+m.test('C1 前端生成副本必须同步统一纸面估计', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/const illumStrength = (?:preset === 'brighten' \? 0\.65 : 0\.5|0\.65|preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65)/.test(s) &&
-    /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
-    '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；' +
-    '两边力度不同 = 手机预览与后端成品又一次分裂')
+  c.ok(/export const PRESET_DS = 4\b/.test(s) &&
+    /export const PRESET_DIL_DIV = 80\b/.test(s) &&
+    /export const PRESET_BLUR_DIV = 25\b/.test(s) &&
+    /maxFilter\(small, gw, gh, kDil, t1, dil\)/.test(s) &&
+    /boxBlur\(dil, gw, gh, kBlur, t1, bg\)/.test(s),
+    '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；两边估计器不同 = 预览与成品再次分裂')
 })
 
 m.test('D1 决策台账必须在场', (c) => {

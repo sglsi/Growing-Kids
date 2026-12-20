@@ -11134,3 +11134,28 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **根因**：D-286 把「整图存母卷不算题」套到了快速录入直存入口 `handleSaveImageDirect`：`uploadImage(paperImage,{purpose:'save',archiveTo:'source'})` ⇒ 后端只建 `library_docs(source=paper_source, tag=母卷)`、不建 `timeline(kind=image)` ⇒ 最近题目无条目；识别页主编辑器 `enableSaveToInbox={false}`，编辑优化确认后 `handleEditorConfirm` 只回填 `paperImage`，仍走同一入口 ⇒ 两条路径同坏。
 - **修复**：`handleSaveImageDirect` 恢复 `uploadImage(paperImage,{purpose:'save'})`（无 archiveTo）+ `saveQuestionAsImage(sid, up.key, up.url, up.timeline_id)` + toast「已保存到最近题目」，恢复 `ensureSubjects/defaultSubject` 与 `saveQuestionAsImage` 导入；校验 `!up || (!up.timeline_id && !up.key)`；保留 `nudgeLoginIfAnonymous` / `clearWorkspaceAfterSave` / 返回。**保留**自动分题 `createLibrarySource` 母卷 + 每题 `source_doc_id/source_image_key`、图片编辑器保存与首页/复习本「高清/调正另存」母卷、后端 `archive_to=source`（只建母卷不建 timeline）与默认 `purpose=save` 建 timeline。
 - **门禁**：新增 `M203` 6 条（A1 直存恢复 / A2 原图与优化后同入口 / B1 自动分题母卷保留 / B2 其它母卷保留 / C1 后端默认建 timeline / D1 台账）；同步修订 `M200 C2`、`M192 B1` 为 D-290 口径。`pnpm tsc` 通过；后端零改动。⚠️ 未真机验收、未 push（等思傅指示）。详见 `docs/reports/D-290-快速录入存储恢复普通题目-20261220.md`。
+
+## D-291（2026-12-20）：统一像素预设引擎——反射率域 + 每图自适应黑白场（P-132）
+
+- **触发**：思傅 12-20 指出图片优化不统一——同一张图调到满意，换一张就出现意想不到的效果，再调满意再换又重复；最近题目最新 2 张图（原图与旧增强成品）在早期处理得较好、当前修复中又变差；夸克/扫描王/Adobe/猿辅导等效果一致。要求综合历史过程与调研，从顶层设计出发系统性重构，**不要反复来回折腾**。
+- **定因（历史架构系统性缺陷）**：旧 `applyPresetPixels`（1086 行）经 D-200→D-287 十余轮补丁成为按 `lowContrastFactor` 分叉的两套链：brighten 低对比走 `normalizeIllumination(0.78)+applyLowContrastDocTone`、高对比走 `applyReflectanceBrighten`（`REFLECT_WHITE_POINT=0.86`）；gray/enhance/bw 走 `0.65+applyDocumentCurve(214/222/205…)`（enhance 再锐化、低对比不锐化）。`214/222/205/0.86/0.78/0.65` 全是对上一张样图标定的绝对灰阶常量 ⇒ 换图纸面亮度/对比/阴影不同必失配；`lowF` 在两张图之间翻转 ⇒ 同档在两套参数间跳变（「修一张坏另一张」）。抬归一化力度又会饱和吃浅字（D-234 enhance 0.8 稳定漏整段）。
+- **业界共性**：扫描全能王/夸克/Adobe Scan 等共用**同一物理模型自适应每张图**：局部纸面背景估计 → 反射率域 `r=I/I_bg`（乘性阴影相除抵消）→ 从该图自身反射率分布估计白场/黑场 → 单调软 LUT → 克制锐化；不写死绝对灰阶。
+- **统一引擎（唯一真源 `server/src/shared/preset-pixels.ts`，前端副本由 `pnpm preset:sync` 生成）**：
+  1. 亮度 `g=0.299R+0.587G+0.114B`；
+  2. 1/4 网格局部纸面 `bg`：`maxFilter`（膨胀核 `odd(clamp(round(short/80),3,9))`，抹笔画）+ `boxBlur`（平滑核 `odd(clamp(round(short/25),7,15))`，抹纸纹）+ 双线性插回；
+  3. 反射率 `r=g/max(bg,1)`，512 桶直方图，值域 `[0,1.25]`（`PRESET_R_MAX`）；
+  4. **每图自适应锚点**：纸面峰 `paperMode`=平滑直方图在 `[PRESET_PAPER_LO=0.75, 1.08]` 内众数（下沿放到 0.55 会让均匀深墨峰 r≈0.667 被误选纸面峰 ⇒ 整图洗白；50 张真实样张纸面峰实测 ≥0.96）；白场 `white`=从纸面峰向左平滑密度首次低于峰值 `PRESET_SHOULDER_FRAC=0.06` 处（左肩，夹 ≥0.75）；黑场 `inkLevel`=r 的 `p1`（`PRESET_INK_PCT=0.01`）；`white-ink<0.08` 保底跨度 0.08；
+  5. 色阶 LUT 2048 项（`PRESET_LUT_SIZE=2048`，每次调用只建一次，热循环线性插值，⛔ 逐像素 `Math.pow`）：`t=clamp((r-ink)/(white-ink),0,1)`，`out=255·t^γ`；γ=`PRESET_GAMMA[preset][0] + [1]·s + PRESET_STRENGTH_GAMMA_BIAS`（weak -0.05 / medium 0 / strong +0.05），s=0.5 ⇒ brighten 1.425、enhance 1.675、gray 1.025、bw 1.900；
+  6. 仅 enhance 末尾 `sharpen3x3(d,w,h,min(0.45, 0.10+0.24s))`；`PRESET_GAMMA = { brighten:[0.95,0.95], enhance:[1.15,1.05], gray:[0.85,0.35], bw:[1.25,1.30] }`。
+  - 输出恒灰阶（三通道同值、alpha=255）；`original`/未知档返回 `null`；NaN 滑块回落 0.5；返回 `PresetAnchors {paperMode,white,inkLevel,gamma,sharpen}`；签名 `applyPresetPixels(d,n,w,h,preset,strength='medium',slider=PRESET_SLIDER_DEFAULT)` 与三处调用方零改动。
+  - **删除**旧符号：`normalizeIllumination`、`stretchPercentileGray`、`applyDocumentCurve`、`applyDocumentBwPixels`、`applyLowContrastDocTone`、`applyReflectanceBrighten`、`binarizeWhiteBgBlackInk`、`lowContrastFactor`、`makeGammaLut`/`gammaLutApply`/`clamp255`、`IllumAdaptiveOpts`、`PRESET_SHOULDER_MUL`、全部 `LOW_*`/`REFLECT_*`/`LOW_DOC_*`/`*_LOW_CONTRAST_*` 与 `lowMix`。保留复用 `maxFilter`/`boxBlur`/`sharpen3x3`。
+- **关键实验**：白场肩部 0.15/0.10/0.06 → 最新原图 enhance ≥250 为 88.7/90.3/91.6%，采用 0.06；按档 `shoulderMul`（gray 2.5/bw 0.9 等）使已白成品再处理 gray 81.8%→69.9%，收益为负 ⇒ 四档统一 0.06，**唯一差异仅 γ 表（+ enhance 锐化）**。
+- **实测（medium, s=0.5；≥250 纯白 / 200–249 灰带 / bgMin，旧→新）**：
+  - 最新原图 1200×1600：brighten 52.9/36.6/214→**91.6/2.5/255**；enhance 51.9/33.7/204→**92.3/1.8/255**；gray 65.8/24.2/213→**91.8/2.8/255**；bw 51.0/29.8/190→**91.5/2.2/255**（旧 enhance 51.9 → 新 92.3 为代表数字）。
+  - 旧增强成品再处理（输入 ≥250 48.7%、200–249 33.7%）：brighten 80.8/10.4、enhance 81.3/9.4、gray 81.8/10.2、bw 80.0/10.0。
+  - 50 样本均值（1280 上限）：enhance 74.1/13.9（低白 34）→**86.8/2.6**（低白 7）；brighten 80.5/9.0→85.4/3.6；bw 79.3/8.3→85.2/3.2；gray 81.8/6.5→85.7/4.2。
+  - 性能：960×1280 enhance 32–58ms，其余 19–31ms；800×600 四档合计远低于 4000ms 上限。
+  - 合成真值：纸面 230→255、深墨→0、中间调单调；γ 序 gray(116)>brighten(86)>enhance(57~71)>bw(59)；滑块 s=0>0.5>1；强度 weak>medium>strong；退化全白/全黑/全灰/8×8/NaN 滑块无 NaN；重复增强不洗灰。
+- **门禁**：新增 `M204`（8 条：A1 单一管线与旧符号退场 / A2 每图锚点与禁固定灰阶 / B1 四类图真跑 / B2 锚点随图不同 / B3 退化稳健 / B4 性能结构 / C1 双端同步 / D1 文档闭环）；修订 `M150/M165/M166/M167/M168/M174/M179/M181/M200`（`M175/M178` 回归待跑）；`node server/scripts/method-gates.mjs`（P-132 六栏）；`pnpm preset:check`；`pnpm tsc`；`pnpm release-check --dev`；`pnpm build:weapp`。
+- **文档**：提案 `P-132`、报告 `docs/reports/D-291-统一像素预设引擎-20261220.md`、规则 04、项目 MEMORY、使用手册 v3.0。
+- **边界与未做**：OCR 侧车（9301/后端 3001）未启动未复跑，**不宣称识别率提升**；已被旧链洗坏/脏污过重的成品无法完全恢复（残留浅灰边缘）；极端低光/高反光/重度透视仍受前端裁剪与 UI 约束；⚠️ **未真机验收、未 push**（等思傅指示）。

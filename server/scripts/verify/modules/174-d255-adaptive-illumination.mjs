@@ -46,6 +46,11 @@
 //        干净页（923×1280）零回归：召回 92.9% 不变、字符 777→776、区域均分 0.709→0.793。
 //   ⚠️ D-234 的「enhance 全局抬到 0.8 会漏整段」仍成立：这里走 0.78 上界 + 平坦闸门。
 
+// ── 2026-12-20 D-291 同步：
+//   旧 D-255 自适应强度图（darkRatio/flatLimit/gainMax/sMap）随统一引擎退场；
+//   反射率域 r=g/bg 自动抵消乘性阴影，不再需要全局 strength 与两重截断。
+//   本模块改为锁「统一纸面估计器 + 双线性插值 + 平滑直方图锚点」。
+
 import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
@@ -68,74 +73,59 @@ const stripComments = (src) =>
     })
     .join('\n')
 
-m.test('A1 自适应参数：上界 0.78、增益上限 2.6', (c) => {
+m.test('A1 背景估计核参数：膨胀 short/80 夹 3..9、平滑 short/25 夹 7..15（D-291 调小后平坦区残差更低）', (c) => {
   const s = stripComments(read(TRUTH))
-  const ms = s.match(/maxStrength:\s*([0-9.]+)/)
-  const gm = s.match(/gainMax:\s*([0-9.]+)/)
-  c.ok(!!ms, '找不到 ILLUM_ADAPTIVE.maxStrength')
-  c.ok(!!gm, '找不到 ILLUM_ADAPTIVE.gainMax')
-  if (ms) c.ok(parseFloat(ms[1]) <= 0.78,
-    `🔴 maxStrength=${ms[1]} 超过 0.78 —— D-234 实测 0.8 让 enhance 稳定漏整段（23/26、字符 401）`)
-  if (gm) c.ok(parseFloat(gm[1]) <= 2.6,
-    `🔴 gainMax=${gm[1]} 超过 2.6 —— 原 3.5 会把真实暗背景整体洗白（D-48 收回到 2.0 的原因）`)
+  c.ok(/export const PRESET_DIL_DIV = 80\b/.test(s) && /export const PRESET_DIL_MIN = 3\b/.test(s) && /export const PRESET_DIL_MAX = 9\b/.test(s),
+    '🔴 D-291：膨胀核 short/80 夹 [3,9] 且取奇（旧 9/31 核偏大，阴影估低 ⇒ 灰斑）')
+  c.ok(/export const PRESET_BLUR_DIV = 25\b/.test(s) && /export const PRESET_BLUR_MIN = 7\b/.test(s) && /export const PRESET_BLUR_MAX = 15\b/.test(s),
+    '🔴 D-291：平滑核 short/25 夹 [7,15] 且取奇（大盒式平滑纸纹但不过度混入暗角）')
+  c.ok(/const kDil = oddKernel\(Math\.max\(PRESET_DIL_MIN, Math\.min\(PRESET_DIL_MAX, Math\.round\(shortS \/ PRESET_DIL_DIV\)\)\)\)/.test(s) &&
+    /const kBlur = oddKernel\(Math\.max\(PRESET_BLUR_MIN, Math\.min\(PRESET_BLUR_MAX, Math\.round\(shortS \/ PRESET_BLUR_DIV\)\)\)\)/.test(s),
+    '核随 1/4 网格短边自适应，必须取奇')
 })
 
-m.test('A2 ⛔ 不许退回 ×strength 全局标量（灰色块会复发）', (c) => {
+m.test('A2 ⛔ 不许退回旧自适应强度图（darkRatio/flatLimit/gainMax/sMap 全部退场）', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf('export function normalizeIllumination')
-  const j = s.indexOf('export function stretchPercentileGray', i)
-  const fn = s.slice(i, j)
-  c.ok(/const gain = 1 \+ \(a - 1\) \* ls/.test(fn),
-    '逐像素必须吃插值后的局部强度 ls；⛔ 改回 strength 标量 = 暗角重新落回灰区')
-  c.ok(!/const gain = 1 \+ \(a - 1\) \* strength\b/.test(fn), '⛔ 不许退回全局 strength')
+  c.ok(!/darkRatio|flatLimit|gainMax|maxStrength|sMap|IllumAdaptiveOpts/.test(s),
+    '🔴 D-291：旧「全局 strength × 局部抬强度图」两重截断已无意义——反射率域相除逐像素自动抵消阴影，无全局增益标量')
 })
 
-m.test('B1 双闸门必须在（缺一个就伤浅色笔迹）', (c) => {
+m.test('B1 纸面背景必须由 maxFilter（抹墨）→ boxBlur（抹纸纹）在 1/4 网格估计', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf('export function normalizeIllumination')
-  const j = s.indexOf('export function stretchPercentileGray', i)
-  const fn = s.slice(i, j)
-  c.ok(/ratio <= adaptive\.darkRatio/.test(fn),
-    '🔴 darkRatio 闸门缺失 —— 亮区的浅色铅笔/极浅印刷会被一起抬，D-234 那种掉段会复发')
-  c.ok(/flat <= adaptive\.flatLimit/.test(fn),
-    '🔴 flatLimit 闸门缺失 —— 暗区里的笔迹（dil 明显高于 small）会被当成阴影抬白')
-  c.ok(/const flat = \(dil\[i\] - small\[i\]\) \/ \(small\[i\] \+ 1\)/.test(fn),
-    '平坦度必须用 dil-small（邻域最大值与本格均值之差）判，⛔ 换别的判据要另立 D 号')
+  c.ok(/export const PRESET_DS = 4\b/.test(s), '纸面估计必须在 1/4 降采样网格做')
+  c.ok(/maxFilter\(small, gw, gh, kDil, t1, dil\)/.test(s) &&
+    /boxBlur\(dil, gw, gh, kBlur, t1, bg\)/.test(s),
+    '🔴 局部纸面 bg 必须由 maxFilter + boxBlur 估计 —— 硬阈值白化会把阴影切成块（已实测）')
+  c.ok(/const r = gray\[base \+ x\] \/ \(bgv > 1 \? bgv : 1\)/.test(s),
+    '反射率 r = g / max(bg,1)，阴影乘性衰减自动抵消；⛔ 不用固定阈值或全局增益')
 })
 
-m.test('C1 强度图必须平滑（否则自己造出新的块边界）', (c) => {
+m.test('C1 背景与直方图都必须平滑（否则自己造出新的块边界）', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf('export function normalizeIllumination')
-  const j = s.indexOf('export function stretchPercentileGray', i)
-  const fn = s.slice(i, j)
-  c.ok(/boxBlur\(raw, gw, gh, kDil, t1, sMap\)/.test(fn),
-    '🔴 强度图必须 blur 一次：格子间硬跳变会在别的位置造出同样的块状边界')
-  c.ok(/let ls = strength/.test(fn) && /s00 \* itx \* ity/.test(fn),
-    '强度必须双线性插值到像素（最近邻会留下阶梯状接缝）')
+  c.ok(/boxBlur\(dil, gw, gh, kBlur, t1, bg\)/.test(s), '背景面必须 boxBlur 平滑')
+  c.ok(/const sm = \(b: number\) => hist\[b\] \+ \(hist\[b - 1\] \|\| 0\) \* 0\.5 \+ \(hist\[b \+ 1\] \|\| 0\) \* 0\.5/.test(s),
+    '锚点直方图须带邻桶平滑（抗单像素抖动造成白场跳变）')
+  c.ok(/const bgv = bg\[rowA \+ x0\] \* itx \* ity \+ bg\[rowA \+ x0 \+ 1\] \* tx \* ity/.test(s),
+    '背景面须双线性插值回全图（最近邻会留下阶梯状接缝）')
 })
 
-m.test('D1 enhance 参与自适应，但必须与文档曲线成对（D-258 推翻 D-255 的排除）', (c) => {
+m.test('D1 enhance 与其余三档同源（同估计器/同锚点），仅多一步末尾锐化', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const illumAdaptive = ILLUM_ADAPTIVE/.test(s),
-    '🔴 D-258：enhance 也走自适应（旧写法 `preset === \'enhance\' ? undefined : ...` 已废）')
-  const i = s.indexOf("if (preset === 'enhance')")
-  const j = s.indexOf("if (preset === 'bw')", i)
-  const fn = s.slice(i, j)
-  c.ok(/applyDocumentCurve\(g, n, 222, 60, 0\.75, 20\)/.test(fn),
-    '🔴 必须有文档曲线兜高亮：只开自适应时右下阴影 p5 仍为 0（纯黑），黑块只是变浅')
-  c.ok(!/stretchPercentileGray/.test(fn),
-    '🔴 百分位拉伸必须移除：黑点取全图最暗 2%，而大面积手影本身就是最暗 2% ⇒ 把要治的当黑场')
-  c.ok(/Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)/.test(fn),
-    '锐化斜率 0.24（s=0.5 → 0.22）+ D-267 低对比加性项 0.04·lowMix（常规图 lowMix=0 不变）；D-231 的克制原则不变，⛔ 不要回 0.30')
-  c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
-    '调用点必须把该变量传进前置归一化')
+  c.ok(/if \(preset === 'enhance'\) \{/.test(s) &&
+    /sharpen = Math\.min\(PRESET_SHARPEN_MAX, PRESET_SHARPEN_BASE \+ s \* PRESET_SHARPEN_SLOPE\)/.test(s),
+    '🔴 D-291：enhance 只允许在统一色阶之后追加锐化，⛔ 不另开光照/曲线分支')
+  c.ok(!/enhance' \? undefined|preset === 'enhance' \?/.test(s), '旧 enhance 排除/专属分支不得回来')
+  c.ok((s.match(/maxFilter\(small, gw, gh, kDil, t1, dil\)/g) || []).length === 1 &&
+    (s.match(/boxBlur\(dil, gw, gh, kBlur, t1, bg\)/g) || []).length === 1,
+    '整个引擎只有一套背景估计（四档共用）')
 })
 
 m.test('E1 前端生成副本同步（手机预览与后端同一算法）', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/const illumAdaptive = ILLUM_ADAPTIVE/.test(s) &&
-    /applyDocumentCurve\(g, n, 222, 60, 0\.75, 20\)/.test(s) &&
-    /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
+  c.ok(/export const PRESET_DS = 4\b/.test(s) &&
+    /maxFilter\(small, gw, gh, kDil, t1, dil\)/.test(s) &&
+    /boxBlur\(dil, gw, gh, kBlur, t1, bg\)/.test(s) &&
+    /const r = gray\[base \+ x\] \/ \(bgv > 1 \? bgv : 1\)/.test(s),
     '🔴 D-200：副本由 sync-preset-pixels.mjs 生成；落后 = 预览与成品又一次分裂')
 })
 

@@ -22,6 +22,10 @@
 //   C 前端生成副本同步
 //   D 决策台账 + 取证报告在场
 
+// ── 2026-12-20 D-291 同步：
+//   统一引擎把一个逐像素 Math.pow 都不留：反射率域 2048 项色阶 LUT 建一次，
+//   热循环只做一次乘法+线性插值；列坐标仍预计算；本模块锁的等价性能约束不变。
+
 import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
@@ -44,64 +48,60 @@ const stripComments = (src) =>
     })
     .join('\n')
 
-m.test('A1 gamma LUT 实现在场且项数 = 2048', (c) => {
+m.test('A1 色阶 LUT 项数 = 2048（只建一次）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const GAMMA_LUT_SIZE = 2048/.test(s),
-    '🔴 D-233：LUT 必须 2048 项 —— 256 项在真实试卷图误差 0.059、22/40万字节差 1；合成渐变图测不出')
-  c.ok(/export function makeGammaLut\(gamma: number\): Float32Array/.test(s), 'makeGammaLut 必须在')
-  c.ok(/export function gammaLutApply\(lut: Float32Array, v: number\): number/.test(s), 'gammaLutApply 必须在')
+  c.ok(/const GAMMA_LUT_SIZE|export const PRESET_LUT_SIZE = 2048\b/.test(s),
+    '🔴 D-233/D-291：LUT 必须 2048 项 —— 256 项在真实试卷图误差 0.059、22/40万字节差 1；合成渐变图测不出')
+  c.ok(/const LUTN = PRESET_LUT_SIZE/.test(s) &&
+    /const lut = new Float32Array\(LUTN \+ 1\)/.test(s) &&
+    /for \(let i = 0; i <= LUTN; i\+\+\)/.test(s),
+    '色阶 LUT 必须在像素循环外一次建好（反射率域 [0,R_MAX] 映射）')
 })
 
-m.test('A2 gamma LUT 必须处理 v=255 的边界（⛔ 越界 NaN）', (c) => {
+m.test('A2 LUT 必须处理末桶边界（⛔ 越界 NaN）', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf('export function gammaLutApply')
-  const j = s.indexOf('\n}', i)
-  const fn = s.slice(i, j > 0 ? j : i + 400)
-  c.ok(/k >= GAMMA_LUT_SIZE/.test(fn),
-    '🔴 v=255 ⇒ p=2048 ⇒ k=2048；必须直接返回 lut[2048]。' +
+  const i = s.indexOf('export function applyPresetPixels')
+  const fn = i >= 0 ? s.slice(i) : ''
+  c.ok(/if \(k >= LUTN\) \{\s*out = lut\[LUTN\]/.test(fn),
+    '🔴 当 k>=LUTN（反射率到上限）必须直接取 lut[LUTN]；' +
     '⛔ 若算 lut[k+1] 越界得 undefined×0=NaN，会污染整片纯白背景（合成图无纯白测不出）')
+  c.ok(/out = out < 0 \? 0 : out > 255 \? 255 : out/.test(fn),
+    '输出写回前必须内联 clamp 到 [0,255]（热循环不调 clamp255）')
 })
 
 m.test('A3 列坐标预计算 + clamp 内联在场', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf('export function normalizeIllumination')
-  const j = s.indexOf('export function stretchPercentileGray', i)
-  const fn = s.slice(i, j)
+  const i = s.indexOf('export function applyPresetPixels')
+  const fn = i >= 0 ? s.slice(i) : ''
   c.ok(/const colX0 = new Int32Array\(w\)/.test(fn) &&
     /const colTx = new Float32Array\(w\)/.test(fn) &&
     /const colItx = new Float32Array\(w\)/.test(fn),
     '🔴 列坐标 x0/tx/(1-tx) 必须循环外预计算成 w 项数组')
   c.ok(/colX0\[x\]/.test(fn) && /colItx\[x\]/.test(fn), '内层循环必须吃预计算数组')
-  c.ok(/d\[j\] = v < 0 \? 0 : v > 255 \? 255 : v/.test(fn),
-    'clamp 必须内联（⛔ 不许在热循环里再调 clamp255()）')
+  c.ok(/const j = 4 \* i/.test(fn) && /d\[j\] = d\[j \+ 1\] = d\[j \+ 2\] = out/.test(fn),
+    '写回 RGBA 必须直接写三通道 + alpha=255（不调用 writeGrayToRgba）')
 })
 
 m.test('B1 ⛔ 不许退回逐像素 Math.pow / 每像素 Math.floor', (c) => {
   const s = stripComments(read(TRUTH))
   const i = s.indexOf('export function applyPresetPixels')
-  const j = s.indexOf('export function applyDocumentBwPixels', i)
-  const fn = s.slice(i, j)
-  // 🔴 D-265（2026-12-16）：brighten 改走 applyReflectanceBrighten（位于 applyPresetPixels 之前），
-  //    等价优化约束不变：仍必须走 2048 项 gamma LUT，⛔ 逐像素 Math.pow。
-  const r0 = s.indexOf('export function applyReflectanceBrighten')
-  const refl = r0 > 0 && i > r0 ? s.slice(r0, i) : ''
-  c.ok(!!refl, 'D-265：缺少 applyReflectanceBrighten（结构变了要同步本断言）')
-  c.ok(/gammaLutApply\(gammaLut, /.test(refl) && !/Math\.pow/.test(refl),
-    '🔴 D-265：反射率增亮链必须走 gammaLutApply（2048 项 LUT），⛔ 不许 Math.pow')
-  c.ok(!/Math\.pow\(g\[i\] \/ 255, gamma\)/.test(s),
-    '🔴 brighten/bw 分支 ⛔ 不许退回逐像素 Math.pow（134 万次，真机第二大开销）')
-  const bwIdx = s.indexOf('export function applyDocumentBwPixels')
-  c.ok(/gammaLutApply\(gammaLut, g\[i\]\)/.test(s.slice(bwIdx)), 'bw 档必须走 gamma LUT')
-  const norm = s.slice(s.indexOf('export function normalizeIllumination'), s.indexOf('export function stretchPercentileGray'))
-  c.ok(!/const sx = \(x \+ 0\.5\) \/ DS - 0\.5[\s\S]{0,200}for \(let x = 0; x < w; x\+\+\)/.test(norm),
-    '⛔ 内层像素循环里不许再算 sx/floor（列坐标必须只算一次）')
+  const fn = i >= 0 ? s.slice(i) : ''
+  const powCount = (fn.match(/Math\.pow\(/g) || []).length
+  c.eq(powCount, 1, '色阶 LUT 建表只允许一次 Math.pow（2049 项），热循环 ⛔ 逐像素 Math.pow')
+  const buildEnd = fn.indexOf('const idxScale')
+  const hot = buildEnd >= 0 ? fn.slice(buildEnd) : ''
+  c.ok(hot.length > 0 && !/Math\.pow\(/.test(hot), '像素映射热循环不得出现 Math.pow')
+  c.eq((fn.match(/const sx = /g) || []).length, 1,
+    '列坐标 sx/floor 只在循环外预计算一次，像素热循环不得再算列坐标')
+  c.eq((fn.match(/Math\.floor\(sx\)/g) || []).length, 1, '列坐标 floor 只允许在循环外预计算时做一次')
+  c.eq((fn.match(/Math\.floor\(sy\)/g) || []).length, 1, '行坐标 floor 每行一次（不得逐像素）')
 })
 
 m.test('C1 前端生成副本必须同步全部优化', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/const GAMMA_LUT_SIZE = 2048/.test(s) &&
-    /export function gammaLutApply/.test(s) &&
-    /const colX0 = new Int32Array\(w\)/.test(s),
+  c.ok(/export const PRESET_LUT_SIZE = 2048\b/.test(s) &&
+    /const colX0 = new Int32Array\(w\)/.test(s) &&
+    /if \(k >= LUTN\) \{\s*out = lut\[LUTN\]/.test(s),
     '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；两边实现不同 = 预览与成品又一次分裂')
 })
 

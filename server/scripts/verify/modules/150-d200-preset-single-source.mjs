@@ -89,7 +89,8 @@ m.test('B 单一真源：前端不再自带一套像素实现', (c) => {
   }
   const fe = read(FE_ENGINE)
   c.ok(/sync-preset-pixels\.mjs 从/.test(fe) && /请勿手改/.test(fe), '前端副本须标注「生成，勿手改」')
-  c.ok(/export function applyDocumentBwPixels\s*\(/.test(fe), '前端副本须含 applyDocumentBwPixels')
+  c.ok(/export function applyPresetPixels\s*\(/.test(fe) && /export const PRESET_GAMMA\b/.test(fe),
+    'D-291：前端副本须含统一预设引擎 applyPresetPixels 与 PRESET_GAMMA 表（旧分叉函数已退场）')
 })
 
 m.test('C 双端零漂移：真源与副本逐字节一致', (c) => {
@@ -143,13 +144,14 @@ m.test('F 归一函数真跑：非法滑块值不得静默毁图', (c) => {
   c.eq(P.normalizePresetSlider(0.25), 0.25, '合法值原样返回')
 })
 
-m.test('G 黑白不再硬二值化，且真的「背景白、墨更深」', (c) => {
+m.test('G 黑白不再硬二值化，且真的「背景白、墨更深」（D-291 统一引擎）', (c) => {
   const eng = stripComments(read(BE_ENGINE))
-  c.ok(/applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(eng), 'bw 分支须走 applyDocumentBwPixels（D-267 低对比加成走 lowMix 参数）')
-  c.ok(
-    !binarizeCalled(eng),
-    'bw 分支不得再调用 binarizeWhiteBgBlackInk（实测硬二值化把锚点召回从 100% 打到 69%）',
-  )
+  c.ok(/export const PRESET_GAMMA[\s\S]*?bw:\s*\[1\.25,\s*1\.30\]/.test(eng),
+    'bw 须走统一色阶表的 bw gamma 行（[1.25,1.30]），与其余三档同一管线')
+  c.ok(!/binarizeWhiteBgBlackInk/.test(eng),
+    '⛔ 硬二值化（Sauvola/去斑/反相）已随 D-291 统一引擎彻底退场：实测硬二值化把锚点召回从 100% 打到 69%')
+  c.ok(!/applyDocumentBwPixels|applyLowContrastDocTone|applyReflectanceBrighten|normalizeIllumination|applyDocumentCurve|lowContrastFactor/.test(eng),
+    '⛔ 旧分叉函数/固定灰阶曲线/低对比门控不得回到真源（D-291：四档一条管线）')
 
   const P = loadTs(BE_ENGINE, 'preset-pixels.cjs')
   c.eq(typeof P.applyPresetPixels, 'function', 'applyPresetPixels 须可真跑')
@@ -177,14 +179,6 @@ m.test('G 黑白不再硬二值化，且真的「背景白、墨更深」', (c) 
   c.ok(ink / inkN < 140, `墨迹须明显深于纸面（实测 ${(ink / inkN).toFixed(1)}，应 <140）`)
   c.ok(bg / bgN - ink / inkN > 120, '纸墨对比须足够（<120 会被 OCR 判为糊）')
 })
-
-/** bw 分支里是否仍在调用硬二值化（只看 bw 函数体内，不管文件其它地方的注释/备用实现） */
-function binarizeCalled(src) {
-  const start = src.indexOf('if (preset === \'bw\')')
-  if (start < 0) return true
-  const body = src.slice(start, start + 400)
-  return /binarizeWhiteBgBlackInk\s*\(/.test(body)
-}
 
 m.test('H 文档：提案与台账都在', (c) => {
   c.ok(fs.existsSync(path.join(ROOT, PROPOSAL)), 'P-077 提案须存在')

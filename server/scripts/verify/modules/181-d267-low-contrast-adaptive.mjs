@@ -1,19 +1,25 @@
-// 模块 181：D-267 低对比度自适应门控（增亮/黑白/增强，灰度不动）
+// 模块 181：D-267 低对比自适应门控 → D-291 统一引擎（四档不再按 lowF 分叉）
 //
-// ── 触发 ────────────────────────────────────────────────────────────────────
-//   思傅 2026-12-17 真机：最新物理题图（timeline_items 669f11f6，661×711 低对比米黄试卷）
-//   增亮/黑白「对文字处理过度」、增强并锐化「上半部可以但下半部模糊」、灰度「感觉可以」。
-//   根因：D-258/D-265 参数按高对比白底图标定，低对比图（spread=74、无 ≥250 白像素）墨迹偏灰，
-//   净 gamma 1.4875 / bw 0.85+105+1.12 / enhance 1.10 把字洗淡，下半部暗底更发虚。
+// ── 历史（D-267）─────────────────────────────────────────────────────────────
+//   2026-12-17 思傅真机：低对比米黄试卷（661×711、spread=74）增亮/黑白「对文字处理过度」、
+//   增强下半部发虚。当时在旧链上补了 lowContrastFactor(d,n) 门控 + lowMix 加性项，
+//   D-286/D-287 又为 lowF>0 另开 applyLowContrastDocTone 一条曲线。
+//
+// ── D-291（2026-12-20）为什么删掉它们 ───────────────────────────────────────
+//   低对比专用门控/专用曲线正是「修一张坏另一张」结构：LowF 在两张图之间翻转 ⇒
+//   同一档在两套参数之间跳变，且 curve/阈值仍按上一张样图定。统一引擎改为
+//   **每张图在反射率域自适应锚点**（纸面峰左肩=白场、p1=黑场），低对比/高对比/
+//   阴影/已处理成品都走同一条管线，不再需要分类门控。
+//   本模块改为守「统一引擎禁止 lowF 分叉 + 四档参数表 + 真跑低对比/阴影图都干净」。
 //
 // ── 锁什么 ──────────────────────────────────────────────────────────────────
-//   A1 常量：阈值 100 / 范围 25 / 白底闸门 0.5 / 各档加性系数
-//   A2 lowContrastFactor：原图直方图抽样（≤131072）、白底 ≥50% ⇒ 0、spread ≥100 ⇒ 0、否则 clamp
-//   A3 接线：lowMix 在 normalizeIllumination 之前算；三档传 lowMix；gray 不引用 lowMix
-//   A4 公式：brighten gamma 乘 (1+0.48·lowMix)、bw 三项加性、enhance 对比+锐化加性
-//   B1 真跑：门控值行为 + 低对比 brighten 生效 / 滑块 0 不加成 / 高对比与白底等价 lowMix=0
-//   C1 前端副本同步（preset:check 零差异）
-//   D1 台账 D-267 + 提案 P-108 + 报告在场（含未真机标注）
+//   A1 ⛔ 旧门控常量/函数/加性项全部退场；新锚点常量在场
+//   A2 无 lowContrastFactor / lowF / lowMix；档位只查 PRESET_GAMMA 表
+//   A3 分发结构只允许 original 早退 + enhance 末尾锐化（⛔ 无按档早退分支）
+//   A4 gamma 表与锐化常量值锁死；强度档四档统一 ±0.05（medium=0）
+//   B1 真跑：低对比图 / 强阴影图在四档下都白底、墨深、输出灰阶；已处理成品再处理不崩坏
+//   C1 前端副本同步 + preset:check 零差异
+//   D1 台账 D-267 + 提案 P-108 + 报告仍在场（历史证据不删）
 
 import fs from 'fs'
 import path from 'path'
@@ -21,7 +27,7 @@ import { execFileSync } from 'child_process'
 import { createRequire } from 'module'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M181', 'D-267 低对比度自适应门控（增亮/黑白/增强，灰度不动）')
+const m = new Module('M181', 'D-267 低对比自适应门控（D-291 改由统一引擎每图自适应锚点承接）')
 
 const ROOT = path.resolve(process.cwd(), '..')
 const OUT = path.join(process.cwd(), '.tmp', 'verify-181')
@@ -54,155 +60,117 @@ function loadTs(rel, fileName) {
   return createRequire(path.join(ROOT, 'package.json'))(file)
 }
 
-function makeImg(w, h, paper, ink) {
+/** 合成文档：纸面按 x 从 lo→hi 渐变（模拟阴影），墨块为 ink 值；isInk 标出墨迹位置 */
+function makeDoc(w, h, lo, hi, ink) {
   const n = w * h
   const d = new Uint8ClampedArray(n * 4)
-  for (let i = 0; i < n; i++) {
-    const x = i % w, y = Math.floor(i / w)
-    const isInk = x >= Math.floor(w * 0.25) && x < Math.floor(w * 0.75) &&
-      y >= Math.floor(h * 0.25) && y < Math.floor(h * 0.75) && ((x + y) % 2 === 0)
-    const v = isInk ? ink : paper
-    d[4 * i] = v; d[4 * i + 1] = v; d[4 * i + 2] = v; d[4 * i + 3] = 255
+  const isInk = new Uint8Array(n)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x
+      const t = w > 1 ? x / (w - 1) : 0
+      let v = Math.round(lo + (hi - lo) * t + ((y % 23) - 11) * 0.6)
+      if ((y % 16 >= 4 && y % 16 <= 11) && (x % 24 >= 3 && x % 24 <= 20)) {
+        isInk[i] = 1
+        v = ink
+      }
+      d[4 * i] = v; d[4 * i + 1] = v; d[4 * i + 2] = v; d[4 * i + 3] = 255
+    }
   }
-  return d
+  return { d, isInk, w, h, n }
 }
 
-const samePixels = (a, b) => {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+function stats(d, im) {
+  let bgW = 0, bgN = 0, inkSum = 0, inkN = 0, color = 0
+  for (let i = 0; i < im.n; i++) {
+    const r = d[4 * i], g = d[4 * i + 1], b = d[4 * i + 2]
+    if (r !== g || g !== b) color++
+    if (im.isInk[i]) { inkSum += r; inkN++ } else { bgN++; if (r >= 250) bgW++ }
+  }
+  return {
+    bgWhitePct: bgN ? bgW / bgN * 100 : 0,
+    inkMean: inkN ? inkSum / inkN : 0,
+    color,
+  }
 }
 
-m.test('A1 真源常量：阈值/范围/白底闸门 + 三档加性系数', (c) => {
+m.test('A1 ⛔ 旧低对比门控/专用色阶全部退场，统一锚点常量在场', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/export const LOW_CONTRAST_SPREAD = 100\b/.test(s), 'spread ≥100 视为常规高对比图 ⇒ 不加成')
-  c.ok(/export const LOW_CONTRAST_RANGE = 25\b/.test(s), 'spread 低于 100 达满额需 25（74 ⇒ 夹 1）')
-  c.ok(/export const LOW_CONTRAST_WHITE_MAX = 0\.5\b/.test(s), '白底 ≥50% 一律不触发（防已处理成品叠加）')
-  c.ok(/export const REFLECT_LOW_CONTRAST_GAMMA_BOOST = 0\.48\b/.test(s), 'brighten gamma 加成 0.48')
-  c.ok(/export const BW_LOW_CONTRAST_GAMMA_LIFT = 0\.10\b/.test(s) &&
-    /export const BW_LOW_CONTRAST_THETA_LOW_LIFT = 15\b/.test(s) &&
-    /export const BW_LOW_CONTRAST_CONTRAST_LIFT = 0\.03\b/.test(s), 'bw 三项加性 0.10 / 15 / 0.03')
-  c.ok(/export const ENHANCE_LOW_CONTRAST_CONTRAST_LIFT = 0\.15\b/.test(s) &&
-    /export const ENHANCE_LOW_CONTRAST_SHARPEN_LIFT = 0\.04\b/.test(s), 'enhance 加性 0.15 / 0.04')
+  for (const sym of ['lowContrastFactor', 'lowMix', 'lowF', 'LOW_CONTRAST_', 'applyLowContrastDocTone', 'LOW_DOC_', 'ENHANCE_LOW_CONTRAST', 'REFLECT_LOW_CONTRAST', 'BW_LOW_CONTRAST']) {
+    c.ok(!s.includes(sym), `⛔ D-291：${sym} 必须随统一引擎退场（按图分类分叉是「修一张坏另一张」根因）`)
+  }
+  c.ok(/export const PRESET_PAPER_LO = 0\.75\b/.test(s) && /export const PRESET_PAPER_HI = 1\.08\b/.test(s),
+    '纸面峰搜索区间 [0.75,1.08]（真实样张纸面峰 ≥0.95；下沿 0.75 拦均匀墨峰）')
+  c.ok(/export const PRESET_SHOULDER_FRAC = 0\.06\b/.test(s) && /export const PRESET_INK_PCT = 0\.01\b/.test(s),
+    '白场=纸面峰左肩密度 6%；黑场=反射率 p1（每图自适应，无 lowF 分支）')
 })
 
-m.test('A2 lowContrastFactor：原图抽样直方图 + 白底闸门 + spread 判定', (c) => {
+m.test('A2 无门控函数/加性项；档位只查 PRESET_GAMMA 表', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf('export function lowContrastFactor')
-  const j = s.indexOf('export function applyReflectanceBrighten', i)
-  const fn = i > 0 && j > i ? s.slice(i, j) : ''
-  c.ok(!!fn, '缺少 export function lowContrastFactor')
-  if (!fn) return
-  c.ok(/const hist = new Uint32Array\(256\)/.test(fn) && /Math\.ceil\(n \/ 131072\)/.test(fn),
-    '须用 256 桶直方图并抽样上限 131072 点（大图不退化为全量扫描）')
-  c.ok(/for \(let v = 250; v < 256; v\+\+\) white \+= hist\[v\]/.test(fn) &&
-    /if \(white >= cnt \* LOW_CONTRAST_WHITE_MAX\) return 0/.test(fn),
-    '白底闸门（≥250 占比 ≥50% 返回 0）必须在场')
-  c.ok(/if \(spread >= LOW_CONTRAST_SPREAD\) return 0/.test(fn) &&
-    /const f = \(LOW_CONTRAST_SPREAD - spread\) \/ LOW_CONTRAST_RANGE/.test(fn),
-    'spread 判定与线性映射须按常量计算')
-  c.ok(/return f > 1 \? 1 : f < 0 \? 0 : f/.test(fn), 'f 须夹在 [0,1]')
+  c.ok(!/function lowContrastFactor/.test(s), '旧门控函数不得存在')
+  c.ok(!/Math\.min\(1, slider \* 2\)|slider \* 2\)/.test(s), '旧 lowMix=lowF·min(1,2s) 接线不得存在')
+  c.ok(/const gammaPair = PRESET_GAMMA\[preset\]/.test(s) && /if \(!gammaPair\) return null/.test(s),
+    '档位只能查参数表，未知档不处理')
 })
 
-m.test('A3 接线：门控在归一化前计算，D-286 低对比支路接管（gray 不引用），常规图仍走原链', (c) => {
+m.test('A3 分发结构：只允许 original 早退 + enhance 末尾锐化（⛔ 按档早退）', (c) => {
   const s = stripComments(read(TRUTH))
-  const a = s.indexOf('const lowF = lowContrastFactor(d, n)')
-  const b = s.indexOf('normalizeIllumination(d, w, h, illumStrength, illumAdaptive)')
-  c.ok(a > 0 && b > a, 'lowF 必须在 normalizeIllumination 之前以原图计算（归一化会改直方图）')
-  c.ok(/const lowMix = lowF \* Math\.min\(1, slider \* 2\)/.test(s),
-    'lowMix 仍由 lowF × min(1, slider×2) 计算')
-  // D-286：低对比图不再走 D-267 加性加成，而是早退走自适应文档色阶（brighten / enhance+bw 两处）
-  c.ok(/if \(preset === 'brighten'\) \{\s*if \(lowF > 0\) \{[\s\S]{0,160}normalizeIllumination\(d, w, h, LOW_DOC_ILLUM_STRENGTH, ILLUM_ADAPTIVE\)[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(s),
-    'D-286/287：低对比 brighten 必须按 LOW_DOC_ILLUM_STRENGTH(0.78) 归一化后早退走 applyLowContrastDocTone')
-  c.ok(/if \(lowF > 0\) \{\s*applyLowContrastDocTone\(d, n, w, h, preset, slider\)\s*return\s*\}/.test(s),
-    'D-286：低对比 enhance/bw 必须走 applyLowContrastDocTone（不锐化）')
-  const gi = s.indexOf("if (preset === 'gray')")
-  const lowM = s.match(/if \(lowF > 0\) \{\s*applyLowContrastDocTone\(d, n, w, h, preset, slider\)/)
-  const lowIdx = lowM ? lowM.index : -1
-  const gj = s.indexOf("if (preset === 'enhance')", gi)
-  const gray = gi > 0 && gj > gi ? s.slice(gi, gj) : ''
-  c.ok(gray && !/lowMix/.test(gray), '🔴 gray 档不得引用 lowMix（思傅 2026-12-17：灰度感觉可以，零改动）')
-  c.ok(gi > 0 && lowIdx > gi, 'gray 分支必须在 lowF 早退之前返回（灰度不走 D-286 文档色阶）')
-  c.ok(/sharpen3x3\(d, w, h, Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)\)/.test(s),
-    'enhance 常规链锐化项保留（D-286 低对比早退后 lowMix 恒 0，常规图不变）')
-  c.ok(/applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(s),
-    'bw 常规链参数保留（D-286 低对比早退，常规图 lowMix=0 不变）')
+  const fn = s.slice(s.indexOf('export function applyPresetPixels'))
+  const branches = fn.match(/preset === '[a-z]+'/g) || []
+  c.eq(branches.join(','), "preset === 'original',preset === 'enhance'",
+    'applyPresetPixels 内只允许 original 守卫与 enhance 锐化分支；⛔ 再出现 gray/brighten/bw/低对比早退')
+  c.ok(!/applyLowContrastDocTone|applyReflectanceBrighten|applyDocumentBwPixels|normalizeIllumination/.test(fn),
+    '⛔ 四档不得各走一条旧链，必须同一函数体直达 LUT')
 })
 
-m.test('A4 公式：brighten gamma 乘性 / bw 三项加性 / enhance 对比加性', (c) => {
+m.test('A4 gamma 表 / 锐化常量 / 强度档统一规则锁死', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const gamma = REFLECT_BASE_GAMMA \* \(1 \+ inkK\) \* \(1 \+ REFLECT_LOW_CONTRAST_GAMMA_BOOST \* lowMix\)/.test(s),
-    'brighten 净 gamma 须乘 (1 + 0.48·lowMix)（lowMix=0 等价原值）')
-  c.ok(/const gamma = 1 - slider \* 0\.30 \+ BW_LOW_CONTRAST_GAMMA_LIFT \* lowMix/.test(s) &&
-    /const thetaLow = 70 \+ slider \* 70 \+ BW_LOW_CONTRAST_THETA_LOW_LIFT \* lowMix/.test(s) &&
-    /const contrast = 1\.0 \+ slider \* 0\.24 \+ BW_LOW_CONTRAST_CONTRAST_LIFT \* lowMix/.test(s),
-    'bw 的 gamma/thetaLow/contrast 三处须带 lowMix 加性项')
-  c.ok(/ENHANCE_LOW_CONTRAST_CONTRAST_LIFT \* lowMix/.test(s),
-    'enhance 对比 a 须带 0.15·lowMix 加性项')
+  c.ok(/brighten: \[0\.95, 0\.95\]/.test(s) && /enhance: \[1\.15, 1\.05\]/.test(s) &&
+    /gray: \[0\.85, 0\.35\]/.test(s) && /bw: \[1\.25, 1\.30\]/.test(s),
+    '四档唯一色调差异只在 PRESET_GAMMA（brighten 0.95+0.95s / enhance 1.15+1.05s / gray 0.85+0.35s / bw 1.25+1.30s）')
+  c.ok(/weak: -0\.05,\s*medium: 0,\s*strong: 0\.05/.test(s),
+    '强度档须四档统一 ±0.05 微调且 medium=0（⛔ 只给 enhance 单独加）')
+  c.ok(/PRESET_SHARPEN_BASE = 0\.10\b/.test(s) && /PRESET_SHARPEN_SLOPE = 0\.24\b/.test(s) && /PRESET_SHARPEN_MAX = 0\.45\b/.test(s),
+    '锐化 0.10+0.24s 上限 0.45（D-231/D-258）')
+  c.ok(!/PRESET_SHOULDER_MUL/.test(s), '白场锚点四档统一，⛔ 不再按档设肩部倍率')
 })
 
-m.test('B1 真跑：门控值 + 低对比走 D-287 自适应文档色阶（0.78）/ 常规与白底保持 D-265', (c) => {
+m.test('B1 真跑：低对比/强阴影/白底再处理四档都白底墨深（无 lowF 也成立）', (c) => {
   const P = loadTs(TRUTH, 'preset-pixels.cjs')
-  c.eq(typeof P.lowContrastFactor, 'function', 'lowContrastFactor 须导出')
-  c.eq(typeof P.applyReflectanceBrighten, 'function', 'applyReflectanceBrighten 须导出')
-  c.eq(typeof P.applyLowContrastDocTone, 'function', 'applyLowContrastDocTone 须导出（D-286）')
-
-  const w = 32, h = 32, n = w * h
-  const low = makeImg(w, h, 150, 95)     // spread 55，无白底
-  const high = makeImg(w, h, 235, 50)    // spread 185
-  const white = makeImg(w, h, 255, 40)   // ≥250 白底 ≥50%
-
-  const fLow = P.lowContrastFactor(low, n)
-  const fHigh = P.lowContrastFactor(high, n)
-  const fWhite = P.lowContrastFactor(white, n)
-  c.ok(fLow === 1, `低对比图 f 应夹到 1（spread 55 ⇒ (100-55)/25>1），实测 ${fLow}`)
-  c.eq(fHigh, 0, '高对比图（spread 185）f 必须 0')
-  c.eq(fWhite, 0, '白底图（≥250 占比≥50%）f 必须 0')
-
-  // D-286：低对比图三档（brighten/enhance/bw）s=0.5 与 s=0 均等价于 归一化 + 自适应文档色阶
-  const illum = { maxStrength: 0.78, darkRatio: 0.60, flatLimit: 0.40, gainMax: 2.6 }
-  const ref = (img, preset, s) => {
-    const dRef = new Uint8ClampedArray(img)
-    P.normalizeIllumination(dRef, w, h, 0.78, illum)
-    P.applyLowContrastDocTone(dRef, n, w, h, preset, s)
-    return dRef
+  const cases = [
+    ['低对比（纸 146–154 / 墨 100）', makeDoc(96, 96, 146, 154, 100)],
+    ['强阴影渐变（纸 120–230 / 墨 40）', makeDoc(120, 120, 120, 230, 40)],
+  ]
+  for (const [name, im] of cases) {
+    for (const preset of ['brighten', 'enhance', 'gray', 'bw']) {
+      const d = new Uint8ClampedArray(im.d)
+      P.applyPresetPixels(d, im.n, im.w, im.h, preset, 'medium', 0.5)
+      const st = stats(d, im)
+      c.ok(st.bgWhitePct >= 95, `${name} · ${preset}：背景须基本纯白（实测 ${st.bgWhitePct.toFixed(1)}%，应 ≥95%）`)
+      c.ok(st.inkMean < 60, `${name} · ${preset}：墨迹须压深（实测均值 ${st.inkMean.toFixed(1)}，应 <60）`)
+      c.eq(st.color, 0, `${name} · ${preset}：输出须灰阶（三通道同值）`)
+    }
   }
-  for (const [preset, s] of [['brighten', 0.5], ['brighten', 0], ['enhance', 0.5], ['enhance', 0], ['bw', 0.5], ['bw', 0]]) {
-    const d = new Uint8ClampedArray(low)
-    P.applyPresetPixels(d, n, w, h, preset, 'medium', s)
-    c.ok(samePixels(d, ref(low, preset, s)),
-      `低对比图 f=1 ⇒ ${preset}(s=${s}) 须等价于 normalizeIllumination(0.78) + applyLowContrastDocTone（D-287）`)
+  // 已处理成品再处理：不崩坏（仍白底、墨仍深）
+  const base = makeDoc(120, 120, 120, 230, 40)
+  const once = new Uint8ClampedArray(base.d)
+  P.applyPresetPixels(once, base.n, base.w, base.h, 'enhance', 'medium', 0.5)
+  for (const preset of ['brighten', 'enhance', 'gray', 'bw']) {
+    const d = new Uint8ClampedArray(once)
+    P.applyPresetPixels(d, base.n, base.w, base.h, preset, 'medium', 0.5)
+    const st = stats(d, base)
+    c.ok(st.bgWhitePct >= 95 && st.inkMean < 40,
+      `已白底再处理 · ${preset}：不得把白底洗灰或把字洗淡（实测 bg ${st.bgWhitePct.toFixed(1)}% / ink ${st.inkMean.toFixed(1)}）`)
   }
-  // 与 D-267 旧加性路径不同（证明确实换链，不是叠在旧路径上）
-  const dLowOld = new Uint8ClampedArray(low)
-  P.applyReflectanceBrighten(dLowOld, n, w, h, 0.5, 1)
-  const dLowNew = new Uint8ClampedArray(low)
-  P.applyPresetPixels(dLowNew, n, w, h, 'brighten', 'medium', 0.5)
-  c.ok(!samePixels(dLowNew, dLowOld), 'D-286 低对比 brighten 不得仍等价于 D-267 加性低对比支路')
-
-  // 高对比 / 白底：f=0 ⇒ brighten 仍等价 D-265 lowMix=0（逐字节）
-  for (const [name, img] of [['高对比', high], ['白底', white]]) {
-    const dA = new Uint8ClampedArray(img)
-    P.applyPresetPixels(dA, n, w, h, 'brighten', 'medium', 0.5)
-    const dB = new Uint8ClampedArray(img)
-    P.applyReflectanceBrighten(dB, n, w, h, 0.5, 0)
-    c.ok(samePixels(dA, dB), `${name}图 f=0 ⇒ brighten 输出须与 lowMix=0 逐字节一致（不改变 D-265 行为）`)
-  }
-
-  // n < 64：门控返回 0（小图守卫）
-  c.eq(P.lowContrastFactor(new Uint8ClampedArray(8 * 4), 8), 0, 'n<64 时返回 0')
 })
 
 m.test('C1 前端副本同步 + preset:check 零差异', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/export function lowContrastFactor/.test(s) &&
-    /export const LOW_CONTRAST_SPREAD = 100\b/.test(s) &&
-    /const lowF = lowContrastFactor\(d, n\)/.test(s) &&
-    /const lowMix = lowF \* Math\.min\(1, slider \* 2\)/.test(s) &&
-    /applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(s) &&
-    /applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(s) &&
-    /export function applyLowContrastDocTone/.test(s),
-    '前端副本须由 sync-preset-pixels.mjs 生成且含 D-267 门控 + D-286 自适应文档色阶（落后 = 预览与成品分裂）')
+  c.ok(/export function applyPresetPixels/.test(s) &&
+    /export const PRESET_GAMMA: Record<string, \[number, number\]>/.test(s) &&
+    /export const PRESET_SHOULDER_FRAC = 0\.06\b/.test(s) &&
+    !/lowContrastFactor|lowMix|applyLowContrastDocTone/.test(s),
+    '前端副本须由 sync-preset-pixels.mjs 生成且为统一引擎（落后/残留旧门控 = 预览与成品分裂）')
   try {
     execFileSync(process.execPath, [path.join(ROOT, SYNC), '--check'], { stdio: 'pipe' })
   } catch (e) {
@@ -210,7 +178,7 @@ m.test('C1 前端副本同步 + preset:check 零差异', (c) => {
   }
 })
 
-m.test('D1 台账 D-267 + 提案 P-108 + 报告在场（含实测数字与未真机标注）', (c) => {
+m.test('D1 台账 D-267 + 提案 P-108 + 报告仍在场（历史证据）', (c) => {
   const log = read(DECISION)
   const i = log.indexOf('## D-267')
   c.ok(i > 0, '`docs/design/method/decision-log.md` 缺 D-267 条目')

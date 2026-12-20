@@ -27,6 +27,11 @@
 //   本模块只纠正断言（不碰代码）：A1/C1 锁 0.24，B1 只容许 222/60/0.75/20 这一组，
 //   二值化与百分位拉伸的禁止不变；D-231「⛔ 加墨迹/二值化、降锐化」的结论仍有效。
 
+// ── 2026-12-20 D-291 同步：
+//   四档收进统一引擎，旧 enhance 专属文档曲线 222/60/0.75/20 与 lowMix 加性项退场；
+//   锐化改锁 PRESET_SHARPEN_* 常量（0.10 / 0.24 / 0.45）且仅 enhance 调用一次。
+//   D-231「降锐化去粘连、⛔ 加墨迹/二值化」结论不变。
+
 import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
@@ -49,47 +54,48 @@ const stripComments = (src) =>
     })
     .join('\n')
 
-m.test('A1 真源必须用新锐化公式（s=0.5 → 0.22，D-231 立、D-258 定系数、D-267 低对比加性项）', (c) => {
+m.test('A1 真源锐化常量：基准 0.10 / 斜率 0.24 / 上限 0.45（D-291 统一引擎仅 enhance 锐化）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/Math\.min\(0\.45,\s*0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)/.test(s),
-    '🔴 D-231/D-258/D-267：锐化公式必须是 `Math.min(0.45, 0.10 + slider * 0.24 + ENHANCE_LOW_CONTRAST_SHARPEN_LIFT * lowMix)` —— ' +
-    'D-231 从 0.375 降到 0.25（锚点 25/26 → 26/26、CER 0.033 → 0.027）；' +
-    'D-258 再收斜率 0.30→0.24（s=0.5 → 0.22），因文档曲线已拉开笔画、再高会出白晕；' +
-    'D-267 低对比图加性 +0.04·lowMix（常规图 lowMix=0 不变）')
+  c.ok(/export const PRESET_SHARPEN_BASE = 0\.10\b/.test(s), '锐化基准 0.10（D-231 克制原则）')
+  c.ok(/export const PRESET_SHARPEN_SLOPE = 0\.24\b/.test(s),
+    '斜率 0.24（D-258 从 0.30 收敛：文档色阶已拉开笔画，锐化再高出白晕）')
+  c.ok(/export const PRESET_SHARPEN_MAX = 0\.45\b/.test(s), '上限 0.45（⛔ 旧 0.6 已退场）')
+  c.ok(/Math\.min\(PRESET_SHARPEN_MAX,\s*PRESET_SHARPEN_BASE \+ s \* PRESET_SHARPEN_SLOPE\)/.test(s),
+    '锐化金额须 = min(0.45, 0.10 + 0.24×s)（s=0.5 ⇒ 0.22）')
 })
 
-m.test('A2 ⛔ 旧公式不得回来（0.15 + slider*0.45）/ 0.10 + 0.30 / 0.6 上限', (c) => {
+m.test('A2 ⛔ 旧锐化公式/低对比专属加性项不得回来', (c) => {
   const s = stripComments(read(TRUTH))
   c.ok(!/0\.15 \+ slider \* 0\.45/.test(s),
     '🔴 D-231：旧公式 s=0.5 给出 0.375，把「问题探究」锐化成粘连墨团、锚点掉到 25/26')
   c.ok(!/0\.10 \+ slider \* 0\.30/.test(s),
     '🔴 D-258：斜率 0.30（s=0.5 → 0.25）已被 0.24 取代，⛔ 别改回去')
-  c.ok(!/Math\.min\(0\.6,/.test(s),
-    '上限 0.6 是旧管线遗留；新上限 0.45，⛔ 别放回去')
+  c.ok(!/Math\.min\(0\.6,/.test(s), '上限 0.6 是旧管线遗留；新上限 0.45，⛔ 别放回去')
+  c.ok(!/ENHANCE_LOW_CONTRAST_SHARPEN_LIFT|lowMix/.test(s),
+    '⛔ D-291：不许再按 lowF/lowMix 给 enhance 单独加锐化（全图同一套自适应锚点）')
 })
 
-m.test('B1 enhance 分支只走 D-258 文档曲线（222/60/0.75/20），⛔ 二值化 / 百分位拉伸', (c) => {
+m.test('B1 仅 enhance 分支锐化一次（走统一管线末尾），⛔ 二值化 / 百分位拉伸', (c) => {
   const s = stripComments(read(TRUTH))
   const i = s.indexOf("if (preset === 'enhance')")
-  const j = s.indexOf("if (preset === 'bw')", i)
-  c.ok(i > 0 && j > i, '找不到 enhance 分支边界（结构变了要同步本断言）')
-  const branch = s.slice(i, j)
-  c.ok((branch.match(/applyDocumentCurve\s*\(/g) || []).length === 1 &&
-    /applyDocumentCurve\(g,\s*n,\s*222,\s*60,\s*0\.75,\s*20\)/.test(branch),
-    '🔴 D-258：enhance 分支必须且只能调一次 `applyDocumentCurve(g, n, 222, 60, 0.75, 20)`' +
-    '（与对比 0.80+slider*0.60、锐化 0.24 成对改）；⛔ 改参数要连 M165/台账/报告一起改')
-  c.ok(!/binarizeWhiteBgBlackInk\s*\(/.test(branch),
-    '🔴 D-231：enhance 不得二值化（v1/v2/v3 加墨迹实测 CER 0.040~0.044，差于降锐化 0.027）')
-  c.ok(!/stretchPercentileGray\s*\(/.test(branch),
-    '🔴 D-258：⛔ 回退到百分位拉伸——它的黑点取全图最暗 2%，大面积手影正是最暗 2%，' +
-    '会把要治的阴影当黑场拉成死黑（130→68）')
+  c.ok(i > 0, '找不到 enhance 专属分支（结构变了要同步本断言）')
+  const branch = s.slice(i, s.indexOf('return { paperMode', i))
+  c.ok((branch.match(/sharpen3x3\s*\(/g) || []).length === 1 &&
+    /Math\.min\(PRESET_SHARPEN_MAX,\s*PRESET_SHARPEN_BASE \+ s \* PRESET_SHARPEN_SLOPE\)/.test(branch),
+    '🔴 D-291：锐化必须只在 enhance 分支调用一次（其余三档不得锐化）')
+  c.ok((s.match(/sharpen3x3\(d, w, h, sharpen\)/g) || []).length === 1,
+    '整个引擎只能有一处 sharpen3x3 调用（仅 enhance）')
+  c.ok(!/binarizeWhiteBgBlackInk|stretchPercentileGray/.test(s),
+    '🔴 D-231/D-258/D-291：enhance 不得二值化/百分位拉伸，改由统一反射率管线 + 文档色阶 LUT 出层次')
 })
 
-m.test('C1 前端生成副本必须同步新公式（0.24 + 低对比项，D-258/D-267）', (c) => {
+m.test('C1 前端生成副本必须同步统一锐化常量', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/Math\.min\(0\.45,\s*0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)/.test(s),
-    '🔴 D-200/D-231/D-258：前端副本由 `scripts/sync-preset-pixels.mjs` 生成；' +
-    '两边公式不同 = 预览与成品又一次分裂（应跑 `pnpm preset:sync`）')
+  c.ok(/export const PRESET_SHARPEN_BASE = 0\.10\b/.test(s) &&
+    /export const PRESET_SHARPEN_SLOPE = 0\.24\b/.test(s) &&
+    /export const PRESET_SHARPEN_MAX = 0\.45\b/.test(s) &&
+    /Math\.min\(PRESET_SHARPEN_MAX,\s*PRESET_SHARPEN_BASE \+ s \* PRESET_SHARPEN_SLOPE\)/.test(s),
+    '🔴 D-200：前端副本由 `scripts/sync-preset-pixels.mjs` 生成；两边公式不同 = 预览与成品再次分裂（应跑 `pnpm preset:sync`）')
 })
 
 m.test('D1 决策台账与实测报告必须在场', (c) => {

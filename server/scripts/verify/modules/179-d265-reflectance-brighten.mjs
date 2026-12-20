@@ -17,6 +17,10 @@
 //   B1 前端生成副本同步（preset:sync 产物含同一实现）
 //   C1 台账 D-265 + 实测数字在场（含「未真机」标注）
 
+// ── 2026-12-20 D-291 同步：
+//   旧 D-265「brighten 专属反射率链 + 固定白点 0.86」已并入统一引擎（四档同一反射率管线），
+//   本模块改锁统一反射率域常量 / 自适应黑白场 / 2048 LUT；D-265 历史实测保留在台账。
+
 import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
@@ -45,84 +49,55 @@ const reflFn = (s) => {
   return i > 0 && j > i ? s.slice(i, j) : ''
 }
 
-m.test('A1 真源常量：白点 0.86、基 gamma 0.85、墨迹加深斜率 1.5、对比斜率 0.30', (c) => {
+m.test('A1 真源锚点常量：反射率域 [0,1.25]、纸面峰区间 [0.75,1.08]、左肩 0.06、墨迹 p1、最小跨度 0.08（D-291 统一）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/export const REFLECT_WHITE_POINT = 0\.86\b/.test(s),
-    '🔴 D-265：白点 t=0.86 —— 5 页实测最优；⛔ 不许回到固定 thetaHigh=214 的硬压白')
-  c.ok(/export const REFLECT_BASE_GAMMA = 0\.85\b/.test(s),
-    'D-265：反射率空间基础 gamma 0.85（与离线原型一致）')
-  c.ok(/export const REFLECT_INK_DEEPEN_SLOPE = 1\.5\b/.test(s),
-    'D-265：墨迹加深斜率 1.5 ⇒ s=0.5 时 k=0.75（实测恢复旧增亮文字黑度）')
-  c.ok(/export const REFLECT_CONTRAST_SLOPE = 0\.30\b/.test(s),
-    'D-265：对比斜率 0.30 ⇒ s=0.5 时 1.15')
+  c.ok(/export const PRESET_R_MAX = 1\.25\b/.test(s),
+    '🔴 D-291：反射率值域上限 1.25（g/bg 理论可达 >1；超出夹到末桶=白）')
+  c.ok(/export const PRESET_PAPER_LO = 0\.75\b/.test(s) && /export const PRESET_PAPER_HI = 1\.08\b/.test(s),
+    '纸面峰搜索区间 [0.55,1.08]：低于 LO 是阴影/墨，高于 HI 是过曝高光')
+  c.ok(/export const PRESET_SHOULDER_FRAC = 0\.06\b/.test(s),
+    '白场取纸面峰左肩密度降到峰值 6% 处（每图自适应，替代旧固定白点 0.86 / 固定 214 曲线）')
+  c.ok(/export const PRESET_INK_PCT = 0\.01\b/.test(s) && /export const PRESET_MIN_SPAN = 0\.08\b/.test(s),
+    '黑场取反射率 p1；最小跨度 0.08 防全图同色除零/过冲')
 })
 
-m.test('A2 applyReflectanceBrighten：网格估纸面 → 反射率白点 → gamma LUT → 对比', (c) => {
+m.test('A2 反射率管线：网格估纸面 → r=g/bg → 直方图锚点 → 2048 LUT（⛔ 逐像素 Math.pow）', (c) => {
   const s = stripComments(read(TRUTH))
-  const fn = reflFn(s)
-  c.ok(!!fn, '缺少 export function applyReflectanceBrighten')
-  if (!fn) return
-  c.ok(/const DS = 4\b/.test(fn), '纸面估计必须在 1/4 降采样网格做（与前序归一化同口径，性能同量级）')
+  const i = s.indexOf('export function applyPresetPixels')
+  const fn = i >= 0 ? s.slice(i) : ''
+  c.ok(/const DS = PRESET_DS/.test(fn), '纸面估计必须在 1/4 降采样网格做')
   c.ok(/maxFilter\(small, gw, gh, kDil, t1, dil\)/.test(fn) &&
     /boxBlur\(dil, gw, gh, kBlur, t1, bg\)/.test(fn),
-    '🔴 局部纸面 bg 必须由 maxFilter（抹墨）+ boxBlur（抹纸纹）估计 —— 硬阈值白化会把阴影切成黑块（已实测）')
-  c.ok(/const kDil = odd\(Math\.max\(5, Math\.min\(15, Math\.round\(shortS \/ 30\)\)\)\)/.test(fn) &&
-    /const kBlur = odd\(Math\.max\(15, Math\.min\(41, Math\.round\(shortS \/ 8\)\)\)\)/.test(fn),
-    '核公式须与 normalizeIllumination 同一套（kDil≈short/30、kBlur≈short/8，范围 5..15 / 15..41）')
-  c.ok(/\(255 \* g\[i\]\) \/ \(\(bgv > 1 \? bgv : 1\) \* REFLECT_WHITE_POINT\)/.test(fn),
-    '🔴 反射率白点 x = clip(g / (bg·0.86), 0, 1)，白场随局部纸面走')
-  c.ok(/gammaLutApply\(gammaLut, u\)/.test(fn) && !/Math\.pow/.test(fn),
-    '🔴 必须走 2048 项 gamma LUT（D-233/M167），⛔ 逐像素 Math.pow')
-  c.ok(/const gamma = REFLECT_BASE_GAMMA \* \(1 \+ inkK\) \* \(1 \+ REFLECT_LOW_CONTRAST_GAMMA_BOOST \* lowMix\)/.test(fn) &&
-    /const inkK = slider \* REFLECT_INK_DEEPEN_SLOPE/.test(fn) &&
-    /const contrast = 1 \+ slider \* REFLECT_CONTRAST_SLOPE/.test(fn),
-    '滑杆映射：净 gamma=0.85·(1+1.5s)、对比=1+0.30s（s=0.5 ⇒ 1.4875 / 1.15）')
-  c.ok(/\(v - 128\) \* contrast \+ 128/.test(fn), '必须做对比 (v-128)·contrast+128')
-  c.ok(/writeGrayToRgba\(d, g, n\)/.test(fn), '必须写回灰阶（与旧 brighten 输出口径一致）')
+    '🔴 局部纸面 bg 必须由 maxFilter（抹墨）+ boxBlur（抹纸纹）估计')
+  c.ok(/const r = gray\[base \+ x\] \/ \(bgv > 1 \? bgv : 1\)/.test(fn),
+    '🔴 反射率 r = g / max(bg,1)：阴影乘性衰减在除法中抵消，不再用固定白点 0.86')
+  c.ok(/const inkTarget = n \* PRESET_INK_PCT/.test(fn) &&
+    /let inkLevel = binR\(inkB\)/.test(fn),
+    '黑场 = 反射率直方图 p1；白场 = 纸面峰左肩（见 M166/M291）')
+  c.ok(/const LUTN = PRESET_LUT_SIZE/.test(fn) && /255 \* Math\.pow\(t, gamma\)/.test(fn),
+    '色阶必须在反射率域建 2048 项 LUT；⛔ 逐像素 Math.pow')
+  c.ok(/d\[j\] = d\[j \+ 1\] = d\[j \+ 2\] = out/.test(fn), '必须写回灰阶（三通道同值）')
 })
 
-m.test('A3 仅 brighten 走反射率链（常规图）；低对比图 D-286 先归一并走自适应文档色阶；gray/enhance/bw 与 normalizeIllumination 本体未动', (c) => {
+m.test('A3 四档同一反射率管线（不再 brighten 专属）；固定白点/曲线/二值化不得回来', (c) => {
   const s = stripComments(read(TRUTH))
-  const i = s.indexOf("if (preset === 'brighten')")
-  const j = s.indexOf("if (preset === 'gray')", i)
-  c.ok(i > 0 && j > i, '找不到 brighten 早退分支（结构变了要同步本断言）')
-  const branch = s.slice(i, j)
-  c.ok(/if \(lowF > 0\) \{[\s\S]{0,160}normalizeIllumination\(d, w, h, LOW_DOC_ILLUM_STRENGTH, ILLUM_ADAPTIVE\)[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(branch),
-    '🔴 D-286/287：低对比图按 LOW_DOC_ILLUM_STRENGTH(0.78) 归一化后早退走自适应文档色阶（取代 D-267 加性加成，灰度不动）')
-  c.ok(/applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(branch),
-    '🔴 D-265：常规图（lowF=0，lowMix=0）仍走 applyReflectanceBrighten，输出逐字节不变')
-  // 常规路径不得在反射率链之后再叠旧链（文档曲线/自适应）：
-  const after = branch.slice(branch.indexOf('applyReflectanceBrighten'))
-  c.ok(!/applyDocumentCurve|stretchPercentileGray/.test(after),
-    '⛔ brighten 常规路径不得再叠旧链文档曲线/百分位拉伸（旧链与新链会叠加）')
-  // 其余三档保持旧链：共用前置段（brighten 早退之后、gray 分支之前）仍须有归一化调用
-  c.ok(/const illumStrength = preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65/.test(s) &&
-    /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
-    '🔴 D-287：共用前置仅低对比非 gray 取 0.78，gray/高对比仍 0.65（D-232/234/255/258 取证未动）')
-  const gray = s.slice(j, s.indexOf("if (preset === 'enhance')", j))
-  c.ok(/stretchPercentileGray\(g, n\)/.test(gray) && /applyDocumentCurve\(g, n\)/.test(gray),
-    'gray 档仍走 stretchPercentileGray + 默认文档曲线（未动）')
-  const eh = s.slice(s.indexOf("if (preset === 'enhance')"), s.indexOf("if (preset === 'bw')"))
-  c.ok(/applyDocumentCurve\(g, n, 222, 60, 0\.75, 20\)/.test(eh) && /sharpen3x3\(d, w, h, Math\.min\(0\.45, 0\.10 \+ slider \* 0\.24 \+ ENHANCE_LOW_CONTRAST_SHARPEN_LIFT \* lowMix\)\)/.test(eh),
-    'enhance 档仍走 D-258 文档曲线 222/60/0.75/20 + 锐化 0.24（未动），D-267 追加 lowMix 加性项')
-  c.ok(/applyDocumentBwPixels\(d, n, w, h, slider, lowMix\)/.test(s), 'bw 档仍走 applyDocumentBwPixels（D-267 追加 lowMix 加性项）')
-  // normalizeIllumination 的关键结构仍在（未改本体）
-  const norm = s.slice(s.indexOf('export function normalizeIllumination'), s.indexOf('export function stretchPercentileGray'))
-  c.ok(/const gain = 1 \+ \(a - 1\) \* ls/.test(norm) && /boxBlur\(raw, gw, gh, kDil, t1, sMap\)/.test(norm),
-    'normalizeIllumination 本体（D-255 自适应/双闸门/平滑）不得被本轮改动')
-  c.ok(/export function applyDocumentCurve/.test(s) && /export function applyDocumentBwPixels/.test(s),
-    'applyDocumentCurve / applyDocumentBwPixels 仍导出（其它档与外部调用依赖）')
+  c.ok(/export const PRESET_GAMMA[\s\S]*?brighten: \[0\.95, 0\.95\]/.test(s),
+    'brighten 只是 PRESET_GAMMA 表一行（0.95+0.95s），⛔ 不再有专属 applyReflectanceBrighten')
+  c.ok(!/REFLECT_WHITE_POINT|REFLECT_BASE_GAMMA|REFLECT_INK_DEEPEN_SLOPE|applyReflectanceBrighten/.test(s),
+    '🔴 D-291：固定白点 0.86 / 基 gamma 0.85 / 墨迹加深斜率 1.5 均已退场——它们是「换图落点漂移」的来源')
+  c.ok(!/applyDocumentCurve|stretchPercentileGray|applyDocumentBwPixels|applyLowContrastDocTone|binarizeWhiteBgBlackInk/.test(s),
+    '⛔ 旧固定文档曲线/百分位拉伸/低对比曲线/硬二值化都不得回到真源')
+  c.ok(/if \(!gammaPair\) return null/.test(s), '档位只通过 PRESET_GAMMA 分发')
 })
 
 m.test('B1 前端生成副本同步（同一实现 + 常量）', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/export const REFLECT_WHITE_POINT = 0\.86\b/.test(s) &&
-    /export function applyReflectanceBrighten/.test(s) &&
-    /gammaLutApply\(gammaLut, u\)/.test(s) &&
-    /applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(s) &&
-    /applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)/.test(s),
-    '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 手机预览与后端成品再次分裂（D-286 低对比支路也须同步）')
-  c.ok(/const GAMMA_LUT_SIZE = 2048/.test(s), '前端副本的 2048 项 LUT 约束不变（D-233）')
+  c.ok(/export const PRESET_R_MAX = 1\.25\b/.test(s) &&
+    /export const PRESET_SHOULDER_FRAC = 0\.06\b/.test(s) &&
+    /const r = gray\[base \+ x\] \/ \(bgv > 1 \? bgv : 1\)/.test(s) &&
+    /export const PRESET_GAMMA[\s\S]*?brighten: \[0\.95, 0\.95\]/.test(s) &&
+    /const LUTN = PRESET_LUT_SIZE/.test(s),
+    '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 手机预览与后端成品再次分裂')
 })
 
 m.test('C1 台账 D-265 + 提案 P-107 + 实测数字在场（含未真机标注）', (c) => {
