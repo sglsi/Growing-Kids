@@ -497,40 +497,45 @@ export function lowContrastFactor(d: Uint8ClampedArray, n: number): number {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 🔴 D-286（2026-12-19）：低对比照片专用「自适应文档色阶」——取代 D-267 的加性加成
+// 🔴 D-286（2026-12-19）低对比照片专用「自适应文档色阶」；🔴 D-287（2026-12-20）修白场/OCR：
 //
 // 触发（思傅 12-19 实测 828×1171 低对比手机样张：原图 p5=156 / p95=209、spread=53、无白底）：
-//   同一张图经「增强并锐化」默认档（medium, s=0.5）处理后，PP-StructureV3 丢掉整行题号
-//   「6.若关于x的方程…」⇒ 第 5、6 题并成一题（7 项→6 项）；增亮/黑白也把字洗淡。
-//   根因：normalizeIllumination 0.65 后墨迹仍 ~190–215、纸面 ~228；固定文档曲线
-//   (thetaHigh=222) 把纸压白时也把浅墨抬到 208+，D-267 的对比/锐化加成又围绕 128 把
-//   >128 的浅墨推得更白（p5 232→252）。旧曲线是按「深墨 ≤60 + 亮纸 ≥214」标定的，
-//   对「浅墨 + 灰纸」的结构性低对比照片必然把字洗掉。
-// 处置（lowContrastFactor>0 且 preset ≠ gray）：
-//   ① 仍先 normalizeIllumination(0.65, ILLUM_ADAPTIVE) 去阴影（D-234/D-255 不变）
-//   ② 在归一化后的灰度直方图上取锚点：lo = p1（墨迹参考）、hi = p75（纸面参考）
-//      —— 按**每张图自己的**墨/纸电平定标，不再假设绝对灰度；hi-lo<16 时兜底 16
-//   ③ t = clamp((g-lo)/(hi-lo), 0, 1)，out = 255·t^γ（γ 随档位/滑杆：
-//      增亮 0.7+0.6s、增强 1.1+1.0s、黑白 1.4+1.4s；s=0.5 ⇒ 1.0 / 1.6 / 2.1）
-//   ④ 低对比支路不做锐化：实测 enhance 0.10 锐化令平均置信 0.826→0.785（放大纸纹/白晕）
-//   ⑤ 实现走 2048 项 LUT + 线性插值（等价实现，不逐像素 Math.pow；D-233 同口径）
-// ⛔ 不用于 gray（思傅 12-17：灰度感觉可以；零改动）
-// ⛔ 高对比图（lowF=0）仍走原链（D-265/D-258/D-267 参数按高对比标定，实测未退化）
-// 实测（同一低对比样张 828×1171，入库 q80 WebP 后过 PPSV3，夹具 M200）：
-//   原图 7 题 539 字 / 0.824；旧 enhance 6 题 456 字 / 0.713 ⇒ 新 enhance 7 题 558 字 / 0.815
-//   （顶题恢复「若a为整数…不等式组」）；旧 brighten 526/0.772 ⇒ 新 561/0.818；
-//   旧 bw 517/0.712 ⇒ 新 564/0.819。正常高对比样张（1050×1409）各档仍 4 题不变。
+//   旧链（固定文档曲线 222 + D-267 加成）把浅墨洗淡，整行题号被洗掉（第 5、6 题合并）。
+// D-286 初版：lo=p1 / hi=p75 做线性定标 + γ ⇒ PP-StructureV3 召回恢复（7 项/5 框），
+//   但 12-20 思傅真机复测发现两处缺陷：
+//     ① **纸面发脏**：hi=p75 意味着只有 25% 像素能到 255，约 75% 纸面落在 200–254 灰带
+//        （本样张实测 ≥250 仅 45.0%，200–249 占 48.9%）⇒ 全页灰云/像揉皱的纸；
+//     ② **增亮漏顶题**：降采样 display.webp 上顶题浅墨 OCR 崩坏（无中文 ⇒ 卷首兜底框不成立），
+//        自动分题页面只显示 4 框、最上面第 1 题无框。
+// D-287 处置（仅 lowF>0 且 preset ≠ gray 的支路）：
+//   ① 低对比三档归一化强度用 0.78（D-255 允许上界；仅 lowF>0 且非 gray，gray 与高对比原链
+//      仍 0.65 一字不动 —— D-234/D-258 依据不变）
+//   ② 白场改取「纸面直方图众数（中位 ±25 内峰值）− 9」而非 p75；黑场仍取 lo=p1；
+//      归一化后纸面主峰 ~235–236 ⇒ 白场 ~226–227，≥220 的纸面全部压纯白；
+//   ③ t=clamp((g-lo)/(white-lo),0,1)，out=255·t^γ（2048 项 LUT + gammaLutApply）：
+//      增亮 0.75+1.0s、增强 1.1+1.0s、黑白 1.4+1.4s（s=0.5 ⇒ 1.25 / 1.6 / 2.1）；
+//   ④ 低对比支路不做锐化（实测锐化放大纸纹/白晕）；⑤ 兜底跨度 16 防全图同色除零。
+// ⛔ 不用于 gray（思傅 12-17：灰度感觉可以；零改动）；⛔ 高对比图（lowF=0）仍走原链（逐字节不变）
+// 实测（同一 828×1171 低对比样张，original q80 → display q80 双重入库编码后生产 PPSV3 + 框解析）：
+//   D-286：增亮 7 项但顶题 OCR 崩坏 ⇒ 只 4 框（顶题无框）；enhance 5 框但 ≥250 仅 36.1%；
+//   D-287：增亮 7 项 582 字 5 框（顶题恢复）/ 增强 7 项 558 字 5 框 / 黑白 7 项 554 字 5 框；
+//     三档 ≥250 约 91.6–91.9%、200–249 仅 2.1–2.5%（D-286 为 45.0% / 48.9%）。
+// 正常高对比样张（1050×1409）lowF=0，各档仍 4 题不变（零回归）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** D-286 自适应色阶：墨迹参考分位（p1） */
+/** D-286/D-287 自适应色阶：墨迹参考分位（p1 ⇒ 黑场） */
 export const LOW_DOC_LO_PCT = 0.01
-/** D-286 自适应色阶：纸面参考分位（p75） */
-export const LOW_DOC_HI_PCT = 0.75
+/** D-287 白场：纸面直方图众数减去该余量（归一化后纸面主峰之下的肩部压白） */
+export const LOW_DOC_WHITE_MARGIN = 9
+/** D-287 纸面众数搜索半径（围绕 p50 ± 该值） */
+export const LOW_DOC_MODE_RADIUS = 25
 /** D-286 锚点最小跨度（防全图同色时除零） */
 export const LOW_DOC_MIN_SPAN = 16
-/** D-286 增亮档 gamma：0.7 + 0.6·s（s=0.5 ⇒ 1.0） */
-export const LOW_DOC_BRIGHTEN_GAMMA_BASE = 0.7
-export const LOW_DOC_BRIGHTEN_GAMMA_SLOPE = 0.6
+/** D-287 低对比支路归一化强度（仅在 lowF>0 且非 gray；D-255 上界 0.78） */
+export const LOW_DOC_ILLUM_STRENGTH = 0.78
+/** D-287 增亮档 gamma：0.75 + 1.0·s（s=0.5 ⇒ 1.25） */
+export const LOW_DOC_BRIGHTEN_GAMMA_BASE = 0.75
+export const LOW_DOC_BRIGHTEN_GAMMA_SLOPE = 1.0
 /** D-286 增强档 gamma：1.1 + 1.0·s（s=0.5 ⇒ 1.6） */
 export const LOW_DOC_ENHANCE_GAMMA_BASE = 1.1
 export const LOW_DOC_ENHANCE_GAMMA_SLOPE = 1.0
@@ -539,8 +544,8 @@ export const LOW_DOC_BW_GAMMA_BASE = 1.4
 export const LOW_DOC_BW_GAMMA_SLOPE = 1.4
 
 /**
- * D-286 低对比图自适应文档色阶：按图内直方图分位定标（lo=p1 / hi=p75），
- * 输出 255·clamp((g-lo)/(hi-lo))^γ 的灰阶。只由 applyPresetPixels 的 lowF>0 分支调用。
+ * D-286/D-287 低对比图自适应文档色阶：黑场 lo=p1，白场=纸面众数−9（D-287），
+ * 输出 255·clamp((g-lo)/(white-lo))^γ 的灰阶。只由 applyPresetPixels 的 lowF>0 分支调用。
  */
 export function applyLowContrastDocTone(
   d: Uint8ClampedArray,
@@ -568,8 +573,22 @@ export function applyLowContrastDocTone(
     return 255
   }
   const lo = at(LOW_DOC_LO_PCT)
-  let hi = at(LOW_DOC_HI_PCT)
-  if (hi - lo < LOW_DOC_MIN_SPAN) hi = lo + LOW_DOC_MIN_SPAN
+  // D-287：白场取纸面直方图众数（中位 ±25 内峰值）− 9 ⇒ 纸面整体压纯白，消掉灰云/揉皱纹理
+  const p50 = at(0.5)
+  let mode = p50
+  let best = 0
+  const m0 = Math.max(0, p50 - LOW_DOC_MODE_RADIUS)
+  const m1 = Math.min(255, p50 + LOW_DOC_MODE_RADIUS)
+  for (let v = m0; v <= m1; v++) {
+    if (hist[v] > best) {
+      best = hist[v]
+      mode = v
+    }
+  }
+  let white = mode - LOW_DOC_WHITE_MARGIN
+  if (white > 255) white = 255
+  if (white - lo < LOW_DOC_MIN_SPAN) white = lo + LOW_DOC_MIN_SPAN
+  if (white > 255) white = 255
   const gamma = preset === 'enhance'
     ? LOW_DOC_ENHANCE_GAMMA_BASE + slider * LOW_DOC_ENHANCE_GAMMA_SLOPE
     : preset === 'bw'
@@ -580,7 +599,7 @@ export function applyLowContrastDocTone(
     const t = i / GAMMA_LUT_SIZE
     lut[i] = 255 * Math.pow(t, gamma)
   }
-  const span = hi - lo
+  const span = white - lo > 0 ? white - lo : 1
   for (let i = 0; i < n; i++) {
     let t = (g[i] - lo) / span
     if (t < 0) t = 0
@@ -728,7 +747,7 @@ export function applyPresetPixels(
   // 🔴 D-286（2026-12-19）：低对比图（lowF>0）三档改走自适应文档色阶（取代 D-267 加性加成）
   if (preset === 'brighten') {
     if (lowF > 0) {
-      normalizeIllumination(d, w, h, 0.65, ILLUM_ADAPTIVE)
+      normalizeIllumination(d, w, h, LOW_DOC_ILLUM_STRENGTH, ILLUM_ADAPTIVE)
       applyLowContrastDocTone(d, n, w, h, 'brighten', slider)
       return
     }
@@ -753,7 +772,9 @@ export function applyPresetPixels(
   //    重阴影真实图三档字符数 614→619 / 607→609 / 609→612（铅笔笔迹未洗掉）。
   // ⛔ enhance 单独抬到 0.8/0.85 会被饱和吃掉极浅印刷行：实测 0.8 稳定漏
   //    「面积/1600/1200」整段（23/26，3 次重复一致）⇒ 不许为「更白」单独再抬 enhance。
-  const illumStrength = 0.65
+  // 🔴 D-287：低对比图（lowF>0）的非 gray 档改用 0.78（D-255 允许上界，纸面更干净）；
+  //   gray 与高对比图（lowF=0）仍严格 0.65，D-234/D-258 的参数依据一字不动。
+  const illumStrength = preset !== 'gray' && lowF > 0 ? LOW_DOC_ILLUM_STRENGTH : 0.65
   // 🔴 D-255（2026-12-13）保守版：平坦暗区自适应抬强度，上界 0.78。
   //    brighten/gray/bw 有压白曲线兜底（214 / 205 / 二值），才允许局部抬。
   // 🔴 D-258（2026-12-14）：enhance 也参与自适应 —— D-255 当时的排除理由

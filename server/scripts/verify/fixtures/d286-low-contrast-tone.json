@@ -1,15 +1,23 @@
 {
-  "note": "D-286 低对比样张（828x1171，原图 p5=156/p95=209/spread=53）经生产 PP-StructureV3 侧车的实测摘要；输出均入库 q80 WebP 后输入。仅作单张样本方向，不代表召回率。",
+  "note": "D-286→D-287 低对比样张（828×1171，原图 p5=156/p95=209/spread=53）经生产 PP-StructureV3 侧车 + 后端框解析实测摘要；输出经 original q80 WebP → display q80 双重入库编码后输入。仅作单张样本方向，不代表召回率。",
   "original": { "items": 7, "chars": 539, "avgScore": 0.824 },
   "legacy": {
     "enhance": { "items": 6, "chars": 456, "avgScore": 0.713 },
     "brighten": { "items": 7, "chars": 526, "avgScore": 0.772 },
     "bw": { "items": 6, "chars": 517, "avgScore": 0.712 }
   },
-  "d286": {
-    "enhance": { "items": 7, "chars": 558, "avgScore": 0.815 },
-    "brighten": { "items": 7, "chars": 561, "avgScore": 0.818 },
-    "bw": { "items": 7, "chars": 564, "avgScore": 0.819 }
+  "d286Defect": {
+    "brighten": { "items": 7, "chars": 530, "avgScore": 0.793, "boxes": 4, "topBox": false },
+    "enhance": { "items": 7, "chars": 560, "avgScore": 0.814, "boxes": 5, "topBox": true },
+    "brightenWhite250Pct": 45.0,
+    "brightenGray200to249Pct": 48.9,
+    "enhanceWhite250Pct": 36.1,
+    "enhanceGray200to249Pct": 56.2
+  },
+  "d287": {
+    "brighten": { "items": 7, "chars": 582, "avgScore": 0.815, "boxes": 5, "topBox": true, "white250Pct": 91.89, "gray200to249Pct": 2.52 },
+    "enhance": { "items": 7, "chars": 558, "avgScore": 0.825, "boxes": 5, "topBox": true, "white250Pct": 91.79, "gray200to249Pct": 2.31 },
+    "bw": { "items": 7, "chars": 554, "avgScore": 0.847, "boxes": 5, "topBox": true, "white250Pct": 91.64, "gray200to249Pct": 2.13 }
   },
   "normalControl": { "items": 4, "chars": 484, "avgScore": 0.863 },
   "legacyNormalControl": { "items": 4 }

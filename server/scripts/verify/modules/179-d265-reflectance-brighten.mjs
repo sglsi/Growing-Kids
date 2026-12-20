@@ -87,8 +87,8 @@ m.test('A3 仅 brighten 走反射率链（常规图）；低对比图 D-286 先�
   const j = s.indexOf("if (preset === 'gray')", i)
   c.ok(i > 0 && j > i, '找不到 brighten 早退分支（结构变了要同步本断言）')
   const branch = s.slice(i, j)
-  c.ok(/if \(lowF > 0\) \{[\s\S]{0,160}normalizeIllumination\(d, w, h, 0\.65, ILLUM_ADAPTIVE\)[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(branch),
-    '🔴 D-286：低对比图明确早退走「归一化 + 自适应文档色阶」（取代 D-267 加性加成，灰度不动）')
+  c.ok(/if \(lowF > 0\) \{[\s\S]{0,160}normalizeIllumination\(d, w, h, LOW_DOC_ILLUM_STRENGTH, ILLUM_ADAPTIVE\)[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(branch),
+    '🔴 D-286/287：低对比图按 LOW_DOC_ILLUM_STRENGTH(0.78) 归一化后早退走自适应文档色阶（取代 D-267 加性加成，灰度不动）')
   c.ok(/applyReflectanceBrighten\(d, n, w, h, slider, lowMix\)/.test(branch),
     '🔴 D-265：常规图（lowF=0，lowMix=0）仍走 applyReflectanceBrighten，输出逐字节不变')
   // 常规路径不得在反射率链之后再叠旧链（文档曲线/自适应）：
@@ -96,9 +96,9 @@ m.test('A3 仅 brighten 走反射率链（常规图）；低对比图 D-286 先�
   c.ok(!/applyDocumentCurve|stretchPercentileGray/.test(after),
     '⛔ brighten 常规路径不得再叠旧链文档曲线/百分位拉伸（旧链与新链会叠加）')
   // 其余三档保持旧链：共用前置段（brighten 早退之后、gray 分支之前）仍须有归一化调用
-  c.ok(/const illumStrength = 0\.65\b/.test(s) &&
+  c.ok(/const illumStrength = preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65/.test(s) &&
     /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
-    '🔴 gray/enhance/bw 仍必须共享前置 0.65 归一化（D-232/234/255/258 取证未动）')
+    '🔴 D-287：共用前置仅低对比非 gray 取 0.78，gray/高对比仍 0.65（D-232/234/255/258 取证未动）')
   const gray = s.slice(j, s.indexOf("if (preset === 'enhance')", j))
   c.ok(/stretchPercentileGray\(g, n\)/.test(gray) && /applyDocumentCurve\(g, n\)/.test(gray),
     'gray 档仍走 stretchPercentileGray + 默认文档曲线（未动）')

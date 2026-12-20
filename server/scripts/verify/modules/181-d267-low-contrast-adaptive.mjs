@@ -112,8 +112,8 @@ m.test('A3 接线：门控在归一化前计算，D-286 低对比支路接管（
   c.ok(/const lowMix = lowF \* Math\.min\(1, slider \* 2\)/.test(s),
     'lowMix 仍由 lowF × min(1, slider×2) 计算')
   // D-286：低对比图不再走 D-267 加性加成，而是早退走自适应文档色阶（brighten / enhance+bw 两处）
-  c.ok(/if \(preset === 'brighten'\) \{\s*if \(lowF > 0\) \{[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(s),
-    'D-286：低对比 brighten 必须早退走 applyLowContrastDocTone（不再走 D-267 加性项）')
+  c.ok(/if \(preset === 'brighten'\) \{\s*if \(lowF > 0\) \{[\s\S]{0,160}normalizeIllumination\(d, w, h, LOW_DOC_ILLUM_STRENGTH, ILLUM_ADAPTIVE\)[\s\S]{0,160}applyLowContrastDocTone\(d, n, w, h, 'brighten', slider\)[\s\S]{0,40}return/.test(s),
+    'D-286/287：低对比 brighten 必须按 LOW_DOC_ILLUM_STRENGTH(0.78) 归一化后早退走 applyLowContrastDocTone')
   c.ok(/if \(lowF > 0\) \{\s*applyLowContrastDocTone\(d, n, w, h, preset, slider\)\s*return\s*\}/.test(s),
     'D-286：低对比 enhance/bw 必须走 applyLowContrastDocTone（不锐化）')
   const gi = s.indexOf("if (preset === 'gray')")
@@ -141,7 +141,7 @@ m.test('A4 公式：brighten gamma 乘性 / bw 三项加性 / enhance 对比加�
     'enhance 对比 a 须带 0.15·lowMix 加性项')
 })
 
-m.test('B1 真跑：门控值 + 低对比走 D-286 自适应文档色阶 / 常规与白底保持 D-265', (c) => {
+m.test('B1 真跑：门控值 + 低对比走 D-287 自适应文档色阶（0.78）/ 常规与白底保持 D-265', (c) => {
   const P = loadTs(TRUTH, 'preset-pixels.cjs')
   c.eq(typeof P.lowContrastFactor, 'function', 'lowContrastFactor 须导出')
   c.eq(typeof P.applyReflectanceBrighten, 'function', 'applyReflectanceBrighten 须导出')
@@ -163,7 +163,7 @@ m.test('B1 真跑：门控值 + 低对比走 D-286 自适应文档色阶 / 常�
   const illum = { maxStrength: 0.78, darkRatio: 0.60, flatLimit: 0.40, gainMax: 2.6 }
   const ref = (img, preset, s) => {
     const dRef = new Uint8ClampedArray(img)
-    P.normalizeIllumination(dRef, w, h, 0.65, illum)
+    P.normalizeIllumination(dRef, w, h, 0.78, illum)
     P.applyLowContrastDocTone(dRef, n, w, h, preset, s)
     return dRef
   }
@@ -171,7 +171,7 @@ m.test('B1 真跑：门控值 + 低对比走 D-286 自适应文档色阶 / 常�
     const d = new Uint8ClampedArray(low)
     P.applyPresetPixels(d, n, w, h, preset, 'medium', s)
     c.ok(samePixels(d, ref(low, preset, s)),
-      `低对比图 f=1 ⇒ ${preset}(s=${s}) 须等价于 normalizeIllumination + applyLowContrastDocTone（D-286）`)
+      `低对比图 f=1 ⇒ ${preset}(s=${s}) 须等价于 normalizeIllumination(0.78) + applyLowContrastDocTone（D-287）`)
   }
   // 与 D-267 旧加性路径不同（证明确实换链，不是叠在旧路径上）
   const dLowOld = new Uint8ClampedArray(low)

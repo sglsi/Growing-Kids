@@ -46,9 +46,8 @@ const stripComments = (src) =>
 
 m.test('A1 真源：brighten 用 0.65 归一化力度（D-234 起三档统一 0.65）', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const illumStrength = (?:preset === 'brighten' \? 0\.65 : 0\.5|0\.65)/.test(s),
-    '🔴 D-232/D-234：brighten 必须 0.65 —— 消块状阴影；' +
-    '其余档自 D-234 起同样 0.65（见 M168），⛔ 不许退回 0.5')
+  c.ok(/const illumStrength = (?:preset === 'brighten' \? 0\.65 : 0\.5|0\.65|preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65)/.test(s),
+    '🔴 D-232/D-234：brighten 常规链 0.65 —— 消块状阴影；D-287 起低对比非 gray 支路用 LOW_DOC_ILLUM_STRENGTH(0.78)，gray/高对比仍 0.65，⛔ 不许退回 0.5')
   c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
     '前置归一化必须吃这个按档力度变量（D-255 起还带 adaptive 参数），而不是写死 0.5')
 })
@@ -78,7 +77,7 @@ m.test('B1 brighten 由 D-265 反射率链接管（旧 214 文档曲线已退场
 
 m.test('C1 前端生成副本必须同步按档力度', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/const illumStrength = (?:preset === 'brighten' \? 0\.65 : 0\.5|0\.65)/.test(s) &&
+  c.ok(/const illumStrength = (?:preset === 'brighten' \? 0\.65 : 0\.5|0\.65|preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65)/.test(s) &&
     /normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s),
     '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；' +
     '两边力度不同 = 手机预览与后端成品又一次分裂')

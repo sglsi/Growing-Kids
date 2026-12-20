@@ -55,10 +55,12 @@ const stripComments = (src) =>
 
 m.test('A1 真源：三档统一 0.65，⛔ 不许退回按档 0.5', (c) => {
   const s = stripComments(read(TRUTH))
-  c.ok(/const illumStrength = 0\.65\b/.test(s),
-    '🔴 D-234：必须统一 `const illumStrength = 0.65` —— 灰度/黑白/增强的黑块就是 0.5 拉不平原图梯度')
+  c.ok(/const illumStrength = preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65\b/.test(s),
+    '🔴 D-234/D-287：gray 与高对比图（lowF=0）必须保持 0.65（黑块就是 0.5 拉不平原图梯度）；仅低对比非 gray 支路取 LOW_DOC_ILLUM_STRENGTH')
+  c.ok(/export const LOW_DOC_ILLUM_STRENGTH = 0\.78\b/.test(s),
+    'D-287：低对比支路归一化强度 0.78（D-255 上界，不得 ≥0.8）')
   c.ok(!/illumStrength\s*=\s*preset\s*===/.test(s),
-    '⛔ 不许再按档分流（`preset === ... ? ... : 0.5`）；D-234 实测三档统一 0.65 后 OCR 零劣化')
+    '⛔ 不许再按档分流到 0.5；D-234 实测统一 0.65 后 OCR 零劣化')
 })
 
 m.test('A2 ⛔ enhance 不许单独抬到 ≥0.8（饱和会吃掉极浅印刷行）', (c) => {
@@ -72,7 +74,7 @@ m.test('A2 ⛔ enhance 不许单独抬到 ≥0.8（饱和会吃掉极浅印刷�
 
 m.test('B1 前端生成副本必须同步（手机预览与后端同一力度）', (c) => {
   const s = stripComments(read(FRONT))
-  c.ok(/const illumStrength = 0\.65\b/.test(s),
+  c.ok(/const illumStrength = preset !== 'gray' && lowF > 0 \? LOW_DOC_ILLUM_STRENGTH : 0\.65\b/.test(s),
     '🔴 D-200：前端副本由 sync-preset-pixels.mjs 生成；副本落后 = 预览与成品分裂')
   c.ok(/normalizeIllumination\(d, w, h, illumStrength, illumAdaptive\)/.test(s), '调用点必须吃该变量')
 })
