@@ -31,9 +31,11 @@ import { measureImageSize } from '@/lib/image-measure'
 import { collectDocxImages, dedupeImageKeys } from '@/lib/recognize-image-keys'
 // D-288 / P-129：录入页功能切换（裁剪与调整内切换 / 顶部 Tab 切功能）「图跟着走」的纯决策
 import { planEditorFlowSwitch, planModeTabCarry, type FlowMode, type EditorFlowSlot } from '@/lib/recognize-mode-handoff'
-// D-281：「自动分题」页分题框分组（纯函数）；D-283：叠加层坐标/换算统一到同一真源
-import { buildDraftBoxGroups, boxToCropRect, rect01ToBox, boxToRect01, circledNumber } from '@/lib/question-box-groups'
-import type { BoxRect } from '@/lib/question-box-groups'
+// D-281：「自动分题」页分题框分组（纯函数）；D-283：叠加层坐标/换算统一到同一真源；D-293：分段框
+import {
+  buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects, rect01ToBox, boxToRect01, circledNumber,
+  type BoxRect, type DraftBoxGroup, type BoxSegment,
+} from '@/lib/question-box-groups'
 import { CheckDot } from '@/components/selection-bar'
 import AutoSplitBoard, { type AutoGroupAction } from '@/components/auto-split-board'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
@@ -865,14 +867,51 @@ export default function RecognizePage() {
   }
 
   /**
+   * D-293：自动分题按本题分段框裁图（一次请求）——单段沿用旧单框裁图（同页来源 URL），
+   * 跨栏/跨页多段则把各段归一化框 + 各自页来源 URL 交后端逐段裁剪并纵向拼接；
+   * 同组分段结果走内存缓存（key 含页下标与各段框），看大图/裁出题图/存入共用。
+   * D-282（R8）：裁图一律 temp: true（临时对象，未保存 24h 孤儿回收），未保存前不留永久孤儿。
+   */
+  const cropAutoGroupOnce = async (
+    group: Pick<DraftBoxGroup, 'box' | 'segments'>,
+  ): Promise<{ crop: { key: string; url: string }; cacheKey: string }> => {
+    const segments: BoxSegment[] = Array.isArray(group.segments) && group.segments.length
+      ? group.segments
+      : [{ box: group.box, page_index: 0 }]
+    const cacheKey = segmentsCropKey(segments)
+    const cached = autoCropCacheRef.current.get(cacheKey)
+    if (cached) return { crop: cached, cacheKey }
+    const dims = segments.map((s) => autoPages[s.page_index]?.page || (s.page_index === 0 ? autoPage : undefined))
+    const urls = segments.map((s) => autoPages[s.page_index]?.sourceUrl || (s.page_index === 0 ? autoSourceUrl : ''))
+    const rects = segmentsToCropRects(segments, dims)
+    if (!rects) throw new Error('本题框位置不完整，暂不能裁图，请重新分题')
+    if (rects.some((_, i) => !urls[i])) throw new Error('来源图未就绪，请重新分题后再试')
+    const res = rects.length === 1
+      ? await cropBoxHighRes({ image_url: urls[0], box: rects[0].rect, temp: true })
+      : await cropBoxHighRes({
+          segments: rects.map((r, i) => ({ image_url: urls[i], box: r.rect })),
+          temp: true,
+        })
+    if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
+    const crop = { key: res.key, url: res.url }
+    autoCropCacheRef.current.set(cacheKey, crop)
+    return { crop, cacheKey }
+  }
+
+  /**
    * D-282 / P-123（P2 手动拖拽纠框）：把手动调整后的框写回同组全部成员（保持相同坐标 = 仍同框同序号），
    * 清掉旧框的裁图缓存；「看大图 / 裁出题图」按新框裁图。只改框，不动 OCR 文字、不重跑识别。
    * D-283：按当前页取分组（多页不同页可能有相同坐标，不能跨页合并），页内校验用当前页尺寸。
+   * D-293：跨栏/跨页分段框不做整体拖动（由看板隐藏手势层）；这里仍做防御性拒收，避免破坏分段。
    */
   const handleAutoAdjustBox = (gi: number, box: BoxRect) => {
     const groups = buildDraftBoxGroups(drafts, autoActivePage)
     const group = groups[gi]
     if (!group) return
+    if (group.segments.length > 1) {
+      Taro.showToast({ title: '本题跨栏/跨页已分段框选，请用「调整题图」精修', icon: 'none' })
+      return
+    }
     const next: BoxRect = {
       x0: Math.round(box.x0),
       y0: Math.round(box.y0),
@@ -882,7 +921,7 @@ export default function RecognizePage() {
     if (!(next.x1 > next.x0 && next.y1 > next.y0)) return
     if (!(next.x0 >= 0 && next.y0 >= 0 && next.x1 <= (autoPage?.w || 0) && next.y1 <= (autoPage?.h || 0))) return
     const idxSet = new Set(group.members)
-    autoCropCacheRef.current.delete(`${autoActivePage}:${group.box.x0},${group.box.y0},${group.box.x1},${group.box.y1}`)
+    autoCropCacheRef.current.delete(segmentsCropKey(group.segments))
     const oldAny = groups.some((g, i) => i !== gi && g.box.x0 === next.x0 && g.box.y0 === next.y0 && g.box.x1 === next.x1 && g.box.y1 === next.y1)
     if (oldAny) {
       // 与另一组框完全重合会合并成一组：不静默吞并，提示往回挪一点
@@ -960,26 +999,14 @@ export default function RecognizePage() {
       })
       return
     }
-    // crop / preview / refine：按页像素框归一化 → 后端高分裁图（来源图 URL 用当前页上传的图）
+    // crop / preview / refine：按各段页像素框归一化 → 后端高分裁图（跨栏/跨页分段逐段裁后纵向拼接）
     if (!autoPage || !autoSourceUrl) {
       Taro.showToast({ title: '来源图未就绪，请重新分题后再试', icon: 'none' })
       return
     }
-    const rect = boxToCropRect(group.box, autoPage)
-    if (!rect) {
-      Taro.showToast({ title: '本题框位置不完整，暂不能裁图，请重新分题', icon: 'none' })
-      return
-    }
     try {
-      const cacheKey = `${autoActivePage}:${group.box.x0},${group.box.y0},${group.box.x1},${group.box.y1}`
-      let crop = autoCropCacheRef.current.get(cacheKey)
-      if (!crop) {
-        // D-282（R8）：自动分题的裁图可能是「只看 / 最后没保存」⇒ temp 临时对象，保存题目时服务端转正，未保存由孤儿 GC 回收
-        const res = await cropBoxHighRes({ image_url: autoSourceUrl, box: rect, temp: true })
-        if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
-        crop = { key: res.key, url: res.url }
-        autoCropCacheRef.current.set(cacheKey, crop)
-      }
+      // D-293：分段题由各段自带页下标与框（单段题行为不变）；失败时给出框/来源图提示
+      const { crop, cacheKey } = await cropAutoGroupOnce(group)
       if (action === 'preview') {
         void Taro.previewImage({ urls: [crop.url], current: crop.url })
         return
@@ -991,7 +1018,7 @@ export default function RecognizePage() {
       }
       // 裁出题图：把裁出的本题图设为这组题（含同框小题）的题图
       const idxSet = new Set(group.members)
-      setDrafts((prev) => prev.map((d, i) => (idxSet.has(i) ? { ...d, question_image_keys: [crop!.key] } : d)))
+      setDrafts((prev) => prev.map((d, i) => (idxSet.has(i) ? { ...d, question_image_keys: [crop.key] } : d)))
       Taro.showToast({ title: '已裁出本题题图，存入收件箱时一并保存', icon: 'none' })
     } catch (e) {
       console.error('裁出题图失败', e)
@@ -2552,34 +2579,29 @@ export default function RecognizePage() {
           //    拆出的每道题只引用母卷（source_doc_id / source_image_key）。同一页只登记一次。
           const sourceRefByPage = new Map<number, { docId: string; key: string }>()
           for (const g of pickedGroups) {
-            const rootDraft = drafts[g.root]
-            const pageNoRaw = Number(rootDraft?.page_index ?? 0)
-            const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
-            const pageInfo = autoPages[pageNo]
-            const pageDim = pageInfo?.page
-            const srcUrl = pageInfo?.sourceUrl || autoSourceUrl
-            if (!pageDim || !srcUrl) throw new Error('来源图未就绪，请重新分题后再试')
-            const srcKey = pageInfo?.sourceKey || ''
-            if (srcKey && !sourceRefByPage.has(pageNo)) {
-              const doc = await createLibrarySource({
-                file_key: srcKey,
-                name: `母卷 · ${new Date().toISOString().slice(0, 10)} 第${pageNo + 1}页`,
-                ...(pageDim.w ? { width: pageDim.w } : {}),
-                ...(pageDim.h ? { height: pageDim.h } : {}),
-                mime_type: 'image/webp',
-              })
-              if (doc?.id) sourceRefByPage.set(pageNo, { docId: doc.id, key: srcKey })
+            // D-293：本题涉及的全部来源页（跨栏 1 页 / 跨页多页；按分段顺序去重）都登记母卷，
+            // 题图按分段框逐段裁出并纵向拼接；主来源引用首段所在页。
+            const segPages: number[] = []
+            for (const s of g.segments) if (!segPages.includes(s.page_index)) segPages.push(s.page_index)
+            if (!segPages.length) segPages.push(0)
+            for (const pageNo of segPages) {
+              const pageInfo = autoPages[pageNo]
+              const pageDim = pageInfo?.page || (pageNo === 0 ? autoPage : undefined)
+              const srcUrl = pageInfo?.sourceUrl || (pageNo === 0 ? autoSourceUrl : '')
+              const srcKey = pageInfo?.sourceKey || ''
+              if (!pageDim || !srcUrl) throw new Error('来源图未就绪，请重新分题后再试')
+              if (srcKey && !sourceRefByPage.has(pageNo)) {
+                const doc = await createLibrarySource({
+                  file_key: srcKey,
+                  name: `母卷 · ${new Date().toISOString().slice(0, 10)} 第${pageNo + 1}页`,
+                  ...(pageDim.w ? { width: pageDim.w } : {}),
+                  ...(pageDim.h ? { height: pageDim.h } : {}),
+                  mime_type: 'image/webp',
+                })
+                if (doc?.id) sourceRefByPage.set(pageNo, { docId: doc.id, key: srcKey })
+              }
             }
-            const rect = boxToCropRect(g.box, pageDim)
-            if (!rect) throw new Error('本题框位置不完整，请重新分题后再试')
-            const cacheKey = `${pageNo}:${g.box.x0},${g.box.y0},${g.box.x1},${g.box.y1}`
-            let crop = autoCropCacheRef.current.get(cacheKey)
-            if (!crop) {
-              const res = await cropBoxHighRes({ image_url: srcUrl, box: rect, temp: true })
-              if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
-              crop = { key: res.key, url: res.url }
-              autoCropCacheRef.current.set(cacheKey, crop)
-            }
+            const { crop } = await cropAutoGroupOnce(g)
             cropKeys.push(crop.key)
           }
           const payloads: CreateTimelinePayload[] = pickedGroups.map((g, gi) => {
@@ -2587,7 +2609,7 @@ export default function RecognizePage() {
             const ocrText = [...new Set(
               g.members.map((i) => String(drafts[i]?.question_content || '').trim()).filter(Boolean),
             )].join('\n')
-            const pageNoRaw = Number(d?.page_index ?? 0)
+            const pageNoRaw = Number(g.segments[0]?.page_index ?? d?.page_index ?? 0)
             const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
             const srcRef = sourceRefByPage.get(pageNo)
             return {
@@ -3807,6 +3829,7 @@ export default function RecognizePage() {
             <AutoSplitBoard
               imageSrc={autoImage}
               page={autoPage}
+              pageIndex={autoActivePage}
               groups={autoPage ? autoPageGroups : []}
               groupNumbers={autoGroupNumbers}
               activeGroup={autoGroupIdx}

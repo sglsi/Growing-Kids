@@ -26,6 +26,19 @@ export interface ErrorAnalysis {
   sbert?: number
 }
 
+/**
+ * D-293：跨栏/跨页题的**分段框**（每段为独立矩形，坐标是 `page_index` 那一页的页像素）。
+ * 阅读顺序即数组顺序；自动分题裁图时逐段裁出后纵向拼接为一张题图。
+ */
+export interface RecognizedBoxSegment {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+  /** 所在页下标（0 起，对应 `pages[i]` 或单图第 0 页） */
+  page_index?: number
+}
+
 export interface RecognizedItem {
   question_content: string
   wrong_answer: string
@@ -74,6 +87,11 @@ export interface RecognizedItem {
    * 仅多图识别且有框时下发；单图缺省 = 0。
    */
   page_index?: number
+  /**
+   * D-293：跨栏/跨页题的分段框（按阅读顺序）。仅多段题下发；单段题省略，
+   * 旧字段 `box` 仍下发（同页多段为并集，跨页取首段）以兼容旧前端。
+   */
+  box_segments?: RecognizedBoxSegment[]
   /** P2：系统/用户判定（wrong=错题；供叠加视图颜色编码） */
   verdict?: 'wrong' | 'correct' | 'blank' | 'unknown'
   /** P1：规范题号标签（如 "预习案·Ⅱ.汉译英 18"；两节重号时可唯一指认题目） */

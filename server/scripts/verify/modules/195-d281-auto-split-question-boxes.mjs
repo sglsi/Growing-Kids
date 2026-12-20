@@ -237,8 +237,8 @@ m.test('A3 后端接线：逐题行归属、单图 page、box 回填、缓存 bo
   c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'D-283（R4）：VLM 切分结果须经 vlmOut 补近似框')
   const examCalls = (svc.match(/recognizeImages\(urls, EXAM_TASK, \{ withBoxes: true \}\)/g) || []).length
   c.ok(examCalls === 2, 'recognizeExam 与 recognizeExamByUrls 均须开启 withBoxes（实际 ' + examCalls + '）')
-  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v4' \}\)/g) || []).length
-  c.ok(extraCalls === 2, 'exam 缓存键须为 boxes-v4（D-283 升 boxes-v2；D-284 因 OCR 行按阅读序重排再升 boxes-v4）（实际 ' + extraCalls + '）')
+  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v5' \}\)/g) || []).length
+  c.ok(extraCalls === 2, 'exam 缓存键须为 boxes-v5（D-283 升 boxes-v2；D-284 因 OCR 行按阅读序重排再升 boxes-v4；D-293 分段框再升 boxes-v5）（实际 ' + extraCalls + '）')
   c.ok(/async recognizeExam\([\s\S]{0,260}page\?: \{ w: number; h: number \}[\s\S]{0,120}pages\?: Array<\{ w: number; h: number \}>/.test(svc),
     'recognizeExam 返回类型须带 page 与 pages')
 })
@@ -307,7 +307,7 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
   c.ok(/mode === 'auto' \? \(/.test(r) && /<AutoSplitBoard/.test(r), '须渲染 AutoSplitBoard 作为自动分题页')
 
   c.ok(/import AutoSplitBoard, \{ type AutoGroupAction \} from '@\/components\/auto-split-board'/.test(r), '须接入 AutoSplitBoard')
-  c.ok(/import \{ buildDraftBoxGroups, boxToCropRect, rect01ToBox, boxToRect01, circledNumber \} from '@\/lib\/question-box-groups'/.test(r), '须接入分题框纯函数')
+  c.ok(/import \{[\s\S]{0,200}buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects,[\s\S]{0,120}from '@\/lib\/question-box-groups'/.test(r), '须接入分题框纯函数（D-293：分段框 segmentsCropKey/segmentsToCropRects）')
   c.ok(/recognizeAutoSplit/.test(r) && /const runAutoSplit = async \(pathOrPaths\?: string \| string\[\]\)/.test(r), '须有 runAutoSplit（D-283：可传单张/多张）')
   c.ok(/void runAutoSplit\(path\)/.test(r), '选图/编辑确认后须直接自动分题（无需再点识别文字）')
   c.ok(/const handleAutoAction = async \(action: AutoGroupAction, gi: number\)/.test(r), '须有单题操作处理')
@@ -316,11 +316,11 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
   c.ok(/if \(action === 'toggle'\)[\s\S]{0,400}selected: !allSelected/.test(r), '选入/移出收件箱须作用于同框成员')
   c.ok(/if \(action === 'delete'\)[\s\S]{0,400}Taro\.showModal\([\s\S]{0,900}setAutoGroupIdx\(null\)/.test(r),
     '删除本题须确认并清理选中态')
-  c.ok(/cropBoxHighRes\(\{ image_url: autoSourceUrl, box: rect, temp: true \}\)/.test(r), '裁出题图/看大图须复用 crop-box 高分裁图（D-282：temp 临时对象，未保存不留孤儿）')
+  c.ok(/cropBoxHighRes\(\{ image_url: urls\[0\], box: rects\[0\]\.rect, temp: true \}\)/.test(r), '裁出题图/看大图须复用 crop-box 高分裁图（D-282：temp 临时对象，未保存不留孤儿；D-293：统一经 cropAutoGroupOnce）')
   c.ok(/action === 'preview'[\s\S]{0,160}Taro\.previewImage\(\{ urls: \[crop\.url\], current: crop\.url \}\)/.test(r),
     '看大图须走原生 previewImage（只查看）')
-  c.ok(/question_image_keys: \[crop!\.key\]/.test(r), '裁出题图须写回该组题目题图')
-  c.ok(/boxToCropRect\(group\.box, autoPage\)/.test(r), '裁图框须按页尺寸归一化')
+  c.ok(/question_image_keys: \[crop\.key\]/.test(r), '裁出题图须写回该组题目题图（D-293：cropAutoGroupOnce 无断言符号）')
+  c.ok(/segmentsToCropRects\(segments, dims\)/.test(r), '裁图框须按页尺寸逐段归一化（D-293）')
   c.ok(/groups=\{autoPage \? autoPageGroups : \[\]\}/.test(r), '无 page 时不显示叠加层（只画当前页分组）')
   c.ok(/autoCardStyle\(idx\)/.test(r) && /autoBoxLabel\(idx\)/.test(r), '自动分题页卡片须与选中框联动（高亮 + 同框序号）')
   c.ok(/autoImage\?: string/.test(read(RECOG)) && /autoPage\?: \{ w: number; h: number \}/.test(read(RECOG)),

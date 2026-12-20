@@ -19,7 +19,7 @@
 //   后端 ocr-struct：裸节标题（（二）/一、）不再并入上一题（单独断题不入题）；块首纯标点短噪点跳过。
 //   后端 ocr-item-box：composeBoxesFromGroups 版面文本块外扩（块内全部 OCR 行属于本题组时并入块 bbox，
 //     覆盖被漏检的顶题首行）；resolveQuestionBoxes 首项无题号但具题目特征（≥2 个选项行或 ≥3 行+数学符号+≥8 汉字）
-//     兜底成主题出框。exam 缓存升 boxes-v4。
+//     兜底成主题出框。exam 缓存升 boxes-v5。
 //   后端 timeline：content.ocr_text 落库（buildPayload）＋ 关键词检索（content->>ocr_text.ilike）＋
 //     withUrls 剥离（不随列表/详情返回）＋ GET /api/timeline/:id/ocr-text 按需取回。
 //   前端 recognize：自动分题有框时隐藏文字卡片/导出 Word/编辑文字入口；点「存入收件箱」逐框
@@ -104,7 +104,7 @@ const overlap = (a, b) => {
   return w * h
 }
 
-m.test('A1 后端接线：裸节标题断题 + 块首噪点跳过 + 版面块外扩/首项兜底 + 缓存 boxes-v4', (c) => {
+m.test('A1 后端接线：裸节标题断题 + 块首噪点跳过 + 版面块外扩/首项兜底 + 缓存 boxes-v5', (c) => {
   const st = code(STRUCT)
   const ib = code(ITEM_BOX)
   const svc = code(OCR_SVC)
@@ -120,8 +120,8 @@ m.test('A1 后端接线：裸节标题断题 + 块首噪点跳过 + 版面块外
   c.ok(/function looksLikeUnnumberedQuestion\(text: string\): boolean/.test(ib)
     && /kind === 'none' && i === 0 && groups\.length === 0 && looksLikeUnnumberedQuestion\(itemTextOf\(i\)\)/.test(ib),
     'resolveQuestionBoxes 须对无题号但具题目特征的卷首项兜底出框')
-  const v4 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v4' \}\)/g) || []).length
-  c.ok(v4 === 2 && !/boxes-v3/.test(svc), `exam 缓存键须升 boxes-v4（实际 ${v4} 处）`)
+  const v4 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v5' \}\)/g) || []).length
+  c.ok(v4 === 2 && !/boxes-v3/.test(svc), `exam 缓存键须升 boxes-v5（实际 ${v4} 处）`)
 })
 
 m.test('A2 第二轮实测样张重放：漏检顶题首行仍框出顶题，5 题 ↔ 5 框互不重叠、裸节标题不污染', async (c) => {
@@ -214,8 +214,9 @@ m.test('B1 前端：自动分题按框入库（裁图作题图、文字只作隐
   const b = code(BOARD)
   c.ok(/if \(mode === 'auto'\) \{\s*\n\s*const boxGroups = buildDraftBoxGroups\(drafts\)/.test(r),
     'handleSave 须在自动分题模式优先走按框入库')
-  c.ok(/cropBoxHighRes\(\{ image_url: srcUrl, box: rect, temp: true \}\)/.test(r),
-    '按框入库须逐框 cropBoxHighRes(temp:true) 裁出本题图')
+  c.ok(/const \{ crop \} = await cropAutoGroupOnce\(g\)/.test(r)
+    && /await cropBoxHighRes\(\{ image_url: urls\[0\], box: rects\[0\]\.rect, temp: true \}\)/.test(r),
+    '按框入库须逐组经 cropAutoGroupOnce（单段/多段分段拼接，全部 temp:true）裁出本题图')
   c.ok(/question_images: \[cropKeys\[gi\]\]/.test(r) && /question: '',[\s\S]{0,500}ocr_text: ocrText/.test(r),
     '每题的题面图须是框裁图，question 留空（不展示 OCR 文字），OCR 文字放 ocr_text 隐藏字段')
   c.ok(/figure_mode: 'whole' as const/.test(r), '按框入库须标 figure_mode=whole（整题图出卷）')
@@ -255,7 +256,7 @@ m.test('C1 台账与文档：P-126 / D-285 / 规则 04 / MEMORY / 手册 v2.5 / 
   c.ok(/D-285/.test(read(RULE04)), '规则 04 须记录 D-285')
   c.ok(/D-285/.test(read(MEMORY)), 'MEMORY.md 须记录 D-285')
   const srs = read(SRS03)
-  c.ok(/版本：v2\.[5-9]/.test(srs) && /\| v2\.5 \| 2026-12-19 \|/.test(srs), 'GK-SRS-03 须含 v2.5 变更记录（当前版本 ≥ v2.5，D-286 续升 v2.6）')
+  c.ok(/版本：v(?:2\.[5-9]|3\.\d+)/.test(srs) && /\| v2\.5 \| 2026-12-19 \|/.test(srs), 'GK-SRS-03 须含 v2.5 变更记录（当前版本 ≥ v2.5，D-286 续升 v2.6）')
   const md = read(MANUAL_MD)
   const html = read(MANUAL_HTML)
   c.ok(/按框.*入库|框内图片.*存为/.test(md), '说明书 md 须说明自动分题按框入库')

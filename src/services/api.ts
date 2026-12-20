@@ -1422,6 +1422,10 @@ export interface RecognizeResult {
   box?: { x0: number; y0: number; x1: number; y1: number }
   /** D-283 / P-124（多图/多页）：该题框所在页下标（0 起，对应返回的 pages[i]）；单图缺省 0 */
   page_index?: number
+  /**
+   * D-293：跨栏/跨页题的分段框（按阅读顺序；坐标属各自 page_index；单段题不下发）。
+   */
+  box_segments?: Array<{ x0: number; y0: number; x1: number; y1: number; page_index?: number }>
   /** P2：系统判定（wrong=错题；叠加视图颜色编码） */
   verdict?: 'wrong' | 'correct' | 'blank' | 'unknown'
   /** P1：规范题号标签（如 "预习案·Ⅱ.汉译英 18"） */
@@ -1457,6 +1461,7 @@ function normalizeItem(raw: RecognizeResult): RecognizeResult {
     stem: raw.stem || '',
     box: raw.box,
     page_index: typeof raw.page_index === 'number' ? raw.page_index : undefined,
+    box_segments: Array.isArray(raw.box_segments) ? raw.box_segments : undefined,
     verdict: raw.verdict,
     question_label: raw.question_label,
     figure_mode: raw.figure_mode,
@@ -1675,9 +1680,20 @@ export interface CropUploaded {
  * 调用方可直接当「已上传」结果用（无需再 uploadImage 二次上传）。
  */
 export async function cropBoxHighRes(params: {
-  image_url: string
-  box: { x: number; y: number; w: number; h: number }
+  /** 单框裁剪的来源图 URL；分段裁剪（segments）时可省略 */
+  image_url?: string
+  /** 单框裁剪的归一化框；分段裁剪（segments）时可省略 */
+  box?: { x: number; y: number; w: number; h: number }
   rotation?: number
+  /**
+   * D-293：跨栏/跨页题的分段裁剪。按数组顺序逐段裁出，后端纵向拼接为一张图；
+   * 每段可带自己的 image_url（多页分数来自各页来源图），缺省回退外层 image_url。
+   */
+  segments?: Array<{
+    image_url?: string
+    box: { x: number; y: number; w: number; h: number }
+    rotation?: number
+  }>
   /** D-282（R8）：true = 临时对象（未保存 24h 回收），保存题目时后端自动转正；缺省沿用正式入库 */
   temp?: boolean
 }): Promise<CropUploaded & { width: number; height: number }> {

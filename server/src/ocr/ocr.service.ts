@@ -421,6 +421,13 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         if (!b) continue
         struct.items[i].box = b
         if (multi) struct.items[i].page_index = res.boxPages?.[i] ?? 0
+        // D-293：跨栏/跨页题下发分段框（单段题不发，旧字段 box 照旧）
+        const segs = res.boxSegments?.[i]
+        if (segs && segs.length > 1) {
+          struct.items[i].box_segments = segs.map((s) => ({
+            x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1, page_index: s.page_index,
+          }))
+        }
       }
       return multi ? { ...base, pages: res.pages } : { ...base, page: res.pages[0] }
     }
@@ -445,6 +452,12 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         if (!b) continue
         items[i].box = b
         if (multi) items[i].page_index = res.boxPages?.[i] ?? 0
+        const segs = res.boxSegments?.[i]
+        if (segs && segs.length > 1) {
+          items[i].box_segments = segs.map((s) => ({
+            x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1, page_index: s.page_index,
+          }))
+        }
       }
       return multi ? { ...base, pages: res.pages } : { ...base, page: res.pages[0] }
     }
@@ -802,8 +815,8 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     force = false,
   ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
     if (!imageKeys?.length) throw new BadRequestException('image_keys 不能为空')
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）
-    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v4' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）
+    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v5' })
     if (ref) {
       const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
       if (hit) return hit
@@ -822,8 +835,8 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
   ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
     if (!urls?.length) throw new BadRequestException('urls 不能为空')
     void subjectId
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）
-    const ref = this.refsFor('exam', urls, { extra: 'boxes-v4' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）
+    const ref = this.refsFor('exam', urls, { extra: 'boxes-v5' })
     if (ref) {
       const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
       if (hit) return hit

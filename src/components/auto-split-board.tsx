@@ -33,6 +33,8 @@ const DRAG_START_PX = 4
 interface AutoSplitBoardProps {
   imageSrc: string
   page?: { w: number; h: number }
+  /** D-293：当前展示页下标（0 起）；多段题只画本页上的分段框 */
+  pageIndex?: number
   groups: DraftBoxGroup[]
   activeGroup: number | null
   /**
@@ -101,6 +103,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const {
     imageSrc,
     page,
+    pageIndex,
     groups,
     activeGroup,
     groupNumbers,
@@ -266,79 +269,90 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                 style={{ width: dispW, height: dispH, borderRadius: 8 }}
               />
               {canPlace
-                ? groups.map((g, gi) => {
+                ? groups.flatMap((g, gi) => {
                     const isActive = gi === activeGroup
-                    const liveBox = drag && drag.gi === gi ? drag.box : g.box
                     const dragging = !!drag && drag.gi === gi
-                    const left = Math.round(liveBox.x0 * sx)
-                    const top = Math.round(liveBox.y0 * sy)
-                    const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
-                    const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
-                    return (
-                      <View
-                        key={`box-${gi}`}
-                        onClick={(e) => {
-                          e?.stopPropagation?.()
-                          if (suppressClickRef.current) return
-                          onSelectGroup(gi)
-                        }}
-                        style={{
-                          position: 'absolute',
-                          left,
-                          top,
-                          width: w,
-                          height: h,
-                          borderWidth: isActive ? 2.5 : 1.5,
-                          borderStyle: 'solid',
-                          borderColor: isActive ? BRAND_TEXT : BRAND,
-                          backgroundColor: isActive
-                            ? dragging
-                              ? 'rgba(16, 185, 129, 0.18)'
-                              : 'rgba(16, 185, 129, 0.12)'
-                            : 'rgba(16, 185, 129, 0.05)',
-                          borderRadius: 4,
-                          boxSizing: 'border-box',
-                        }}
-                      >
-                        {/* 序号徽标（左上角） */}
+                    const pageNo = pageIndex ?? 0
+                    const allSegs = g.segments && g.segments.length
+                      ? g.segments
+                      : [{ box: g.box, page_index: pageNo }]
+                    const segs = allSegs.filter((s) => s.page_index === pageNo)
+                    const shown = segs.length ? segs : [{ box: g.box, page_index: pageNo }]
+                    return shown.map((seg, si) => {
+                      const liveBox = dragging && si === 0 && drag ? drag.box : seg.box
+                      const left = Math.round(liveBox.x0 * sx)
+                      const top = Math.round(liveBox.y0 * sy)
+                      const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
+                      const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
+                      return (
                         <View
+                          key={`box-${gi}-${si}`}
+                          onClick={(e) => {
+                            e?.stopPropagation?.()
+                            if (suppressClickRef.current) return
+                            onSelectGroup(gi)
+                          }}
                           style={{
                             position: 'absolute',
-                            left: 0,
-                            top: 0,
-                            minWidth: 20,
-                            height: 20,
-                            paddingLeft: 4,
-                            paddingRight: 4,
-                            display: 'flex',
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            backgroundColor: isActive ? BRAND : '#fff',
-                            borderWidth: 1,
+                            left,
+                            top,
+                            width: w,
+                            height: h,
+                            borderWidth: isActive ? 2.5 : 1.5,
                             borderStyle: 'solid',
-                            borderColor: BRAND_TEXT,
-                            borderRadius: 3,
+                            borderColor: isActive ? BRAND_TEXT : BRAND,
+                            backgroundColor: isActive
+                              ? dragging
+                                ? 'rgba(16, 185, 129, 0.18)'
+                                : 'rgba(16, 185, 129, 0.12)'
+                              : 'rgba(16, 185, 129, 0.05)',
+                            borderRadius: 4,
+                            boxSizing: 'border-box',
                           }}
                         >
-                          <Text
-                            className="block"
-                            style={{
-                              fontSize: 11,
-                              lineHeight: '18px',
-                              fontWeight: 600,
-                              color: isActive ? BRAND_FOREGROUND : BRAND_TEXT,
-                            }}
-                          >
-                            {circledNumber(groupNo(gi))}
-                          </Text>
+                          {/* 序号徽标（只标在本题第一段左上角） */}
+                          {si === 0 ? (
+                            <View
+                              style={{
+                                position: 'absolute',
+                                left: 0,
+                                top: 0,
+                                minWidth: 20,
+                                height: 20,
+                                paddingLeft: 4,
+                                paddingRight: 4,
+                                display: 'flex',
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: isActive ? BRAND : '#fff',
+                                borderWidth: 1,
+                                borderStyle: 'solid',
+                                borderColor: BRAND_TEXT,
+                                borderRadius: 3,
+                              }}
+                            >
+                              <Text
+                                className="block"
+                                style={{
+                                  fontSize: 11,
+                                  lineHeight: '18px',
+                                  fontWeight: 600,
+                                  color: isActive ? BRAND_FOREGROUND : BRAND_TEXT,
+                                }}
+                              >
+                                {circledNumber(groupNo(gi))}
+                              </Text>
+                            </View>
+                          ) : null}
                         </View>
-                      </View>
-                    )
+                      )
+                    })
                   })
                 : null}
-              {/* D-282 P2 手动纠框：仅选中框上有手势层（静态 catchMove 防滚动抢手势），拖动移动 / 四角改大小 */}
-              {active && activeGroup !== null && canAdjust
+              {/* D-282 P2 手动纠框：仅选中框上有手势层（静态 catchMove 防滚动抢手势），拖动移动 / 四角改大小。
+                  D-293：跨栏/跨页多段框不做整体拖动（避免把分段外接框拖坏），精修走「调整题图」。 */}
+              {active && activeGroup !== null && canAdjust && (active.segments?.length ?? 1) <= 1
                 ? (() => {
                     const liveBox = drag && drag.gi === activeGroup ? drag.box : active.box
                     const left = Math.round(liveBox.x0 * sx)
@@ -408,7 +422,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </Text>
           ) : groups.length > 0 ? (
             <Text className="block text-xs text-muted-foreground mt-2">
-              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 裁出题图按新框），框内是一整道题（含小题）
+              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 裁出题图按新框），框内是一整道题（含小题）。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：分段框可点选，暂不支持整体拖动，可用「调整题图」精修
             </Text>
           ) : (
             <Text className="block text-xs text-muted-foreground mt-2">

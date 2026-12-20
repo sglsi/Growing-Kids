@@ -204,12 +204,22 @@ export interface RecropWrongDto {
  * 前端按 1365 裁、后端可按页图原生分辨率（A4@3 ≈1786px）裁，绕开墙提清晰度。
  */
 export interface CropBoxDto {
-  /** 来源图公网 URL（docPages 渲染的页图 URL；自家 storage 会读 original） */
-  image_url: string
-  /** 归一化裁剪框（相对整图宽高，0~1；与 image-editor 的 crop 同口径） */
-  box: { x: number; y: number; w: number; h: number }
+  /** 来源图公网 URL（单框裁剪必填；分段裁剪可省略，由各分段自带 image_url） */
+  image_url?: string
+  /** 归一化裁剪框（相对整图宽高，0~1；与 image-editor 的 crop 同口径）；单框裁剪必填 */
+  box?: { x: number; y: number; w: number; h: number }
   /** 顺时针旋转角度（0/90/180/270）；源图若已烘焙旋转则为 0 */
   rotation?: number
+  /**
+   * D-293：跨栏 / 跨页题的分段裁剪。给了非空数组时按数组顺序逐段裁出，并在后端
+   * 纵向拼接为一张图（阅读顺序 = 数组顺序）；`image_url` 可缺省（单段用各段自己的）。
+   * 每段 `image_url` 缺省回退外层 `image_url`；单段框超过外层限制/无效整单失败。
+   */
+  segments?: Array<{
+    image_url?: string
+    box: { x: number; y: number; w: number; h: number }
+    rotation?: number
+  }>
   /**
    * D-282 / P-123（R8 风险处理）：true = 本次裁图只作「预览 / 待保存草稿」，
    * 走 `ingestTemp`（tmp/ 前缀、ref_count=0，24h 未被保存转正即由既有孤儿 GC 回收），

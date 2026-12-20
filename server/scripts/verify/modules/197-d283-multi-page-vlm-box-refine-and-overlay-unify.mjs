@@ -111,8 +111,8 @@ m.test('A1 后端接线：多图 page_index / pages 仅齐全时产 / boxes-v2 /
     && /const res = resolveVlmBoxes\(\{[\s\S]{0,200}items,[\s\S]{0,100}regions: loc\.text_regions,[\s\S]{0,80}layout: loc\.layout,[\s\S]{0,100}\.\.\.\(multi \? \{ pages: loc\.pages \} : \{ page: loc\.page \}\)/.test(svc),
     'VLM 语义切分路径须调 resolveVlmBoxes（R4）')
   c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'VLM 切分结果须经 vlmOut 补框')
-  const cacheV3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v4' \}\)/g) || []).length
-  c.ok(cacheV3 === 2 && !/boxes-v1/.test(svc), `exam 缓存键须升 boxes-v4（D-283 升 boxes-v2；D-284 重排 OCR 行后再升一版；实际 ${cacheV3} 处）`)
+  const cacheV3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v5' \}\)/g) || []).length
+  c.ok(cacheV3 === 2 && !/boxes-v1/.test(svc), `exam 缓存键须升 boxes-v5（D-283 升 boxes-v2；D-284 重排 OCR 行后再升一版；D-293 分段框升 boxes-v5；实际 ${cacheV3} 处）`)
 })
 
 m.test('A2 resolveQuestionBoxes 多页：按页归属、同坐标不同页各自成框、跨页不出框、图形块同页并入', async (c) => {
@@ -148,8 +148,12 @@ m.test('A2 resolveQuestionBoxes 多页：按页归属、同坐标不同页各自
   ]
   const metaX = { itemLines: [[0], [1]], lines: regionsX.map((r) => r.text) }
   const cross = resolveQuestionBoxes({ items: [q(0), q(1)], meta: metaX, regions: regionsX, pages: [pg, pg] })
-  c.ok(cross.boxes.length === 2 && cross.boxes.every((b) => b === null) && !cross.pages,
-    '跨页同组（大题+小题分落两页）不得拼坐标成框，须整组不出框')
+  c.ok(cross.boxes.length === 2 && cross.boxes.every((b) => b && b.y0 === 100 && b.y1 === 130)
+    && cross.boxPages.every((p) => p === 0)
+    && Array.isArray(cross.boxSegments) && cross.boxSegments.length === 2
+    && cross.boxSegments.every((sg) => Array.isArray(sg) && sg.length === 2
+      && sg[0].page_index === 0 && sg[1].page_index === 1 && sg[1].y0 === 140 && sg[1].y1 === 170),
+    'D-293：跨页同组须按页分段出框（boxSegments 两段各带 page_index＝0/1），boxes 只取首段不得跨页拼坐标')
 
   // A2.4 任一页尺寸非法 → 整批不出框
   const badPages = resolveQuestionBoxes({ items: [q(0), q(1), q(2)], meta, regions, pages: [pg, { w: 0, h: 100 }] })
@@ -229,7 +233,11 @@ m.test('A3 resolveVlmBoxes 近似框：锚点匹配、归一化、游标不复�
     regions: regionsX,
     pages: [pg, pg],
   })
-  c.ok(cross.boxes[0] === null && !cross.pages, '跨页命中行不得拼坐标成框')
+  c.ok(cross.boxes[0] && cross.boxes[0].y0 === 100 && cross.boxes[0].y1 === 130
+    && cross.boxSegments && cross.boxSegments[0] && cross.boxSegments[0].length === 2
+    && cross.boxSegments[0][0].page_index === 0 && cross.boxSegments[0][0].y1 === 130
+    && cross.boxSegments[0][1].page_index === 1 && cross.boxSegments[0][1].y0 === 140 && cross.boxSegments[0][1].y1 === 170,
+    'D-293：跨页命中行须分段出框（两段各带 page_index），不得拼坐标成单框')
   // 页尺寸非法 → 不出框
   const badPage = resolveVlmBoxes({ items: [{ question_content: '第2题 计算 1+1' }], regions, pages: [{ w: 0, h: 10 }] })
   c.ok(badPage.boxes[0] === null && !badPage.pages, '页尺寸非法不得出框')
@@ -367,9 +375,9 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
   c.ok(/groupNumbers=\{autoGroupNumbers\}/.test(r)
     && /const autoBoxLabel = \(idx: number\): string => \{[\s\S]{0,400}第 \$\{Number\.isFinite\(pageNo\) && pageNo >= 0 \? pageNo \+ 1 : 1\} 页 \$\{seq\}/.test(r),
     '多页时卡片序号须带「第 N 页」前缀')
-  c.ok(/const cacheKey = `\$\{autoActivePage\}:\$\{group\.box\.x0\},\$\{group\.box\.y0\},\$\{group\.box\.x1\},\$\{group\.box\.y1\}`/.test(r)
-    && /autoCropCacheRef\.current\.delete\(`\$\{autoActivePage\}:\$\{group\.box\.x0\}/.test(r),
-    '裁图缓存键须带当前页前缀')
+  c.ok(/const cacheKey = segmentsCropKey\(segments\)/.test(r)
+    && /autoCropCacheRef\.current\.delete\(segmentsCropKey\(group\.segments\)\)/.test(r),
+    '裁图缓存键须按分段（页+框）生成（D-293：segmentsCropKey，旧单段键格式兼容）')
 
   // 调整题图（完整 ImageEditor）
   c.ok(/if \(action === 'refine'\) \{[\s\S]{0,200}setAutoEditImg\(\{ members: group\.members\.slice\(\), gi, page: autoActivePage, cacheKey, url: crop\.url \}\)/.test(r),

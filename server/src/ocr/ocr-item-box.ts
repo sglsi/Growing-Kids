@@ -22,6 +22,14 @@
  *    （空白/标点归一后整行包含）顺序匹配到 OCR 行，只在严格递增、互不复用的前提下用
  *    命中行 union 出框；匹配不到 / 过短（< 4 字）/ 跨页 → 不出框（不编框、不拿相邻题顶替）。
  *  - 两种来源共用同一套 `composeBoxesFromGroups` 几何（补白/最小边/图形块并入/夹紧）。
+ *
+ * D-293：**跨栏 / 跨页题的分段框**（实测三栏页会把邻栏题框入）：
+ *  - 单页按 x 轴投影窄行检测栏间空白（≥max(8px,0.6% 页宽)、各栏宽≥12% 页宽且每栏≥2 行）得栏带，
+ *    行按水平重叠最大归栏（横跨≥2 栏者记为跨栏行留在当前段）；
+ *  - 组内行按阅读序逐行起段：换页或两行栏不同即另起段；版面文本块外扩只并入包含其行最多的分段；
+ *  - 多栏页图形块只并入同栏分段（防邻栏图块按 8% 页宽软并入把整题拉宽）；
+ *  - 输出 `boxSegments[]`（跨栏→同页多段，跨页→多页多段；单段为 null），旧 `boxes`/`boxPages` 兼容字段：
+ *    同页多段取并集、跨页取首段（绝不拼两页坐标）；前端/裁图按分段逐段裁并纵向拼成一张题图。
  */
 import type { LocalOcrLayoutBlock, LocalOcrTextRegion, RecognizedItem } from './ocr.types'
 import { isMajorKind, parseQuestionNumber } from './ocr-hierarchy'
@@ -37,6 +45,11 @@ export interface ItemBox {
   y0: number
   x1: number
   y1: number
+}
+
+/** D-293：跨栏/跨页题的分段框（页像素坐标 + 所在页下标） */
+export interface ItemBoxSegment extends ItemBox {
+  page_index: number
 }
 
 export type QuestionLineKind = 'section' | 'sub' | 'main' | 'none'
@@ -143,6 +156,8 @@ export interface ResolveQuestionBoxesResult {
   boxes: Array<ItemBox | null>
   /** 与 items 等长：box 所在页下标（0 起）；无框为 -1（D-283 多图/多页） */
   boxPages?: number[]
+  /** D-293：与 items 等长；跨栏/跨页题为按阅读顺序的分段框数组，单段题为 null */
+  boxSegments?: Array<ItemBoxSegment[] | null>
   /** 仅当页尺寸合法且至少产出一个框时返回，下标 = page_index */
   pages?: PageSize[]
   /** 兼容单图调用方：仅单页且产框时返回（= pages[0]） */
@@ -184,6 +199,135 @@ function overlapArea(a: ItemBox, b: ItemBox): number {
   return w * h
 }
 
+// ---------------- D-293：跨栏 / 跨页题的分段框 ----------------
+
+interface ColumnBand {
+  x0: number
+  x1: number
+}
+
+/**
+ * 单页分栏检测（保守）：把全部窄文本行投影到 x 轴，找**没有任何文本行覆盖**的纵向空白带
+ * （宽度 ≥ max(8px, 0.6% 页宽)）作为栏间空白；只有各栏宽度都 ≥ 12% 页宽、每栏至少 2 行才认定为多栏。
+ * 宽行（> 50% 页宽，如通栏标题/横表）不参与投影，避免通栏标题把栏间空白填平。
+ * 检测不到 / 条件不足 → 返回单栏（不切段，行为与旧版一致）。
+ */
+function detectColumns(
+  lineRects: Array<ItemBox | null>,
+  regions: LocalOcrTextRegion[],
+  page: PageSize,
+  pageIdx: number,
+): ColumnBand[] {
+  const full: ColumnBand = { x0: 0, x1: page.w }
+  const W = Math.max(1, Math.round(page.w))
+  const diff = new Int32Array(W + 2)
+  let first = W
+  let last = -1
+  let used = 0
+  for (let i = 0; i < regions.length; i++) {
+    if (pageOfRegion(regions, i) !== pageIdx) continue
+    const r = lineRects[i]
+    if (!r) continue
+    const rw = r.x1 - r.x0
+    if (rw <= 0 || rw > page.w * 0.5) continue
+    const a = Math.max(0, Math.min(W, Math.floor(r.x0)))
+    const b = Math.max(0, Math.min(W, Math.ceil(r.x1)))
+    if (b <= a) continue
+    diff[a]++
+    diff[b]--
+    used++
+    if (a < first) first = a
+    if (b > last) last = b
+  }
+  if (used < 4 || last - first < page.w * 0.4) return [full]
+  const minGap = Math.max(8, page.w * 0.006)
+  const cuts: Array<[number, number]> = []
+  let cov = 0
+  let z0 = -1
+  for (let x = first; x < last; x++) {
+    cov += diff[x]
+    if (cov === 0) {
+      if (z0 < 0) z0 = x
+    } else if (z0 >= 0) {
+      if (x - z0 >= minGap) cuts.push([z0, x])
+      z0 = -1
+    }
+  }
+  if (!cuts.length) return [full]
+  const rawBands: Array<[number, number]> = []
+  let start = 0
+  for (const [a, b] of cuts) {
+    rawBands.push([start, a])
+    start = b
+  }
+  rawBands.push([start, W])
+  const bands = rawBands.filter(([a, b]) => b - a > 0)
+  if (bands.length < 2) return [full]
+  const minBandW = page.w * 0.12
+  const counts = new Array<number>(bands.length).fill(0)
+  for (let i = 0; i < regions.length; i++) {
+    if (pageOfRegion(regions, i) !== pageIdx) continue
+    const r = lineRects[i]
+    if (!r || r.x1 - r.x0 > page.w * 0.5) continue
+    const cx = (r.x0 + r.x1) / 2
+    const bi = bands.findIndex(([a, b]) => cx >= a && cx <= b)
+    if (bi >= 0) counts[bi]++
+  }
+  for (let i = 0; i < bands.length; i++) {
+    if (bands[i][1] - bands[i][0] < minBandW || counts[i] < 2) return [full]
+  }
+  return bands.map(([a, b]) => ({ x0: a, x1: b }))
+}
+
+/**
+ * 行属于哪一栏：按水平重叠最大者；同时明显跨两栏（第二栏也重叠 ≥ 行宽 25%）→ -1（跨栏行，
+ * 不触发切段，仍留在当前段里）。不与任何栏重叠时按中心就近归属。
+ */
+function columnOfRect(r: ItemBox, cols: ColumnBand[]): number {
+  if (cols.length <= 1) return 0
+  const rw = Math.max(1, r.x1 - r.x0)
+  let best = -1
+  let bestOv = 0
+  let second = -1
+  let secondOv = 0
+  for (let i = 0; i < cols.length; i++) {
+    const ov = Math.max(0, Math.min(r.x1, cols[i].x1) - Math.max(r.x0, cols[i].x0))
+    if (ov > bestOv) {
+      second = best
+      secondOv = bestOv
+      best = i
+      bestOv = ov
+    } else if (ov > secondOv) {
+      second = i
+      secondOv = ov
+    }
+  }
+  if (best < 0 || (bestOv < rw * 0.25 && second >= 0 && secondOv > bestOv)) {
+    const cx = (r.x0 + r.x1) / 2
+    let near = 0
+    let nearD = Infinity
+    for (let i = 0; i < cols.length; i++) {
+      const d = cx < cols[i].x0 ? cols[i].x0 - cx : cx > cols[i].x1 ? cx - cols[i].x1 : 0
+      if (d < nearD) {
+        nearD = d
+        near = i
+      }
+    }
+    return near
+  }
+  if (best >= 0 && second >= 0 && bestOv >= rw * 0.25 && secondOv >= rw * 0.25) return -1
+  return best
+}
+
+/**
+ * 共用几何：把若干「成员组 + 命中行」合成页像素框（本地结构化与 VLM 近似框共用）。
+ * D-293：同一道题的行按「页 + 栏」切成若干**分段**（顺序 = 行顺序 = 阅读顺序）：
+ *  - 单栏/同页同栏 → 1 段，与旧版行为一致（box = 该段外接矩形）；
+ *  - 跨栏（同一页多栏）或跨页（多图分页）→ 每段各自外接矩形，输出 `boxSegments[i]`
+ *    （每段独立页坐标 + page_index），`box` 仍保留旧字段：同页多段取并集，跨页取首段（旧前端不乱拼两页坐标）；
+ *  - 每组全部行须有有效坐标、页尺寸合法；缺坐标/退化框 → 该题不出框（不拿相邻题顶替）。
+ * 图形块并入按「分段纵向带 + 同页横向同栏/最近」判定；D-285 版面文本块外扩并入块内行所在的分段。
+ */
 function composeBoxesFromGroups(args: {
   itemCount: number
   groups: BoxGroupInput[]
@@ -194,7 +338,8 @@ function composeBoxesFromGroups(args: {
   const { itemCount, groups, regions, pages } = args
   const boxes: Array<ItemBox | null> = new Array(itemCount).fill(null)
   const boxPages: number[] = new Array(itemCount).fill(-1)
-  if (!itemCount || !groups.length) return { boxes, boxPages }
+  const boxSegments: Array<ItemBoxSegment[] | null> = new Array(itemCount).fill(null)
+  if (!itemCount || !groups.length) return { boxes, boxPages, boxSegments }
 
   const lineRects: Array<ItemBox | null> = regions.map((r) => tupleToBox(r.box))
 
@@ -237,40 +382,57 @@ function composeBoxesFromGroups(args: {
     }
   }
 
-  interface Draft {
-    members: number[]
+  // D-293：逐页检测栏带（只做几何分组，不改变 OCR 文字/判定）
+  const columnsByPage: ColumnBand[][] = pages.map((pg, pi) => detectColumns(lineRects, regions, pg, pi))
+
+  interface DraftSegment {
     rect: ItemBox
     pageIdx: number
+    col: number
+    lines: number[]
+  }
+  interface Draft {
+    members: number[]
+    segments: DraftSegment[]
   }
   const drafts: Draft[] = []
   const heightsByPage: number[][] = pages.map(() => [])
 
   for (const g of groups) {
     if (!g.members.length || !g.lineIdxs.length) continue
-    const pageIdx = pageOfRegion(regions, g.lineIdxs[0])
-    if (pageIdx >= pages.length) continue
-    const rects: ItemBox[] = []
+    const segs: DraftSegment[] = []
+    let cur: DraftSegment | null = null
     let ok = true
     for (const li of g.lineIdxs) {
-      if (pageOfRegion(regions, li) !== pageIdx) {
-        // D-283：跨页的同一组拿不准，不把两页坐标拼在一起 → 该组不出框
-        ok = false
-        break
-      }
       const r = lineRects[li]
       if (!r) {
         ok = false
         break
       }
-      rects.push(r)
-      heightsByPage[pageIdx].push(r.y1 - r.y0)
+      const pi = pageOfRegion(regions, li)
+      if (pi >= pages.length) {
+        ok = false
+        break
+      }
+      const cols = columnsByPage[pi]
+      const col = cols.length > 1 ? columnOfRect(r, cols) : 0
+      heightsByPage[pi].push(r.y1 - r.y0)
+      const switchSeg = !cur || cur.pageIdx !== pi || (col >= 0 && cur.col >= 0 && col !== cur.col)
+      if (switchSeg) {
+        cur = { rect: { ...r }, pageIdx: pi, col: col >= 0 ? col : -1, lines: [li] }
+        segs.push(cur)
+      } else if (cur) {
+        const merged = unionBoxes([cur.rect, r])
+        if (merged) cur.rect = merged
+        cur.lines.push(li)
+        if (cur.col < 0 && col >= 0) cur.col = col
+      }
     }
-    if (!ok) continue
-    let union = unionBoxes(rects)
-    if (!union) continue
-    // D-285：若本题组完整拥有某个版面文本块（块内全部 OCR 行都在本题组），并入块 bbox
+    if (!ok || !segs.length) continue
+
+    // D-285 版面块外扩：块内全部行属于本题组 → 并入包含块内行最多的分段（同页）
+    const groupSet = new Set(g.lineIdxs)
     if (lineBlock.length) {
-      const groupSet = new Set(g.lineIdxs)
       const seen = new Set<number>()
       for (const li of g.lineIdxs) {
         const bi = lineBlock[li] ?? -1
@@ -278,37 +440,64 @@ function composeBoxesFromGroups(args: {
         seen.add(bi)
         const eb = expandById.get(bi)
         const all = blockLines.get(bi)
-        if (!eb || eb.pageIdx !== pageIdx || !all || !all.length) continue
+        if (!eb || !all || !all.length) continue
         if (!all.every((x) => groupSet.has(x))) continue
-        const merged = unionBoxes([union, eb.rect])
-        if (merged) union = merged
+        let bestSeg = -1
+        let bestCnt = 0
+        for (let si = 0; si < segs.length; si++) {
+          if (segs[si].pageIdx !== eb.pageIdx) continue
+          let cnt = 0
+          for (const x of all) if (segs[si].lines.includes(x)) cnt++
+          if (cnt > bestCnt) {
+            bestCnt = cnt
+            bestSeg = si
+          }
+        }
+        if (bestSeg >= 0 && bestCnt > 0) {
+          const merged = unionBoxes([segs[bestSeg].rect, eb.rect])
+          if (merged) segs[bestSeg].rect = merged
+        }
       }
     }
-    drafts.push({ members: g.members.slice(), rect: union, pageIdx })
+    drafts.push({ members: g.members.slice(), segments: segs })
   }
-  if (!drafts.length) return { boxes, boxPages }
+  if (!drafts.length) return { boxes, boxPages, boxSegments }
 
   const medHByPage = pages.map((p, i) => {
     const m = median(heightsByPage[i])
     return m || Math.max(8, Math.min(p.w, p.h) * 0.02)
   })
 
-  // 先按未扩展的矩形算每题的纵向带宽上界：下方下一个「同页 + 同栏」题的 top；没有则向下放一个余量
-  const bands = drafts.map((d) => {
-    const page = pages[d.pageIdx]
-    const medH = medHByPage[d.pageIdx]
-    let upper = d.rect.y1 + Math.max(6 * medH, page.h * 0.06)
-    for (const other of drafts) {
-      if (other === d) continue
-      if (other.pageIdx !== d.pageIdx) continue
-      if (other.rect.y0 <= d.rect.y0) continue
-      if (!horizontallyNear(d.rect, other.rect, page.w)) continue
+  // 展平全部段落，按「分段」计算纵向带：下方下一个同页 + 同栏的其他题分段 top 为上界
+  interface FlatSeg {
+    owner: number
+    rect: ItemBox
+    pageIdx: number
+    col: number
+    upper: number
+    top: number
+  }
+  const flat: FlatSeg[] = []
+  for (let di = 0; di < drafts.length; di++) {
+    for (const s of drafts[di].segments) {
+      flat.push({ owner: di, rect: { ...s.rect }, pageIdx: s.pageIdx, col: s.col, top: s.rect.y0, upper: 0 })
+    }
+  }
+  for (const s of flat) {
+    const page = pages[s.pageIdx]
+    const medH = medHByPage[s.pageIdx]
+    let upper = s.rect.y1 + Math.max(6 * medH, page.h * 0.06)
+    for (const other of flat) {
+      if (other === s || other.owner === s.owner) continue
+      if (other.pageIdx !== s.pageIdx) continue
+      if (other.rect.y0 <= s.rect.y0) continue
+      if (!horizontallyNear(s.rect, other.rect, page.w)) continue
       if (other.rect.y0 < upper) upper = other.rect.y0
     }
-    return { pageIdx: d.pageIdx, top: d.rect.y0, bottom: d.rect.y1, upper }
-  })
+    s.upper = upper
+  }
 
-  // 非文本图形块：中心落在本题纵向带且同页、横向同栏/相邻时并入本题框
+  // 非文本图形块：中心落在分段纵向带且同页、横向同栏/相邻 → 并入该分段框（不把另一栏的图拖进来）
   const figures = (args.layout || [])
     .filter((b) => FIGURE_BLOCK_RE.test(String(b?.type || '')))
     .map((b) => {
@@ -321,40 +510,68 @@ function composeBoxesFromGroups(args: {
   for (const f of figures) {
     if (f.pageIdx >= pages.length) continue
     const page = pages[f.pageIdx]
+    const fCols = columnsByPage[f.pageIdx]
+    const fCol = fCols.length > 1 ? columnOfRect(f.rect, fCols) : 0
     const cy = (f.rect.y0 + f.rect.y1) / 2
     let hit = -1
-    for (let i = 0; i < drafts.length; i++) {
-      const b = bands[i]
-      if (b.pageIdx !== f.pageIdx) continue
-      if (cy < b.top || cy >= b.upper) continue
-      if (!horizontallyNear(drafts[i].rect, f.rect, page.w)) continue
-      // 多栏时取横向最近的一个
-      if (hit < 0) hit = i
-      else {
-        const curGap = Math.max(0, Math.max(drafts[hit].rect.x0, f.rect.x0) - Math.min(drafts[hit].rect.x1, f.rect.x1))
-        const newGap = Math.max(0, Math.max(drafts[i].rect.x0, f.rect.x0) - Math.min(drafts[i].rect.x1, f.rect.x1))
-        if (newGap < curGap) hit = i
+    let hitGap = Infinity
+    let hitOverlap = 0
+    for (let i = 0; i < flat.length; i++) {
+      const s = flat[i]
+      if (s.pageIdx !== f.pageIdx) continue
+      if (cy < s.top || cy >= s.upper) continue
+      // D-293：多栏页里图块只能并入**同栏**分段，不能因「间距 ≤8% 页宽」把邻栏的图拖进来
+      // （实测三栏页 Q24 的图 [858..1029] 被软并入 Q26 [1068..] 把整题框拉到邻栏）
+      if (fCols.length > 1) {
+        if (fCol >= 0 && s.col >= 0 && fCol !== s.col) continue
+        if (fCol < 0 && xOverlap(s.rect, f.rect) <= 0) continue
+      }
+      if (!horizontallyNear(s.rect, f.rect, page.w)) continue
+      const gap = Math.max(0, Math.max(s.rect.x0, f.rect.x0) - Math.min(s.rect.x1, f.rect.x1))
+      const ov = xOverlap(s.rect, f.rect)
+      if (hit < 0 || gap < hitGap - 0.5 || (Math.abs(gap - hitGap) <= 0.5 && ov > hitOverlap)) {
+        hit = i
+        hitGap = gap
+        hitOverlap = ov
       }
     }
     if (hit >= 0) {
-      const merged = unionBoxes([drafts[hit].rect, f.rect])
-      if (merged) drafts[hit].rect = merged
+      const merged = unionBoxes([flat[hit].rect, f.rect])
+      if (merged) flat[hit].rect = merged
     }
   }
 
+  // 把合并后的分段框写回各自题目，逐一夹紧页内、丢弃退化段
+  const flatByOwner: Map<number, FlatSeg[]> = new Map()
+  for (const s of flat) {
+    const arr = flatByOwner.get(s.owner)
+    if (arr) arr.push(s)
+    else flatByOwner.set(s.owner, [s])
+  }
   let any = false
-  for (const d of drafts) {
-    const rect = clampBox(d.rect, pages[d.pageIdx])
-    if (!rect) continue
+  for (let di = 0; di < drafts.length; di++) {
+    const d = drafts[di]
+    const list = flatByOwner.get(di) || []
+    const valid: ItemBoxSegment[] = []
+    for (const s of list) {
+      const rect = clampBox(s.rect, pages[s.pageIdx])
+      if (!rect) continue
+      valid.push({ ...rect, page_index: s.pageIdx })
+    }
+    if (!valid.length) continue
     any = true
+    const singlePage = valid.every((s) => s.page_index === valid[0].page_index)
+    const legacyBox = singlePage ? unionBoxes(valid) : { x0: valid[0].x0, y0: valid[0].y0, x1: valid[0].x1, y1: valid[0].y1 }
+    if (!legacyBox) continue
     for (const mi of d.members) {
       if (mi < 0 || mi >= itemCount) continue
-      boxes[mi] = rect
-      boxPages[mi] = d.pageIdx
+      boxes[mi] = legacyBox
+      boxPages[mi] = valid[0].page_index
+      boxSegments[mi] = valid.length > 1 ? valid.map((s) => ({ ...s })) : null
     }
   }
-  if (!any) return { boxes, boxPages }
-  const result: ResolveQuestionBoxesResult = { boxes, boxPages, pages }
+  if (!any) return { boxes, boxPages, boxSegments }
+  const result: ResolveQuestionBoxesResult = { boxes, boxPages, boxSegments, pages }
   if (pages.length === 1) result.page = pages[0]
   return result
 }

@@ -32,12 +32,22 @@ export interface Rect01 {
 
 export type BoxCorner = 'tl' | 'tr' | 'bl' | 'br'
 
+export interface BoxSegment {
+  /** 本段页像素框 */
+  box: BoxRect
+  /** 所在页下标（0 起；单图恒 0） */
+  page_index: number
+}
+
 export interface DraftBoxGroup {
   /** 组内首个成员在 drafts 中的下标（代表题，也是滚动/定位锚点） */
   root: number
   /** 组内全部成员下标（含大题与其各小题），升序 */
   members: number[]
+  /** 兼容旧字段：同页多段为并集、跨页取首段（仅兼容；绘制/裁图一律用 segments） */
   box: BoxRect
+  /** D-293：本题的分段框（按阅读顺序；单段题 = [box]；跨栏/跨页题多段，逐段裁图后纵向拼接） */
+  segments: BoxSegment[]
 }
 
 export interface PageDim {
@@ -60,31 +70,102 @@ export function isValidBox(box: unknown): box is BoxRect {
  * 否则会把两页的两道题并成一组（同框同序号）。传 pageIndex 时只取该页的题（返回的 members 仍是
  * 草稿全局下标，便于对草稿数组直接操作）。
  */
-export function buildDraftBoxGroups<T extends { box?: unknown; page_index?: number }>(
-  items: T[],
-  pageIndex?: number,
-): DraftBoxGroup[] {
+function unionBoxList(list: BoxRect[]): BoxRect | null {
+  if (!list.length) return null
+  let x0 = Infinity
+  let y0 = Infinity
+  let x1 = -Infinity
+  let y1 = -Infinity
+  for (const b of list) {
+    if (b.x0 < x0) x0 = b.x0
+    if (b.y0 < y0) y0 = b.y0
+    if (b.x1 > x1) x1 = b.x1
+    if (b.y1 > y1) y1 = b.y1
+  }
+  return { x0, y0, x1, y1 }
+}
+
+/** D-293：解析后端下发的 `box_segments`（平铺 x0/y0/x1/y1 + page_index）；任一段无效返回 null */
+function parseBoxSegments(raw: unknown, fallbackPage: number): BoxSegment[] | null {
+  if (!Array.isArray(raw) || !raw.length) return null
+  const out: BoxSegment[] = []
+  for (const it of raw) {
+    if (!it || typeof it !== 'object') return null
+    const o = it as Record<string, unknown>
+    const src = o.box && typeof o.box === 'object' ? o.box : o
+    if (!isValidBox(src)) return null
+    const piRaw = Number(o.page_index ?? fallbackPage)
+    const pi = Number.isFinite(piRaw) && piRaw >= 0 ? Math.floor(piRaw) : fallbackPage
+    out.push({
+      box: { x0: Number(src.x0), y0: Number(src.y0), x1: Number(src.x1), y1: Number(src.y1) },
+      page_index: pi,
+    })
+  }
+  return out.length ? out : null
+}
+
+/** 分段框稳定键（裁图缓存/门禁用）；单段格式与旧缓存键一致：`页:x0,y0,x1,y1` */
+export function segmentsCropKey(segments: BoxSegment[]): string {
+  return segments
+    .map((s) => `${s.page_index}:${s.box.x0},${s.box.y0},${s.box.x1},${s.box.y1}`)
+    .join(';')
+}
+
+/**
+ * 分段框 → 归一化裁剪段（每段按自己页的尺寸换算）；任一段页尺寸/框无效返回 null。
+ * 调用方按数组顺序（阅读顺序）交后端逐段裁图并纵向拼接。
+ */
+export function segmentsToCropRects(
+  segments: BoxSegment[],
+  pageDims: Array<PageDim | undefined>,
+): Array<{ page_index: number; rect: Rect01 }> | null {
+  if (!Array.isArray(segments) || !segments.length) return null
+  const out: Array<{ page_index: number; rect: Rect01 }> = []
+  for (const s of segments) {
+    const rect = boxToCropRect(s.box, pageDims[s.page_index])
+    if (!rect) return null
+    out.push({ page_index: s.page_index, rect })
+  }
+  return out
+}
+
+/**
+ * D-293：按「页 + 分段框序列」归组。
+ *  - 有合法 `box_segments` 时按分段序列归组（同一道题的全部成员拿到相同分段序列）；
+ *    跨栏/跨页题的多段框顺序即阅读顺序，参与分组键与裁图顺序；
+ *  - 旧数据无 `box_segments` 时退化为单段 `[box]`，与旧行为完全一致；
+ *  - 传 pageIndex 时按**首段所在页**过滤（跨页题归在它的起始页显示，避免同题在两页各算一次序号）。
+ */
+export function buildDraftBoxGroups<
+  T extends { box?: unknown; box_segments?: unknown; page_index?: number },
+>(items: T[], pageIndex?: number): DraftBoxGroup[] {
   const groups: DraftBoxGroup[] = []
   const byKey = new Map<string, number>()
   ;(items || []).forEach((it, idx) => {
-    if (!isValidBox(it.box)) return
     const piRaw = Number(it.page_index ?? 0)
     const pi = Number.isFinite(piRaw) && piRaw >= 0 ? Math.floor(piRaw) : 0
-    if (pageIndex !== undefined && pi !== pageIndex) return
-    const box: BoxRect = {
-      x0: Number(it.box.x0),
-      y0: Number(it.box.y0),
-      x1: Number(it.box.x1),
-      y1: Number(it.box.y1),
+    const parsed = parseBoxSegments(it.box_segments, pi)
+    let segments: BoxSegment[] | null = parsed
+    if (!segments) {
+      if (!isValidBox(it.box)) return
+      segments = [{
+        box: { x0: Number(it.box.x0), y0: Number(it.box.y0), x1: Number(it.box.x1), y1: Number(it.box.y1) },
+        page_index: pi,
+      }]
     }
-    const key = `${pi}:${box.x0},${box.y0},${box.x1},${box.y1}`
+    if (pageIndex !== undefined && segments[0].page_index !== pageIndex) return
+    // 兼容字段：同页多段取并集；跨页题只取首段（绝不把两页坐标并成一个框）
+    const samePageSegs = segments.every((sg) => sg.page_index === segments[0].page_index)
+    const box = samePageSegs ? unionBoxList(segments.map((sg) => sg.box)) : segments[0].box
+    if (!box) return
+    const key = segmentsCropKey(segments)
     const hit = byKey.get(key)
     if (hit !== undefined) {
       groups[hit].members.push(idx)
       return
     }
     byKey.set(key, groups.length)
-    groups.push({ root: idx, members: [idx], box })
+    groups.push({ root: idx, members: [idx], box, segments })
   })
   return groups
 }

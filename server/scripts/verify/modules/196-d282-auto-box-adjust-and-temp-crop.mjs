@@ -98,8 +98,9 @@ m.test('A3 前端临时裁图接线：api 参数透传 + 自动分题裁图传 t
   c.ok(/temp\?: boolean/.test(fn), 'cropBoxHighRes 参数须含 temp?: boolean')
   c.ok(/data: params/.test(fn.slice(0, 800)), 'temp 随 params 透传给 /api/image/crop-box')
   const r = code(RECOG)
-  c.ok(/cropBoxHighRes\(\{ image_url: autoSourceUrl, box: rect, temp: true \}\)/.test(r),
-    '自动分题「看大图 / 裁出题图」须传 temp: true（未保存不留永久孤儿）')
+  c.ok(/await cropBoxHighRes\(\{ image_url: urls\[0\], box: rects\[0\]\.rect, temp: true \}\)/.test(r)
+    && /cropBoxHighRes\(\{\s*segments: rects\.map\(\(r, i\) => \(\{ image_url: urls\[i\], box: r\.rect \}\)\),\s*temp: true,?\s*\}\)/.test(r),
+    '自动分题「看大图 / 裁出题图」须传 temp: true（未保存不留永久孤儿；D-293：单段与多段分段拼接两条路都传）')
   c.ok(/D-282 未保存|D-282（R8）/.test(read(RECOG)), '接线处须写明 D-282（R8）原因')
 })
 
@@ -184,7 +185,7 @@ m.test('B4 recognize 页：handleAutoAdjustBox 写回同组同坐标、页内校
   c.ok(/box: \{ \.\.\.next \}/.test(body) && /setAutoGroupIdx\(gi\)/.test(body), '须写回成员 box 并保持选中该组')
   c.ok(!/recognizeAutoSplit|runAutoSplit|setAutoPage/.test(body), '纠框不得重跑识别 / 改页尺寸')
   c.ok(/onAdjustBox=\{handleAutoAdjustBox\}/.test(r), '须把 handleAutoAdjustBox 传给 AutoSplitBoard')
-  c.ok(/if \(action === 'crop'\)|question_image_keys: \[crop!\.key\]/.test(r), '裁出题图写回既有一题一路径不变')
+  c.ok(/question_image_keys: \[crop\.key\]/.test(r), '裁出题图写回既有一题一路径不变（D-293：经 cropAutoGroupOnce 取 crop.key）')
 })
 
 m.test('C1 台账与文档：P-123 / D-282 / 规则 04 / MEMORY / 手册 v2.2 / 说明书 md+html', (c) => {

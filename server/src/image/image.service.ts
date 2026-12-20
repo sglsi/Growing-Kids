@@ -1595,15 +1595,24 @@ export class ImageService {
     dto: CropBoxDto,
     forwardHeaders: Record<string, string>,
   ): Promise<CropBoxResult> {
-    if (!dto?.image_url) throw new BadRequestException('image_url 不能为空')
-    if (!dto.box) throw new BadRequestException('box 不能为空')
+    if (!dto) throw new BadRequestException('参数不能为空')
+    const segs = Array.isArray(dto.segments) ? dto.segments.filter(Boolean) : []
+    if (segs.length > 1) return this.cropByBoxSegments(userId, dto, segs, forwardHeaders)
+
+    // 单段（旧调用 / segments 只传 1 段）：沿用 P-032 高分直裁原有路径
+    const only = segs.length === 1 ? segs[0] : null
+    const imageUrl = only?.image_url || dto.image_url || ''
+    const box = only?.box || dto.box
+    if (!imageUrl) throw new BadRequestException('image_url 不能为空')
+    if (!box) throw new BadRequestException('box 不能为空')
     const fwd = HeaderUtils.extractForwardHeaders(forwardHeaders)
-    const srcBuffer = await this.fetchImage(dto.image_url, fwd)
+    const srcBuffer = await this.fetchImage(imageUrl, fwd)
 
     // 旋转烘焙（通用兜底）：先把整图按 rotation 转好，再在其上按框裁。
     // 注意：前端 cropOnly 的框是相对「已烘焙旋转的当前图」，故 rotation 传 0；
     // 这里只在调用方显式给非 0 时才转，避免二次旋转。
-    const rot = ((Number(dto.rotation ?? 0) % 360) + 360) % 360
+    const rotRaw = Number(only?.rotation ?? dto.rotation ?? 0)
+    const rot = ((rotRaw % 360) + 360) % 360
     const oriented = rot === 0
       ? srcBuffer
       : await sharp(srcBuffer).rotate(rot).png().toBuffer()
@@ -1614,10 +1623,10 @@ export class ImageService {
 
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)))
     // 归一化框 → 像素框；夹紧到整图范围并保证至少 1px（防越界/退化框打翻 sharp）
-    const left = clamp(dto.box.x * W, 0, W - 1)
-    const top = clamp(dto.box.y * H, 0, H - 1)
-    const right = clamp((dto.box.x + dto.box.w) * W, 0, W - 1)
-    const bottom = clamp((dto.box.y + dto.box.h) * H, 0, H - 1)
+    const left = clamp(box.x * W, 0, W - 1)
+    const top = clamp(box.y * H, 0, H - 1)
+    const right = clamp((box.x + box.w) * W, 0, W - 1)
+    const bottom = clamp((box.y + box.h) * H, 0, H - 1)
     const width = Math.max(1, right - left + 1)
     const height = Math.max(1, bottom - top + 1)
     if (width < 2 || height < 2) throw new BadRequestException('框选范围过小，请重新框选')
@@ -1646,6 +1655,87 @@ export class ImageService {
       thumb_url: thumbUrl,
       width,
       height,
+    }
+  }
+
+  /**
+   * D-293：跨栏 / 跨页题的**分段框选拼接**：按数组顺序逐段裁出（每段可来自不同来源图，
+   * 如多页分页的各自照片），水平居中、纵向拼接为一张题图（段间留 16px 白隙），再按
+   * `temp` 走既有 ingestTemp / ingest 入库。片段 URL 相同只拉一次。
+   */
+  private async cropByBoxSegments(
+    userId: string,
+    dto: CropBoxDto,
+    segments: NonNullable<CropBoxDto['segments']>,
+    forwardHeaders: Record<string, string>,
+  ): Promise<CropBoxResult> {
+    const MAX_SEGMENTS = 8
+    if (segments.length > MAX_SEGMENTS) throw new BadRequestException('分段数量过多')
+    const fwd = HeaderUtils.extractForwardHeaders(forwardHeaders)
+    const cache = new Map<string, Buffer>()
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)))
+    const crops: Array<{ buf: Buffer; width: number; height: number }> = []
+    for (const seg of segments) {
+      const imageUrl = seg.image_url || dto.image_url || ''
+      if (!imageUrl) throw new BadRequestException('image_url 不能为空')
+      if (!seg.box) throw new BadRequestException('box 不能为空')
+      let raw = cache.get(imageUrl)
+      if (!raw) {
+        raw = await this.fetchImage(imageUrl, fwd)
+        cache.set(imageUrl, raw)
+      }
+      const rotRaw = Number(seg.rotation ?? dto.rotation ?? 0)
+      const rot = ((rotRaw % 360) + 360) % 360
+      const oriented = rot === 0 ? raw : await sharp(raw).rotate(rot).png().toBuffer()
+      const meta = await sharp(oriented).metadata()
+      const W = meta.width || 0
+      const H = meta.height || 0
+      if (!W || !H) throw new BadRequestException('来源图尺寸无效')
+      const left = clamp(seg.box.x * W, 0, W - 1)
+      const top = clamp(seg.box.y * H, 0, H - 1)
+      const right = clamp((seg.box.x + seg.box.w) * W, 0, W - 1)
+      const bottom = clamp((seg.box.y + seg.box.h) * H, 0, H - 1)
+      const width = Math.max(1, right - left + 1)
+      const height = Math.max(1, bottom - top + 1)
+      if (width < 2 || height < 2) throw new BadRequestException('框选范围过小，请重新框选')
+      const buf = await sharp(oriented)
+        .extract({ left, top, width, height })
+        .png()
+        .toBuffer()
+      crops.push({ buf, width, height })
+    }
+    const SEGMENT_GAP = 16
+    const outW = Math.max(...crops.map((c) => c.width))
+    const outH = crops.reduce((s, c) => s + c.height, 0) + SEGMENT_GAP * (crops.length - 1)
+    let top = 0
+    const layers = crops.map((c) => {
+      const layer = { input: c.buf, left: Math.floor((outW - c.width) / 2), top }
+      top += c.height + SEGMENT_GAP
+      return layer
+    })
+    const stitched = await sharp({
+      create: { width: outW, height: outH, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } },
+    })
+      .composite(layers)
+      .png()
+      .toBuffer()
+    const ing = dto.temp === true
+      ? await this.ingestService.ingestTemp(stitched, 'image/png')
+      : await this.ingestService.ingest(stitched, 'image/png')
+    const url = await this.storageService.getPublicUrl(ing.key)
+    const thumbUrl = ing.thumbKey ? await this.storageService.getPublicUrl(ing.thumbKey) : undefined
+    console.log(
+      `[crop-box] uid=${userId} segments=${crops.length} ` +
+        `sizes=${crops.map((c) => `${c.width}x${c.height}`).join('+')} n=${outW}x${outH} ` +
+        `key=${ing.key}${dto.temp === true ? ' temp' : ''}${outW > 1365 ? ' (越过Canvas墙)' : ''}`,
+    )
+    return {
+      key: ing.key,
+      url,
+      thumb_key: ing.thumbKey,
+      thumb_url: thumbUrl,
+      width: outW,
+      height: outH,
     }
   }
 
