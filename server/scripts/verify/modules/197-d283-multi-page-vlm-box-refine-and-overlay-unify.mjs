@@ -376,8 +376,9 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
     && /const autoBoxLabel = \(idx: number\): string => \{[\s\S]{0,400}第 \$\{Number\.isFinite\(pageNo\) && pageNo >= 0 \? pageNo \+ 1 : 1\} 页 \$\{seq\}/.test(r),
     '多页时卡片序号须带「第 N 页」前缀')
   c.ok(/const cacheKey = segmentsCropKey\(segments\)/.test(r)
-    && /autoCropCacheRef\.current\.delete\(segmentsCropKey\(group\.segments\)\)/.test(r),
-    '裁图缓存键须按分段（页+框）生成（D-293：segmentsCropKey，旧单段键格式兼容）')
+    && /const oldKey = segmentsCropKey\(oldSegs\)/.test(r)
+    && /autoCropCacheRef\.current\.delete\(oldKey\)/.test(r),
+    '裁图缓存键须按分段（页+框）生成（D-293：segmentsCropKey；D-295：按旧分段键清缓存）')
 
   // 调整题图（完整 ImageEditor）
   c.ok(/if \(action === 'refine'\) \{[\s\S]{0,200}setAutoEditImg\(\{ members: group\.members\.slice\(\), gi, page: autoActivePage, cacheKey, url: crop\.url \}\)/.test(r),

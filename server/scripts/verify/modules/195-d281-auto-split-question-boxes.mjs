@@ -295,7 +295,7 @@ m.test('B2 AutoSplitBoard：照片叠加框 + 序号条 + 单题操作（手动�
   c.ok(/含 \$\{active\.members\.length - 1\} 道小题，同框一起操作/.test(b), '同框多小题须明示一起操作')
   c.ok(/点击拍照 \/ 从相册选择/.test(b), '空态须提供拍照/选图入口')
   c.ok(/重拍 \/ 换图/.test(b) && /裁剪原图/.test(b) && /重新分题/.test(b), '须有重拍换图/裁剪原图（D-294 改名）/重新分题入口')
-  c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect\) => void/.test(b), 'D-282（P2）：须支持手动纠框回调 onAdjustBox（拖拽细节由 M196 锁）')
+  c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect, segIndex\?: number\) => void/.test(b), 'D-282（P2）：须支持手动纠框回调 onAdjustBox（D-295：带分段下标 segIndex；拖拽细节由 M196 / M208 锁）')
 })
 
 m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 api/恢复/清空', (c) => {

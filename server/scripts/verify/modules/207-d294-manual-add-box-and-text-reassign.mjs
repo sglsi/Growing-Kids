@@ -154,12 +154,12 @@ m.test('B2 前端接线：regions 透传、调框重划、手绘加题、保存�
     '自动保存草稿须带上 autoRegions')
 
   // 调框：重划文字（同组收进代表题）+ 不重跑识别
-  const adjStart = r.indexOf('const handleAutoAdjustBox = (gi: number, box: BoxRect) => {')
+  const adjStart = r.indexOf('const handleAutoAdjustBox = (gi: number, box: BoxRect, segIndex = 0) => {')
   const adjEnd = r.indexOf('const handleAutoAddBox = (raw: BoxRect) => {', adjStart)
   const adj = adjStart >= 0 && adjEnd > adjStart ? r.slice(adjStart, adjEnd) : ''
-  c.ok(/const reassigned = ocrTextForSegments\(autoRegions, \[\{ box: next, page_index: pi \}\]\)/.test(adj)
+  c.ok(/const reassigned = ocrTextForSegments\(autoRegions, nextSegs\)/.test(adj)
     && /nextDraft\.question_content = i === group\.root \? reassigned : ''/.test(adj),
-    'handleAutoAdjustBox 调框后须按新框重划隐藏文字（同组文字收进代表题）')
+    'handleAutoAdjustBox 调框后须按新框（D-295：新分段框 nextSegs）重划隐藏文字（同组文字收进代表题）')
   c.ok(/if \(reassigned !== null\)/.test(adj), '无 regions 数据时须保留原文字（null 不清空）')
   c.ok(!/recognizeAutoSplit|runAutoSplit|setAutoPage/.test(adj), '调框重划不得重跑识别/改页尺寸')
 
@@ -215,8 +215,9 @@ m.test('B3 看板与编辑器：手动加题手绘层、按钮合并、裁剪原
   c.ok(/final\.x1 - final\.x0 < MIN_BOX_PAGE_PX \|\| final\.y1 - final\.y0 < MIN_BOX_PAGE_PX/.test(b),
     '过小的手绘框须拒绝并提示')
   c.ok(/setAdding\(false\)\s*\n\s*onAddBox\?\.\(final\)/.test(b), '松手后须提交 onAddBox 并退出加题模式')
-  c.ok(/canAdjust && !adding && \(active\.segments\?\.length \?\? 1\) <= 1/.test(b),
-    '加题手绘时须禁用选中框手势层（避免抢手势）')
+  c.ok(/active && activeGroup !== null && canAdjust && !adding/.test(b)
+    && !/\(active\.segments\?\.length \?\? 1\) <= 1/.test(b),
+    '加题手绘时须禁用选中框手势层（避免抢手势）；D-295 起不再按段数禁用')
   c.ok(/在照片上拖动，框住要补充的那道题/.test(b), '加题模式须有操作提示')
   c.ok(/隐藏文字同步按新框重划|按当前框重新划分/.test(b), '看板提示须写明调框后隐藏文字按新框重划')
   c.ok(/存入收件箱时按当前框裁图作为本题题图/.test(b), '看板提示须说明按当前框裁图入库')

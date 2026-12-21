@@ -913,17 +913,18 @@ export default function RecognizePage() {
   /**
    * D-282 / P-123（P2 手动拖拽纠框）：把手动调整后的框写回同组全部成员（保持相同坐标 = 仍同框同序号），
    * 清掉旧框的裁图缓存；「看大图 / 调整题图」按新框裁图。
-   * D-293：跨栏/跨页分段框不做整体拖动（由看板隐藏手势层）；这里仍做防御性拒收，避免破坏分段。
-   * D-294：调框后按新框重新划分隐藏 OCR 文字（`ocrTextForSegments`，框内文本行按阅读序；无 regions 数据时保留原文字）。
+   * D-293 / D-295：跨栏/跨页分段题按段（segIndex）单独调整 —— 只替换被拖的那一段，其它段原样保留、
+   * 段序（阅读序）不变；兼容字段 box 同步（同页多段取并集、跨页取首段）。
+   * D-294：调框后按新分段框重新划分隐藏 OCR 文字（`ocrTextForSegments`，框内文本行按阅读序；无 regions 数据时保留原文字）。
    */
-  const handleAutoAdjustBox = (gi: number, box: BoxRect) => {
+  const handleAutoAdjustBox = (gi: number, box: BoxRect, segIndex = 0) => {
     const groups = buildDraftBoxGroups(drafts, autoActivePage)
     const group = groups[gi]
     if (!group) return
-    if (group.segments.length > 1) {
-      Taro.showToast({ title: '本题跨栏/跨页已分段框选，请用「调整题图」精修', icon: 'none' })
-      return
-    }
+    const oldSegs = group.segments
+    const segAt = Number.isInteger(segIndex) && segIndex >= 0 && segIndex < oldSegs.length ? segIndex : 0
+    const targetSeg = oldSegs[segAt]
+    if (!targetSeg) return
     const next: BoxRect = {
       x0: Math.round(box.x0),
       y0: Math.round(box.y0),
@@ -931,24 +932,48 @@ export default function RecognizePage() {
       y1: Math.round(box.y1),
     }
     if (!(next.x1 > next.x0 && next.y1 > next.y0)) return
-    const dim = autoPages[autoActivePage]?.page || autoPage
+    const segPageRaw = Number(targetSeg.page_index)
+    const segPage = Number.isFinite(segPageRaw) && segPageRaw >= 0 ? Math.floor(segPageRaw) : autoActivePage
+    const dim = autoPages[segPage]?.page || (segPage === autoActivePage ? autoPage : undefined)
     if (dim && dim.w > 0 && dim.h > 0) {
       if (!(next.x0 >= 0 && next.y0 >= 0 && next.x1 <= dim.w && next.y1 <= dim.h)) return
     }
-    const idxSet = new Set(group.members)
-    autoCropCacheRef.current.delete(segmentsCropKey(group.segments))
-    const oldAny = groups.some((g, i) => i !== gi && g.box.x0 === next.x0 && g.box.y0 === next.y0 && g.box.x1 === next.x1 && g.box.y1 === next.y1)
-    if (oldAny) {
-      // 与另一组框完全重合会合并成一组：不静默吞并，提示往回挪一点
+    const nextSegs: BoxSegment[] = oldSegs.map((sg, i) => (
+      i === segAt ? { box: next, page_index: sg.page_index } : { box: { ...sg.box }, page_index: sg.page_index }
+    ))
+    const oldKey = segmentsCropKey(oldSegs)
+    const newKey = segmentsCropKey(nextSegs)
+    const clash = groups.some((g, i) => i !== gi && segmentsCropKey(g.segments) === newKey)
+    if (clash) {
+      // 与另一组分段完全重合会合并成一组：不静默吞并，提示往回挪一点
       Taro.showToast({ title: '调整后的框与另一题完全重合，请挪开一点', icon: 'none' })
       return
     }
-    // D-294：按新框重划隐藏文字（框内没行 ⇒ ''，表示这题确实无字；无 regions 数据 ⇒ null，保留原文字）
-    const pi = group.segments[0]?.page_index ?? autoActivePage
-    const reassigned = ocrTextForSegments(autoRegions, [{ box: next, page_index: pi }])
+    autoCropCacheRef.current.delete(oldKey)
+    // 兼容字段 box：同页多段取并集、跨页取首段（与 buildDraftBoxGroups 同口径；绘制/裁图一律用 segments）
+    const samePage = nextSegs.every((sg) => sg.page_index === nextSegs[0].page_index)
+    const compat: BoxRect = { ...nextSegs[0].box }
+    if (samePage) {
+      for (const sg of nextSegs) {
+        if (sg.box.x0 < compat.x0) compat.x0 = sg.box.x0
+        if (sg.box.y0 < compat.y0) compat.y0 = sg.box.y0
+        if (sg.box.x1 > compat.x1) compat.x1 = sg.box.x1
+        if (sg.box.y1 > compat.y1) compat.y1 = sg.box.y1
+      }
+    }
+    const flat = nextSegs.map((sg) => ({
+      x0: sg.box.x0, y0: sg.box.y0, x1: sg.box.x1, y1: sg.box.y1, page_index: sg.page_index,
+    }))
+    // D-294：按新分段框重划隐藏文字（框内没行 ⇒ ''；无 regions 数据 ⇒ null，保留原文字）
+    const reassigned = ocrTextForSegments(autoRegions, nextSegs)
+    const idxSet = new Set(group.members)
     setDrafts((prev) => prev.map((d, i) => {
       if (!idxSet.has(i)) return d
-      const nextDraft: Draft = { ...d, box: { ...next } }
+      const nextDraft: Draft = {
+        ...d,
+        box: { ...compat },
+        box_segments: nextSegs.length > 1 ? flat : undefined,
+      }
       if (reassigned !== null) {
         // 同组多成员的文字统一收进代表题，避免保存时旧文字又被拼回来
         nextDraft.question_content = i === group.root ? reassigned : ''

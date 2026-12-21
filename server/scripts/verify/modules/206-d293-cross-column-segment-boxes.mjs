@@ -330,10 +330,11 @@ m.test('C2 前端接线：cropAutoGroupOnce 单/多段 temp、拒整体拖、保
   c.ok(/await cropBoxHighRes\(\{ image_url: urls\[0\], box: rects\[0\]\.rect, temp: true \}\)/.test(recog)
     && /segments: rects\.map\(\(r, i\) => \(\{ image_url: urls\[i\], box: r\.rect \}\)\),\s*temp: true/.test(recog),
     '单段走单框、多段走 segments，两路都 temp: true')
-  c.ok(/if \(group\.segments\.length > 1\) \{\s*Taro\.showToast\(\{ title: '本题跨栏\/跨页已分段框选，请用「调整题图」精修'/.test(recog),
-    '多段题须拒绝整体拖动并提示用「调整题图」精修')
-  c.ok(/autoCropCacheRef\.current\.delete\(segmentsCropKey\(group\.segments\)\)/.test(recog),
-    '纠框清缓存须按分段键')
+  c.ok(!/本题跨栏\/跨页已分段框选，请用「调整题图」精修/.test(recog)
+    && /oldSegs\.map\(\(sg, i\) => \(\s*i === segAt \? \{ box: next, page_index: sg\.page_index \}/.test(recog),
+    'D-295：多段题改为按段（segIndex）单独调整，不再拒绝整体拖动')
+  c.ok(/const oldKey = segmentsCropKey\(oldSegs\)/.test(recog) && /autoCropCacheRef\.current\.delete\(oldKey\)/.test(recog),
+    '纠框清缓存须按被替换前的分段键')
   c.ok(/const segPages: number\[\] = \[\]/.test(recog) && /for \(const pageNo of segPages\)/.test(recog)
     && /const \{ crop \} = await cropAutoGroupOnce\(g\)/.test(recog),
     'handleSave 须为每组涉及的全部页登记母卷并逐组取裁图')
@@ -344,14 +345,16 @@ m.test('C2 前端接线：cropAutoGroupOnce 单/多段 temp、拒整体拖、保
 
   const board = code(BOARD)
   c.ok(/pageIndex\?: number/.test(board), 'AutoSplitBoard 须新增 pageIndex prop')
-  c.ok(/const pageNo = pageIndex \?\? 0/.test(board) && /allSegs\.filter\(\(s\) => s\.page_index === pageNo\)/.test(board),
+  c.ok(/const pageNo = pageIndex \?\? 0/.test(board) && /\.filter\(\(\{ s \}\) => s\.page_index === pageNo\)/.test(board),
     '板面须只画当前页的分段框')
-  c.ok(/shown\.map\(\(seg, si\) =>/.test(board) && /key=\{`box-\$\{gi\}-\$\{si\}`\}/.test(board),
-    '分段框须按段渲染且 key 含段下标')
+  c.ok(/\.map\(\(s, idx\) => \(\{ s, idx \}\)\)/.test(board), 'D-295：分段须保留组内真实下标（跨页组回写一致）')
+  c.ok(/shown\.map\(\(\{ s: seg, idx: segIdx \}, si\) =>/.test(board) && /key=\{`box-\$\{gi\}-\$\{segIdx\}`\}/.test(board),
+    '分段框须按段渲染且 key 含分段真实下标')
   c.ok(/si === 0/.test(board) && /circledNumber\(groupNo\(gi\)\)/.test(board),
     '序号徽标只在首段显示')
-  c.ok(/\(active\.segments\?\.length \?\? 1\) <= 1/.test(board),
-    '选中框手势层（拖动/四角）仅单段题启用')
+  c.ok(/active && activeGroup !== null && canAdjust && !adding/.test(board)
+    && /targets\.map\(\(\{ box: segBox, idx: segIdx \}\) =>/.test(board),
+    'D-295：选中框手势层按段渲染（跨栏/跨页题每段都能单独拖动/改大小）')
   c.ok(/分段框|跨栏|跨页/.test(board) && /调整题图/.test(board),
     '板面提示须说明跨栏/跨页题按分段框出并可用「调整题图」精修')
 })

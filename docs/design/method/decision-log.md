@@ -11188,3 +11188,10 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M207`（A1/B1/B2/B3/C1）；修订 `M195`、`M196`、`M197`、`M198`、`M199`、`M201`、`M203`、`M206`（boxes-v6、动作去 crop、裁剪原图、flowMode 仅 paper、ocrTextForSegments 接线）。
 - **边界**：无库表/DDL 改动；旧缓存 boxes-v5 不命中需重识别；手动加题仅同页单段；⚠️ 未真机、未 push；不宣称识别提升。
 - **验证/交付**：定向门禁 `M72 M195 M196 M197 M198 M199 M201 M203 M206 M207` **68/68**；全量 1555 例 1348 过 206 失败（171 条本地 3001 未启 + 35 条历史静态既存，改动模块 0 失败；产物=HEAD `ade823b` clean）；双端 tsc、preset:check、method-gates（H1/H2/H3）全过；`build:weapp` + `release:check --dev` 14/2/0（角标 ade823b）；提交 `ade823b`；生产备份 `/opt/gk/server/backup-dist-20261221-d294/`，覆盖 `dist/ocr/ocr.service.js`（`b8dd9d72…`←`f14b211d…`），重启 gk-api health 200；开发版 **2026.12.21.1** 已上传（1,540,623 B，wx48bf5ba9bae0bf39）。详见 `docs/reports/D-294-自动分题手动补题与按框重划文字-20261221.md`。
+
+## D-295（2026-12-21）：自动分题分段框逐段可调（跨栏/跨页每段独立拖动与改大小）（P-136）
+
+- **触发**：思傅真机实测 6 题卷（21~26）自动分成 3 题（21/22/23 与 24/25 各为一题跨栏、26 单题）；想调整跨栏选框大小时分段框不允许调整（D-293 手势层仅单段启用），要求「能够让分段选框均能调节其大小」。
+- **实现（仅前端）**：`auto-split-board.tsx` 每段独立手势层（`targets.map` 按本页段、`catchMove`、拖动/四角带 `segIdx`）、`drag`/`dragRef` 带 `si`、渲染保留真实段下标、实时框只匹配被拖段、提交 `onAdjustBox(gi, final, d.si)`；文案改「每段都能单独拖动、拖四角改大小，段序不变」。`recognize/index.tsx` `handleAutoAdjustBox(gi, box, segIndex = 0)`：段下标夹紧、按段所在页尺寸校验、只替换被拖段、按 `segmentsCropKey` 拒重合、清旧键缓存、兼容 `box`（同页并集/跨页首段）、写回 `box_segments`（多段平铺/单段 undefined）、`ocrTextForSegments(autoRegions, nextSegs)` 重划并收进代表题、同组全成员写回、保持选中不重跑识别。
+- **门禁**：新增 `M208`（A1 看板逐段手势层 / A2 recognize 按段写回 / B1 纯函数真跑 / B2 旧门禁同步 / C1 文档闭环）；修订 `M195`、`M196`、`M206`、`M207`（新签名、段下标、分段键口径）。
+- **边界**：无后端/库表/DDL/判定层/像素引擎改动；不做整体外接框拖动；不宣称识别提升；⚠️ 未真机、未 push。

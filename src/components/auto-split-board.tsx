@@ -7,6 +7,8 @@
  *  - 点框或下方序号 → 选中该题 → 操作条对本题生效：编辑文字 / 看大图 / 裁出题图 / 移入·移出收件箱 / 删除本题；
  *  - P2 手动纠框（D-282）：选中后可在框内拖动移动、拖四角手柄改大小（夹紧页内、最小边限制），
  *    抬手才提交 `onAdjustBox`；D-294 起调框后由页面按当前框重新划分隐藏识别文字；
+ *  - D-295 分段框逐段可调：跨栏/跨页题按分段渲染，每段都有独立手势层（拖动移动、拖四角改大小），
+ *    抬手提交 `onAdjustBox(gi, box, segIndex)` 只回写被拖的那一段，段序不变；
  *  - D-294 手动加题：点「＋ 手动加题」后在照片上手绘一个新框（松手完成），给漏分/并成一题的卷子补题；
  *  - D-294 裁图按钮整理：「裁出题图」并入「调整题图」（按当前框裁出→编辑器精修→确认为本题题图）；
  *  - 只有选中的框才有手势层（静态 catchMove 防滚动抢手势），未选中的框保持纯点击，不干扰页面滚动。
@@ -57,8 +59,8 @@ interface AutoSplitBoardProps {
   onReload: () => void
   onSelectGroup: (gi: number) => void
   onAction: (action: AutoGroupAction, gi: number) => void
-  /** D-282：手动拖拽纠框提交（页像素、已夹紧页内；只在该组被选中后可拖） */
-  onAdjustBox?: (gi: number, box: BoxRect) => void
+  /** D-282：手动拖拽纠框提交（页像素、已夹紧页内；只在该组被选中后可拖）；D-295：segIndex = 被拖分段下标（缺省 0） */
+  onAdjustBox?: (gi: number, box: BoxRect, segIndex?: number) => void
   /** D-294：手动加题——在照片上手绘的新框（页像素、已夹紧页内）；不传则不显示「＋ 手动加题」 */
   onAddBox?: (box: BoxRect) => void
 }
@@ -125,10 +127,11 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     onAddBox,
   } = props
   const [nat, setNat] = useState({ w: 0, h: 0 })
-  /** 拖拽中的实时框（仅影响显示；抬手才提交） */
-  const [drag, setDrag] = useState<{ gi: number; box: BoxRect } | null>(null)
+  /** 拖拽中的实时框（仅影响显示；抬手才提交）；D-295：si = 正在拖的段下标 */
+  const [drag, setDrag] = useState<{ gi: number; si: number; box: BoxRect } | null>(null)
   const dragRef = useRef<{
     gi: number
+    si: number
     mode: DragMode
     startX: number
     startY: number
@@ -206,21 +209,26 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     return v && v > 0 ? v : gi + 1
   }
 
-  const onDragStart = (gi: number, mode: DragMode, e: any) => {
+  const onDragStart = (gi: number, si: number, mode: DragMode, e: any) => {
     if (!canAdjust || activeGroup !== gi) return
     const g = groups[gi]
     const t = e?.touches?.[0]
     if (!g || !t) return
+    const pageNo = pageIndex ?? 0
+    const segs = g.segments && g.segments.length ? g.segments : [{ box: g.box, page_index: pageNo }]
+    const seg = segs[si]
+    if (!seg) return
     if (mode !== 'move') e?.stopPropagation?.()
     dragRef.current = {
       gi,
+      si,
       mode,
       startX: t.clientX,
       startY: t.clientY,
-      startBox: { ...g.box },
+      startBox: { ...seg.box },
       moved: false,
     }
-    dragLastRef.current = { ...g.box }
+    dragLastRef.current = { ...seg.box }
   }
 
   const onDragMove = (e: any) => {
@@ -253,7 +261,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     const last = dragLastRef.current
     if (last && nb.x0 === last.x0 && nb.y0 === last.y0 && nb.x1 === last.x1 && nb.y1 === last.y1) return
     dragLastRef.current = nb
-    setDrag({ gi: d.gi, box: nb })
+    setDrag({ gi: d.gi, si: d.si, box: nb })
   }
 
   const onDragEnd = () => {
@@ -269,7 +277,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     setTimeout(() => {
       suppressClickRef.current = false
     }, 80)
-    onAdjustBox?.(d.gi, final)
+    onAdjustBox?.(d.gi, final, d.si)
   }
 
   /** D-294：屏幕坐标 → 页像素（相对照片展示盒；未量到返回 null） */
@@ -361,17 +369,22 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                     const allSegs = g.segments && g.segments.length
                       ? g.segments
                       : [{ box: g.box, page_index: pageNo }]
-                    const segs = allSegs.filter((s) => s.page_index === pageNo)
-                    const shown = segs.length ? segs : [{ box: g.box, page_index: pageNo }]
-                    return shown.map((seg, si) => {
-                      const liveBox = dragging && si === 0 && drag ? drag.box : seg.box
+                    // D-295：保留分段在组内的真实下标（跨页组只画本页段；拖动提交按真实下标回写）
+                    const segEntries = allSegs
+                      .map((s, idx) => ({ s, idx }))
+                      .filter(({ s }) => s.page_index === pageNo)
+                    const shown = segEntries.length
+                      ? segEntries
+                      : [{ s: { box: g.box, page_index: pageNo }, idx: 0 }]
+                    return shown.map(({ s: seg, idx: segIdx }, si) => {
+                      const liveBox = dragging && drag && drag.si === segIdx ? drag.box : seg.box
                       const left = Math.round(liveBox.x0 * sx)
                       const top = Math.round(liveBox.y0 * sy)
                       const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
                       const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
                       return (
                         <View
-                          key={`box-${gi}-${si}`}
+                          key={`box-${gi}-${segIdx}`}
                           onClick={(e) => {
                             e?.stopPropagation?.()
                             if (suppressClickRef.current) return
@@ -436,66 +449,77 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                   })
                 : null}
               {/* D-282 P2 手动纠框：仅选中框上有手势层（静态 catchMove 防滚动抢手势），拖动移动 / 四角改大小。
-                  D-293：跨栏/跨页多段框不做整体拖动（避免把分段外接框拖坏），精修走「调整题图」。 */}
-              {active && activeGroup !== null && canAdjust && !adding && (active.segments?.length ?? 1) <= 1
+                  D-295：跨栏/跨页题的每段各有独立手势层 —— 每段都能单独拖动、拖四角改大小，段序不变。 */}
+              {active && activeGroup !== null && canAdjust && !adding
                 ? (() => {
-                    const liveBox = drag && drag.gi === activeGroup ? drag.box : active.box
-                    const left = Math.round(liveBox.x0 * sx)
-                    const top = Math.round(liveBox.y0 * sy)
-                    const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
-                    const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
-                    return (
-                      <View
-                        catchMove
-                        onTouchStart={(e) => onDragStart(activeGroup, 'move', e)}
-                        onTouchMove={onDragMove}
-                        onTouchEnd={onDragEnd}
-                        onTouchCancel={onDragEnd}
-                        onClick={(e) => {
-                          e?.stopPropagation?.()
-                          if (suppressClickRef.current) return
-                          onSelectGroup(activeGroup)
-                        }}
-                        style={{
-                          position: 'absolute',
-                          left,
-                          top,
-                          width: w,
-                          height: h,
-                          zIndex: 3,
-                          backgroundColor: 'transparent',
-                          overflow: 'visible',
-                        }}
-                      >
-                        {CORNERS.map((corner) => {
-                          const pos: Record<string, number | string> = { position: 'absolute' }
-                          if (corner === 'tl' || corner === 'bl') pos.left = -11
-                          if (corner === 'tr' || corner === 'br') pos.right = -11
-                          if (corner === 'tl' || corner === 'tr') pos.top = -11
-                          if (corner === 'bl' || corner === 'br') pos.bottom = -11
-                          return (
-                            <View
-                              key={`handle-${corner}`}
-                              onTouchStart={(e) => onDragStart(activeGroup, corner, e)}
-                              onClick={(e) => {
-                                e?.stopPropagation?.()
-                              }}
-                              style={{
-                                ...pos,
-                                width: 22,
-                                height: 22,
-                                borderRadius: 6,
-                                backgroundColor: '#fff',
-                                borderWidth: 2,
-                                borderStyle: 'solid',
-                                borderColor: BRAND_TEXT,
-                                boxSizing: 'border-box',
-                              }}
-                            />
-                          )
-                        })}
-                      </View>
-                    )
+                    const pageNo = pageIndex ?? 0
+                    const allSegs = active.segments && active.segments.length
+                      ? active.segments
+                      : [{ box: active.box, page_index: pageNo }]
+                    const entries = allSegs
+                      .map((s, idx) => ({ box: s.box, page_index: s.page_index, idx }))
+                      .filter((s) => s.page_index === pageNo)
+                    const targets = entries.length ? entries : [{ box: active.box, page_index: pageNo, idx: 0 }]
+                    return targets.map(({ box: segBox, idx: segIdx }) => {
+                      const liveBox = drag && drag.gi === activeGroup && drag.si === segIdx ? drag.box : segBox
+                      const left = Math.round(liveBox.x0 * sx)
+                      const top = Math.round(liveBox.y0 * sy)
+                      const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
+                      const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
+                      return (
+                        <View
+                          key={`handle-layer-${activeGroup}-${segIdx}`}
+                          catchMove
+                          onTouchStart={(e) => onDragStart(activeGroup, segIdx, 'move', e)}
+                          onTouchMove={onDragMove}
+                          onTouchEnd={onDragEnd}
+                          onTouchCancel={onDragEnd}
+                          onClick={(e) => {
+                            e?.stopPropagation?.()
+                            if (suppressClickRef.current) return
+                            onSelectGroup(activeGroup)
+                          }}
+                          style={{
+                            position: 'absolute',
+                            left,
+                            top,
+                            width: w,
+                            height: h,
+                            zIndex: 3,
+                            backgroundColor: 'transparent',
+                            overflow: 'visible',
+                          }}
+                        >
+                          {CORNERS.map((corner) => {
+                            const pos: Record<string, number | string> = { position: 'absolute' }
+                            if (corner === 'tl' || corner === 'bl') pos.left = -11
+                            if (corner === 'tr' || corner === 'br') pos.right = -11
+                            if (corner === 'tl' || corner === 'tr') pos.top = -11
+                            if (corner === 'bl' || corner === 'br') pos.bottom = -11
+                            return (
+                              <View
+                                key={`handle-${segIdx}-${corner}`}
+                                onTouchStart={(e) => onDragStart(activeGroup, segIdx, corner, e)}
+                                onClick={(e) => {
+                                  e?.stopPropagation?.()
+                                }}
+                                style={{
+                                  ...pos,
+                                  width: 22,
+                                  height: 22,
+                                  borderRadius: 6,
+                                  backgroundColor: '#fff',
+                                  borderWidth: 2,
+                                  borderStyle: 'solid',
+                                  borderColor: BRAND_TEXT,
+                                  boxSizing: 'border-box',
+                                }}
+                              />
+                            )
+                          })}
+                        </View>
+                      )
+                    })
                   })()
                 : null}
               {/* D-294 手动加题：覆盖整张照片的手绘层（catchMove 防页面滚动抢手势），松手提交新框 */}
@@ -548,7 +572,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </Text>
           ) : groups.length > 0 ? (
             <Text className="block text-xs text-muted-foreground mt-2">
-              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：分段框可点选，暂不支持整体拖动，可用「调整题图」精修
+              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角改大小，段序不变
             </Text>
           ) : (
             <Text className="block text-xs text-muted-foreground mt-2">
@@ -617,7 +641,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
               </View>
               <Text className="block text-xs text-muted-foreground mt-2">
                 {textHidden
-                  ? '拖动框可移位置，拖四角可改范围；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
+                  ? '拖动框可移位置，拖四角可改范围（跨栏 / 跨页题每段单独调，按阅读序拼接）；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
                   : '拖动框可移位置，拖四角可改范围；纠框只影响本题框与隐藏识别文字（看大图 / 调整题图按新框裁图）。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'}
               </Text>
             </View>
