@@ -104,8 +104,8 @@ m.test('A1 后端接线：orderRegionsForReading + ppsv3ToLocal 同序重排 + �
     'ppsv3ToLocal 须先构造 layout 再重排（版面块顺序即阅读序）')
   c.ok(/else if \(!meaningful && !\/\[\\u4e00-\\u9fa5\]\/\.test\(b\.text\) && b\.text\.replace\(\/\\s\+\/g, ''\)\.length < 6\) \{\s*\n\s*continue/.test(st),
     'structureLocalItems 须丢弃开头无中文且 < 6 字的短噪点（不单独成题）')
-  const v3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v5' \}\)/g) || []).length
-  c.ok(v3 === 2 && !/boxes-v2/.test(svc), `exam 缓存键须升 boxes-v5（实际 ${v3} 处）`)
+  const v3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v6' \}\)/g) || []).length
+  c.ok(v3 === 2 && !/boxes-v2/.test(svc), `exam 缓存键须升 boxes-v6（D-294 起；实际 ${v3} 处）`)
 })
 
 m.test('A2 实测样张重放：阅读序重排 → 7 items 全部有框且互不重叠 → 按框归并 5 题', async (c) => {
@@ -202,8 +202,8 @@ m.test('B1 collapseAutoSplitItems：同框合并（题干+小题）、无框短�
 m.test('B2 前端接线：仅 recognizeAutoSplit 调 collapseAutoSplitItems，快速录入 recognizePaper 不变', (c) => {
   const api = code(API)
   c.ok(/import \{ collapseAutoSplitItems \} from '@\/lib\/question-box-groups'/.test(api), 'api.ts 须引入 collapseAutoSplitItems')
-  c.ok(/const withKeys = pages \? attachSourceImageKeys\(items, keys\) : attachSourceImageKeys\(items, ups\[0\]\.key\)[\s\S]{0,220}const collapsed = collapseAutoSplitItems\(withKeys\)/.test(api),
-    'recognizeAutoSplit 须在挂来源图后按框归并')
+  c.ok(/const withKeys = pages \? attachSourceImageKeys\(items, keys\) : attachSourceImageKeys\(items, ups\[0\]\.key\)[\s\S]{0,1800}const collapsed = collapseAutoSplitItems\(withKeys\)/.test(api),
+    'recognizeAutoSplit 须在挂来源图后按框归并（D-294 中间穿插 regions 归一）')
   c.ok(/return \{\s*\n\s*items: collapsed,/.test(api), 'recognizeAutoSplit 须返回归并后的 items')
   const rp = api.slice(api.indexOf('export async function recognizePaper('), api.indexOf('export interface AutoSplitResult'))
   c.ok(rp.length > 0 && !/collapseAutoSplitItems/.test(rp), 'recognizePaper（快速录入）不得调用按框归并（流程/结果不变）')

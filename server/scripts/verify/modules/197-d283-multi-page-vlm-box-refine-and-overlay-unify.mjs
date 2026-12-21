@@ -111,8 +111,8 @@ m.test('A1 后端接线：多图 page_index / pages 仅齐全时产 / boxes-v2 /
     && /const res = resolveVlmBoxes\(\{[\s\S]{0,200}items,[\s\S]{0,100}regions: loc\.text_regions,[\s\S]{0,80}layout: loc\.layout,[\s\S]{0,100}\.\.\.\(multi \? \{ pages: loc\.pages \} : \{ page: loc\.page \}\)/.test(svc),
     'VLM 语义切分路径须调 resolveVlmBoxes（R4）')
   c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'VLM 切分结果须经 vlmOut 补框')
-  const cacheV3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v5' \}\)/g) || []).length
-  c.ok(cacheV3 === 2 && !/boxes-v1/.test(svc), `exam 缓存键须升 boxes-v5（D-283 升 boxes-v2；D-284 重排 OCR 行后再升一版；D-293 分段框升 boxes-v5；实际 ${cacheV3} 处）`)
+  const cacheV3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v6' \}\)/g) || []).length
+  c.ok(cacheV3 === 2 && !/boxes-v1/.test(svc), `exam 缓存键须升 boxes-v6（D-283 升 boxes-v2；D-284 重排 OCR 行；D-293 分段框；D-294 下发 regions；实际 ${cacheV3} 处）`)
 })
 
 m.test('A2 resolveQuestionBoxes 多页：按页归属、同坐标不同页各自成框、跨页不出框、图形块同页并入', async (c) => {
@@ -359,9 +359,9 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
   c.ok(/const restoredAutoPages: AutoSplitPage\[\] = Array\.isArray\(d\.autoPages\) && d\.autoPages\.length/.test(r)
     && /d\.autoImage[\s\S]{0,160}\[\{[\s\S]{0,220}src: d\.autoImage/.test(r),
     '草稿恢复须优先多页列表，旧草稿 autoImage 兜底单页')
-  c.ok(/autoPages,\s*\n\s*autoActivePage,\s*\n\s*\}\s*\n\s*const timer = setTimeout/.test(r)
-    && /\[mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage\]/.test(r),
-    '自动保存草稿须带上多页列表与当前页')
+  c.ok(/autoPages,\s*\n\s*autoActivePage,[\s\S]{0,220}autoRegions,\s*\n\s*\}\s*\n\s*const timer = setTimeout/.test(r)
+    && /\[mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage, autoRegions\]/.test(r),
+    '自动保存草稿须带上多页列表、当前页与 OCR 文本行（D-294）')
 
   // 页切换与全局序号
   c.ok(/const handleSwitchAutoPage = \(i: number\) => \{[\s\S]{0,200}setAutoActivePage\(i\)[\s\S]{0,80}setAutoGroupIdx\(null\)/.test(r),
@@ -388,7 +388,7 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
     && /setAutoActivePage\(t\.page\)/.test(r), '精修后须更新裁图缓存并回到原页/原组')
   c.ok(/\{autoEditImg \? \([\s\S]{0,260}<ImageEditor[\s\S]{0,120}src=\{autoEditImg\.url\}[\s\S]{0,140}enableSaveToInbox=\{false\}[\s\S]{0,120}confirmText="用这张图"[\s\S]{0,160}onConfirm=\{\(p\) => void handleAutoEditConfirm\(p\)\}[\s\S]{0,160}onConfirmUploaded=\{\(r\) => void handleAutoEditConfirm\(r\)\}/.test(r),
     '题图精修须挂完整 ImageEditor（不直接落库，随题保存）')
-  c.ok(/export type AutoGroupAction = 'edit' \| 'toggle' \| 'crop' \| 'preview' \| 'delete' \| 'refine'/.test(b), 'AutoSplitBoard 须新增 refine 动作')
+  c.ok(/export type AutoGroupAction = 'edit' \| 'toggle' \| 'preview' \| 'delete' \| 'refine'/.test(b), 'AutoSplitBoard 须有 refine 动作（D-294：crop 已并入 refine）')
   c.ok(/<ActionChip label="调整题图" onTap=\{\(\) => onAction\('refine', activeGroup\)\} \/>/.test(b), '选中框操作条须有「调整题图」')
   c.ok(/groupNumbers\?: number\[\]/.test(b) && /const groupNo = \(gi: number\): number => \{/.test(b)
     && /circledNumber\(groupNo\(gi\)\)/.test(b), 'AutoSplitBoard 须支持全局序号 groupNumbers')

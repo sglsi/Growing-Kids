@@ -120,8 +120,8 @@ m.test('A1 后端接线：裸节标题断题 + 块首噪点跳过 + 版面块外
   c.ok(/function looksLikeUnnumberedQuestion\(text: string\): boolean/.test(ib)
     && /kind === 'none' && i === 0 && groups\.length === 0 && looksLikeUnnumberedQuestion\(itemTextOf\(i\)\)/.test(ib),
     'resolveQuestionBoxes 须对无题号但具题目特征的卷首项兜底出框')
-  const v4 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v5' \}\)/g) || []).length
-  c.ok(v4 === 2 && !/boxes-v3/.test(svc), `exam 缓存键须升 boxes-v5（实际 ${v4} 处）`)
+  const v4 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v6' \}\)/g) || []).length
+  c.ok(v4 === 2 && !/boxes-v3/.test(svc), `exam 缓存键须升 boxes-v6（D-294 起；实际 ${v4} 处）`)
 })
 
 m.test('A2 第二轮实测样张重放：漏检顶题首行仍框出顶题，5 题 ↔ 5 框互不重叠、裸节标题不污染', async (c) => {

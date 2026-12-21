@@ -6,12 +6,15 @@
  *  - 框的粒度：一道题的框在一起（一道大题含多道小题 = 一个框 + 一个序号），不是一道题的不框在一起；
  *  - 点框或下方序号 → 选中该题 → 操作条对本题生效：编辑文字 / 看大图 / 裁出题图 / 移入·移出收件箱 / 删除本题；
  *  - P2 手动纠框（D-282）：选中后可在框内拖动移动、拖四角手柄改大小（夹紧页内、最小边限制），
- *    抬手才提交 `onAdjustBox`；只改「框」本身（看大图 / 裁出题图按新框裁），不动 OCR 文字、不重跑识别；
+ *    抬手才提交 `onAdjustBox`；D-294 起调框后由页面按当前框重新划分隐藏识别文字；
+ *  - D-294 手动加题：点「＋ 手动加题」后在照片上手绘一个新框（松手完成），给漏分/并成一题的卷子补题；
+ *  - D-294 裁图按钮整理：「裁出题图」并入「调整题图」（按当前框裁出→编辑器精修→确认为本题题图）；
  *  - 只有选中的框才有手势层（静态 catchMove 防滚动抢手势），未选中的框保持纯点击，不干扰页面滚动。
  * 坐标：后端 box 是页像素（OCR 输入图坐标系），本组件按 page 尺寸换算到屏上固定展示盒，
  * 与 wrongq-box-editor 同法（measureImageSize 量自然尺寸 → 盒宽高严格按原图比例）。
  */
 import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
+import Taro from '@tarojs/taro'
 import { useEffect, useRef, useState } from 'react'
 import { Camera } from 'lucide-react-taro'
 import { Card } from '@/components/ui/card'
@@ -21,7 +24,7 @@ import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
 import { circledNumber, moveBoxBy, fitAdjustedBox, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
 
-export type AutoGroupAction = 'edit' | 'toggle' | 'crop' | 'preview' | 'delete' | 'refine'
+export type AutoGroupAction = 'edit' | 'toggle' | 'preview' | 'delete' | 'refine'
 
 type DragMode = 'move' | 'tl' | 'tr' | 'bl' | 'br'
 
@@ -56,6 +59,8 @@ interface AutoSplitBoardProps {
   onAction: (action: AutoGroupAction, gi: number) => void
   /** D-282：手动拖拽纠框提交（页像素、已夹紧页内；只在该组被选中后可拖） */
   onAdjustBox?: (gi: number, box: BoxRect) => void
+  /** D-294：手动加题——在照片上手绘的新框（页像素、已夹紧页内）；不传则不显示「＋ 手动加题」 */
+  onAddBox?: (box: BoxRect) => void
 }
 
 function ActionChip({
@@ -117,6 +122,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     onSelectGroup,
     onAction,
     onAdjustBox,
+    onAddBox,
   } = props
   const [nat, setNat] = useState({ w: 0, h: 0 })
   /** 拖拽中的实时框（仅影响显示；抬手才提交） */
@@ -131,6 +137,12 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   } | null>(null)
   const dragLastRef = useRef<BoxRect | null>(null)
   const suppressClickRef = useRef(false)
+  // D-294 手动加题：adding = 正在等用户在照片上手绘新框；addRect = 拖拽中的实时框（页像素）
+  const [adding, setAdding] = useState(false)
+  const [addRect, setAddRect] = useState<BoxRect | null>(null)
+  const addStartRef = useRef<{ clientX: number; clientY: number; start?: { x: number; y: number } } | null>(null)
+  const addRectRef = useRef<BoxRect | null>(null)
+  const stageRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null)
 
   useEffect(() => {
     if (!imageSrc) {
@@ -150,6 +162,29 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
       alive = false
     }
   }, [imageSrc])
+
+  /** D-294：量照片展示盒在屏幕上的位置（手绘框的 clientX/Y → 页像素换算基准） */
+  const measureStage = () => {
+    Taro.createSelectorQuery()
+      .select('#auto-split-stage')
+      .boundingClientRect((r: any) => {
+        if (r && r.width > 0 && r.height > 0) {
+          stageRef.current = { left: r.left, top: r.top, width: r.width, height: r.height }
+        }
+      })
+      .exec()
+  }
+  useEffect(() => {
+    if (!imageSrc) {
+      setAdding(false)
+      setAddRect(null)
+      return
+    }
+    if (!adding) return
+    measureStage()
+    const t = setTimeout(measureStage, 150)
+    return () => clearTimeout(t)
+  }, [adding, imageSrc])
 
   const cardInnerW = Math.max(240, getWindowSize().width - 64)
   const dispW = cardInnerW
@@ -237,6 +272,56 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     onAdjustBox?.(d.gi, final)
   }
 
+  /** D-294：屏幕坐标 → 页像素（相对照片展示盒；未量到返回 null） */
+  const clientToPage = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    const r = stageRef.current
+    if (!r || !(r.width > 0) || !(r.height > 0) || !(pw > 0) || !(ph > 0)) return null
+    return {
+      x: Math.max(0, Math.min(pw, ((clientX - r.left) * pw) / r.width)),
+      y: Math.max(0, Math.min(ph, ((clientY - r.top) * ph) / r.height)),
+    }
+  }
+
+  const onAddStart = (e: any) => {
+    if (!onAddBox) return
+    const t = e?.touches?.[0]
+    if (!t) return
+    if (!stageRef.current) measureStage()
+    addStartRef.current = { clientX: t.clientX, clientY: t.clientY }
+    addRectRef.current = null
+    setAddRect(null)
+  }
+  const onAddMove = (e: any) => {
+    const st = addStartRef.current
+    const t = e?.touches?.[0]
+    if (!st || !t) return
+    if (!stageRef.current) measureStage()
+    if (!st.start) st.start = clientToPage(st.clientX, st.clientY) || undefined
+    const cur = clientToPage(t.clientX, t.clientY)
+    if (!st.start || !cur) return
+    const box: BoxRect = {
+      x0: Math.round(Math.min(st.start.x, cur.x)),
+      y0: Math.round(Math.min(st.start.y, cur.y)),
+      x1: Math.round(Math.max(st.start.x, cur.x)),
+      y1: Math.round(Math.max(st.start.y, cur.y)),
+    }
+    addRectRef.current = box
+    setAddRect(box)
+  }
+  const onAddEnd = () => {
+    const final = addRectRef.current
+    addStartRef.current = null
+    addRectRef.current = null
+    setAddRect(null)
+    if (!final) return
+    if (final.x1 - final.x0 < MIN_BOX_PAGE_PX || final.y1 - final.y0 < MIN_BOX_PAGE_PX) {
+      Taro.showToast({ title: '框太小了，请重新拖一个框住题目的范围', icon: 'none' })
+      return
+    }
+    setAdding(false)
+    onAddBox?.(final)
+  }
+
   return (
     <Card className="rounded-2xl border-border p-4 mb-4">
       <View className="flex flex-row items-center justify-between mb-3">
@@ -262,7 +347,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
         <>
           {/* 图 + 分题框叠加 */}
           <View className="flex flex-row justify-center">
-            <View style={{ width: dispW, height: dispH, position: 'relative' }}>
+            <View id="auto-split-stage" style={{ width: dispW, height: dispH, position: 'relative' }}>
               <TaroImage
                 src={imageSrc}
                 mode="aspectFit"
@@ -352,7 +437,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                 : null}
               {/* D-282 P2 手动纠框：仅选中框上有手势层（静态 catchMove 防滚动抢手势），拖动移动 / 四角改大小。
                   D-293：跨栏/跨页多段框不做整体拖动（避免把分段外接框拖坏），精修走「调整题图」。 */}
-              {active && activeGroup !== null && canAdjust && (active.segments?.length ?? 1) <= 1
+              {active && activeGroup !== null && canAdjust && !adding && (active.segments?.length ?? 1) <= 1
                 ? (() => {
                     const liveBox = drag && drag.gi === activeGroup ? drag.box : active.box
                     const left = Math.round(liveBox.x0 * sx)
@@ -413,16 +498,57 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                     )
                   })()
                 : null}
+              {/* D-294 手动加题：覆盖整张照片的手绘层（catchMove 防页面滚动抢手势），松手提交新框 */}
+              {adding && onAddBox ? (
+                <View
+                  catchMove
+                  onTouchStart={onAddStart}
+                  onTouchMove={onAddMove}
+                  onTouchEnd={onAddEnd}
+                  onTouchCancel={onAddEnd}
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    width: '100%',
+                    height: '100%',
+                    zIndex: 5,
+                    backgroundColor: 'rgba(16, 185, 129, 0.04)',
+                  }}
+                >
+                  {addRect ? (
+                    <View
+                      style={{
+                        position: 'absolute',
+                        left: Math.round(addRect.x0 * sx),
+                        top: Math.round(addRect.y0 * sy),
+                        width: Math.max(6, Math.round((addRect.x1 - addRect.x0) * sx)),
+                        height: Math.max(6, Math.round((addRect.y1 - addRect.y0) * sy)),
+                        borderWidth: 2,
+                        borderStyle: 'dashed',
+                        borderColor: BRAND_TEXT,
+                        backgroundColor: 'rgba(16, 185, 129, 0.16)',
+                        borderRadius: 4,
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
             </View>
           </View>
 
-          {busy ? (
+          {adding ? (
+            <Text className="block text-xs text-center mt-2" style={{ color: BRAND_TEXT }}>
+              在照片上拖动，框住要补充的那道题（松手完成）；太小会自动取消
+            </Text>
+          ) : busy ? (
             <Text className="block text-xs text-center mt-2" style={{ color: BRAND_TEXT }}>
               正在自动分题，请稍候…
             </Text>
           ) : groups.length > 0 ? (
             <Text className="block text-xs text-muted-foreground mt-2">
-              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 裁出题图按新框），框内是一整道题（含小题）。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：分段框可点选，暂不支持整体拖动，可用「调整题图」精修
+              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：分段框可点选，暂不支持整体拖动，可用「调整题图」精修
             </Text>
           ) : (
             <Text className="block text-xs text-muted-foreground mt-2">
@@ -482,7 +608,6 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
               <View className="flex flex-row flex-wrap gap-2 mt-2">
                 {!textHidden ? <ActionChip label="编辑文字" onTap={() => onAction('edit', activeGroup)} /> : null}
                 <ActionChip label="看大图" onTap={() => onAction('preview', activeGroup)} />
-                <ActionChip label="裁出题图" onTap={() => onAction('crop', activeGroup)} />
                 <ActionChip label="调整题图" onTap={() => onAction('refine', activeGroup)} />
                 <ActionChip
                   label={activeAllSelected ? '移出收件箱' : '选入收件箱'}
@@ -492,8 +617,8 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
               </View>
               <Text className="block text-xs text-muted-foreground mt-2">
                 {textHidden
-                  ? '拖动框可移位置，拖四角可改范围；存入收件箱时按框裁图作为本题题图（识别文字随题隐藏保存）。「调整题图」可用完整编辑器裁剪 / 旋转 / 灰度 / 高清后再设为本题题图'
-                  : '拖动框可移位置，拖四角可改范围；纠框只影响本题框（看大图 / 裁出题图按新框），不改文字。「调整题图」可用完整编辑器裁剪 / 旋转 / 灰度 / 高清后再设为本题题图'}
+                  ? '拖动框可移位置，拖四角可改范围；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
+                  : '拖动框可移位置，拖四角可改范围；纠框只影响本题框与隐藏识别文字（看大图 / 调整题图按新框裁图）。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'}
               </Text>
             </View>
           ) : null}
@@ -501,7 +626,26 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
           {/* 图操作：重拍 / 编辑裁剪（确认后自动重新分题） / 重新分题 */}
           <View className="flex flex-row flex-wrap gap-2 mt-3">
             <ActionChip label="重拍 / 换图" onTap={onPick} disabled={busy} />
-            <ActionChip label="编辑裁剪" onTap={onEditImage} disabled={busy} />
+            <ActionChip label="裁剪原图" onTap={onEditImage} disabled={busy} />
+            {onAddBox ? (
+              <ActionChip
+                label={adding ? '取消加题' : '＋ 手动加题'}
+                onTap={() => {
+                  if (busy) return
+                  if (adding) {
+                    setAdding(false)
+                    setAddRect(null)
+                    addRectRef.current = null
+                    addStartRef.current = null
+                  } else {
+                    measureStage()
+                    setAddRect(null)
+                    setAdding(true)
+                  }
+                }}
+                disabled={busy}
+              />
+            ) : null}
             <ActionChip label={busy ? '分题中…' : '重新分题'} onTap={onReload} disabled={busy} />
           </View>
         </>

@@ -22,6 +22,7 @@ import type {
   LocalOcrTextRegion,
   LocalOcrLayoutBlock,
   OcrBox,
+  RecognizedTextRegion,
 } from './ocr.types'
 import {
   Ppsv3Client,
@@ -394,10 +395,10 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     urls: string[],
     task: string,
     opts: { withBoxes?: boolean } = {},
-  ): Promise<{ items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
+  ): Promise<{ items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }> {
     const local = await this.recognizeLocalByUrls(urls)
     const { vlmMode, allowVlm, minAvgLen } = this.vlmPolicy()
-    type ItemsOut = { items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }
+    type ItemsOut = { items: RecognizedItem[]; rawText?: string; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }
 
     /**
      * D-281 / P-122 + D-283 / P-124：本地结构化产物按需补「自动分题」框。
@@ -416,6 +417,12 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         ...(multi ? { pages: loc.pages } : { page: loc.page }),
       })
       if (!res.pages || !res.boxes.some(Boolean)) return base
+      // D-294：同趟下发 OCR 文本行（页像素框），供前端按用户当前框重新划分隐藏文字
+      const regions: RecognizedTextRegion[] = loc.text_regions.map((r) => ({
+        text: r.text,
+        box: { x0: r.box[0], y0: r.box[1], x1: r.box[2], y1: r.box[3] },
+        page_index: r.page_index ?? 0,
+      }))
       for (let i = 0; i < struct.items.length; i++) {
         const b = res.boxes[i]
         if (!b) continue
@@ -429,7 +436,7 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
           }))
         }
       }
-      return multi ? { ...base, pages: res.pages } : { ...base, page: res.pages[0] }
+      return multi ? { ...base, regions, pages: res.pages } : { ...base, regions, page: res.pages[0] }
     }
 
     /**
@@ -447,6 +454,12 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
         ...(multi ? { pages: loc.pages } : { page: loc.page }),
       })
       if (!res.pages || !res.boxes.some(Boolean)) return base
+      // D-294：与本地路径同口径下发 OCR 文本行（VLM 语义切分路径）
+      const regions: RecognizedTextRegion[] = loc.text_regions.map((r) => ({
+        text: r.text,
+        box: { x0: r.box[0], y0: r.box[1], x1: r.box[2], y1: r.box[3] },
+        page_index: r.page_index ?? 0,
+      }))
       for (let i = 0; i < items.length; i++) {
         const b = res.boxes[i]
         if (!b) continue
@@ -459,7 +472,7 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
           }))
         }
       }
-      return multi ? { ...base, pages: res.pages } : { ...base, page: res.pages[0] }
+      return multi ? { ...base, regions, pages: res.pages } : { ...base, regions, page: res.pages[0] }
     }
 
     // ① 本地结构化（主路径）
@@ -813,12 +826,12 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     subjectId: string,
     imageKeys: string[],
     force = false,
-  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
+  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }> {
     if (!imageKeys?.length) throw new BadRequestException('image_keys 不能为空')
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）
-    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v5' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）；D-294：升 boxes-v6（下发 OCR 文本行 regions 供按框重划隐藏文字）
+    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v6' })
     if (ref) {
-      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
+      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }>(ref, { force })
       if (hit) return hit
     }
     const urls = await Promise.all(imageKeys.map((k) => this.storageService.getPublicUrl(k)))
@@ -832,13 +845,13 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     subjectId: string,
     urls: string[],
     force = false,
-  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }> {
+  ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }> {
     if (!urls?.length) throw new BadRequestException('urls 不能为空')
     void subjectId
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）
-    const ref = this.refsFor('exam', urls, { extra: 'boxes-v5' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）；D-294：升 boxes-v6（下发 OCR 文本行 regions 供按框重划隐藏文字）
+    const ref = this.refsFor('exam', urls, { extra: 'boxes-v6' })
     if (ref) {
-      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }> }>(ref, { force })
+      const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }>(ref, { force })
       if (hit) return hit
     }
     const out = await this.recognizeImages(urls, EXAM_TASK, { withBoxes: true })

@@ -34,6 +34,7 @@ import { planEditorFlowSwitch, planModeTabCarry, type FlowMode, type EditorFlowS
 // D-281：「自动分题」页分题框分组（纯函数）；D-283：叠加层坐标/换算统一到同一真源；D-293：分段框
 import {
   buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects, rect01ToBox, boxToRect01, circledNumber,
+  ocrTextForSegments, fitAdjustedBox,
   type BoxRect, type DraftBoxGroup, type BoxSegment,
 } from '@/lib/question-box-groups'
 import { CheckDot } from '@/components/selection-bar'
@@ -47,7 +48,7 @@ import {
   recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
   cropBoxHighRes,
   warmupOcr, warmupQuiet,
-  type Subject, type RecognizeResult, type LibraryDoc, type ImageAction, type WrongBlockSummary, type PageTextSegment, type BoardExportItem, type CreateTimelinePayload, type PageFigure, type CropUploaded,
+  type Subject, type RecognizeResult, type LibraryDoc, type ImageAction, type WrongBlockSummary, type PageTextSegment, type BoardExportItem, type CreateTimelinePayload, type PageFigure, type CropUploaded, type AutoSplitRegion,
 } from '@/services/api'
 import { openStorageFile } from '@/services/net'
 import { isJobAborted } from '@/services/jobs'
@@ -227,6 +228,8 @@ interface RecogDraft {
   /** D-283：多图/多页来源列表 + 当前页（可选；缺省时由旧 autoImage 单页兜底恢复） */
   autoPages?: AutoSplitPage[]
   autoActivePage?: number
+  /** D-294：OCR 文本行（调框/手动补题后按当前框重划隐藏文字；缺省时保持原文字） */
+  autoRegions?: AutoSplitRegion[]
 }
 
 /** 草稿里有没有"值得恢复"的实质内容（空壳不恢复，免得每次进来都弹提示条） */
@@ -304,6 +307,8 @@ export default function RecognizePage() {
    */
   const [autoPages, setAutoPages] = useState<AutoSplitPage[]>([])
   const [autoActivePage, setAutoActivePage] = useState(0)
+  /** D-294：本次自动分题下发的 OCR 文本行（按当前框重新划分隐藏文字；空 = 无数据，保留原文字） */
+  const [autoRegions, setAutoRegions] = useState<AutoSplitRegion[]>([])
   /** 自动分题请求进行中（独立于 loading，网络慢时可单独提示） */
   const [autoSplitting, setAutoSplitting] = useState(false)
   /** 当前选中的分题框组（0 起，对应「当前页」buildDraftBoxGroups 顺序；null = 未选） */
@@ -498,6 +503,7 @@ export default function RecognizePage() {
       Math.min(Math.max(0, Number(d.autoActivePage) || 0), Math.max(0, restoredAutoPages.length - 1)),
     )
     setDrafts(Array.isArray(d.drafts) ? d.drafts : [])
+    setAutoRegions(Array.isArray(d.autoRegions) ? d.autoRegions : [])
     setDocName(d.docName || '')
     setDocUrl(d.docUrl || '')
     // 草稿不保存来源资料 id ⇒ 恢复的批次不能回写到当前文档，避免写错资料
@@ -538,6 +544,8 @@ export default function RecognizePage() {
       // D-283：多页来源列表 + 当前页（同时保留旧字段 autoImage/autoPage/autoSourceUrl 兼容）
       autoPages,
       autoActivePage,
+      // D-294：OCR 文本行（供恢复后调框/补题仍能按框重划隐藏文字）
+      autoRegions,
     }
     const timer = setTimeout(() => {
       if (!draftHasContent(snap)) {
@@ -547,7 +555,7 @@ export default function RecognizePage() {
       saveDraft(RECOG_DRAFT_KEY, RECOG_DRAFT_V, snap)
     }, 400)
     return () => clearTimeout(timer)
-  }, [mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage])
+  }, [mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage, autoRegions])
 
   /**
    * D-125 ③：离开前确认。**只对 Android 生效**（平台限制，见 lib/leave-guard.ts 注释）；
@@ -574,6 +582,7 @@ export default function RecognizePage() {
     // D-283：多页来源列表与当前页一并清空（旧单页字段均为派生值，无需单独重置）
     setAutoPages([])
     setAutoActivePage(0)
+    setAutoRegions([])
     setAutoEditImg(null)
     setAutoSplitting(false)
     setAutoGroupIdx(null)
@@ -818,12 +827,15 @@ export default function RecognizePage() {
     setAutoGroupIdx(null)
     setAutoEditImg(null)
     autoCropCacheRef.current.clear()
+    setAutoRegions([])
     setDrafts([])
     setSeqInput('')
     setUnmatched([])
     try {
       await warmupQuiet()
       const result = await recognizeAutoSplit(list.length === 1 ? list[0] : list, sid)
+      // D-294：同趟下发 OCR 文本行（调框/手动补题后按当前框重划隐藏文字）
+      setAutoRegions(Array.isArray(result.regions) ? result.regions : [])
       // D-283：按上传顺序重建来源页（每页带自己的 page 尺寸与来源 URL；下标 = page_index）
       const nextPages: AutoSplitPage[] = list.map((src, i) => ({
         src,
@@ -900,9 +912,9 @@ export default function RecognizePage() {
 
   /**
    * D-282 / P-123（P2 手动拖拽纠框）：把手动调整后的框写回同组全部成员（保持相同坐标 = 仍同框同序号），
-   * 清掉旧框的裁图缓存；「看大图 / 裁出题图」按新框裁图。只改框，不动 OCR 文字、不重跑识别。
-   * D-283：按当前页取分组（多页不同页可能有相同坐标，不能跨页合并），页内校验用当前页尺寸。
+   * 清掉旧框的裁图缓存；「看大图 / 调整题图」按新框裁图。
    * D-293：跨栏/跨页分段框不做整体拖动（由看板隐藏手势层）；这里仍做防御性拒收，避免破坏分段。
+   * D-294：调框后按新框重新划分隐藏 OCR 文字（`ocrTextForSegments`，框内文本行按阅读序；无 regions 数据时保留原文字）。
    */
   const handleAutoAdjustBox = (gi: number, box: BoxRect) => {
     const groups = buildDraftBoxGroups(drafts, autoActivePage)
@@ -919,7 +931,10 @@ export default function RecognizePage() {
       y1: Math.round(box.y1),
     }
     if (!(next.x1 > next.x0 && next.y1 > next.y0)) return
-    if (!(next.x0 >= 0 && next.y0 >= 0 && next.x1 <= (autoPage?.w || 0) && next.y1 <= (autoPage?.h || 0))) return
+    const dim = autoPages[autoActivePage]?.page || autoPage
+    if (dim && dim.w > 0 && dim.h > 0) {
+      if (!(next.x0 >= 0 && next.y0 >= 0 && next.x1 <= dim.w && next.y1 <= dim.h)) return
+    }
     const idxSet = new Set(group.members)
     autoCropCacheRef.current.delete(segmentsCropKey(group.segments))
     const oldAny = groups.some((g, i) => i !== gi && g.box.x0 === next.x0 && g.box.y0 === next.y0 && g.box.x1 === next.x1 && g.box.y1 === next.y1)
@@ -928,8 +943,81 @@ export default function RecognizePage() {
       Taro.showToast({ title: '调整后的框与另一题完全重合，请挪开一点', icon: 'none' })
       return
     }
-    setDrafts((prev) => prev.map((d, i) => (idxSet.has(i) ? { ...d, box: { ...next } } : d)))
+    // D-294：按新框重划隐藏文字（框内没行 ⇒ ''，表示这题确实无字；无 regions 数据 ⇒ null，保留原文字）
+    const pi = group.segments[0]?.page_index ?? autoActivePage
+    const reassigned = ocrTextForSegments(autoRegions, [{ box: next, page_index: pi }])
+    setDrafts((prev) => prev.map((d, i) => {
+      if (!idxSet.has(i)) return d
+      const nextDraft: Draft = { ...d, box: { ...next } }
+      if (reassigned !== null) {
+        // 同组多成员的文字统一收进代表题，避免保存时旧文字又被拼回来
+        nextDraft.question_content = i === group.root ? reassigned : ''
+      }
+      return nextDraft
+    }))
     setAutoGroupIdx(gi)
+  }
+
+  /**
+   * D-294：手动加题 —— 看板手绘的新框（页像素）追加成一道新题（同页单段框），
+   * 文字按新框内的 OCR 文本行重新取（无 regions 数据时留空），可再拖框角微调。
+   */
+  const handleAutoAddBox = (raw: BoxRect) => {
+    const pi = autoActivePage
+    const dim = autoPages[pi]?.page || autoPage
+    const box: BoxRect = dim && dim.w > 0 && dim.h > 0
+      ? fitAdjustedBox(raw, dim, 12)
+      : { x0: Math.round(raw.x0), y0: Math.round(raw.y0), x1: Math.round(raw.x1), y1: Math.round(raw.y1) }
+    if (!(box.x1 - box.x0 >= 12 && box.y1 - box.y0 >= 12)) return
+    const segs: BoxSegment[] = [{ box, page_index: pi }]
+    const existing = buildDraftBoxGroups(drafts, pi)
+    if (existing.some((g) => segmentsCropKey(g.segments) === segmentsCropKey(segs))) {
+      Taro.showToast({ title: '这个框和已有题目完全重合，请拖到别处或调整已有框', icon: 'none' })
+      return
+    }
+    // 新框与已有题框有重叠（常见：原框把两题框成一题）⇒ 提示把原框拖角缩小，避免两题文字重复
+    const hitOld = existing.some((g) =>
+      g.segments.some((s) =>
+        s.page_index === pi
+        && Math.min(s.box.x1, box.x1) > Math.max(s.box.x0, box.x0)
+        && Math.min(s.box.y1, box.y1) > Math.max(s.box.y0, box.y0),
+      ),
+    )
+    const text = ocrTextForSegments(autoRegions, segs) ?? ''
+    const sid = drafts[0]?.subject_id || defaultSubject || subjects[1]?.id || subjects[0]?.id || ''
+    const newDraft: Draft = {
+      question_content: text,
+      wrong_answer: '',
+      answer_content: '',
+      solution: '',
+      source: drafts[0]?.source || '',
+      has_answer: false,
+      question_image_keys: [],
+      answer_image_keys: [],
+      subject: '',
+      level: 1,
+      parent_index: null,
+      stem: '',
+      box,
+      page_index: pi,
+      figure_mode: 'none',
+      subject_id: sid,
+      selected: true,
+    }
+    const nextDrafts = [...drafts, newDraft]
+    const nextGroups = buildDraftBoxGroups(nextDrafts, pi)
+    const gi = nextGroups.findIndex((g) => g.members.includes(nextDrafts.length - 1))
+    setDrafts(nextDrafts)
+    setAutoGroupIdx(gi >= 0 ? gi : null)
+    Taro.showToast({
+      title: hitOld
+        ? '已添加一题；原框如把新题也框进去了，请拖四角缩小原框'
+        : text
+          ? '已手动添加一题，可拖框角微调'
+          : '已手动添加一题（框内没取到文字，可拖框调整）',
+      icon: 'none',
+      duration: hitOld ? 3000 : 2000,
+    })
   }
 
   /**
@@ -999,7 +1087,7 @@ export default function RecognizePage() {
       })
       return
     }
-    // crop / preview / refine：按各段页像素框归一化 → 后端高分裁图（跨栏/跨页分段逐段裁后纵向拼接）
+    // D-294：preview / refine（「裁出题图」已并入「调整题图」）按各段页像素框归一化 → 后端高分裁图（跨栏/跨页分段逐段裁后纵向拼接）
     if (!autoPage || !autoSourceUrl) {
       Taro.showToast({ title: '来源图未就绪，请重新分题后再试', icon: 'none' })
       return
@@ -1012,17 +1100,13 @@ export default function RecognizePage() {
         return
       }
       if (action === 'refine') {
-        // D-283 / P-124：「调整题图」= 用完整 ImageEditor（裁剪 / 旋转 / 灰度 / 高清）精修本题图，确认后写回题图
+        // D-283 / P-124 + D-294：「调整题图」= 先按当前框裁出本题图，再用完整 ImageEditor（裁剪 / 旋转 / 灰度 / 高清）精修，确认后写回题图
         setAutoEditImg({ members: group.members.slice(), gi, page: autoActivePage, cacheKey, url: crop.url })
         return
       }
-      // 裁出题图：把裁出的本题图设为这组题（含同框小题）的题图
-      const idxSet = new Set(group.members)
-      setDrafts((prev) => prev.map((d, i) => (idxSet.has(i) ? { ...d, question_image_keys: [crop.key] } : d)))
-      Taro.showToast({ title: '已裁出本题题图，存入收件箱时一并保存', icon: 'none' })
     } catch (e) {
-      console.error('裁出题图失败', e)
-      Taro.showToast({ title: e instanceof Error ? e.message : '裁出题图失败，请重试', icon: 'none' })
+      console.error('看大图 / 调整题图失败', e)
+      Taro.showToast({ title: e instanceof Error ? e.message : '看大图 / 调整题图失败，请重试', icon: 'none' })
     }
   }
 
@@ -2606,9 +2690,13 @@ export default function RecognizePage() {
           }
           const payloads: CreateTimelinePayload[] = pickedGroups.map((g, gi) => {
             const d = drafts[g.root]
-            const ocrText = [...new Set(
-              g.members.map((i) => String(drafts[i]?.question_content || '').trim()).filter(Boolean),
-            )].join('\n')
+            // D-294：按当前框（用户拖框/手动补题后的分段框）重新划分隐藏 OCR 文字；无 regions 数据时回退成员文字
+            const reassigned = ocrTextForSegments(autoRegions, g.segments)
+            const ocrText = reassigned !== null
+              ? reassigned
+              : [...new Set(
+                  g.members.map((i) => String(drafts[i]?.question_content || '').trim()).filter(Boolean),
+                )].join('\n')
             const pageNoRaw = Number(g.segments[0]?.page_index ?? d?.page_index ?? 0)
             const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
             const srcRef = sourceRefByPage.get(pageNo)
@@ -3852,6 +3940,7 @@ export default function RecognizePage() {
                 void handleAutoAction(action, gi)
               }}
               onAdjustBox={handleAutoAdjustBox}
+              onAddBox={handleAutoAddBox}
             />
             {autoAllGroups.length > 0 ? (
               <Text className="block text-xs text-muted-foreground mt-2 mb-2">
@@ -4203,9 +4292,9 @@ export default function RecognizePage() {
         visible={!!editor}
         src={editor?.src || ''}
         autoAction={editor?.autoAction || null}
-        // D-288 / P-129：只有「快速录入 / 自动分题」的整图编辑器给功能切换条
-        // （裁剪/题图精修等其它用途的编辑器不传，避免在非录入整图上下文切模式）。
-        flowMode={editor && (editor.slot === 'paper' || editor.slot === 'auto')
+        // D-288 / P-129：只有快速录入的整图编辑器给功能切换条（裁剪/题图精修等其它用途不传）。
+        // D-294：自动分题页「裁剪原图」进编辑器不再带切换条（否则像退回录入界面），确认后重跑当前页分题留在自动分题。
+        flowMode={editor && editor.slot === 'paper'
           ? { value: editor.slot, onChange: (next, path) => { void handleFlowModeChange(next, path) } }
           : undefined}
         // 思傅 2026-11-01：这个编辑器里只需要一个出口。

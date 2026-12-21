@@ -88,7 +88,7 @@ m.test('A2 原图与优化处理后共用同一保存入口（编辑确认回填
     '快速录入主按钮「以图片形式保存」须绑 handleSaveImageDirect（原图与优化后同一入口）')
   c.ok(/openEditorWithAction\('paper', 'auto'\)/.test(paperUi) && /openEditorWithAction\('paper', 'enhance'\)/.test(paperUi),
     '快速录入「自动调正 / 智能高清」仍打开编辑器，处理结果回填后走同一保存入口')
-  const fIdx = rec.indexOf('flowMode={editor && (editor.slot ===')
+  const fIdx = rec.indexOf('flowMode={editor && editor.slot ===')
   const mainEditor = fIdx > 0 ? rec.slice(fIdx, fIdx + 1800) : ''
   c.ok(fIdx > 0 && /enableSaveToInbox=\{false\}/.test(mainEditor) && /confirmText="用这张图"/.test(mainEditor),
     '快速录入编辑器不提供独立保存按钮（避免绕开「以图片形式保存」）')

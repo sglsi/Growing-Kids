@@ -149,14 +149,14 @@ m.test('B3 AutoSplitBoard：仅选中框挂手势层（移动 + 四角改大小�
   c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect\) => void/.test(b), '须有 onAdjustBox 回调')
   c.ok(/import \{ circledNumber, moveBoxBy, fitAdjustedBox, type BoxRect, type DraftBoxGroup \} from '@\/lib\/question-box-groups'/.test(b),
     '须复用纯函数 moveBoxBy / fitAdjustedBox')
-  c.ok((b.match(/catchMove/g) || []).length === 1, '只允许一层静态 catchMove（仅选中框手势层）')
+  c.ok((b.match(/catchMove/g) || []).length === 2, 'D-294：仅两层静态 catchMove（选中框手势层 + 手绘加题层）')
   c.ok(/active && activeGroup !== null && canAdjust/.test(b), '手势层只在选中框且可调时渲染（active && canAdjust 门控）')
   c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, 'move', e\)\}/.test(b), '框体拖动须进入 move 模式')
   c.ok(/onTouchMove=\{onDragMove\}/.test(b) && /onTouchEnd=\{onDragEnd\}/.test(b) && /onTouchCancel=\{onDragEnd\}/.test(b),
     '手势层须接 onTouchMove / onTouchEnd / onTouchCancel')
   c.ok(/const CORNERS: DragMode\[\] = \['tl', 'tr', 'bl', 'br'\]/.test(b), '四角手柄须覆盖 tl/tr/bl/br')
   c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, corner, e\)\}/.test(b), '四角手柄须各自进入角点拖拽')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 2, 'onTouchStart 只出现在选中框手势层与四角手柄（未选中框不挂手势）')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 3, 'D-294：onTouchStart 只在选中框手势层、四角手柄与手绘加题层（未选中框不挂手势）')
   c.ok(/rawDx \* \(pw \/ dispW\)/.test(b) && /rawDy \* \(ph \/ dispH\)/.test(b), '屏幕位移须按展示盒/页尺寸换算页像素')
   c.ok(/Math\.hypot\(rawDx, rawDy\) < DRAG_START_PX/.test(b), '小位移当点击（阈值防误触）')
   c.ok(/moveBoxBy\(b, ddx, ddy, pageDim\)/.test(b) && /fitAdjustedBox\(raw, pageDim, MIN_BOX_PAGE_PX\)/.test(b),
@@ -178,14 +178,16 @@ m.test('B4 recognize 页：handleAutoAdjustBox 写回同组同坐标、页内校
     '须按当前页分组把新框写回同组全部成员')
   c.ok(/Math\.round\(box\.x0\)/.test(body) && /Math\.round\(box\.x1\)/.test(body), '新框须取整（同框坐标字符串一致）')
   c.ok(/next\.x1 > next\.x0 && next\.y1 > next\.y0/.test(body), '须拒绝退化框')
-  c.ok(/next\.x1 <= \(autoPage\?\.w \|\| 0\) && next\.y1 <= \(autoPage\?\.h \|\| 0\)/.test(body), '须校验框在页内')
+  c.ok(/dim && dim\.w > 0 && dim\.h > 0/.test(body) && /next\.x1 <= dim\.w && next\.y1 <= dim\.h/.test(body), '须校验框在页内（D-294：兼容多页取当前页尺寸）')
   c.ok(/groups\.some\(\(g, i\) => i !== gi && g\.box\.x0 === next\.x0/.test(body) && /完全重合/.test(body),
     '与别组框完全重合须拒绝并提示（不静默吞并两题）')
   c.ok(/autoCropCacheRef\.current\.delete\(/.test(body), '须清掉旧框的裁图缓存（新框重新裁）')
   c.ok(/box: \{ \.\.\.next \}/.test(body) && /setAutoGroupIdx\(gi\)/.test(body), '须写回成员 box 并保持选中该组')
   c.ok(!/recognizeAutoSplit|runAutoSplit|setAutoPage/.test(body), '纠框不得重跑识别 / 改页尺寸')
   c.ok(/onAdjustBox=\{handleAutoAdjustBox\}/.test(r), '须把 handleAutoAdjustBox 传给 AutoSplitBoard')
-  c.ok(/question_image_keys: \[crop\.key\]/.test(r), '裁出题图写回既有一题一路径不变（D-293：经 cropAutoGroupOnce 取 crop.key）')
+  c.ok(/const reassigned = ocrTextForSegments\(autoRegions, \[\{ box: next, page_index: pi \}\]\)/.test(body)
+    && /nextDraft\.question_content = i === group\.root \? reassigned : ''/.test(body),
+    'D-294：调框后须按新框重新划分隐藏 OCR 文字（同组文字收进代表题）')
 })
 
 m.test('C1 台账与文档：P-123 / D-282 / 规则 04 / MEMORY / 手册 v2.2 / 说明书 md+html', (c) => {

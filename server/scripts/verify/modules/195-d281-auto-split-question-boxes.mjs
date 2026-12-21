@@ -237,8 +237,8 @@ m.test('A3 后端接线：逐题行归属、单图 page、box 回填、缓存 bo
   c.ok(/return vlmOut\(local, r\.items\)/.test(svc), 'D-283（R4）：VLM 切分结果须经 vlmOut 补近似框')
   const examCalls = (svc.match(/recognizeImages\(urls, EXAM_TASK, \{ withBoxes: true \}\)/g) || []).length
   c.ok(examCalls === 2, 'recognizeExam 与 recognizeExamByUrls 均须开启 withBoxes（实际 ' + examCalls + '）')
-  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v5' \}\)/g) || []).length
-  c.ok(extraCalls === 2, 'exam 缓存键须为 boxes-v5（D-283 升 boxes-v2；D-284 因 OCR 行按阅读序重排再升 boxes-v4；D-293 分段框再升 boxes-v5）（实际 ' + extraCalls + '）')
+  const extraCalls = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v6' \}\)/g) || []).length
+  c.ok(extraCalls === 2, 'exam 缓存键须为 boxes-v6（D-283 升 boxes-v2；D-284 因 OCR 行按阅读序重排再升 boxes-v4；D-293 分段框升 boxes-v5；D-294 下发 OCR 文本行 regions 再升 boxes-v6）（实际 ' + extraCalls + '）')
   c.ok(/async recognizeExam\([\s\S]{0,260}page\?: \{ w: number; h: number \}[\s\S]{0,120}pages\?: Array<\{ w: number; h: number \}>/.test(svc),
     'recognizeExam 返回类型须带 page 与 pages')
 })
@@ -286,14 +286,15 @@ m.test('B2 AutoSplitBoard：照片叠加框 + 序号条 + 单题操作（手动�
   c.ok(/onClick=\{\(e\) => \{[\s\S]{0,260}onSelectGroup\(gi\)/.test(b), '分题框须可点击选中（D-282：选中框手势层会先拦补发 click）')
   c.ok(/onClick=\{\(\) => onSelectGroup\(gi\)\}/.test(b), '序号条须可点击选中')
   c.ok(/circledNumber\(groupNo\(gi\)\)/.test(b), '框与序号条须用同一序号（D-283：全局序号经 groupNumbers）')
-  for (const label of ['编辑文字', '看大图', '裁出题图', '删除本题']) {
+  for (const label of ['编辑文字', '看大图', '调整题图', '删除本题']) {
     c.ok(new RegExp(`label="${label}"`).test(b), `操作条缺「${label}」`)
   }
+  c.ok(!/label="裁出题图"/.test(b), 'D-294：「裁出题图」已并入「调整题图」，不再保留重复入口')
   c.ok(/activeAllSelected \? '移出收件箱' : '选入收件箱'/.test(b), '收件箱勾选按钮须按状态切换文案')
   c.ok(/点框或下方序号选中题目/.test(b), '须有「点框或序号选中本题」提示')
   c.ok(/含 \$\{active\.members\.length - 1\} 道小题，同框一起操作/.test(b), '同框多小题须明示一起操作')
   c.ok(/点击拍照 \/ 从相册选择/.test(b), '空态须提供拍照/选图入口')
-  c.ok(/重拍 \/ 换图/.test(b) && /编辑裁剪/.test(b) && /重新分题/.test(b), '须有重拍换图/编辑裁剪/重新分题入口')
+  c.ok(/重拍 \/ 换图/.test(b) && /裁剪原图/.test(b) && /重新分题/.test(b), '须有重拍换图/裁剪原图（D-294 改名）/重新分题入口')
   c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect\) => void/.test(b), 'D-282（P2）：须支持手动纠框回调 onAdjustBox（拖拽细节由 M196 锁）')
 })
 
@@ -307,7 +308,7 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
   c.ok(/mode === 'auto' \? \(/.test(r) && /<AutoSplitBoard/.test(r), '须渲染 AutoSplitBoard 作为自动分题页')
 
   c.ok(/import AutoSplitBoard, \{ type AutoGroupAction \} from '@\/components\/auto-split-board'/.test(r), '须接入 AutoSplitBoard')
-  c.ok(/import \{[\s\S]{0,200}buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects,[\s\S]{0,120}from '@\/lib\/question-box-groups'/.test(r), '须接入分题框纯函数（D-293：分段框 segmentsCropKey/segmentsToCropRects）')
+  c.ok(/import \{[\s\S]{0,260}buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects,[\s\S]{0,200}from '@\/lib\/question-box-groups'/.test(r), '须接入分题框纯函数（D-293：分段框；D-294：按框重划文字 ocrTextForSegments）')
   c.ok(/recognizeAutoSplit/.test(r) && /const runAutoSplit = async \(pathOrPaths\?: string \| string\[\]\)/.test(r), '须有 runAutoSplit（D-283：可传单张/多张）')
   c.ok(/void runAutoSplit\(path\)/.test(r), '选图/编辑确认后须直接自动分题（无需再点识别文字）')
   c.ok(/const handleAutoAction = async \(action: AutoGroupAction, gi: number\)/.test(r), '须有单题操作处理')
@@ -319,7 +320,8 @@ m.test('B3 recognize 页接入自动分题 Tab（快速录入流程不变）与 
   c.ok(/cropBoxHighRes\(\{ image_url: urls\[0\], box: rects\[0\]\.rect, temp: true \}\)/.test(r), '裁出题图/看大图须复用 crop-box 高分裁图（D-282：temp 临时对象，未保存不留孤儿；D-293：统一经 cropAutoGroupOnce）')
   c.ok(/action === 'preview'[\s\S]{0,160}Taro\.previewImage\(\{ urls: \[crop\.url\], current: crop\.url \}\)/.test(r),
     '看大图须走原生 previewImage（只查看）')
-  c.ok(/question_image_keys: \[crop\.key\]/.test(r), '裁出题图须写回该组题目题图（D-293：cropAutoGroupOnce 无断言符号）')
+  c.ok(!/action === 'crop'/.test(r) && /const reassigned = ocrTextForSegments\(autoRegions, g\.segments\)/.test(r),
+    'D-294：「裁出题图」动作并入「调整题图」，保存时按当前分段框重划隐藏 OCR 文字')
   c.ok(/segmentsToCropRects\(segments, dims\)/.test(r), '裁图框须按页尺寸逐段归一化（D-293）')
   c.ok(/groups=\{autoPage \? autoPageGroups : \[\]\}/.test(r), '无 page 时不显示叠加层（只画当前页分组）')
   c.ok(/autoCardStyle\(idx\)/.test(r) && /autoBoxLabel\(idx\)/.test(r), '自动分题页卡片须与选中框联动（高亮 + 同框序号）')

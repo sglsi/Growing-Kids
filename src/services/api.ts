@@ -1496,8 +1496,17 @@ export async function recognizePaper(filePath: string, subjectId: string) {
 // 页面尺寸 page（单图本地结构化时后端同趟下发）与来源图 key/url（供叠加框定位与「裁出本题题图」）。
 // D-283 / P-124（多图/多页 R5）：可一次传多张图；后端回 pages[]（每页尺寸）+ items[].page_index，
 // 前端按上传顺序保留 sourceKeys / sourceUrls（下标 = page_index）。
+/** D-294：自动分题同趟下发的 OCR 文本行（页像素框；供调框/手动补题后按框重划隐藏文字） */
+export interface AutoSplitRegion {
+  text: string
+  box: { x0: number; y0: number; x1: number; y1: number }
+  page_index: number
+}
+
 export interface AutoSplitResult {
   items: RecognizeResult[]
+  /** D-294：OCR 文本行（可能为空数组；缺省不改变框与文字行为） */
+  regions: AutoSplitRegion[]
   /** 单图页尺寸（仅单图识别时携带） */
   page?: { w: number; h: number }
   /** 多图每页尺寸（下标 = page_index；仅多图且每页尺寸齐全时携带） */
@@ -1525,6 +1534,7 @@ export async function recognizeAutoSplit(fileOrFiles: string | string[], subject
     items: RecognizeResult[]
     page?: { w: number; h: number }
     pages?: Array<{ w: number; h: number }>
+    regions?: unknown
   }>(
     Network.request({
       url: '/api/ocr/recognize-exam',
@@ -1550,9 +1560,25 @@ export async function recognizeAutoSplit(fileOrFiles: string | string[], subject
   const withKeys = pages ? attachSourceImageKeys(items, keys) : attachSourceImageKeys(items, ups[0].key)
   // D-284：自动分题按框归并 —— 同一框（含大题与小题）合并为一个 item、丢掉无框短噪点，
   // 让「识别结果 N 题」与框/序号一一对应（快速录入走 recognizePaper，不受影响）。
+  // D-294：OCR 文本行（region 中心点落在用户框内即归本题；这里只做形状校验，空/异常给空数组）
+  const regions: AutoSplitRegion[] = Array.isArray(data?.regions)
+    ? (data!.regions as Array<Record<string, unknown>>)
+        .map((r) => {
+          const b = (r?.box && typeof r.box === 'object' ? r.box : null) as Record<string, unknown> | null
+          if (!r || typeof r.text !== 'string' || !b) return null
+          const x0 = Number(b.x0); const y0 = Number(b.y0); const x1 = Number(b.x1); const y1 = Number(b.y1)
+          if (![x0, y0, x1, y1].every(Number.isFinite) || x1 <= x0 || y1 <= y0) return null
+          const text = r.text.trim()
+          if (!text) return null
+          const pi = Number(r.page_index ?? 0)
+          return { text, box: { x0, y0, x1, y1 }, page_index: Number.isFinite(pi) && pi >= 0 ? Math.floor(pi) : 0 }
+        })
+        .filter((v): v is AutoSplitRegion => !!v)
+    : []
   const collapsed = collapseAutoSplitItems(withKeys)
   return {
     items: collapsed,
+    regions,
     page,
     pages,
     sourceKeys: keys,

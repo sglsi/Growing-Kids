@@ -39,6 +39,18 @@ export interface RecognizedBoxSegment {
   page_index?: number
 }
 
+/**
+ * D-294：自动分题同趟下发的 **OCR 文本行**（按阅读序，坐标是所在页的页像素框）。
+ * 用户拖框调整 / 手绘补题后，前端按当前框内的文本行重新划分「隐藏 OCR 文字」（ocr_text），
+ * 避免文字仍是程序当初分组的结果。仅 recognize-exam（withBoxes 且页尺寸有效）下发。
+ */
+export interface RecognizedTextRegion {
+  text: string
+  box: { x0: number; y0: number; x1: number; y1: number }
+  /** 所在页下标（0 起，对应 pages[i] 或单图第 0 页） */
+  page_index: number
+}
+
 export interface RecognizedItem {
   question_content: string
   wrong_answer: string

@@ -231,9 +231,9 @@ m.test('B1 后端下发与缓存：box_segments 回填（本地+VLM）与 boxes-
   c.ok(fills >= 2 && /struct\.items\[i\]\.box_segments = segs\.map/.test(svc)
     && /items\[i\]\.box_segments = segs\.map/.test(svc),
     'ocr.service 本地结构化与 VLM 两条路径都须回填 box_segments（段数>1）')
-  const v5 = (svc.match(/extra: 'boxes-v5'/g) || []).length
-  c.ok(v5 >= 2 && !/extra: 'boxes-v4'/.test(svc),
-    `exam 缓存键两处须升 boxes-v5（实际 ${v5} 处 boxes-v5）`)
+  const v5 = (svc.match(/extra: 'boxes-v6'/g) || []).length
+  c.ok(v5 >= 2 && !/extra: 'boxes-v5'/.test(svc),
+    `exam 缓存键两处须升 boxes-v6（D-294 起；实际 ${v5} 处 boxes-v6）`)
 })
 
 m.test('B2 后端分段裁图：CropBoxDto.segments + cropByBoxSegments（上限/缓存/白隙拼接/temp）', (c) => {

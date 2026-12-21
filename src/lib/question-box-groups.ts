@@ -39,6 +39,13 @@ export interface BoxSegment {
   page_index: number
 }
 
+/** D-294：后端下发的 OCR 文本行（页像素框 + 页码）；用于按用户当前框重新划分隐藏文字 */
+export interface OcrTextRegion {
+  text: string
+  box: BoxRect
+  page_index?: number
+}
+
 export interface DraftBoxGroup {
   /** 组内首个成员在 drafts 中的下标（代表题，也是滚动/定位锚点） */
   root: number
@@ -127,6 +134,42 @@ export function segmentsToCropRects(
     out.push({ page_index: s.page_index, rect })
   }
   return out
+}
+
+/**
+ * D-294：按「分段框」从 OCR 文本行重新划分文字（框中心落在段内的行，按 y→x 阅读序）。
+ *  - 多段（跨栏/跨页）：逐段按各自页取行，段间、行间都用换行拼接；
+ *  - 入参 regions 缺失/为空 ⇒ 返回 null（调用方保留原文字，绝不把文字清空）；
+ *  - 区域齐备但框内一行都没有 ⇒ 返回 ''（框挪到空白处时文字确实应为空）。
+ */
+export function ocrTextForSegments(
+  regions: OcrTextRegion[] | undefined | null,
+  segments: BoxSegment[],
+): string | null {
+  if (!Array.isArray(regions) || !regions.length) return null
+  if (!Array.isArray(segments) || !segments.length) return ''
+  const out: string[] = []
+  for (const seg of segments) {
+    if (!seg || !isValidBox(seg.box)) continue
+    const pi = Number.isFinite(Number(seg.page_index)) ? Number(seg.page_index) : 0
+    const hits: Array<{ idx: number; y0: number; x0: number; text: string }> = []
+    regions.forEach((r, idx) => {
+      if (!r || typeof r.text !== 'string') return
+      const text = r.text.trim()
+      if (!text) return
+      if (!isValidBox(r.box)) return
+      const rpi = Number.isFinite(Number(r.page_index ?? 0)) ? Number(r.page_index ?? 0) : 0
+      if (rpi !== pi) return
+      const cx = (r.box.x0 + r.box.x1) / 2
+      const cy = (r.box.y0 + r.box.y1) / 2
+      if (cx < seg.box.x0 || cx > seg.box.x1 || cy < seg.box.y0 || cy > seg.box.y1) return
+      hits.push({ idx, y0: r.box.y0, x0: r.box.x0, text })
+    })
+    hits.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0 || a.idx - b.idx)
+    const part = hits.map((h) => h.text).join('\n')
+    if (part) out.push(part)
+  }
+  return out.join('\n')
 }
 
 /**

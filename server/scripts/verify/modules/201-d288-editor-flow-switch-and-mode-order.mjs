@@ -87,8 +87,8 @@ m.test('A3 recognize 接线：仅 paper/auto 整图编辑器传 flowMode；切�
   const r = code(RECOG)
   c.ok(/import \{ planEditorFlowSwitch, planModeTabCarry, type FlowMode, type EditorFlowSlot \} from '@\/lib\/recognize-mode-handoff'/.test(r),
     '须引入纯决策模块 recognize-mode-handoff')
-  c.ok(/flowMode=\{editor && \(editor\.slot === 'paper' \|\| editor\.slot === 'auto'\)\s*\?\s*\{ value: editor\.slot, onChange: \(next, path\) => \{ void handleFlowModeChange\(next, path\) \} \}\s*:\s*undefined\}/.test(r),
-    '只有 slot 为 paper/auto 的整图编辑器传 flowMode（裁剪入题/精修等其它编辑器不传）')
+  c.ok(/flowMode=\{editor && editor\.slot === 'paper'\s*\?\s*\{ value: editor\.slot, onChange: \(next, path\) => \{ void handleFlowModeChange\(next, path\) \} \}\s*:\s*undefined\}/.test(r),
+    'D-294：只有快速录入整图编辑器传 flowMode（自动分题「裁剪原图」不再带切换条，避免像退回录入界面）')
   c.eq((r.match(/flowMode=\{/g) || []).length, 1, 'flowMode 只在整图编辑器接线一处')
 
   const fn = r.slice(r.indexOf('const handleFlowModeChange = async'), r.indexOf('const handleModeTabChange'))
