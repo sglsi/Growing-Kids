@@ -7,7 +7,7 @@
  *  - `buildDraftBoxGroups`：草稿列表 → 分题框组（按页 + 坐标归组；无 box 的题不参与，不编框）
  *  - `boxToCropRect` / `boxToRect01`：页像素框 + 页尺寸 → 归一化框（0~1）
  *  - `rect01ToBox`：归一化框 → 页像素框（题号提取 ↔ 自动分题 两套坐标的桥）
- *  - `moveBoxBy` / `fitAdjustedBox`：纠框位移与夹紧（自动分题、错题圈定共用）
+ *  - `moveBoxBy` / `fitAdjustedBox` / `resizeBoxByEdge`：纠框位移、四角夹紧与拖边改大小（自动分题、错题圈定共用）
  *  - `hitBoxCorner` / `boxContainsPoint`：角点与框内命中（错题圈定与自动分题共用）
  *  - `circledNumber`：序号 1→①…20→⑳，超出退回阿拉伯数字
  */
@@ -31,6 +31,9 @@ export interface Rect01 {
 }
 
 export type BoxCorner = 'tl' | 'tr' | 'bl' | 'br'
+
+/** D-296：可拖的四条边（t 上 / b 下 / l 左 / r 右） */
+export type BoxEdge = 't' | 'b' | 'l' | 'r'
 
 export interface BoxSegment {
   /** 本段页像素框 */
@@ -298,6 +301,29 @@ export function fitAdjustedBox(box: BoxRect, page: PageDim, minSide = 12): BoxRe
     y0 = Math.max(0, y1 - minH)
   }
   return { x0, y0, x1, y1 }
+}
+
+/**
+ * D-296 / P-137（自动分题选框拖边）：拖单条边改大小 —— 只动被拖的那条边，
+ * 对边与另一轴保持不动；被拖边不能越过对边（至少保留 minSide，防拖成退化框）；
+ * 最后按页尺寸夹紧取整（复用 fitAdjustedBox，与四角同口径）。页/框无效时原样返回。
+ */
+export function resizeBoxByEdge(
+  box: BoxRect,
+  edge: BoxEdge,
+  dx: number,
+  dy: number,
+  page: PageDim,
+  minSide = 12,
+): BoxRect {
+  if (!box || !page || !(page.w > 0) || !(page.h > 0)) return { ...box }
+  const min = Math.max(1, Math.round(minSide))
+  const raw: BoxRect = { ...box }
+  if (edge === 'l') raw.x0 = Math.min(box.x0 + dx, box.x1 - min)
+  if (edge === 'r') raw.x1 = Math.max(box.x1 + dx, box.x0 + min)
+  if (edge === 't') raw.y0 = Math.min(box.y0 + dy, box.y1 - min)
+  if (edge === 'b') raw.y1 = Math.max(box.y1 + dy, box.y0 + min)
+  return fitAdjustedBox(raw, page, min)
 }
 
 /** D-283 / P-124（R9）：命中框的四角（按「两轴都在半径内」判定；半径由调用方换算成页像素） */

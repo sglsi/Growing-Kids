@@ -11196,3 +11196,11 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M208`（A1 看板逐段手势层 / A2 recognize 按段写回 / B1 纯函数真跑 / B2 旧门禁同步 / C1 文档闭环）；修订 `M195`、`M196`、`M206`、`M207`（新签名、段下标、分段键口径）。
 - **边界**：无后端/库表/DDL/判定层/像素引擎改动；不做整体外接框拖动；不宣称识别提升；⚠️ 未真机、未 push。
 - **验证/交付**：定向门禁 `M72 M195 M196 M197 M198 M199 M201 M203 M206 M207 M208` **73/73**；双端 tsc、`preset:check`、`method-gates`（H1 136 / H2 205 / H3 2）全过；`build:weapp` 成功 + `release:check --dev` 14/2/0（角标 93c342f）；提交 `93c342f`（16 文件 +579/−128）；仅前端改动（生产无需部署）；开发版 **2026.12.21.2** 已上传（1,541,725 B，wx48bf5ba9bae0bf39）。附带查证：13:06:34 的整图第 2 题（kind=image，28a6…）系快速录入「以图片形式保存」，与 13:10:51 自动分题（3 条 question + 1 条资料库母卷）非同次保存。
+
+## D-296（2026-12-21）：自动分题选框调整扩展四条边可拖（四角之外四条边也能调整大小）（P-137）
+
+- **触发**：思傅实测自动分题页，当前选框调整只能拖四角小方块，要求「将自动分题功能中选框调整由当前的4角调整扩展能够对四条边也能够调整」。
+- **实现（仅前端）**：`src/lib/question-box-groups.ts` 新增 `BoxEdge` 与 `resizeBoxByEdge(box, edge, dx, dy, page, minSide = 12)`（只动被拖边、对边与另一轴不动、被拖边不越过对边至少保留 minSide、复用 `fitAdjustedBox` 页内夹紧取整）。`src/components/auto-split-board.tsx` `DragMode` 增 `t/b/l/r`，新增 `EDGES = [t,b,l,r]`、`HANDLES = [...CORNERS, ...EDGES]`；`onDragMove` 边模式走 `resizeBoxByEdge`；每段手势层按 `HANDLES.map((handle) => …)` 渲染四角 22×22 方块 + 四边中点长条（上下 30×14、左右 14×30，`left/top: 50%` + 负 margin 居中），共用 `onTouchStart={(e) => onDragStart(activeGroup, segIdx, handle, e)}` 与抬手 `onAdjustBox?.(d.gi, final, d.si)`；文案改「拖四角或四条边改范围 / 改大小」。`recognize` 无改动（仍按传回新框写回被拖段、重划隐藏文字、不重跑识别）。
+- **门禁**：新增 `M209`（A1 看板四边手柄与分支 / A2+B1 `resizeBoxByEdge` 真跑：各边只动本边、对边不动、最小边截停、页内夹紧、取整、无效页 / B2 旧门禁同步 / C1 文档闭环）；修订 `M196`、`M208`（`handle` 手柄变量、导入 `resizeBoxByEdge`、四角或四条边文案）。
+- **边界**：无后端/接口/库表/DDL/判定层/像素引擎改动；不改识别算法、不重跑识别；不做整体外接框拖动；不宣称识别提升；⚠️ 未真机、未 push。
+- **验证/交付**：待回填。

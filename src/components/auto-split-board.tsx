@@ -9,6 +9,8 @@
  *    抬手才提交 `onAdjustBox`；D-294 起调框后由页面按当前框重新划分隐藏识别文字；
  *  - D-295 分段框逐段可调：跨栏/跨页题按分段渲染，每段都有独立手势层（拖动移动、拖四角改大小），
  *    抬手提交 `onAdjustBox(gi, box, segIndex)` 只回写被拖的那一段，段序不变；
+ *  - D-296 拖边改大小：除四角外四条边中点也有手柄（t/b/l/r），拖某条边只动那一条边
+ *    （对边与另一轴不动、被拖边不越过对边、夹紧页内），与四角共用同一拖拽/提交链路；
  *  - D-294 手动加题：点「＋ 手动加题」后在照片上手绘一个新框（松手完成），给漏分/并成一题的卷子补题；
  *  - D-294 裁图按钮整理：「裁出题图」并入「调整题图」（按当前框裁出→编辑器精修→确认为本题题图）；
  *  - 只有选中的框才有手势层（静态 catchMove 防滚动抢手势），未选中的框保持纯点击，不干扰页面滚动。
@@ -24,11 +26,11 @@ import { getWindowSize } from '@/lib/device-info'
 // 🔴 D-229：库内 webp 的尺寸测量（getImageInfo 读不出）
 import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
-import { circledNumber, moveBoxBy, fitAdjustedBox, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
+import { circledNumber, moveBoxBy, fitAdjustedBox, resizeBoxByEdge, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
 
 export type AutoGroupAction = 'edit' | 'toggle' | 'preview' | 'delete' | 'refine'
 
-type DragMode = 'move' | 'tl' | 'tr' | 'bl' | 'br'
+type DragMode = 'move' | 'tl' | 'tr' | 'bl' | 'br' | 't' | 'b' | 'l' | 'r'
 
 /** 框最小边（页像素）：防止拖成退化框（裁图要求 ≥1px，这里给足可点大小） */
 const MIN_BOX_PAGE_PX = 12
@@ -105,6 +107,10 @@ function ActionChip({
 }
 
 const CORNERS: DragMode[] = ['tl', 'tr', 'bl', 'br']
+/** D-296：四条边手柄（拖边只动被拖的那条边，t 上 / b 下 / l 左 / r 右） */
+const EDGES: DragMode[] = ['t', 'b', 'l', 'r']
+/** 手柄全集：四角 + 四边（共用同一套手势与抬手提交链路） */
+const HANDLES: DragMode[] = [...CORNERS, ...EDGES]
 
 export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const {
@@ -250,6 +256,9 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     const pageDim = { w: pw, h: ph }
     if (d.mode === 'move') {
       nb = moveBoxBy(b, ddx, ddy, pageDim)
+    } else if (d.mode === 't' || d.mode === 'b' || d.mode === 'l' || d.mode === 'r') {
+      // D-296：拖四条边改大小（只动被拖的那条边；不越过对边、至少保留最小边、夹紧页内）
+      nb = resizeBoxByEdge(b, d.mode, ddx, ddy, pageDim, MIN_BOX_PAGE_PX)
     } else {
       const raw: BoxRect = { ...b }
       if (d.mode === 'tl' || d.mode === 'bl') raw.x0 = b.x0 + ddx
@@ -449,7 +458,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                   })
                 : null}
               {/* D-282 P2 手动纠框：仅选中框上有手势层（静态 catchMove 防滚动抢手势），拖动移动 / 四角改大小。
-                  D-295：跨栏/跨页题的每段各有独立手势层 —— 每段都能单独拖动、拖四角改大小，段序不变。 */}
+                  D-295：跨栏/跨页题的每段各有独立手势层 —— 每段都能单独拖动、拖四角或四条边改大小，段序不变。 */}
               {active && activeGroup !== null && canAdjust && !adding
                 ? (() => {
                     const pageNo = pageIndex ?? 0
@@ -490,24 +499,39 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                             overflow: 'visible',
                           }}
                         >
-                          {CORNERS.map((corner) => {
+                          {HANDLES.map((handle) => {
+                            // D-296：四角沿用 22×22 方块；四条边是中点长条（上下 30×14、左右 14×30）
+                            const isEdgeH = handle === 't' || handle === 'b'
+                            const isEdgeV = handle === 'l' || handle === 'r'
+                            const isEdge = isEdgeH || isEdgeV
+                            const thick = isEdge ? 14 : 22
+                            const reach = isEdge ? 7 : 11
                             const pos: Record<string, number | string> = { position: 'absolute' }
-                            if (corner === 'tl' || corner === 'bl') pos.left = -11
-                            if (corner === 'tr' || corner === 'br') pos.right = -11
-                            if (corner === 'tl' || corner === 'tr') pos.top = -11
-                            if (corner === 'bl' || corner === 'br') pos.bottom = -11
+                            if (handle === 'tl' || handle === 'bl' || handle === 'l') pos.left = -reach
+                            if (handle === 'tr' || handle === 'br' || handle === 'r') pos.right = -reach
+                            if (handle === 'tl' || handle === 'tr' || handle === 't') pos.top = -reach
+                            if (handle === 'bl' || handle === 'br' || handle === 'b') pos.bottom = -reach
+                            // 边手柄沿所在边居中
+                            if (isEdgeH) {
+                              pos.left = '50%'
+                              pos.marginLeft = -15
+                            }
+                            if (isEdgeV) {
+                              pos.top = '50%'
+                              pos.marginTop = -15
+                            }
                             return (
                               <View
-                                key={`handle-${segIdx}-${corner}`}
-                                onTouchStart={(e) => onDragStart(activeGroup, segIdx, corner, e)}
+                                key={`handle-${segIdx}-${handle}`}
+                                onTouchStart={(e) => onDragStart(activeGroup, segIdx, handle, e)}
                                 onClick={(e) => {
                                   e?.stopPropagation?.()
                                 }}
                                 style={{
                                   ...pos,
-                                  width: 22,
-                                  height: 22,
-                                  borderRadius: 6,
+                                  width: isEdgeH ? 30 : thick,
+                                  height: isEdgeV ? 30 : thick,
+                                  borderRadius: isEdge ? 7 : 6,
                                   backgroundColor: '#fff',
                                   borderWidth: 2,
                                   borderStyle: 'solid',
@@ -572,7 +596,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </Text>
           ) : groups.length > 0 ? (
             <Text className="block text-xs text-muted-foreground mt-2">
-              点框或下方序号选中题目；选中后可拖动框移动、拖四角改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角改大小，段序不变
+              点框或下方序号选中题目；选中后可拖动框移动、拖四角或四条边改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角或四条边改大小，段序不变
             </Text>
           ) : (
             <Text className="block text-xs text-muted-foreground mt-2">
@@ -641,8 +665,8 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
               </View>
               <Text className="block text-xs text-muted-foreground mt-2">
                 {textHidden
-                  ? '拖动框可移位置，拖四角可改范围（跨栏 / 跨页题每段单独调，按阅读序拼接）；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
-                  : '拖动框可移位置，拖四角可改范围；纠框只影响本题框与隐藏识别文字（看大图 / 调整题图按新框裁图）。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'}
+                  ? '拖动框可移位置，拖四角或四条边可改范围（跨栏 / 跨页题每段单独调，按阅读序拼接）；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
+                  : '拖动框可移位置，拖四角或四条边可改范围；纠框只影响本题框与隐藏识别文字（看大图 / 调整题图按新框裁图）。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'}
               </Text>
             </View>
           ) : null}

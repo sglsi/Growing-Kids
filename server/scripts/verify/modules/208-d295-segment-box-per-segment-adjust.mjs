@@ -86,7 +86,7 @@ m.test('A1 看板：分段题每段独立手势层（拖动/四角）+ 拖拽/�
     '选中组须逐个本页段生成手势目标（空则回退整组 box）')
   c.ok(/targets\.map\(\(\{ box: segBox, idx: segIdx \}\) => \{/.test(b), '手势层须按段循环渲染（D-295）')
   c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, 'move', e\)\}/.test(b), '每段框体拖动须带段下标')
-  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, corner, e\)\}/.test(b), '每段四角手柄须带段下标')
+  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, handle, e\)\}/.test(b), '每段角/边手柄须带段下标（D-296：handle 覆盖四角+四边）')
   c.ok(/const liveBox = drag && drag\.gi === activeGroup && drag\.si === segIdx \? drag\.box : segBox/.test(b),
     '手势层实时位置须只跟本段')
   c.ok(/key=\{`handle-layer-\$\{activeGroup\}-\$\{segIdx\}`\}/.test(b), '每段手势层须有独立 key')
@@ -94,8 +94,8 @@ m.test('A1 看板：分段题每段独立手势层（拖动/四角）+ 拖拽/�
   c.ok((b.match(/catchMove/g) || []).length === 2, '仍是两层静态 catchMove（选中框手势层 + 手绘加题层）')
 
   // 文案
-  c.ok(/每段都能单独拖动、拖四角改大小/.test(b) && !/暂不支持整体拖动/.test(b),
-    '看板提示须写明每段都能单独拖动/拖四角改大小（去掉旧「暂不支持整体拖动」）')
+  c.ok(/每段都能单独拖动、拖四角或四条边改大小/.test(b) && !/暂不支持整体拖动/.test(b),
+    '看板提示须写明每段都能单独拖动/拖四角或四条边改大小（去掉旧「暂不支持整体拖动」；D-296 补四条边）')
   c.ok(/跨栏 \/ 跨页题每段单独调，按阅读序拼接/.test(b), '操作提示须说明分段逐段调、按阅读序拼接')
 })
 
@@ -224,7 +224,7 @@ m.test('B2 旧门禁同步：M195/M196/M206/M207 已按分段逐段调框口径�
   c.ok(m195.includes('onAdjustBox\\?: \\(gi: number, box: BoxRect, segIndex\\?: number\\) => void'),
     'M195 须断言新的 onAdjustBox 签名（带 segIndex）')
   c.ok(m196.includes('onDragStart\\(activeGroup, segIdx, \'move\', e\\)')
-    && m196.includes('onDragStart\\(activeGroup, segIdx, corner, e\\)')
+    && m196.includes('onDragStart\\(activeGroup, segIdx, handle, e\\)')
     && m196.includes('onAdjustBox\\?\\.\\(d\\.gi, final, d\\.si\\)'),
     'M196 须断言带段下标的拖动/四角/提交')
   c.ok(m196.includes('const handleAutoAdjustBox = (gi: number, box: BoxRect, segIndex = 0) => {')
