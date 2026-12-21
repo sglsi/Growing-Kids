@@ -9,6 +9,8 @@
  *    抬手才提交 `onAdjustBox`；D-294 起调框后由页面按当前框重新划分隐藏识别文字；
  *  - D-295 分段框逐段可调：跨栏/跨页题按分段渲染，每段都有独立手势层（拖动移动、拖四角改大小），
  *    抬手提交 `onAdjustBox(gi, box, segIndex)` 只回写被拖的那一段，段序不变；
+ *  - D-297 手柄样式对齐图片编辑器裁剪框：四角 18×18 白边 3px + 半透明绿底方块，四条边 32×3 白色细条
+ *    （贴在框外 6px），外层透明热区保证可拖面积不缩水；
  *  - D-296 拖边改大小：除四角外四条边中点也有手柄（t/b/l/r），拖某条边只动那一条边
  *    （对边与另一轴不动、被拖边不越过对边、夹紧页内），与四角共用同一拖拽/提交链路；
  *  - D-294 手动加题：点「＋ 手动加题」后在照片上手绘一个新框（松手完成），给漏分/并成一题的卷子补题；
@@ -500,25 +502,27 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                           }}
                         >
                           {HANDLES.map((handle) => {
-                            // D-296：四角沿用 22×22 方块；四条边是中点长条（上下 30×14、左右 14×30）
+                            // D-297：手柄外观参照图片编辑器的裁剪框（image-editor 矩形裁剪同款）——
+                            // 四角：18×18 白边 3px + 半透明品牌绿底方块（居中于角）；
+                            // 四条边：中点 32×3 白色细条（贴在框外 6px，与裁剪框边手柄一致）。
+                            // 外层仅作透明触摸热区（不增加视觉占位）；HANDLES 全集与拖拽链路沿用 D-296。
                             const isEdgeH = handle === 't' || handle === 'b'
                             const isEdgeV = handle === 'l' || handle === 'r'
                             const isEdge = isEdgeH || isEdgeV
-                            const thick = isEdge ? 14 : 22
-                            const reach = isEdge ? 7 : 11
+                            const reach = isEdge ? 12 : 14
                             const pos: Record<string, number | string> = { position: 'absolute' }
                             if (handle === 'tl' || handle === 'bl' || handle === 'l') pos.left = -reach
                             if (handle === 'tr' || handle === 'br' || handle === 'r') pos.right = -reach
                             if (handle === 'tl' || handle === 'tr' || handle === 't') pos.top = -reach
                             if (handle === 'bl' || handle === 'br' || handle === 'b') pos.bottom = -reach
-                            // 边手柄沿所在边居中
+                            // 边手柄沿所在边中点居中（外层热区：横边 36×24、竖边 24×36）
                             if (isEdgeH) {
                               pos.left = '50%'
-                              pos.marginLeft = -15
+                              pos.marginLeft = -18
                             }
                             if (isEdgeV) {
                               pos.top = '50%'
-                              pos.marginTop = -15
+                              pos.marginTop = -18
                             }
                             return (
                               <View
@@ -529,16 +533,42 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                                 }}
                                 style={{
                                   ...pos,
-                                  width: isEdgeH ? 30 : thick,
-                                  height: isEdgeV ? 30 : thick,
-                                  borderRadius: isEdge ? 7 : 6,
-                                  backgroundColor: '#fff',
-                                  borderWidth: 2,
-                                  borderStyle: 'solid',
-                                  borderColor: BRAND_TEXT,
-                                  boxSizing: 'border-box',
+                                  width: isEdgeH ? 36 : isEdgeV ? 24 : 28,
+                                  height: isEdgeV ? 36 : isEdgeH ? 24 : 28,
+                                  backgroundColor: 'transparent',
                                 }}
-                              />
+                              >
+                                {isEdge ? (
+                                  <View
+                                    style={{
+                                      position: 'absolute',
+                                      left: isEdgeH ? 2 : handle === 'l' ? 3 : undefined,
+                                      right: handle === 'r' ? 3 : undefined,
+                                      top: isEdgeV ? 2 : handle === 't' ? 3 : undefined,
+                                      bottom: handle === 'b' ? 3 : undefined,
+                                      width: isEdgeH ? 32 : 3,
+                                      height: isEdgeV ? 32 : 3,
+                                      backgroundColor: '#fff',
+                                    }}
+                                  />
+                                ) : (
+                                  <View
+                                    style={{
+                                      position: 'absolute',
+                                      left: 5,
+                                      top: 5,
+                                      width: 18,
+                                      height: 18,
+                                      borderRadius: 4,
+                                      borderWidth: 3,
+                                      borderStyle: 'solid',
+                                      borderColor: '#fff',
+                                      backgroundColor: 'rgba(16, 185, 129, 0.9)',
+                                      boxSizing: 'border-box',
+                                    }}
+                                  />
+                                )}
+                              </View>
                             )
                           })}
                         </View>

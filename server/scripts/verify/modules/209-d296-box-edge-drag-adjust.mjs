@@ -79,12 +79,20 @@ m.test('A1 看板：DragMode 增四条边 + EDGES/HANDLES + 拖边走 resizeBoxB
   c.ok(/const isEdgeH = handle === 't' \|\| handle === 'b'/.test(b)
     && /const isEdgeV = handle === 'l' \|\| handle === 'r'/.test(b),
     '须区分横向（t/b）与纵向（l/r）边手柄')
-  c.ok(/pos\.left = '50%'/.test(b) && /pos\.marginLeft = -15/.test(b)
-    && /pos\.top = '50%'/.test(b) && /pos\.marginTop = -15/.test(b),
-    '边手柄须沿所在边中点居中（left/top 50% + 负 margin）')
-  c.ok(/const thick = isEdge \? 14 : 22/.test(b)
-    && /width: isEdgeH \? 30 : thick/.test(b) && /height: isEdgeV \? 30 : thick/.test(b),
-    '边手柄尺寸：上下 30×14、左右 14×30；四角仍 22×22')
+  c.ok(/pos\.left = '50%'/.test(b) && /pos\.marginLeft = -18/.test(b)
+    && /pos\.top = '50%'/.test(b) && /pos\.marginTop = -18/.test(b),
+    '边手柄热区须沿所在边中点居中（left/top 50% + 负 margin -18）')
+  c.ok(/const reach = isEdge \? 12 : 14/.test(b)
+    && /width: isEdgeH \? 36 : isEdgeV \? 24 : 28/.test(b)
+    && /height: isEdgeV \? 36 : isEdgeH \? 24 : 28/.test(b)
+    && /backgroundColor: 'transparent'/.test(b),
+    '外层透明热区：横边 36×24、竖边 24×36、四角 28×28（D-297 起视觉由内层手柄承担）')
+  c.ok(/width: isEdgeH \? 32 : 3/.test(b) && /height: isEdgeV \? 32 : 3/.test(b)
+    && /backgroundColor: '#fff'/.test(b),
+    'D-297：边手柄视觉为 32×3 白色细条（同图片裁剪框边手柄）')
+  c.ok(/width: 18/.test(b) && /height: 18/.test(b) && /borderWidth: 3/.test(b)
+    && /borderColor: '#fff'/.test(b) && /backgroundColor: 'rgba\(16, 185, 129, 0\.9\)'/.test(b),
+    'D-297：四角视觉为 18×18 白边 3px + 半透明绿底方块（同图片裁剪框角手柄）')
   c.ok((b.match(/onTouchStart=/g) || []).length === 3,
     'onTouchStart 仍 3 处（框体层 + 手柄统一映射 + 手绘加题层）')
   c.ok((b.match(/catchMove/g) || []).length === 2, 'catchMove 仍 2 处（选中框手势层 + 加题层）')
