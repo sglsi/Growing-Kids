@@ -149,14 +149,14 @@ m.test('B3 AutoSplitBoard：仅选中框挂手势层（移动 + 四角改大小�
   c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect, segIndex\?: number\) => void/.test(b), '须有 onAdjustBox 回调（D-295：带分段下标 segIndex）')
   c.ok(/import \{[\s\S]{0,220}circledNumber[\s\S]{0,220}moveBoxBy[\s\S]{0,220}fitAdjustedBox[\s\S]{0,220}resizeBoxByEdge[\s\S]{0,220}\} from '@\/lib\/question-box-groups'/.test(b),
     '须复用纯函数 moveBoxBy / fitAdjustedBox / resizeBoxByEdge（D-296：拖边改大小；D-298：同导入补 AutoFigure 类型）')
-  c.ok((b.match(/catchMove/g) || []).length === 2, 'D-294：仅两层静态 catchMove（选中框手势层 + 手绘加题层）')
+  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：静态 catchMove 三层（选中框手势层 + 图形框手势层（可拖动/调边）+ 手绘加题层）')
   c.ok(/active && activeGroup !== null && canAdjust/.test(b), '手势层只在选中框且可调时渲染（active && canAdjust 门控）')
   c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, 'move', e\)\}/.test(b), '框体拖动须进入 move 模式（D-295：带段下标）')
   c.ok(/onTouchMove=\{onDragMove\}/.test(b) && /onTouchEnd=\{onDragEnd\}/.test(b) && /onTouchCancel=\{onDragEnd\}/.test(b),
     '手势层须接 onTouchMove / onTouchEnd / onTouchCancel')
   c.ok(/const CORNERS: DragMode\[\] = \['tl', 'tr', 'bl', 'br'\]/.test(b), '四角手柄须覆盖 tl/tr/bl/br')
   c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, handle, e\)\}/.test(b), '角/边手柄须各自进入拖拽模式（D-295：带段下标；D-296：handle 覆盖四角+四边）')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 3, 'D-294：onTouchStart 只在选中框手势层、四角手柄与手绘加题层（未选中框不挂手势）')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 5, 'D-299：onTouchStart 5 处（题目手势层、题目手柄、图形框手势层 + 图形手柄、手绘加题层）')
   c.ok(/rawDx \* \(pw \/ dispW\)/.test(b) && /rawDy \* \(ph \/ dispH\)/.test(b), '屏幕位移须按展示盒/页尺寸换算页像素')
   c.ok(/Math\.hypot\(rawDx, rawDy\) < DRAG_START_PX/.test(b), '小位移当点击（阈值防误触）')
   c.ok(/moveBoxBy\(b, ddx, ddy, pageDim\)/.test(b) && /fitAdjustedBox\(raw, pageDim, MIN_BOX_PAGE_PX\)/.test(b),

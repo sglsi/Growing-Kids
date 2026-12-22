@@ -73,9 +73,9 @@ m.test('A1 看板：手柄外观对齐裁剪框（四角 18×18 白边绿底 / �
     '手柄起手仍在热区上绑定 onDragStart(activeGroup, segIdx, handle, e)')
   c.ok(/onAdjustBox\?\.\(d\.gi, final, d\.si\)/.test(b), '抬手提交 onAdjustBox(gi, final, si) 不变')
   c.ok(/if \(mode !== 'move'\) e\?\.stopPropagation\?\.\(\)/.test(b), '手柄起手 stopPropagation 不变')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 3,
-    'onTouchStart 仍 3 处（框体层 + 手柄热区 + 手绘加题层）')
-  c.ok((b.match(/catchMove/g) || []).length === 2, 'catchMove 仍 2 处（选中框手势层 + 加题层）')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 5,
+    'D-299：onTouchStart 5 处（题目框体层 + 题目手柄热区 + 图形框层 + 图形手柄热区 + 手绘加题层）')
+  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：catchMove 3 处（题目手势层 + 图形手势层 + 加题层）')
   c.ok(/resizeBoxByEdge\(b, d\.mode, ddx, ddy, pageDim, MIN_BOX_PAGE_PX\)/.test(b),
     '拖边仍走 resizeBoxByEdge（纯函数与夹紧口径不变）')
 })

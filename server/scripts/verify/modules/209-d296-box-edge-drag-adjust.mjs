@@ -93,9 +93,9 @@ m.test('A1 看板：DragMode 增四条边 + EDGES/HANDLES + 拖边走 resizeBoxB
   c.ok(/width: 18/.test(b) && /height: 18/.test(b) && /borderWidth: 3/.test(b)
     && /borderColor: '#fff'/.test(b) && /backgroundColor: 'rgba\(16, 185, 129, 0\.9\)'/.test(b),
     'D-297：四角视觉为 18×18 白边 3px + 半透明绿底方块（同图片裁剪框角手柄）')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 3,
-    'onTouchStart 仍 3 处（框体层 + 手柄统一映射 + 手绘加题层）')
-  c.ok((b.match(/catchMove/g) || []).length === 2, 'catchMove 仍 2 处（选中框手势层 + 加题层）')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 5,
+    'D-299：onTouchStart 5 处（题目框体层 + 题目手柄 + 图形框层 + 图形手柄 + 手绘层）')
+  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：catchMove 3 处（题目手势层 + 图形手势层 + 加题层）')
   c.ok(/if \(mode !== 'move'\) e\?\.stopPropagation\?\.\(\)/.test(b),
     '手柄起手须 stopPropagation，防父手势层覆盖为 move')
   c.ok(/onAdjustBox\?\.\(d\.gi, final, d\.si\)/.test(b),

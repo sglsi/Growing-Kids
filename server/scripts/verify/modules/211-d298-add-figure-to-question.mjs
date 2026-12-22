@@ -1,4 +1,5 @@
 // 模块 211：D-298 自动分题「给题目加图形」（多题共用图组手绘框选）（P-139）
+// （D-299 修订：全题图形常显 + 题号徽标 + 图形框可拖动/调边 + 点击兜底默认框）
 //
 // ── 触发（思傅 2026-12-22 实测）──────────────────────────────────────────────
 //   同一张卷子 4 道题：填空 / 选择题为节省篇幅把不同题目的图片放在一起，自动分题时
@@ -6,14 +7,15 @@
 //   的流程，方便用户手动框选对应的图形。
 //
 // ── 本模块锁什么 ────────────────────────────────────────────────────────────
-//   A1 看板：AutoFigure props、addingFigure 互斥态（与 adding 共用同一手绘层，不新增 catchMove /
-//      onTouchStart）、onAddEnd 分支调 onAddFigure、手势层 !addingFigure、蓝色虚线图形框「图N」、
+//   A1 看板：AutoFigureItem / figures / onAddFigure / onAdjustFigure / onRemoveFigure props、
+//      addingFigure 互斥态（与 adding 共用同一手绘层）、onAddEnd 各分支调 onAddFigure / onAddBox、
+//      手势层 !addingFigure、蓝色虚线图形框常显 + 所属分题序号徽标、图形框手势层与手柄、
 //      「＋ 加图形 / 取消加图形」、缩略图与 onRemoveFigure
 //   A2 recognize：Draft.auto_figures、handleAutoAddFigure（fitAdjustedBox / boxToCropRect /
 //      cropBoxHighRes temp / 去重 / 只写代表成员）、handleAutoRemoveFigure、保存追加 figureKeys、
-//      看板接线
-//   B1 纯函数真跑：图形框 fitAdjustedBox + boxToCropRect 夹紧/归一化；保存合并顺序模拟
-//   B2 旧门禁同步：M196 / M199 / M207
+//      看板接线（figures / onAddFigure / onAdjustFigure / onRemoveFigure）
+//   B1 纯函数真跑：图形框 fitAdjustedBox + boxToCropRect 夹紧/归一化 + defaultBoxAtPoint 默认框；保存合并顺序模拟
+//   B2 旧门禁同步：M196 / M199 / M207 / M209 / M210
 //   C1 文档闭环：P-139 六栏 / 台账 D-298 / 报告 / 规则 04 / MEMORY / 手册 v3.6 / 说明书
 
 import fs from 'fs'
@@ -62,45 +64,50 @@ async function loadTs(rel, name) {
   return import(pathToFileURL(out).href + '?t=' + Date.now())
 }
 
-m.test('A1 看板：加图形手绘层复用（不新增 catchMove）、蓝色虚线图形框「图N」、操作条与缩略图', (c) => {
+m.test('A1 看板：加图形手绘层复用、蓝色虚线图形框（题号徽标 / 图形手势）、操作条与缩略图', (c) => {
   const b = code(BOARD)
-  c.ok(/type AutoFigure[\s\S]{0,40}from '@\/lib\/question-box-groups'|AutoFigure, type BoxRect|type AutoFigure/.test(read(BOARD)),
-    '看板须从 question-box-groups 引入 AutoFigure 类型')
-  c.ok(/activeFigures\?: AutoFigure\[\]/.test(b) && /onAddFigure\?: \(gi: number, box: BoxRect\) => void/.test(b)
+  c.ok(/type AutoFigure/.test(read(BOARD)), '看板须从 question-box-groups 引入 AutoFigure 类型')
+  c.ok(/export interface AutoFigureItem \{\s*\n\s*gi: number\s*\n\s*fi: number\s*\n\s*figure: AutoFigure\s*\n\}/.test(b),
+    'D-299：看板须定义 AutoFigureItem（gi 所属题组 + fi 图形下标 + figure）')
+  c.ok(/figures\?: AutoFigureItem\[\]/.test(b) && /onAddFigure\?: \(gi: number, box: BoxRect\) => void/.test(b)
+    && /onAdjustFigure\?: \(gi: number, figureIndex: number, box: BoxRect\) => void/.test(b)
     && /onRemoveFigure\?: \(gi: number, figureIndex: number\) => void/.test(b),
-    '看板须新增 activeFigures / onAddFigure / onRemoveFigure props')
+    '看板须提供 figures / onAddFigure / onAdjustFigure / onRemoveFigure props')
   c.ok(/const \[addingFigure, setAddingFigure\] = useState\(false\)/.test(b), '须有 addingFigure（加图形）状态')
   c.ok(/if \(!onAddBox && !onAddFigure\) return/.test(b), '手绘起手守卫须同时接受加图形模式')
-  c.ok(/const figMode = addingFigure/.test(b) && /if \(figMode\) \{[\s\S]{0,120}setAddingFigure\(false\)[\s\S]{0,120}onAddFigure\(activeGroup, final\)/.test(b),
-    'onAddEnd 须按加图形模式提交 onAddFigure(activeGroup, final) 并退出加图形模式')
+  c.ok(/const commitAddBox = \(final: BoxRect, figMode: boolean\) => \{[\s\S]{0,140}if \(figMode\) \{[\s\S]{0,120}setAddingFigure\(false\)[\s\S]{0,120}onAddFigure\(activeGroup, final\)/.test(b),
+    '落框须按加图形模式提交 onAddFigure(activeGroup, final) 并退出加图形模式')
   c.ok(/setAdding\(false\)\s*\n\s*onAddBox\?\.\(final\)/.test(b), '加题分支仍保持 setAdding(false) + onAddBox?.(final)')
   c.ok(/\(\(adding && onAddBox\) \|\| \(addingFigure && onAddFigure\)\)/.test(b),
     '加题与加图形须共用同一手绘层（互斥条件）')
-  c.ok((b.match(/catchMove/g) || []).length === 2, 'catchMove 仍 2 处（不得为加图形新增第三层）')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 3, 'onTouchStart 仍 3 处（手势层 + 手柄 + 共用手绘层）')
+  c.ok((b.match(/catchMove/g) || []).length === 3, 'catchMove 3 处（题目手势层 + 图形框手势层（D-299）+ 共用手绘层）')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 5, 'onTouchStart 5 处（题目框体 + 题目手柄 + 图形框体 + 图形手柄（D-299）+ 共用手绘层）')
   c.ok(/active && activeGroup !== null && canAdjust && !adding && !addingFigure/.test(b),
     '加图形手绘时须禁用选中框手势层（避免抢手势）')
-  c.ok(/const FIGURE_COLOR = '#2563EB'/.test(b), '已加图形虚线框须用独立颜色（与题目绿框区分）')
-  c.ok(/borderStyle: 'dashed'/.test(b) && /pointerEvents: 'none'/.test(b) && /\{\`图\$\{fi \+ 1\}\`\}/.test(b),
-    '已加图形须按所在页画虚线框 + 「图N」徽标且不拦手势')
+  c.ok(/const FIGURE_COLOR = '#2563EB'/.test(b), '图形虚线框须用独立颜色（与题目绿框区分）')
+  c.ok(/borderStyle: 'dashed'/.test(b) && !/pointerEvents: 'none'/.test(b) && /circledNumber\(groupNo\(entry\.gi\)\)/.test(b)
+    && !/\{`图\$\{fi \+ 1\}`\}/.test(b),
+    'D-299：图形框改为可交互（不再 pointerEvents none），徽标显示所属分题序号（替换图N）')
+  c.ok(/\{canPlace\s*\n\s*\? figureItems\.map\(\(entry\) => \{/.test(b),
+    'D-299：全部题目的图形按所在页常显（不再限定选中题 / 加图形模式）')
   c.ok(/f\.page_index !== \(pageIndex \?\? 0\)/.test(b), '图形框只画当前页的图形（多页兼容）')
   c.ok(/label=\{addingFigure \? '取消加图形' : '＋ 加图形'\}/.test(b), '操作条须有「＋ 加图形 / 取消加图形」按钮')
-  c.ok(/if \(addingFigure\) \{[\s\S]{0,260}setAddingFigure\(false\)/.test(b) && /setAdding\(false\)\s*\n\s*measureStage\(\)[\s\S]{0,80}setAddingFigure\(true\)/.test(b),
+  c.ok(/if \(addingFigure\) \{[\s\S]{0,260}setAddingFigure\(false\)/.test(b) && /setAdding\(false\)[\s\S]{0,420}setAddingFigure\(true\)/.test(b),
     '加图形与加题模式须互斥（进入加图形先取消加题，反之取消加图形）')
-  c.ok(/本题图形 \{activeFigures\.length\} 张/.test(b) && /onRemoveFigure\(activeGroup, fi\)/.test(b)
+  c.ok(/本题图形 \{activeGroupFigures\.length\} 张/.test(b) && /onRemoveFigure\(activeGroup, fi\)/.test(b)
     && /Taro\.previewImage\(\{ urls: \[f\.url\]/.test(b),
     '操作条下方须有本题图形缩略图（点图放大 / 点 × 移除）')
   c.ok(/多题共用图组被框在一起/.test(b) && /「＋ 加图形」/.test(b), '看板提示须说明多题共用图组时可点「＋ 加图形」')
   c.ok(/\[activeGroup, pageIndex, imageSrc\]/.test(b), '切页 / 换图 / 换选题目须退出加图形模式')
 })
 
-m.test('A2 recognize：handleAutoAddFigure（夹紧/去重/temp 裁图/只写代表成员）+ 移除 + 保存追加', (c) => {
+m.test('A2 recognize：handleAutoAddFigure + 移除 + 保存追加 + 看板接线', (c) => {
   const r = code(RECOG)
   c.ok(/auto_figures\?: AutoFigure\[\]/.test(r), 'Draft 须新增 auto_figures?: AutoFigure[]')
   c.ok(/boxToCropRect/.test(r) && /type AutoFigure/.test(r), '识别页须引入 boxToCropRect 与 AutoFigure 类型')
   const start = r.indexOf('const handleAutoAddFigure = async (gi: number, raw: BoxRect) => {')
-  const end = r.indexOf('const handleAutoRemoveFigure', start)
-  c.ok(start > 0 && end > start, '须有 handleAutoAddFigure（位于 handleAutoRemoveFigure 之前）')
+  const end = r.indexOf('const handleAutoAdjustFigure', start)
+  c.ok(start > 0 && end > start, '须有 handleAutoAddFigure（位于 handleAutoAdjustFigure 之前）')
   const body = r.slice(start, end)
   c.ok(/const dim = autoPages\[pi\]\?\.page \|\| \(pi === autoActivePage \? autoPage : undefined\)/.test(body)
     && /const srcUrl = autoPages\[pi\]\?\.sourceUrl \|\| \(pi === autoActivePage \? autoSourceUrl : ''\)/.test(body),
@@ -128,15 +135,16 @@ m.test('A2 recognize：handleAutoAddFigure（夹紧/去重/temp 裁图/只写代
     && /\.filter\(\(k\): k is string => !!k && k !== cropKeys\[gi\]\)/.test(r)
     && /question_images: \[cropKeys\[gi\], \.\.\.figureKeys\],/.test(r),
     '保存须把图形追加在题图之后（过滤空 key 与重复 key）')
-  c.ok(/const autoActiveFigures = autoActiveGroup \? \(drafts\[autoActiveGroup\.root\]\?\.auto_figures \|\| \[\]\) : \[\]/.test(r),
-    '看板图形列表须取选中组代表成员 auto_figures')
-  c.ok(/activeFigures=\{autoActiveFigures\}/.test(r) && /onAddFigure=\{\(gi, box\) => \{[\s\S]{0,80}handleAutoAddFigure\(gi, box\)/.test(r)
+  c.ok(/const autoBoardFigures = autoPageGroups\.flatMap\(\(g, gi\) => \{[\s\S]{0,160}auto_figures[\s\S]{0,120}return list\.map\(\(figure, fi\) => \(\{ gi, fi, figure \}\)\)/.test(r),
+    'D-299：看板图形列表须遍历当前页全部题组代表成员的 auto_figures（带 gi / fi）')
+  c.ok(/figures=\{autoBoardFigures\}/.test(r) && /onAddFigure=\{\(gi, box\) => \{[\s\S]{0,80}handleAutoAddFigure\(gi, box\)/.test(r)
+    && /onAdjustFigure=\{handleAutoAdjustFigure\}/.test(r)
     && /onRemoveFigure=\{handleAutoRemoveFigure\}/.test(r),
-    'AutoSplitBoard 须接 activeFigures / onAddFigure / onRemoveFigure')
+    'AutoSplitBoard 须接 figures / onAddFigure / onAdjustFigure / onRemoveFigure')
   c.ok(/question: '',/.test(r), '题干仍留空不变')
 })
 
-m.test('B1 纯函数真跑：图形框夹紧/归一化 + 保存合并顺序', async (c) => {
+m.test('B1 纯函数真跑：图形框夹紧/归一化 + 默认选框 + 保存合并顺序', async (c) => {
   const mod = await loadTs(GROUPS, 'groups')
   const page = { w: 1000, h: 800 }
   // 越界图形框：负坐标/超页 → 夹回页内、最小边保持
@@ -153,6 +161,21 @@ m.test('B1 纯函数真跑：图形框夹紧/归一化 + 保存合并顺序', as
   c.ok(mod.boxToCropRect(fit2, page) && mod.boxToCropRect({ x0: 0, y0: 0, x1: 10, y1: 10 }, page).w === 0.01,
     '归一化结果须为有效 0~1 比例')
   c.ok(mod.boxToCropRect({ x0: 0, y0: 0, x1: 10, y1: 10 }, undefined) === null, '页尺寸缺失时归一化须返回 null（调用方拒绝）')
+  // D-299：点击处默认选框（居中于点击点、夹紧页内、整数、最小边）
+  const def = mod.defaultBoxAtPoint({ x: 500, y: 400 }, page, 0.56, 0.14, 12)
+  c.ok(def.x1 - def.x0 === 560 && def.y1 - def.y0 === 112 && def.x0 === 220 && def.y0 === 344,
+    '点击页中心须生成居中默认框（560×112 于 1000×800 页）')
+  c.ok(def.x0 <= 500 && 500 <= def.x1 && def.y0 <= 400 && 400 <= def.y1, '默认框须包含点击点')
+  const defEdge = mod.defaultBoxAtPoint({ x: 995, y: 5 }, page, 0.56, 0.14, 12)
+  c.ok(defEdge.x1 === 1000 && defEdge.y1 <= 800 && defEdge.x0 >= 0 && defEdge.y0 === 0
+    && defEdge.x1 > defEdge.x0 && defEdge.y1 > defEdge.y0,
+    '靠边点击须夹紧页内且仍包含点击点')
+  const defTiny = mod.defaultBoxAtPoint({ x: 10, y: 10 }, { w: 20, h: 10 }, 0.56, 0.14, 12)
+  c.ok(defTiny.x1 - defTiny.x0 === 12 && defTiny.y1 - defTiny.y0 === 10 && defTiny.x0 >= 0 && defTiny.x1 <= 20
+    && defTiny.x0 <= 10 && 10 <= defTiny.x1 && defTiny.y0 === 0 && defTiny.y1 === 10,
+    '小页默认框须按最小边封顶整页并仍包含点击点')
+  c.ok(JSON.stringify(mod.defaultBoxAtPoint({ x: 1, y: 2 }, { w: 0, h: 0 })) === JSON.stringify({ x0: 0, y0: 0, x1: 0, y1: 0 }),
+    '页尺寸无效时默认框返回空框（调用方拒绝）')
   // 保存合并顺序模拟（与保存代码同口径）：题图在前、图形按添加顺序、过滤空/重复
   const stem = 'stem-crop-key'
   const figs = [
@@ -168,16 +191,26 @@ m.test('B1 纯函数真跑：图形框夹紧/归一化 + 保存合并顺序', as
     '保存合并须题图在前、图形按序、过滤空 key 与重复 key')
 })
 
-m.test('B2 旧门禁同步：M196 导入断言 + M199 / M207 保存题图断言', (c) => {
+m.test('B2 旧门禁同步：M196 / M199 / M207 / M209 / M210', (c) => {
   const m196 = read('server/scripts/verify/modules/196-d282-auto-box-adjust-and-temp-crop.mjs')
   c.ok(m196.includes('circledNumber') && m196.includes('resizeBoxByEdge') && m196.includes('D-298：同导入补 AutoFigure 类型'),
     'M196 导入断言须接受同导入的 AutoFigure 类型')
+  c.ok(m196.includes('D-299：静态 catchMove 三层') && m196.includes('catchMove/g) || []).length === 3'),
+    'M196 catchMove 计数须同步为 D-299 三层')
   const m199 = read('server/scripts/verify/modules/199-d285-box-save-hidden-ocr-and-top-box-fix.mjs')
   c.ok(m199.includes('question_images: \\[cropKeys\\[gi\\], \\.\\.\\.figureKeys\\]'),
     'M199 题图断言须接受 [cropKeys[gi], ...figureKeys]')
   const m207 = read('server/scripts/verify/modules/207-d294-manual-add-box-and-text-reassign.mjs')
   c.ok(m207.includes('question_images: \\[cropKeys\\[gi\\], \\.\\.\\.figureKeys\\]') && m207.includes('D-298'),
     'M207 保存断言须接受 [cropKeys[gi], ...figureKeys]')
+  c.ok(m207.includes('defaultBoxAtPoint') && m207.includes('D-299'),
+    'M207 手绘框断言须同步 D-299 点击兜底默认框')
+  const m209 = read('server/scripts/verify/modules/209-d296-box-edge-drag-adjust.mjs')
+  c.ok(m209.includes('onTouchStart=/g) || []).length === 5'), 'M209 onTouchStart 计数须同步为 5（D-299）')
+  c.ok(m209.includes('catchMove/g) || []).length === 3'), 'M209 catchMove 计数须同步为 3（D-299）')
+  const m210 = read('server/scripts/verify/modules/210-d297-box-handle-style-crop-like.mjs')
+  c.ok(m210.includes('onTouchStart=/g) || []).length === 5'), 'M210 onTouchStart 计数须同步为 5（D-299）')
+  c.ok(m210.includes('catchMove/g) || []).length === 3'), 'M210 catchMove 计数须同步为 3（D-299）')
 })
 
 m.test('C1 文档闭环：P-139 六栏 / 台账 D-298 / 报告 / 规则 04 / MEMORY / 手册 v3.6 / 说明书', (c) => {

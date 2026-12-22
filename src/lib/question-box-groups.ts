@@ -341,6 +341,34 @@ export function resizeBoxByEdge(
   return fitAdjustedBox(raw, page, min)
 }
 
+/**
+ * D-299：点击照片（未拖动）时在点击处生成默认选框 —— 以点击点为中心，按页宽高比例给默认宽高，
+ * 夹紧页内（缺点/尺寸缺失时回退页中心），至少 minSide、宽高不超过整页，返回整数页像素。
+ */
+export function defaultBoxAtPoint(
+  point: { x: number; y: number },
+  page: PageDim,
+  wRatio = 0.5,
+  hRatio = 0.16,
+  minSide = 12,
+): BoxRect {
+  if (!page || !(page.w > 0) || !(page.h > 0)) return { x0: 0, y0: 0, x1: 0, y1: 0 }
+  const pw = Math.max(1, Math.round(page.w))
+  const ph = Math.max(1, Math.round(page.h))
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+  const minW = Math.min(Math.max(1, Math.round(minSide)), pw)
+  const minH = Math.min(Math.max(1, Math.round(minSide)), ph)
+  const wr = Number.isFinite(wRatio) ? clamp(wRatio, 0, 1) : 0.5
+  const hr = Number.isFinite(hRatio) ? clamp(hRatio, 0, 1) : 0.16
+  const w = Math.max(minW, Math.min(pw, Math.round(pw * wr)))
+  const h = Math.max(minH, Math.min(ph, Math.round(ph * hr)))
+  const cx = clamp(Number.isFinite(point?.x) ? Number(point.x) : pw / 2, 0, pw)
+  const cy = clamp(Number.isFinite(point?.y) ? Number(point.y) : ph / 2, 0, ph)
+  const x0 = clamp(Math.round(cx - w / 2), 0, pw - w)
+  const y0 = clamp(Math.round(cy - h / 2), 0, ph - h)
+  return { x0, y0, x1: x0 + w, y1: y0 + h }
+}
+
 /** D-283 / P-124（R9）：命中框的四角（按「两轴都在半径内」判定；半径由调用方换算成页像素） */
 export function hitBoxCorner(box: BoxRect, px: number, py: number, radius: number): BoxCorner | null {
   const r = Math.max(0, Number(radius) || 0)

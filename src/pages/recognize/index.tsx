@@ -319,6 +319,10 @@ export default function RecognizePage() {
   const autoCropCacheRef = useRef<Map<string, { key: string; url: string }>>(new Map())
   /** D-298：加图形裁图防重入（同一时刻只裁一张） */
   const autoFigureBusyRef = useRef(false)
+  // D-299：图形框拖动 / 调边后按新框重裁 —— 同一张图形连续调整按序号只认最后一次裁图结果；
+  // committed 记每张图形最后一次已裁成的框 + 图（裁图失败时回退到两者配套的状态）
+  const figureAdjustSeqRef = useRef<Record<string, number>>({})
+  const figureCommittedRef = useRef<Record<string, { box: BoxRect; key: string; url: string }>>({})
   /** D-283：完整 ImageEditor 精修本题图（先裁出本题图 → 编辑器调整 → 写回题图） */
   const [autoEditImg, setAutoEditImg] = useState<{
     members: number[]
@@ -1100,6 +1104,96 @@ export default function RecognizePage() {
     }
   }
 
+  /**
+   * D-299：图形框拖动 / 拖角边调整 —— 新框按页尺寸夹紧（最小边 12）、同题同页另一张图形已占用的范围拒绝；
+   * 先乐观写回新框（松手后框立即停在新位置），再按新框高分裁图（temp）替换该图形的 key/url；
+   * 同一张图形连续调整用序号只认最后一次裁图；裁图失败回退到上次已裁成的框与图。
+   * 只动这张图形的框与图，不改题目框、不改隐藏文字、不重跑识别。
+   */
+  const handleAutoAdjustFigure = (gi: number, figureIndex: number, raw: BoxRect) => {
+    const pi = autoActivePage
+    const groups = buildDraftBoxGroups(drafts, pi)
+    const group = groups[gi]
+    if (!group) return
+    const rootDraft = drafts[group.root]
+    const list = rootDraft?.auto_figures || []
+    const cur = list[figureIndex]
+    if (!cur || cur.page_index !== pi) return
+    const dim = autoPages[pi]?.page || (pi === autoActivePage ? autoPage : undefined)
+    const srcUrl = autoPages[pi]?.sourceUrl || (pi === autoActivePage ? autoSourceUrl : '')
+    if (!dim || !(dim.w > 0) || !(dim.h > 0) || !srcUrl) {
+      Taro.showToast({ title: '来源图未就绪，请重新分题后再试', icon: 'none' })
+      return
+    }
+    const box = fitAdjustedBox(raw, dim, 12)
+    if (!(box.x1 - box.x0 >= 12 && box.y1 - box.y0 >= 12)) return
+    const sameBox = (a: BoxRect, b: BoxRect) => (
+      a.x0 === b.x0 && a.y0 === b.y0 && a.x1 === b.x1 && a.y1 === b.y1
+    )
+    if (sameBox(box, cur.box)) return
+    const dup = list.some((f, k) => k !== figureIndex && !!f && f.page_index === pi && sameBox(f.box, box))
+    if (dup) {
+      Taro.showToast({ title: '这个范围和本题另一张图形重合了，请挪开一点', icon: 'none' })
+      return
+    }
+    const rect = boxToCropRect(box, dim)
+    if (!rect) return
+    const commitKey = `${group.root}:${figureIndex}`
+    const seq = (figureAdjustSeqRef.current[commitKey] || 0) + 1
+    figureAdjustSeqRef.current[commitKey] = seq
+    setAutoGroupIdx(gi)
+    // 乐观写回新框：松手后框立即停在新位置（裁图回来后替换成新裁出的图）
+    setDrafts((prev) => prev.map((d, i) => (
+      i === group.root
+        ? {
+            ...d,
+            auto_figures: (d.auto_figures || []).map((f, k) => (
+              k === figureIndex && !!f && sameBox(f.box, cur.box) ? { ...f, box } : f
+            )),
+          }
+        : d
+    )))
+    void (async () => {
+      try {
+        const res = await cropBoxHighRes({ image_url: srcUrl, box: rect, temp: true })
+        if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
+        if (figureAdjustSeqRef.current[commitKey] !== seq) return
+        figureCommittedRef.current[commitKey] = { box, key: res.key, url: res.url }
+        setDrafts((prev) => prev.map((d, i) => (
+          i === group.root
+            ? {
+                ...d,
+                auto_figures: (d.auto_figures || []).map((f, k) => (
+                  k === figureIndex && !!f && sameBox(f.box, box)
+                    ? { ...f, box, key: res.key, url: res.url }
+                    : f
+                )),
+              }
+            : d
+        )))
+      } catch (e) {
+        console.error('调整图形裁图失败', e)
+        if (figureAdjustSeqRef.current[commitKey] !== seq) return
+        // 裁图失败：回退到上一次已裁成的框与图（框与图始终配套），避免缩略图 / 入库图与框错位
+        const committed = figureCommittedRef.current[commitKey]
+        const fallback = committed && committed.key === cur.key ? committed : { box: cur.box, key: cur.key, url: cur.url }
+        setDrafts((prev) => prev.map((d, i) => (
+          i === group.root
+            ? {
+                ...d,
+                auto_figures: (d.auto_figures || []).map((f, k) => (
+                  k === figureIndex && !!f && sameBox(f.box, box)
+                    ? { ...f, box: fallback.box, key: fallback.key, url: fallback.url }
+                    : f
+                )),
+              }
+            : d
+        )))
+        Taro.showToast({ title: '调整后的图形裁图失败，请再拖一次重试', icon: 'none' })
+      }
+    })()
+  }
+
   /** D-298：移除选中题目的第 figureIndex 张图形（只清草稿；已裁临时图由孤儿回收兜底） */
   const handleAutoRemoveFigure = (gi: number, figureIndex: number) => {
     const groups = buildDraftBoxGroups(drafts, autoActivePage)
@@ -1112,6 +1206,9 @@ export default function RecognizePage() {
         ? { ...d, auto_figures: (d.auto_figures || []).filter((_, k) => k !== figureIndex) }
         : d
     )))
+    // D-299：移除后图形下标整体前移，旧的按序号记的裁图结果全部作废
+    figureAdjustSeqRef.current = {}
+    figureCommittedRef.current = {}
     setAutoGroupIdx(gi)
     Taro.showToast({ title: '已移除本题图形', icon: 'none' })
   }
@@ -3251,8 +3348,11 @@ export default function RecognizePage() {
   const autoActiveGroup = autoGroupIdx !== null ? autoPageGroups[autoGroupIdx] : undefined
   const autoActiveAllSelected =
     !!autoActiveGroup && autoActiveGroup.members.every((i) => drafts[i] && isDraftSelected(drafts[i]))
-  /** D-298：选中题目已添加的图形（存在题组代表成员；跨页由看板按 page_index 只画本页） */
-  const autoActiveFigures = autoActiveGroup ? (drafts[autoActiveGroup.root]?.auto_figures || []) : []
+  /** D-298 / D-299：全部题目已添加的图形（gi 所属题组、fi 该题 auto_figures 下标）——看板按页常显蓝框 + 题号，可拖动 / 拖角边调整 */
+  const autoBoardFigures = autoPageGroups.flatMap((g, gi) => {
+    const list = drafts[g.root]?.auto_figures || []
+    return list.map((figure, fi) => ({ gi, fi, figure }))
+  })
   /** D-281：自动分题页选中框的成员卡片高亮；其他模式/未选中返回 undefined */
   const autoCardStyle = (idx: number): { borderColor: string; borderWidth: number } | undefined => {
     if (mode !== 'auto' || !autoActiveGroup) return undefined
@@ -4043,10 +4143,11 @@ export default function RecognizePage() {
               }}
               onAdjustBox={handleAutoAdjustBox}
               onAddBox={handleAutoAddBox}
-              activeFigures={autoActiveFigures}
+              figures={autoBoardFigures}
               onAddFigure={(gi, box) => {
                 void handleAutoAddFigure(gi, box)
               }}
+              onAdjustFigure={handleAutoAdjustFigure}
               onRemoveFigure={handleAutoRemoveFigure}
             />
             {autoAllGroups.length > 0 ? (

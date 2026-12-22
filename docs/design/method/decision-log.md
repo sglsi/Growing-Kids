@@ -11220,3 +11220,10 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M211`（A1 看板加图形手绘/图形框/缩略图；A2 识别页裁剪与保存追加；B1 纯函数真跑框夹紧/归一化；B2 旧门禁 M196/M199/M207 同步；C1 文档闭环）；修订 `M196`、`M199`、`M207`（题图断言接受 `[cropKeys[gi], ...figureKeys]`）。
 - **边界**：无后端/接口/库表/DDL/判定层/像素引擎改动；不做图形框拖动/调边（可移除重画）；不改自动分题版面块归属与「＋ 手动加题」/纠框/分段框/调整题图逻辑；不重跑识别；不宣称识别提升；⚠️ 未真机、未 push。
 - **验证/交付**：定向门禁 `M72 M195 M196 M197 M198 M199 M201 M203 M206 M207 M208 M209 M210 M211` **86/86**；前端 tsc、改动 ESLint、`preset:check`、`method-gates`（H1 139 / H2 205 / H3 2）全过；`build:weapp` 成功 + `release:check --dev` 14/2/0（角标 cffaeef）；提交 `cffaeef`（16 文件 +608/−28）；仅前端改动，生产无需部署；开发版 **2026.12.22.1** 已上传（1,548,381 B，wx48bf5ba9bae0bf39）。⚠️ 未真机、未 push。
+
+## D-299（2026-12-22）：自动分题手绘选框起点与默认框 + 图形框拖动调边与常显题号（P-140）
+
+- **触发**：思傅实测反馈：手动加题选框从图片最底部开始；没拖动时没有选框；加图形的新选框不能移动 / 调大小；图形左上角「图1/图2」不好区分、蓝框在操作完成后会消失。
+- **实现（仅前端）**：`question-box-groups.ts` 新增 `defaultBoxAtPoint(point, page, wRatio, hRatio, minSide)`（点击处默认框：居中、夹紧页内、最少 12）。`auto-split-board.tsx`：`measureStage` 改 Promise，每次 `onAddStart` 重测展示盒 rect 并校正起点（修 ScrollView 滚动后起点算到页底）；`onAddEnd` 未拖动/框太小改在点击处生成默认框（题目 56%×14%、图形 34%×22%）；props 改 `figures?: AutoFigureItem[]` + `onAdjustFigure`；全题图形按页常显蓝色虚线框 + 所属分题序号徽标（`circledNumber(groupNo(entry.gi))` 取代「图N」）；新增图形框手势层（`onFigDragStart/Move/End`，`moveBoxBy`/`resizeBoxByEdge`/`fitAdjustedBox`）与选中图形蓝底手柄（`catchMove` 3 处、`onTouchStart` 5 处），点/拖图形同步选中所属题，新加图形自动选中。`recognize/index.tsx` 派生 `autoBoardFigures`（gi/fi/figure）并接 `figures/onAdjustFigure`；新增 `handleAutoAdjustFigure`（夹紧 12、同题重复拒绝、乐观写框、`cropBoxHighRes(temp:true)` 重裁、序号防乱序、失败回退 `figureCommittedRef`）；移除图形清空调整映射。
+- **门禁**：新增 `M212`（A1 手绘起点/默认框、A2 图形框常显+手势/手柄+onAdjustFigure、A3 识别页重裁、B1 纯函数 `defaultBoxAtPoint` 真跑、B2 旧门禁同步、C1 文档闭环）；修订 `M196`、`M207`、`M208`、`M209`、`M210`、`M211`（手势计数 3/5、默认框口径、图形 props/徽标）。
+- **边界**：无后端/接口/库表/DDL/判定层/像素引擎改动；不改题目框分组/分段/手柄样式；不重跑识别；不宣称识别提升；⚠️ 未真机、未 push。

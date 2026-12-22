@@ -212,8 +212,11 @@ m.test('B3 看板与编辑器：手动加题手绘层、按钮合并、裁剪原
     && /onTouchMove=\{onAddMove\}/.test(b) && /onTouchEnd=\{onAddEnd\}/.test(b),
     '手绘层须挂 catchMove + touch 三事件（防页面滚动抢手势）')
   c.ok(/addRect \? \(/.test(b) && /borderStyle: 'dashed'/.test(b), '拖动时须绘制虚线实时预览框')
-  c.ok(/final\.x1 - final\.x0 < MIN_BOX_PAGE_PX \|\| final\.y1 - final\.y0 < MIN_BOX_PAGE_PX/.test(b),
-    '过小的手绘框须拒绝并提示')
+  c.ok(/const draggedOk = !!dragged/.test(b)
+    && /dragged\.x1 - dragged\.x0 >= MIN_BOX_PAGE_PX/.test(b)
+    && /dragged\.y1 - dragged\.y0 >= MIN_BOX_PAGE_PX/.test(b)
+    && /defaultBoxAtPoint\(at, \{ w: pw, h: ph \}, ratio\.w, ratio\.h, MIN_BOX_PAGE_PX\)/.test(b),
+    'D-299：没拖动 / 框太小时改为在点击处生成默认选框（不再弹过小拒绝）')
   c.ok(/setAdding\(false\)\s*\n\s*onAddBox\?\.\(final\)/.test(b), '松手后须提交 onAddBox 并退出加题模式')
   c.ok(/active && activeGroup !== null && canAdjust && !adding/.test(b)
     && !/\(active\.segments\?\.length \?\? 1\) <= 1/.test(b),

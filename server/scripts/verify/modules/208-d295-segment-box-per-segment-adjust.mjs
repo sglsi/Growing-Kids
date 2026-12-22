@@ -91,7 +91,7 @@ m.test('A1 看板：分段题每段独立手势层（拖动/四角）+ 拖拽/�
     '手势层实时位置须只跟本段')
   c.ok(/key=\{`handle-layer-\$\{activeGroup\}-\$\{segIdx\}`\}/.test(b), '每段手势层须有独立 key')
   c.ok(!/\(active\.segments\?\.length \?\? 1\) <= 1/.test(b), '不再按段数禁用多段题的手势层')
-  c.ok((b.match(/catchMove/g) || []).length === 2, '仍是两层静态 catchMove（选中框手势层 + 手绘加题层）')
+  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：静态 catchMove 三层（选中框手势层 + 图形框手势层 + 手绘加题层）')
 
   // 文案
   c.ok(/每段都能单独拖动、拖四角或四条边改大小/.test(b) && !/暂不支持整体拖动/.test(b),
