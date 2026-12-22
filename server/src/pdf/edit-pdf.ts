@@ -84,3 +84,42 @@ export async function removePdfPages(original: Buffer, pageIndexes: number[]): P
   const afterPages = pdf.getPageCount()
   return { bytes: Buffer.from(await pdf.save()), beforePages, afterPages }
 }
+
+/**
+ * D-301：按给定顺序重排页面 / 删页 / 插入新图页（一次成型）。
+ *
+ * items 顺序就是成品页序：
+ *   · { page } = 原 PDF 的 0 基页码（每页最多出现一次，越界/重复直接拒绝）；
+ *   · { image } = 已归一的新图（按 A4 一图一页版式追加到当前顺序位置）。
+ * 用新 PDFDocument 逐项 copyPages / 画图，保证原页内容与顺序严格按 items；
+ * 至少保留 1 页、总页数不超过 MAX_EDIT_PAGES；任何非法输入在保存前抛出（fail-closed）。
+ */
+export async function arrangePdfPages(
+  original: Buffer,
+  items: Array<{ page?: number; image?: NormalizedImage }>,
+): Promise<PdfEditResult> {
+  if (!items.length) throw new Error('请至少保留 1 页')
+  if (items.length > MAX_EDIT_PAGES) throw new Error(`编辑后页数超过上限 ${MAX_EDIT_PAGES}`)
+  const src = await PDFDocument.load(original)
+  const beforePages = src.getPageCount()
+  if (beforePages < 1) throw new Error('PDF 没有可编辑的页')
+  const out = await PDFDocument.create()
+  const seen = new Set<number>()
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]
+    if (it?.image) {
+      const ok = await drawImagePage(out, it.image)
+      if (!ok) throw new Error(`第 ${i + 1} 页图片无法解码`)
+      continue
+    }
+    const p = Math.floor(Number(it?.page))
+    if (!Number.isInteger(p) || p < 0 || p >= beforePages) throw new Error(`第 ${i + 1} 页的原页码无效`)
+    if (seen.has(p)) throw new Error(`第 ${i + 1} 页的原页重复`)
+    seen.add(p)
+    const [copied] = await out.copyPages(src, [p])
+    out.addPage(copied)
+  }
+  const afterPages = out.getPageCount()
+  if (afterPages < 1) throw new Error('至少保留 1 页')
+  return { bytes: Buffer.from(await out.save()), beforePages, afterPages }
+}

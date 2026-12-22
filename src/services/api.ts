@@ -1116,13 +1116,16 @@ export type EditSource = 'library' | 'document'
 export function editPdfFile(payload: {
   source: EditSource
   doc_id: string
-  /** D-263：`preset` = 批量编辑（整份 PDF 逐页套同一预设，上限 20 页，成品为图片页） */
-  op: 'append' | 'remove' | 'preset'
+  /** D-263：`preset` = 批量编辑（整份 PDF 逐页套同一预设，上限 20 页，成品为图片页）
+   *  D-301：`arrange` = 页面管理保存（按 pages 顺序重排原页 / 删页 / 插入新图） */
+  op: 'append' | 'remove' | 'preset' | 'arrange'
   keys?: string[]
   page_indexes?: number[]
   preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
   /** D-280：预览里手动调整过的单页（0 基页序 → 已上传成品页 key）；覆盖该页、其余按 preset */
   page_keys?: Array<{ index: number; key: string }>
+  /** D-301：页面管理——成品页顺序；原页 {page:0基}，新加图片 {key} */
+  pages?: Array<{ page?: number; key?: string }>
 }) {
   return invalidateAfter(
     unwrap<{ id: string; before: number; after: number }>(

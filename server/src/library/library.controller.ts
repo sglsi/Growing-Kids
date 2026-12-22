@@ -103,6 +103,8 @@ export class LibraryController {
       preset?: string
       /** D-280：预览里手动调整过的单页（0 基页序 → 已上传成品页 key） */
       page_keys?: Array<{ index: number; key: string }>
+      /** D-301：页面管理（按顺序重排/删页/插入新图；原页 0 基 page，新图 key） */
+      pages?: Array<{ page?: number; key?: string }>
     },
   ) {
     const userId = requireUserId(req)

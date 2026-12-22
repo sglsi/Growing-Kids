@@ -224,8 +224,12 @@ m.test('B2 两处接入：缩略图可点、单页结果记录、提交上传 te
   c.ok(/onClick=\{\(\) => openBatchViewer\(t\.page\)\}/.test(ed), '批量编辑预览缩略图须可点开')
   c.ok(/handleBatchPageEdited/.test(ed) && /editedPath: localPath/.test(ed), '编辑页单页结果须写回预览快照')
   c.ok(/uploadFile\(p\.editedPath as string, \{ purpose: 'temp' \}\)/.test(ed), '编辑页保存前须把调整页上传为 temp')
-  c.ok(/removedPages\.includes\(origIdx\)/.test(ed) && /removedPages\.filter\(\(x\) => x < origIdx\)\.length/.test(ed),
-    '同一保存里先删页须重映射覆盖页下标（被删页不提交）')
+  c.ok(/if \(arrangeChanged && batchPreset\)/.test(ed),
+    'D-301：页面调整与批量编辑不得同时保存——先保存页面改动再重新预览')
+  c.ok(/if \(changed && \(batchPreset !== null \|\| batchHistory\.length > 0 \|\| currentBatch\)\)/.test(ed),
+    'D-301：页面管理变动须清掉基于旧页序的批量预览快照')
+  c.ok(/const pages = buildArrangePages\(pageItems\)/.test(ed) && /op: 'arrange', pages/.test(ed),
+    'D-301：页面管理保存须走 edit-pdf op=arrange（不再用旧 append/remove 组合）')
   c.ok(/page_keys: pageKeys/.test(ed), 'editPdfFile op=preset 须透传 page_keys')
   c.ok(/t\.editedPath \|\| t\.url/.test(ed) && /已调整/.test(ed), '编辑页已调整页须回显成品图并标注')
 

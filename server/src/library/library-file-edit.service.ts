@@ -2,12 +2,12 @@ import { Injectable, BadRequestException, Logger } from '@nestjs/common'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+import { PDFDocument } from 'pdf-lib'
 import { StorageService } from '../storage/storage.service'
 import { LibraryService } from './library.service'
 import { DocumentsService } from '../documents/documents.service'
 import { normalizeImageSource, type NormalizedImage } from '../pdf/image-normalize'
-import { appendImagesToPdf, removePdfPages } from '../pdf/edit-pdf'
-import { PDFDocument } from 'pdf-lib'
+import { appendImagesToPdf, removePdfPages, arrangePdfPages, MAX_EDIT_PAGES } from '../pdf/edit-pdf'
 import { extractDocContent } from '../ocr/pdf-tool'
 import {
   PROCESS_PRESETS,
@@ -77,13 +77,15 @@ export class LibraryFileEditService {
       preset?: string
       /** D-280：预览里手动调整过的单页（0 基页序 → 已上传成品页 key） */
       page_keys?: Array<{ index: number; key: string }>
+      /** D-301：页面管理（整份页序）——按顺序列出成品页，原页用 0 基 page，新加图片用 key */
+      pages?: Array<{ page?: number; key?: string }>
     },
   ): Promise<{ id: string; before: number; after: number }> {
     const source: Source = body?.source === 'document' ? 'document' : 'library'
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
     const op = body.op
-    if (op !== 'append' && op !== 'remove' && op !== 'preset') {
-      throw new BadRequestException('op 必须是 append、remove 或 preset')
+    if (op !== 'append' && op !== 'remove' && op !== 'preset' && op !== 'arrange') {
+      throw new BadRequestException('op 必须是 append、remove、preset 或 arrange')
     }
 
     const owner = await this.loadOwner(userId, source, body.doc_id)
@@ -94,7 +96,46 @@ export class LibraryFileEditService {
     if (!original || original.length === 0) throw new BadRequestException('原文件读取失败')
 
     let result: { bytes: Buffer; beforePages: number; afterPages: number }
-    if (op === 'preset') {
+    if (op === 'arrange') {
+      // D-301：页面管理保存——按前端最终页面顺序重建 PDF（删页/调序/在任意位置插入新图）
+      const rawPages = Array.isArray(body.pages) ? body.pages : []
+      if (!rawPages.length) throw new BadRequestException('请至少保留 1 页')
+      if (rawPages.length > MAX_EDIT_PAGES) {
+        throw new BadRequestException(`编辑后页数超过上限 ${MAX_EDIT_PAGES}`)
+      }
+      let totalOriginal = 0
+      try {
+        const pdf = await PDFDocument.load(original, { ignoreEncryption: true })
+        totalOriginal = pdf.getPageCount()
+      } catch (e) {
+        throw new BadRequestException(`PDF 解析失败：${e instanceof Error ? e.message : String(e)}`)
+      }
+      if (totalOriginal < 1) throw new BadRequestException('PDF 没有可编辑的页')
+      const items: Array<{ page?: number; image?: NormalizedImage }> = []
+      let addedImages = 0
+      for (let i = 0; i < rawPages.length; i++) {
+        const raw = rawPages[i]
+        if (raw && typeof raw.key === 'string' && raw.key) {
+          addedImages++
+          if (addedImages > 20) throw new BadRequestException('一次最多添加 20 张图片')
+          if (!OBJECT_KEY_RE.test(raw.key)) throw new BadRequestException('图片 key 非法')
+          const buf = await this.storage.readObject(raw.key)
+          if (!buf?.length) throw new BadRequestException(`第 ${i + 1} 页添加的图片读取失败，请重试`)
+          const norm = await normalizeImageSource(buf, `第${i + 1}页`)
+          if (!norm) throw new BadRequestException(`第 ${i + 1} 页添加的图片无法解码，请换一张`)
+          items.push({ image: norm })
+        } else if (raw && typeof raw.page === 'number' && Number.isInteger(raw.page) && raw.page >= 0 && raw.page < totalOriginal) {
+          items.push({ page: raw.page })
+        } else {
+          throw new BadRequestException(`第 ${i + 1} 页的页面参数无效`)
+        }
+      }
+      try {
+        result = await arrangePdfPages(original, items)
+      } catch (e) {
+        throw new BadRequestException(e instanceof Error ? e.message : '页面调整失败，请重试')
+      }
+    } else if (op === 'preset') {
       // D-263：编辑页「批量编辑」保存——整份 PDF 逐页套同一预设，上限 20 页（D-261 3A 同口径）
       const preset = requireBatchPreset(body.preset)
       let totalPages = 0

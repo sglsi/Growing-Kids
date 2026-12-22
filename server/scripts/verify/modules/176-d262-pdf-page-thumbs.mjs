@@ -1,4 +1,4 @@
-// 模块 176：D-262「统一编辑」更名 + PDF 删除页改缩略图选择
+// 模块 176：D-262「统一编辑」更名 + PDF 删除页改缩略图选择（D-301 起并入页面管理，C1 同步）
 //
 // ── 触发 ────────────────────────────────────────────────────────────────────
 //   思傅 2026-12-15：
@@ -22,6 +22,7 @@ const ROOT = path.resolve(process.cwd(), '..')
 const FE_SHEET = 'src/components/batch-process-sheet.tsx'
 const FE_LIB = 'src/pages/library/index.tsx'
 const FE_EDITOR = 'src/pages/doc-editor/index.tsx'
+const FE_SORT = 'src/components/page-sort-manager.tsx'
 const FE_API = 'src/services/api.ts'
 const JTYPES = 'server/src/jobs/jobs.types.ts'
 const SVC_BATCH = 'server/src/library/library-batch-process.service.ts'
@@ -71,18 +72,19 @@ m.test('B1 后端缩略图端点：隔离读取 + 只读渲染 + 1 基页码 + �
   c.ok(/cleanupTempDir\(tmpDir\)/.test(fn), 'finally 必须清理临时目录')
 })
 
-m.test('C1 前端删除页：点按钮加载前几张缩略图 + 点击勾选 + 加载后续页 + 保存后重拉', (c) => {
+m.test('C1 前端页面缩略图（D-301 起并入页面管理）：循环拉全页 + 网格缩略图 + 只读接口', (c) => {
   const api = stripComments(read(FE_API))
   const ed = stripComments(read(FE_EDITOR))
+  const sort = stripComments(read(FE_SORT))
   c.ok(/fetchPdfPageThumbs/.test(api) && /\/api\/library\/pdf-page-thumbs/.test(api), 'api.ts 缺少 fetchPdfPageThumbs')
   c.ok(/fetchPdfPageThumbs/.test(ed), 'doc-editor 未调用 fetchPdfPageThumbs')
-  c.ok(/const PDF_THUMB_BATCH = 6/.test(ed), '首批缩略图张数常量须为 6（3 列 × 2 行）')
-  c.ok(/const loadPdfThumbs = async/.test(ed), '缺少 loadPdfThumbs 加载函数')
-  c.ok(/start_page: startPage, max_pages: PDF_THUMB_BATCH/.test(ed), '加载需带 start_page + max_pages')
-  c.ok(/toggleRemovePage/.test(ed), '点击缩略图须切换待删状态')
-  c.ok(/加载后续页面/.test(ed), '需有「加载后续页面」入口')
-  c.ok(/thumbs\[thumbs\.length - 1\]\.page < pdfPages/.test(ed), '仅在还有后续页时显示「加载后续页面」')
-  c.ok(/if \(thumbsOpen\) void loadPdfThumbs\(0, false\)/.test(ed), '保存成功后须重拉已展开的缩略图（页序已变）')
+  c.ok(/const PDF_THUMB_BATCH = 6/.test(ed), '单次缩略图张数常量须为 6（3 列 × 2 行）')
+  c.ok(/const loadAllPdfPages = async/.test(ed), '缺少页面缩略图加载函数 loadAllPdfPages')
+  c.ok(/start_page: start, max_pages: PDF_THUMB_BATCH/.test(ed), '加载需带 start_page + max_pages')
+  c.ok(/if \(acc\.length >= total\) break/.test(ed) && /const last = acc\.reduce/.test(ed),
+    '页面管理须按批循环拉全（单次接口上限 10 页）')
+  c.ok(/PageSortManager/.test(ed) && /className="page-sort-cell"/.test(sort), '页面管理须复用缩略图网格（page-sort-cell）')
+  c.ok(/onClick=\{\(\) => void openPageManager\(\)\}/.test(ed), '须由「管理页面」打开页面管理（不再点「删除页」才加载）')
   c.ok(!/先保存一次追加/.test(ed), '旧提示「先保存一次追加…」必须删除')
   c.ok(!/点页码切换勾选/.test(ed), '旧纯文字页码勾选文案必须删除')
 })

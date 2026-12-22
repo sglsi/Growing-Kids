@@ -12,6 +12,7 @@
 //     与 pdf-page-thumbs 的 preset 预览、edit-pdf 的 preset 写回（≤20 页、清 OCR 层）
 //   B 弹层：合成预览快照栈 + 批量编辑四档 + 预览效果/回退 + 完成并替换原图
 //   C 编辑页：批量编辑（第一）→ 添加图片到末尾（第二）→ 删除页（第三）；预设预览/回退/保存提交
+//     D-301 修订：添加/删除页合并为「页面管理」（op=arrange）并排在批量编辑之前
 //   D 资料库：PDF 不再有独立「统一编辑」菜单项（并入「编辑内容」）
 //   E 台账 D-263 在场
 
@@ -119,7 +120,7 @@ m.test('B1 弹层：合成不退出 → 前 5 页缩略图 → 批量编辑四�
   c.ok(!/setProcessTarget\(null\)/.test(sheet), '弹层不得自己关闭/退出（合成后须留在页面内预览编辑）')
 })
 
-m.test('C1 编辑页：批量编辑→添加图片到末尾→删除页，三块顺序与预览/回退/保存', (c) => {
+m.test('C1 编辑页（D-301 修订）：页面管理 → 批量编辑；预览/回退/保存', (c) => {
   const ed = stripComments(read(FE_EDITOR))
   c.ok(/import \{ PROCESS_PRESET_OPTIONS, type ProcessPreset \} from '@\/components\/batch-process-sheet'/.test(ed),
     '编辑页必须复用弹层同源的预设选项（四档）')
@@ -131,13 +132,17 @@ m.test('C1 编辑页：批量编辑→添加图片到末尾→删除页，三块
   // D-280：保存时可附带手动调整页 page_keys（仍走 edit-pdf op=preset，不另开接口）
   c.ok(/editPdfFile\(\{[\s\S]{0,200}op: 'preset', preset: batchPreset[\s\S]{0,120}\}\)/.test(ed),
     '保存时必须调用 edit-pdf op=preset 提交批量编辑（D-280 起可带 page_keys）')
-  c.ok(/batchPreset && pdfPages > 0/.test(ed) && /predicted > MAX_BATCH_PAGES/.test(ed),
-    '保存前须预判最终页数 ≤20，避免先追加/删页后才失败')
+  // D-301：页面管理（重排/删页/加图）走 edit-pdf op=arrange；批量编辑仍预判 ≤20 页
+  c.ok(/editPdfFile\(\{[\s\S]{0,160}op: 'arrange', pages[\s\S]{0,80}\}\)/.test(ed),
+    '页面管理保存须调用 edit-pdf op=arrange')
+  c.ok(/batchPreset && pdfPages > 0 && pdfPages > MAX_BATCH_PAGES/.test(ed) && /MAX_BATCH_PAGES/.test(ed),
+    '保存前须预判页数 ≤20，避免批量编辑到保存时才失败')
+  const iPage = ed.indexOf('页面管理</Text>')
   const iBatch = ed.indexOf('批量编辑</Text>')
-  const iAdd = ed.indexOf('添加图片到末尾</Text>')
-  const iDel = ed.indexOf('>删除页</Text>')
-  c.ok(iBatch > 0 && iAdd > iBatch && iDel > iAdd,
-    '🔴 编辑页三个功能顺序必须是：批量编辑 → 添加图片到末尾 → 删除页')
+  c.ok(iPage > 0 && iBatch > iPage,
+    '🔴 编辑页顺序必须是：页面管理（合并原添加/删除页）→ 批量编辑（图片优化）')
+  c.ok(!/添加图片到末尾<\/Text>/.test(ed) && !/>删除页<\/Text>/.test(ed),
+    '原「添加图片到末尾」「删除页」两块必须并入页面管理（不再单独出现）')
 })
 
 m.test('D1 资料库：PDF 独立「统一编辑」入口已移除，编辑内容保留；弹层传 docIds', (c) => {
