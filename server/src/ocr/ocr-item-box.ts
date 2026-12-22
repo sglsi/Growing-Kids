@@ -189,6 +189,30 @@ function pageOfRegion(regions: LocalOcrTextRegion[], i: number): number {
 }
 
 /**
+ * D-306（思傅 2026-12-22 实测）：**手写作答 / 草稿行不参与出框与分栏检测**。
+ *
+ * 实测样张（1200×1600 作业页，题16 + 题23 三问含图1/2/3 + 大片手写解答）：
+ *  - PPSV3 置信度：印刷题干/选项/图题 0.91–1.00；手写解答行 0.50–0.74（明显分层）；
+ *  - 手写行既被并进最后一题（无题号续行），又是左右散布的短行 → 误导 detectColumns 把单栏页判成多栏，
+ *    一题被切成 7 段框（含手写块），保存后题图是「题干 + 手写」纵向拼贴；
+ *  - 故几何层按「行置信度 + 版面块归属」过滤（只影响框/分栏几何，**不动切题与 ocr_text 文字**）：
+ *    低置信行仍可留 —— ① 位于含可靠行的同段落块（实测三栏小字 0.75 的题干行）；
+ *    ② 位于 figure/image/table/chart 等图形块（图内标注）；纯低置信独立块（手写作答）才剔除；
+ *    score 缺失/0 视为未知（照常可用）；组内无任何可用行时回退全部行（不让低质量扫描页丢框）。
+ */
+export const BOX_LINE_MIN_SCORE = 0.8
+
+/** 行置信度本身是否可靠（score 缺失/0 视为未知，按可用处理） */
+function lineScoreOk(regions: LocalOcrTextRegion[], i: number): boolean {
+  const sc = Number(regions[i]?.score)
+  if (!Number.isFinite(sc) || sc <= 0) return true
+  return sc >= BOX_LINE_MIN_SCORE
+}
+
+/** 图形类版面块（图内标注行即使置信度低也属于题目区域） */
+const FIGURE_LIKE_BLOCK_RE = /figure|image|chart|table|picture|seal/i
+
+/**
  * 共用几何：把若干「成员组 + 命中行」合成页像素框（本地结构化与 VLM 近似框共用）。
  * 每个组必须：全部行有有效坐标、全部行在同一页且页尺寸合法；跨页/缺坐标 → 该组不出框。
  * 图形块并入仅在同页内按纵向带 + 横向同栏判定。D-283 / P-124（R9 口径统一）。
@@ -217,6 +241,7 @@ function detectColumns(
   regions: LocalOcrTextRegion[],
   page: PageSize,
   pageIdx: number,
+  isUsable: (i: number) => boolean,
 ): ColumnBand[] {
   const full: ColumnBand = { x0: 0, x1: page.w }
   const W = Math.max(1, Math.round(page.w))
@@ -226,6 +251,8 @@ function detectColumns(
   let used = 0
   for (let i = 0; i < regions.length; i++) {
     if (pageOfRegion(regions, i) !== pageIdx) continue
+    // D-306：低置信（手写/草稿）短行不参与投影，避免把单栏页误判成多栏
+    if (!isUsable(i)) continue
     const r = lineRects[i]
     if (!r) continue
     const rw = r.x1 - r.x0
@@ -267,6 +294,7 @@ function detectColumns(
   const counts = new Array<number>(bands.length).fill(0)
   for (let i = 0; i < regions.length; i++) {
     if (pageOfRegion(regions, i) !== pageIdx) continue
+    if (!isUsable(i)) continue
     const r = lineRects[i]
     if (!r || r.x1 - r.x0 > page.w * 0.5) continue
     const cx = (r.x0 + r.x1) / 2
@@ -382,8 +410,49 @@ function composeBoxesFromGroups(args: {
     }
   }
 
+  // D-306：全量版面块归属（含 image/table/paragraph_title/vision_footnote 等非外扩块）+ 每块是否含可靠行。
+  // 低置信行是否参与几何：位于含可靠行的同段落块（三栏小字题干）或图形类块（图内标注）→ 保留；
+  // 落在「整块没有任何可靠行」的独立块（手写作答/草稿）→ 剔除；未归属任何块的低置信行也剔除。
+  const layoutList = args.layout || []
+  const blockTypeOf: string[] = layoutList.map((b) => String(b?.type || '').toLowerCase())
+  const blockRects: Array<ItemBox | null> = layoutList.map((b) => tupleToBox(b.box))
+  const blockPageOf: number[] = layoutList.map((b) => {
+    const p = Number(b.page_index ?? 0)
+    return Number.isFinite(p) && p >= 0 ? Math.floor(p) : 0
+  })
+  const ownerOf: number[] = new Array(regions.length).fill(-1)
+  for (let li = 0; li < regions.length; li++) {
+    const r = lineRects[li]
+    if (!r) continue
+    const p = pageOfRegion(regions, li)
+    let best = -1
+    let bestArea = 0
+    for (let bi = 0; bi < blockRects.length; bi++) {
+      const br = blockRects[bi]
+      if (!br || blockPageOf[bi] !== p) continue
+      const a = overlapArea(r, br)
+      if (a > bestArea) {
+        bestArea = a
+        best = bi
+      }
+    }
+    ownerOf[li] = best
+  }
+  const blockReliable: boolean[] = blockRects.map(() => false)
+  for (let li = 0; li < regions.length; li++) {
+    const bi = ownerOf[li] ?? -1
+    if (bi >= 0 && lineScoreOk(regions, li)) blockReliable[bi] = true
+  }
+  const usableLine = (li: number): boolean => {
+    if (lineScoreOk(regions, li)) return true
+    const bi = ownerOf[li] ?? -1
+    if (bi < 0) return false
+    if (FIGURE_LIKE_BLOCK_RE.test(blockTypeOf[bi] || '')) return true
+    return blockReliable[bi] === true
+  }
+
   // D-293：逐页检测栏带（只做几何分组，不改变 OCR 文字/判定）
-  const columnsByPage: ColumnBand[][] = pages.map((pg, pi) => detectColumns(lineRects, regions, pg, pi))
+  const columnsByPage: ColumnBand[][] = pages.map((pg, pi) => detectColumns(lineRects, regions, pg, pi, usableLine))
 
   interface DraftSegment {
     rect: ItemBox
@@ -400,10 +469,13 @@ function composeBoxesFromGroups(args: {
 
   for (const g of groups) {
     if (!g.members.length || !g.lineIdxs.length) continue
+    // D-306：只用手写/低置信之外的可靠行算框；整组都是低置信行时回退全部行（不丢框）
+    const strong = g.lineIdxs.filter((li) => usableLine(li))
+    const useLines = strong.length ? strong : g.lineIdxs
     const segs: DraftSegment[] = []
     let cur: DraftSegment | null = null
     let ok = true
-    for (const li of g.lineIdxs) {
+    for (const li of useLines) {
       const r = lineRects[li]
       if (!r) {
         ok = false
@@ -431,10 +503,11 @@ function composeBoxesFromGroups(args: {
     if (!ok || !segs.length) continue
 
     // D-285 版面块外扩：块内全部行属于本题组 → 并入包含块内行最多的分段（同页）
-    const groupSet = new Set(g.lineIdxs)
+    // D-306：组集合用过滤后的可靠行 —— 含低置信手写行的版面块不会整块扩进题框
+    const groupSet = new Set(useLines)
     if (lineBlock.length) {
       const seen = new Set<number>()
-      for (const li of g.lineIdxs) {
+      for (const li of useLines) {
         const bi = lineBlock[li] ?? -1
         if (bi < 0 || seen.has(bi)) continue
         seen.add(bi)
@@ -498,9 +571,15 @@ function composeBoxesFromGroups(args: {
   }
 
   // 非文本图形块：中心落在分段纵向带且同页、横向同栏/相邻 → 并入该分段框（不把另一栏的图拖进来）
+  // D-306：版面块里落的全是低置信行（手写/草稿，含被错标 formula 的手写算式块）→ 不并入题框
+  const weakBlocks = new Set<number>()
+  for (const [bi, all] of blockLines) {
+    if (all.length && !all.some((x) => lineScoreOk(regions, x))) weakBlocks.add(bi)
+  }
   const figures = (args.layout || [])
-    .filter((b) => FIGURE_BLOCK_RE.test(String(b?.type || '')))
-    .map((b) => {
+    .map((b, bi) => ({ b, bi }))
+    .filter(({ b, bi }) => FIGURE_BLOCK_RE.test(String(b?.type || '')) && !weakBlocks.has(bi))
+    .map(({ b }) => {
       const rect = tupleToBox(b.box)
       if (!rect) return null
       const p = Number(b.page_index ?? 0)

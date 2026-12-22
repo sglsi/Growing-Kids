@@ -78,8 +78,8 @@ m.test('A1 后端：OCR 文本行 regions 下发（本地+VLM）与缓存 boxes-
   const returns = (svc.match(/\{ \.\.\.base, regions, pages: res\.pages \} : \{ \.\.\.base, regions, page: res\.pages\[0\] \}/g) || []).length
   c.ok(returns >= 2, `两条路径的返回都须带上 regions（实际 ${returns} 处）`)
   c.ok(/regions\?: RecognizedTextRegion\[\]/.test(svc), 'recognizeImages / recognizeExam 返回类型须声明 regions?')
-  const v6 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v6' \}\)/g) || []).length
-  c.ok(v6 === 2 && !/extra: 'boxes-v5'/.test(svc), `exam 缓存键两处须升 boxes-v6（D-294 下发 regions；实际 ${v6} 处）`)
+  const v6 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v7' \}\)/g) || []).length
+  c.ok(v6 === 2 && !/extra: 'boxes-v5'/.test(svc), `exam 缓存键两处须升 boxes-v7（D-294 下发 regions；D-306 手写低置信行不参与出框；实际 ${v6} 处）`)
 })
 
 m.test('B1 纯函数真跑 ocrTextForSegments：按当前框重划（16/23、多段跨页、阅读序、边界）', async (c) => {

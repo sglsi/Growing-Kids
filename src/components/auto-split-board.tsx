@@ -89,6 +89,8 @@ interface AutoSplitBoardProps {
   onAdjustFigure?: (gi: number, figureIndex: number, box: BoxRect) => void
   /** D-298：移除选中题目的第 figureIndex 张图形 */
   onRemoveFigure?: (gi: number, figureIndex: number) => void
+  /** D-306：删除单个选框（该题多段时只删这一段；唯一框由页面走整题删除确认） */
+  onRemoveSegment?: (gi: number, segIndex: number) => void
 }
 
 function ActionChip({
@@ -153,6 +155,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     onAddFigure,
     onAdjustFigure,
     onRemoveFigure,
+    onRemoveSegment,
   } = props
   const [nat, setNat] = useState({ w: 0, h: 0 })
   // D-294 手动加题：adding = 正在等用户在照片上手绘新框；D-298 加图形：addingFigure = 正在手绘图形框（与 adding 互斥）
@@ -565,6 +568,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                             if (boxDrag.suppressClickRef.current) return
                             onSelectGroup(activeGroup)
                           }}
+                          onDelete={onRemoveSegment ? () => onRemoveSegment(activeGroup, segIdx) : undefined}
                         />
                       )
                     })
@@ -624,7 +628,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </Text>
           ) : groups.length > 0 ? (
             <Text className="block text-sm text-muted-foreground mt-2">
-              点框或下方序号选中题目；选中后可拖动框移动、拖四角或四条边改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上（直接点一下会在点击处生成默认选框）；多题共用图组被框在一起：选中本题点「＋ 加图形」手绘框出本题的图形（直接点一下生成默认选框）。已加图形按所在页常显蓝色虚线框并标所属题号，点选后可拖动移动、拖四角或四条边改大小。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角或四条边改大小，段序不变
+              点框或下方序号选中题目；选中后可拖动框移动、拖四角或四条边改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）；选中后框内右上角 × 可删除该框（唯一框时删除整题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上（直接点一下会在点击处生成默认选框）；多题共用图组被框在一起：选中本题点「＋ 加图形」手绘框出本题的图形（直接点一下生成默认选框）。已加图形按所在页常显蓝色虚线框并标所属题号，点选后可拖动移动、拖四角或四条边改大小。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角或四条边改大小，段序不变
             </Text>
           ) : (
             <Text className="block text-sm text-muted-foreground mt-2">

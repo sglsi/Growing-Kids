@@ -10,7 +10,7 @@
  *  ① 实时框必须由调用方渲染出来（拖的过程中框线跟着手指走，不是只挪透明手势层）；
  *  ② 坐标换算/夹紧只走 `@/lib/box-drag`，两个看板不再各写一份。
  */
-import { View } from '@tarojs/components'
+import { Text, View } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import {
@@ -18,6 +18,7 @@ import {
   type BoxDragMode,
 } from '@/lib/box-drag'
 import type { BoxRect } from '@/lib/question-box-groups'
+import { DANGER } from '@/lib/theme'
 
 /** 四角 / 四边手柄（放在框内，图形框直接复用；外层热区透明） */
 export function BoxHandles({
@@ -109,6 +110,7 @@ export function BoxDragLayer({
   onDragMove,
   onDragEnd,
   onClick,
+  onDelete,
 }: {
   box: BoxRect
   sx: number
@@ -119,6 +121,8 @@ export function BoxDragLayer({
   onDragMove: (e: any) => void
   onDragEnd: () => void
   onClick?: (e: any) => void
+  /** D-306：传入则在框内右上角显示 × 删除按钮（避开右上角手柄热区） */
+  onDelete?: () => void
 }) {
   return (
     <View
@@ -140,6 +144,30 @@ export function BoxDragLayer({
       }}
     >
       <BoxHandles color={color} onStart={(mode, e) => onDragStart(mode, e)} />
+      {onDelete ? (
+        <View
+          catchMove
+          onClick={(e) => {
+            e?.stopPropagation?.()
+            onDelete()
+          }}
+          style={{
+            position: 'absolute',
+            right: 18,
+            top: 18,
+            width: 24,
+            height: 24,
+            borderRadius: 12,
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: DANGER,
+          }}
+        >
+          <Text className="block" style={{ fontSize: 14, lineHeight: '20px', color: '#fff', fontWeight: 600 }}>×</Text>
+        </View>
+      ) : null}
     </View>
   )
 }

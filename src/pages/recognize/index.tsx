@@ -953,6 +953,59 @@ export default function RecognizePage() {
   }
 
   /**
+   * D-306：删除单个选框（看板上选中框内的 ×）。
+   * 该题多段时只删被点的那一段（按剩余分段重算兼容 box、清旧裁图缓存、按新框重划隐藏文字）；
+   * 它是本题唯一框时走「删除本题」（带确认弹窗，把该题从草稿移除）。
+   */
+  const handleAutoRemoveSegment = (gi: number, segIndex: number) => {
+    const groups = buildDraftBoxGroups(drafts, autoActivePage)
+    const group = groups[gi]
+    if (!group) return
+    const oldSegs = group.segments
+    if (oldSegs.length <= 1) {
+      void handleAutoAction('delete', gi)
+      return
+    }
+    const at = Number.isInteger(segIndex) && segIndex >= 0 && segIndex < oldSegs.length ? segIndex : 0
+    const nextSegs: BoxSegment[] = oldSegs
+      .filter((_, i) => i !== at)
+      .map((sg) => ({ box: { ...sg.box }, page_index: sg.page_index }))
+    if (!nextSegs.length) {
+      void handleAutoAction('delete', gi)
+      return
+    }
+    const oldKey = segmentsCropKey(oldSegs)
+    autoCropCacheRef.current.delete(oldKey)
+    const samePage = nextSegs.every((sg) => sg.page_index === nextSegs[0].page_index)
+    const compat: BoxRect = { ...nextSegs[0].box }
+    if (samePage) {
+      for (const sg of nextSegs) {
+        if (sg.box.x0 < compat.x0) compat.x0 = sg.box.x0
+        if (sg.box.y0 < compat.y0) compat.y0 = sg.box.y0
+        if (sg.box.x1 > compat.x1) compat.x1 = sg.box.x1
+        if (sg.box.y1 > compat.y1) compat.y1 = sg.box.y1
+      }
+    }
+    const flat = nextSegs.map((sg) => ({
+      x0: sg.box.x0, y0: sg.box.y0, x1: sg.box.x1, y1: sg.box.y1, page_index: sg.page_index,
+    }))
+    const reassigned = ocrTextForSegments(autoRegions, nextSegs)
+    const idxSet = new Set(group.members)
+    setDrafts((prev) => prev.map((d, i) => {
+      if (!idxSet.has(i)) return d
+      const nextDraft: Draft = {
+        ...d,
+        box: { ...compat },
+        box_segments: nextSegs.length > 1 ? flat : undefined,
+      }
+      if (reassigned !== null) nextDraft.question_content = i === group.root ? reassigned : ''
+      return nextDraft
+    }))
+    setAutoGroupIdx(gi)
+    Taro.showToast({ title: '已删除这个选框', icon: 'none' })
+  }
+
+  /**
    * D-294：手动加题 —— 看板手绘的新框（页像素）追加成一道新题（同页单段框），
    * 文字按新框内的 OCR 文本行重新取（无 regions 数据时留空），可再拖框角微调。
    */
@@ -3738,6 +3791,7 @@ export default function RecognizePage() {
               }}
               onAdjustBox={handleAutoAdjustBox}
               onAddBox={handleAutoAddBox}
+              onRemoveSegment={handleAutoRemoveSegment}
               figures={autoBoardFigures}
               onAddFigure={(gi, box) => {
                 void handleAutoAddFigure(gi, box)

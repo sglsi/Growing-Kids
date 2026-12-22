@@ -86,8 +86,9 @@ export function parseQuestionNumber(text: string): ParsedNumber {
   m = s.match(/^[（(]\s*(\d{1,2})\s*[）)]/)
   if (m) return { kind: 'arabic', num: Number(m[1]), raw: m[0] }
 
-  // 1. 2、 3)  → 裸阿拉伯数字
-  m = s.match(/^(\d{1,2})\s*[、，,．.)）]\s*/)
+  // 1. 2、 3)  → 裸阿拉伯数字（D-306：含「23【问题提出】」这类题号后直接跟题型标题的写法，
+  //   否则该行不算开题，上一题会把本行连同后面小题全吞成一个跨页大组）
+  m = s.match(/^(\d{1,2})\s*[、，,．.)）【\[]\s*/)
   if (m) return { kind: 'arabic', num: Number(m[1]), raw: m[0] }
 
   return { kind: 'none', num: null, raw: '' }

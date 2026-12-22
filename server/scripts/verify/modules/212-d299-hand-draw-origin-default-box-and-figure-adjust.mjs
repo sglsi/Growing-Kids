@@ -289,8 +289,9 @@ m.test('C1 文档闭环：P-140 六栏 / 台账 D-299 / 报告 / 规则 04 / MEM
     'GK-SRS-03 须升版 v3.7 并写明按压处 / 所属分题序号')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 HTML', MANUAL_HTML]]) {
     const s = read(f)
-    c.ok(s.includes('从按压处开始') && s.includes('所属分题序号') && s.includes('2026-12-22'),
-      `${label} 须写从按压处开始 / 所属分题序号 / 2026-12-22`)
+    // D-306：说明书版本头随最新决策更新为 2026-12-23（原 2026-12-22）
+    c.ok(s.includes('从按压处开始') && s.includes('所属分题序号') && s.includes('2026-12-23'),
+      `${label} 须写从按压处开始 / 所属分题序号 / 2026-12-23（D-306 起）`)
   }
 })
 

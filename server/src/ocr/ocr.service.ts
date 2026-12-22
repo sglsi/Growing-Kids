@@ -828,8 +828,8 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
     force = false,
   ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }> {
     if (!imageKeys?.length) throw new BadRequestException('image_keys 不能为空')
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）；D-294：升 boxes-v6（下发 OCR 文本行 regions 供按框重划隐藏文字）
-    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v6' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）；D-294：升 boxes-v6（下发 OCR 文本行 regions）；D-306：升 boxes-v7（手写/低置信行不参与出框与分栏检测）
+    const ref = this.refsFor('exam', imageKeys, { extra: 'boxes-v7' })
     if (ref) {
       const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }>(ref, { force })
       if (hit) return hit
@@ -848,8 +848,8 @@ export class OcrService implements OnApplicationBootstrap, OnApplicationShutdown
   ): Promise<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }> {
     if (!urls?.length) throw new BadRequestException('urls 不能为空')
     void subjectId
-    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）；D-294：升 boxes-v6（下发 OCR 文本行 regions 供按框重划隐藏文字）
-    const ref = this.refsFor('exam', urls, { extra: 'boxes-v6' })
+    // D-281：缓存键升版（boxes-v1）；D-283：升 boxes-v2；D-284：升 boxes-v3；D-285：升 boxes-v4（节标题断题 + 卷首无题号兜底框 + 版面块外扩）；D-293：升 boxes-v5（跨栏/跨页分段框 box_segments）；D-294：升 boxes-v6（下发 OCR 文本行 regions）；D-306：升 boxes-v7（手写/低置信行不参与出框与分栏检测）
+    const ref = this.refsFor('exam', urls, { extra: 'boxes-v7' })
     if (ref) {
       const hit = await this.ocrCache.get<{ items: RecognizedItem[]; page?: { w: number; h: number }; pages?: Array<{ w: number; h: number }>; regions?: RecognizedTextRegion[] }>(ref, { force })
       if (hit) return hit

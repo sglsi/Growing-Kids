@@ -104,8 +104,8 @@ m.test('A1 后端接线：orderRegionsForReading + ppsv3ToLocal 同序重排 + �
     'ppsv3ToLocal 须先构造 layout 再重排（版面块顺序即阅读序）')
   c.ok(/else if \(!meaningful && !\/\[\\u4e00-\\u9fa5\]\/\.test\(b\.text\) && b\.text\.replace\(\/\\s\+\/g, ''\)\.length < 6\) \{\s*\n\s*continue/.test(st),
     'structureLocalItems 须丢弃开头无中文且 < 6 字的短噪点（不单独成题）')
-  const v3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v6' \}\)/g) || []).length
-  c.ok(v3 === 2 && !/boxes-v2/.test(svc), `exam 缓存键须升 boxes-v6（D-294 起；实际 ${v3} 处）`)
+  const v3 = (svc.match(/refsFor\('exam', (?:imageKeys|urls), \{ extra: 'boxes-v7' \}\)/g) || []).length
+  c.ok(v3 === 2 && !/boxes-v2/.test(svc), `exam 缓存键须升 boxes-v7（D-306 起；实际 ${v3} 处）`)
 })
 
 m.test('A2 实测样张重放：阅读序重排 → 7 items 全部有框且互不重叠 → 按框归并 5 题', async (c) => {

@@ -229,7 +229,8 @@ m.test('C1 文档闭环：P-139 六栏 / 台账 D-298 / 报告 / 规则 04 / MEM
   c.ok(/v3\.6/.test(srs) && srs.includes('D-298') && srs.includes('＋ 加图形'), 'GK-SRS-03 须升版 v3.6 并写加图形')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 HTML', MANUAL_HTML]]) {
     const s = read(f)
-    c.ok(s.includes('＋ 加图形') && s.includes('2026-12-22'), `${label} 须写加图形与 2026-12-22 版本`)
+    // D-306：说明书版本头随最新决策更新为 2026-12-23（原 2026-12-22）
+    c.ok(s.includes('＋ 加图形') && s.includes('2026-12-23'), `${label} 须写加图形与 2026-12-23 版本（D-306 起）`)
   }
 })
 
