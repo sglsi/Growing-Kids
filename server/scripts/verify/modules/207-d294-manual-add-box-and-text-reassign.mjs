@@ -190,8 +190,8 @@ m.test('B2 前端接线：regions 透传、调框重划、手绘加题、保存�
   c.ok(/const reassigned = ocrTextForSegments\(autoRegions, g\.segments\)/.test(save)
     && /const ocrText = reassigned !== null/.test(save),
     'handleSave 须按当前分段框重划 ocr_text（regions 缺失才回退成员文字）')
-  c.ok(/question: '',/.test(save) && /question_images: \[cropKeys\[gi\]\],/.test(save),
-    '题干仍留空，题面图仍是按框裁图（D-294 思傅拍板：只重划隐藏文字）')
+  c.ok(/question: '',/.test(save) && /question_images: \[cropKeys\[gi\], \.\.\.figureKeys\],/.test(save),
+    '题干仍留空，题面图仍是按框裁图（D-294 思傅拍板：只重划隐藏文字；D-298 起追加手绘图形 figureKeys）')
   c.ok(/ocr_text: ocrText,/.test(save), '重划后的文字须写入隐藏字段 ocr_text')
 })
 

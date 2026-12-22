@@ -49,6 +49,21 @@ export interface OcrTextRegion {
   page_index?: number
 }
 
+/**
+ * D-298：自动分题「给题目加图形」——用户在照片上手绘框选并裁出的图形。
+ * 存在草稿（题组代表题）上，存入收件箱时追加到 content.question_images（题图在前、图形在后）。
+ */
+export interface AutoFigure {
+  /** 裁出的图形 file_key（裁图走 temp，存入后转正） */
+  key: string
+  /** 预览用 URL（缩略图 / 点开放大） */
+  url: string
+  /** 在来源页上的页像素框 */
+  box: BoxRect
+  /** 所在页下标（多图/多页） */
+  page_index: number
+}
+
 export interface DraftBoxGroup {
   /** 组内首个成员在 drafts 中的下标（代表题，也是滚动/定位锚点） */
   root: number

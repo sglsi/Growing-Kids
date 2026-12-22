@@ -34,8 +34,8 @@ import { planEditorFlowSwitch, planModeTabCarry, type FlowMode, type EditorFlowS
 // D-281：「自动分题」页分题框分组（纯函数）；D-283：叠加层坐标/换算统一到同一真源；D-293：分段框
 import {
   buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects, rect01ToBox, boxToRect01, circledNumber,
-  ocrTextForSegments, fitAdjustedBox,
-  type BoxRect, type DraftBoxGroup, type BoxSegment,
+  ocrTextForSegments, fitAdjustedBox, boxToCropRect,
+  type AutoFigure, type BoxRect, type DraftBoxGroup, type BoxSegment,
 } from '@/lib/question-box-groups'
 import { CheckDot } from '@/components/selection-bar'
 import AutoSplitBoard, { type AutoGroupAction } from '@/components/auto-split-board'
@@ -94,6 +94,8 @@ interface Draft extends RecognizeResult {
   system_box?: PageBox
   /** #109：是否勾选「存入收件箱」（undefined 视为选中——识别结果默认全选） */
   selected?: boolean
+  /** D-298：自动分题「给题目加图形」手绘框选裁出的图形（存在题组代表成员上，保存时追加到 question_images） */
+  auto_figures?: AutoFigure[]
 }
 
 // ---------- #150 人工辅助错题整理（替代 split 自动识别的主流程） ----------
@@ -315,6 +317,8 @@ export default function RecognizePage() {
   const [autoGroupIdx, setAutoGroupIdx] = useState<number | null>(null)
   /** 本次图片的裁图缓存（同组重复「看大图 / 裁出题图」不重复裁；key 含页下标） */
   const autoCropCacheRef = useRef<Map<string, { key: string; url: string }>>(new Map())
+  /** D-298：加图形裁图防重入（同一时刻只裁一张） */
+  const autoFigureBusyRef = useRef(false)
   /** D-283：完整 ImageEditor 精修本题图（先裁出本题图 → 编辑器调整 → 写回题图） */
   const [autoEditImg, setAutoEditImg] = useState<{
     members: number[]
@@ -1043,6 +1047,73 @@ export default function RecognizePage() {
       icon: 'none',
       duration: hitOld ? 3000 : 2000,
     })
+  }
+
+  /**
+   * D-298：给选中题目加图形 —— 看板手绘的图形框（页像素）按当前页来源图高分裁出（temp），
+   * 追加到本题（代表成员）的 auto_figures；存入收件箱时随题追加到 content.question_images。
+   * 只裁图 / 存图，不改题目框、不改隐藏文字、不重跑识别（多题共用图组时手动框出本题对应的图）。
+   */
+  const handleAutoAddFigure = async (gi: number, raw: BoxRect) => {
+    const pi = autoActivePage
+    const groups = buildDraftBoxGroups(drafts, pi)
+    const group = groups[gi]
+    if (!group) return
+    const dim = autoPages[pi]?.page || (pi === autoActivePage ? autoPage : undefined)
+    const srcUrl = autoPages[pi]?.sourceUrl || (pi === autoActivePage ? autoSourceUrl : '')
+    if (!dim || !(dim.w > 0) || !(dim.h > 0) || !srcUrl) {
+      Taro.showToast({ title: '来源图未就绪，请重新分题后再试', icon: 'none' })
+      return
+    }
+    const box = fitAdjustedBox(raw, dim, 12)
+    if (!(box.x1 - box.x0 >= 12 && box.y1 - box.y0 >= 12)) return
+    const rect = boxToCropRect(box, dim)
+    if (!rect) {
+      Taro.showToast({ title: '图形范围无效，请重新框选', icon: 'none' })
+      return
+    }
+    const rootDraft = drafts[group.root]
+    const existed = (rootDraft?.auto_figures || []).some(
+      (f) => f && f.page_index === pi
+        && f.box.x0 === box.x0 && f.box.y0 === box.y0 && f.box.x1 === box.x1 && f.box.y1 === box.y1,
+    )
+    if (existed) {
+      Taro.showToast({ title: '这个范围已加为本题图形，无需重复添加', icon: 'none' })
+      return
+    }
+    if (autoFigureBusyRef.current) return
+    autoFigureBusyRef.current = true
+    try {
+      const res = await cropBoxHighRes({ image_url: srcUrl, box: rect, temp: true })
+      if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
+      const fig: AutoFigure = { key: res.key, url: res.url, box, page_index: pi }
+      setDrafts((prev) => prev.map((d, i) => (
+        i === group.root ? { ...d, auto_figures: [...(d.auto_figures || []), fig] } : d
+      )))
+      setAutoGroupIdx(gi)
+      Taro.showToast({ title: '已给本题添加图形，存入收件箱时随题保存', icon: 'none' })
+    } catch (e) {
+      console.error('加图形裁图失败', e)
+      Taro.showToast({ title: e instanceof Error ? e.message.slice(0, 40) : '添加图形失败，请重试', icon: 'none' })
+    } finally {
+      autoFigureBusyRef.current = false
+    }
+  }
+
+  /** D-298：移除选中题目的第 figureIndex 张图形（只清草稿；已裁临时图由孤儿回收兜底） */
+  const handleAutoRemoveFigure = (gi: number, figureIndex: number) => {
+    const groups = buildDraftBoxGroups(drafts, autoActivePage)
+    const group = groups[gi]
+    if (!group) return
+    const list = drafts[group.root]?.auto_figures || []
+    if (figureIndex < 0 || figureIndex >= list.length) return
+    setDrafts((prev) => prev.map((d, i) => (
+      i === group.root
+        ? { ...d, auto_figures: (d.auto_figures || []).filter((_, k) => k !== figureIndex) }
+        : d
+    )))
+    setAutoGroupIdx(gi)
+    Taro.showToast({ title: '已移除本题图形', icon: 'none' })
   }
 
   /**
@@ -2725,6 +2796,10 @@ export default function RecognizePage() {
             const pageNoRaw = Number(g.segments[0]?.page_index ?? d?.page_index ?? 0)
             const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
             const srcRef = sourceRefByPage.get(pageNo)
+            // D-298：本题手绘框选的图形追加在题图之后（题图在前、图形按添加顺序在后）
+            const figureKeys = (d?.auto_figures || [])
+              .map((f) => f?.key)
+              .filter((k): k is string => !!k && k !== cropKeys[gi])
             return {
               kind: 'question' as const,
               subject_id: d.subject_id,
@@ -2736,7 +2811,7 @@ export default function RecognizePage() {
                 solution: '',
                 wrong_answer: '',
                 status: 'pending' as const,
-                question_images: [cropKeys[gi]],
+                question_images: [cropKeys[gi], ...figureKeys],
                 answer_images: [],
                 figure_mode: 'whole' as const,
                 question_inline_figures: [],
@@ -3176,6 +3251,8 @@ export default function RecognizePage() {
   const autoActiveGroup = autoGroupIdx !== null ? autoPageGroups[autoGroupIdx] : undefined
   const autoActiveAllSelected =
     !!autoActiveGroup && autoActiveGroup.members.every((i) => drafts[i] && isDraftSelected(drafts[i]))
+  /** D-298：选中题目已添加的图形（存在题组代表成员；跨页由看板按 page_index 只画本页） */
+  const autoActiveFigures = autoActiveGroup ? (drafts[autoActiveGroup.root]?.auto_figures || []) : []
   /** D-281：自动分题页选中框的成员卡片高亮；其他模式/未选中返回 undefined */
   const autoCardStyle = (idx: number): { borderColor: string; borderWidth: number } | undefined => {
     if (mode !== 'auto' || !autoActiveGroup) return undefined
@@ -3966,6 +4043,11 @@ export default function RecognizePage() {
               }}
               onAdjustBox={handleAutoAdjustBox}
               onAddBox={handleAutoAddBox}
+              activeFigures={autoActiveFigures}
+              onAddFigure={(gi, box) => {
+                void handleAutoAddFigure(gi, box)
+              }}
+              onRemoveFigure={handleAutoRemoveFigure}
             />
             {autoAllGroups.length > 0 ? (
               <Text className="block text-xs text-muted-foreground mt-2 mb-2">

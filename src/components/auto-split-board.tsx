@@ -14,6 +14,9 @@
  *  - D-296 拖边改大小：除四角外四条边中点也有手柄（t/b/l/r），拖某条边只动那一条边
  *    （对边与另一轴不动、被拖边不越过对边、夹紧页内），与四角共用同一拖拽/提交链路；
  *  - D-294 手动加题：点「＋ 手动加题」后在照片上手绘一个新框（松手完成），给漏分/并成一题的卷子补题；
+ *  - D-298 给题目加图形：选中题目后点「＋ 加图形」在照片上手绘框住本题对应的图形（多题共用图组时手动框选），
+ *    松手提交 `onAddFigure(gi, box)` 由页面裁剪并追加到本题；已加图形按所在页画虚线蓝框（图N），
+ *    操作条下方有缩略图可点开放大 / 点 × 移除；
  *  - D-294 裁图按钮整理：「裁出题图」并入「调整题图」（按当前框裁出→编辑器精修→确认为本题题图）；
  *  - 只有选中的框才有手势层（静态 catchMove 防滚动抢手势），未选中的框保持纯点击，不干扰页面滚动。
  * 坐标：后端 box 是页像素（OCR 输入图坐标系），本组件按 page 尺寸换算到屏上固定展示盒，
@@ -28,7 +31,7 @@ import { getWindowSize } from '@/lib/device-info'
 // 🔴 D-229：库内 webp 的尺寸测量（getImageInfo 读不出）
 import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
-import { circledNumber, moveBoxBy, fitAdjustedBox, resizeBoxByEdge, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
+import { circledNumber, moveBoxBy, fitAdjustedBox, resizeBoxByEdge, type AutoFigure, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
 
 export type AutoGroupAction = 'edit' | 'toggle' | 'preview' | 'delete' | 'refine'
 
@@ -38,6 +41,8 @@ type DragMode = 'move' | 'tl' | 'tr' | 'bl' | 'br' | 't' | 'b' | 'l' | 'r'
 const MIN_BOX_PAGE_PX = 12
 /** 起手位移阈值（屏幕 px）：小于它当点击，不进入拖拽 */
 const DRAG_START_PX = 4
+/** D-298：本题已添加图形的虚线框颜色（与题目绿框区分） */
+const FIGURE_COLOR = '#2563EB'
 
 interface AutoSplitBoardProps {
   imageSrc: string
@@ -67,6 +72,12 @@ interface AutoSplitBoardProps {
   onAdjustBox?: (gi: number, box: BoxRect, segIndex?: number) => void
   /** D-294：手动加题——在照片上手绘的新框（页像素、已夹紧页内）；不传则不显示「＋ 手动加题」 */
   onAddBox?: (box: BoxRect) => void
+  /** D-298：选中题目已添加的图形（跨页按 page_index 画在本页照片上；缩略图可放大 / 移除） */
+  activeFigures?: AutoFigure[]
+  /** D-298：给选中题目加图形——在照片上手绘的图形框（页像素、已夹紧页内）；不传则不显示「＋ 加图形」 */
+  onAddFigure?: (gi: number, box: BoxRect) => void
+  /** D-298：移除选中题目的第 figureIndex 张图形 */
+  onRemoveFigure?: (gi: number, figureIndex: number) => void
 }
 
 function ActionChip({
@@ -133,6 +144,9 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     onAction,
     onAdjustBox,
     onAddBox,
+    activeFigures,
+    onAddFigure,
+    onRemoveFigure,
   } = props
   const [nat, setNat] = useState({ w: 0, h: 0 })
   /** 拖拽中的实时框（仅影响显示；抬手才提交）；D-295：si = 正在拖的段下标 */
@@ -150,6 +164,8 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const suppressClickRef = useRef(false)
   // D-294 手动加题：adding = 正在等用户在照片上手绘新框；addRect = 拖拽中的实时框（页像素）
   const [adding, setAdding] = useState(false)
+  // D-298 给题目加图形：addingFigure = 正在等用户为选中题目手绘图形框（与 adding 共用同一手绘层，互斥）
+  const [addingFigure, setAddingFigure] = useState(false)
   const [addRect, setAddRect] = useState<BoxRect | null>(null)
   const addStartRef = useRef<{ clientX: number; clientY: number; start?: { x: number; y: number } } | null>(null)
   const addRectRef = useRef<BoxRect | null>(null)
@@ -188,14 +204,23 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   useEffect(() => {
     if (!imageSrc) {
       setAdding(false)
+      setAddingFigure(false)
       setAddRect(null)
       return
     }
-    if (!adding) return
+    if (!adding && !addingFigure) return
     measureStage()
     const t = setTimeout(measureStage, 150)
     return () => clearTimeout(t)
-  }, [adding, imageSrc])
+  }, [adding, addingFigure, imageSrc])
+
+  /** D-298：切页 / 换图 / 换选题目时退出加图形模式（避免把图形加到别的题或别的页） */
+  useEffect(() => {
+    setAddingFigure(false)
+    setAddRect(null)
+    addRectRef.current = null
+    addStartRef.current = null
+  }, [activeGroup, pageIndex, imageSrc])
 
   const cardInnerW = Math.max(240, getWindowSize().width - 64)
   const dispW = cardInnerW
@@ -302,7 +327,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   }
 
   const onAddStart = (e: any) => {
-    if (!onAddBox) return
+    if (!onAddBox && !onAddFigure) return
     const t = e?.touches?.[0]
     if (!t) return
     if (!stageRef.current) measureStage()
@@ -329,12 +354,21 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   }
   const onAddEnd = () => {
     const final = addRectRef.current
+    const figMode = addingFigure
     addStartRef.current = null
     addRectRef.current = null
     setAddRect(null)
     if (!final) return
     if (final.x1 - final.x0 < MIN_BOX_PAGE_PX || final.y1 - final.y0 < MIN_BOX_PAGE_PX) {
-      Taro.showToast({ title: '框太小了，请重新拖一个框住题目的范围', icon: 'none' })
+      Taro.showToast({
+        title: figMode ? '框太小了，请重新拖一个框住图形的范围' : '框太小了，请重新拖一个框住题目的范围',
+        icon: 'none',
+      })
+      return
+    }
+    if (figMode) {
+      setAddingFigure(false)
+      if (activeGroup !== null && onAddFigure) onAddFigure(activeGroup, final)
       return
     }
     setAdding(false)
@@ -459,9 +493,60 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                     })
                   })
                 : null}
+              {/* D-298：选中题已添加的图形 —— 按所在页画在本页照片上（虚线蓝框 + 「图N」徽标，不拦手势） */}
+              {activeGroup !== null && canPlace
+                ? (activeFigures || []).map((f, fi) => {
+                    if (!f || f.page_index !== (pageIndex ?? 0)) return null
+                    const left = Math.round(f.box.x0 * sx)
+                    const top = Math.round(f.box.y0 * sy)
+                    const w = Math.max(10, Math.round((f.box.x1 - f.box.x0) * sx))
+                    const h = Math.max(10, Math.round((f.box.y1 - f.box.y0) * sy))
+                    return (
+                      <View
+                        key={`figure-${activeGroup}-${fi}`}
+                        style={{
+                          position: 'absolute',
+                          left,
+                          top,
+                          width: w,
+                          height: h,
+                          zIndex: 2,
+                          borderWidth: 1.5,
+                          borderStyle: 'dashed',
+                          borderColor: FIGURE_COLOR,
+                          backgroundColor: 'rgba(37, 99, 235, 0.06)',
+                          borderRadius: 4,
+                          boxSizing: 'border-box',
+                          pointerEvents: 'none',
+                        }}
+                      >
+                        <View
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            top: 0,
+                            height: 16,
+                            paddingLeft: 4,
+                            paddingRight: 4,
+                            display: 'flex',
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundColor: FIGURE_COLOR,
+                            borderBottomRightRadius: 3,
+                          }}
+                        >
+                          <Text className="block" style={{ fontSize: 10, lineHeight: '16px', color: '#fff', fontWeight: 600 }}>
+                            {`图${fi + 1}`}
+                          </Text>
+                        </View>
+                      </View>
+                    )
+                  })
+                : null}
               {/* D-282 P2 手动纠框：仅选中框上有手势层（静态 catchMove 防滚动抢手势），拖动移动 / 四角改大小。
                   D-295：跨栏/跨页题的每段各有独立手势层 —— 每段都能单独拖动、拖四角或四条边改大小，段序不变。 */}
-              {active && activeGroup !== null && canAdjust && !adding
+              {active && activeGroup !== null && canAdjust && !adding && !addingFigure
                 ? (() => {
                     const pageNo = pageIndex ?? 0
                     const allSegs = active.segments && active.segments.length
@@ -576,8 +661,8 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                     })
                   })()
                 : null}
-              {/* D-294 手动加题：覆盖整张照片的手绘层（catchMove 防页面滚动抢手势），松手提交新框 */}
-              {adding && onAddBox ? (
+              {/* D-294 手动加题 / D-298 加图形：覆盖整张照片的手绘层（catchMove 防页面滚动抢手势），松手提交新框 */}
+              {((adding && onAddBox) || (addingFigure && onAddFigure)) ? (
                 <View
                   catchMove
                   onTouchStart={onAddStart}
@@ -616,7 +701,11 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </View>
           </View>
 
-          {adding ? (
+          {addingFigure ? (
+            <Text className="block text-xs text-center mt-2" style={{ color: BRAND_TEXT }}>
+              在照片上拖动，框住要加给本题的图形（松手完成）；太小会自动取消
+            </Text>
+          ) : adding ? (
             <Text className="block text-xs text-center mt-2" style={{ color: BRAND_TEXT }}>
               在照片上拖动，框住要补充的那道题（松手完成）；太小会自动取消
             </Text>
@@ -626,7 +715,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </Text>
           ) : groups.length > 0 ? (
             <Text className="block text-xs text-muted-foreground mt-2">
-              点框或下方序号选中题目；选中后可拖动框移动、拖四角或四条边改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角或四条边改大小，段序不变
+              点框或下方序号选中题目；选中后可拖动框移动、拖四角或四条边改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上；多题共用图组被框在一起：选中本题点「＋ 加图形」手绘框出本题的图形。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角或四条边改大小，段序不变
             </Text>
           ) : (
             <Text className="block text-xs text-muted-foreground mt-2">
@@ -687,16 +776,90 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                 {!textHidden ? <ActionChip label="编辑文字" onTap={() => onAction('edit', activeGroup)} /> : null}
                 <ActionChip label="看大图" onTap={() => onAction('preview', activeGroup)} />
                 <ActionChip label="调整题图" onTap={() => onAction('refine', activeGroup)} />
+                {onAddFigure ? (
+                  <ActionChip
+                    label={addingFigure ? '取消加图形' : '＋ 加图形'}
+                    onTap={() => {
+                      if (busy) return
+                      if (addingFigure) {
+                        setAddingFigure(false)
+                        setAddRect(null)
+                        addRectRef.current = null
+                        addStartRef.current = null
+                      } else {
+                        setAdding(false)
+                        measureStage()
+                        setAddRect(null)
+                        setAddingFigure(true)
+                      }
+                    }}
+                    disabled={busy}
+                  />
+                ) : null}
                 <ActionChip
                   label={activeAllSelected ? '移出收件箱' : '选入收件箱'}
                   onTap={() => onAction('toggle', activeGroup)}
                 />
                 <ActionChip label="删除本题" danger onTap={() => onAction('delete', activeGroup)} />
               </View>
+              {activeFigures && activeFigures.length ? (
+                <View className="mt-2">
+                  <Text className="block text-xs text-muted-foreground">
+                    本题图形 {activeFigures.length} 张（存入收件箱时随题一起保存；点图可放大，点 × 移除）
+                  </Text>
+                  <View className="flex flex-row flex-wrap gap-2 mt-1">
+                    {activeFigures.map((f, fi) => (
+                      <View key={`figure-thumb-${fi}`} style={{ position: 'relative', width: 56, height: 56 }}>
+                        <TaroImage
+                          src={f.url}
+                          mode="aspectFill"
+                          onClick={() => {
+                            if (f.url) void Taro.previewImage({ urls: [f.url], current: f.url })
+                          }}
+                          style={{
+                            width: 56,
+                            height: 56,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderStyle: 'solid',
+                            borderColor: FIGURE_COLOR,
+                            backgroundColor: '#fff',
+                          }}
+                        />
+                        {onRemoveFigure ? (
+                          <View
+                            onClick={(e) => {
+                              e?.stopPropagation?.()
+                              if (activeGroup !== null) onRemoveFigure(activeGroup, fi)
+                            }}
+                            style={{
+                              position: 'absolute',
+                              right: -6,
+                              top: -6,
+                              width: 20,
+                              height: 20,
+                              borderRadius: 10,
+                              display: 'flex',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              backgroundColor: DANGER,
+                            }}
+                          >
+                            <Text className="block" style={{ fontSize: 12, lineHeight: '18px', color: '#fff', fontWeight: 600 }}>
+                              ×
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
               <Text className="block text-xs text-muted-foreground mt-2">
                 {textHidden
-                  ? '拖动框可移位置，拖四角或四条边可改范围（跨栏 / 跨页题每段单独调，按阅读序拼接）；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
-                  : '拖动框可移位置，拖四角或四条边可改范围；纠框只影响本题框与隐藏识别文字（看大图 / 调整题图按新框裁图）。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'}
+                  ? '拖动框可移位置，拖四角或四条边可改范围（跨栏 / 跨页题每段单独调，按阅读序拼接）；「＋ 加图形」可在照片上手绘框出本题对应的图形（多题共用图组时可加多张，随题保存）；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
+                  : '拖动框可移位置，拖四角或四条边可改范围；「＋ 加图形」可在照片上手绘框出本题对应的图形；纠框只影响本题框与隐藏识别文字（看大图 / 调整题图按新框裁图）。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'}
               </Text>
             </View>
           ) : null}

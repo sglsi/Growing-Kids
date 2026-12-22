@@ -147,8 +147,8 @@ m.test('B3 AutoSplitBoard：仅选中框挂手势层（移动 + 四角改大小�
   c.ok(fs.existsSync(path.join(ROOT, BOARD)), `缺少 ${BOARD}`)
   const b = code(BOARD)
   c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect, segIndex\?: number\) => void/.test(b), '须有 onAdjustBox 回调（D-295：带分段下标 segIndex）')
-  c.ok(/import \{ circledNumber, moveBoxBy, fitAdjustedBox, resizeBoxByEdge, type BoxRect, type DraftBoxGroup \} from '@\/lib\/question-box-groups'/.test(b),
-    '须复用纯函数 moveBoxBy / fitAdjustedBox / resizeBoxByEdge（D-296：拖边改大小）')
+  c.ok(/import \{[\s\S]{0,220}circledNumber[\s\S]{0,220}moveBoxBy[\s\S]{0,220}fitAdjustedBox[\s\S]{0,220}resizeBoxByEdge[\s\S]{0,220}\} from '@\/lib\/question-box-groups'/.test(b),
+    '须复用纯函数 moveBoxBy / fitAdjustedBox / resizeBoxByEdge（D-296：拖边改大小；D-298：同导入补 AutoFigure 类型）')
   c.ok((b.match(/catchMove/g) || []).length === 2, 'D-294：仅两层静态 catchMove（选中框手势层 + 手绘加题层）')
   c.ok(/active && activeGroup !== null && canAdjust/.test(b), '手势层只在选中框且可调时渲染（active && canAdjust 门控）')
   c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, 'move', e\)\}/.test(b), '框体拖动须进入 move 模式（D-295：带段下标）')

@@ -217,7 +217,7 @@ m.test('B1 前端：自动分题按框入库（裁图作题图、文字只作隐
   c.ok(/const \{ crop \} = await cropAutoGroupOnce\(g\)/.test(r)
     && /await cropBoxHighRes\(\{ image_url: urls\[0\], box: rects\[0\]\.rect, temp: true \}\)/.test(r),
     '按框入库须逐组经 cropAutoGroupOnce（单段/多段分段拼接，全部 temp:true）裁出本题图')
-  c.ok(/question_images: \[cropKeys\[gi\]\]/.test(r) && /question: '',[\s\S]{0,500}ocr_text: ocrText/.test(r),
+  c.ok(/question_images: \[cropKeys\[gi\], \.\.\.figureKeys\]/.test(r) && /question: '',[\s\S]{0,500}ocr_text: ocrText/.test(r),
     '每题的题面图须是框裁图，question 留空（不展示 OCR 文字），OCR 文字放 ocr_text 隐藏字段')
   c.ok(/figure_mode: 'whole' as const/.test(r), '按框入库须标 figure_mode=whole（整题图出卷）')
   c.ok(/createTimelineBatch\(payloads\)/.test(r) && /已存入收件箱 \$\{payloads\.length\} 题/.test(r),

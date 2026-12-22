@@ -11212,3 +11212,11 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M210`（A1 看板视觉与热区断言 / A2 纯函数与识别页未改 / B1 旧门禁 M209 同步 / C1 文档闭环）；修订 `M209`（热区尺寸与 D-297 视觉断言）。
 - **边界**：无后端/接口/库表/DDL/判定层/像素引擎改动；不改框体线框/序号/手势与 text 重划逻辑；不宣称识别提升；⚠️ 未真机、未 push。
 - **验证/交付**：定向门禁 `M72 M195 M196 M197 M198 M199 M201 M203 M206 M207 M208 M209 M210` **81/81**；前端 tsc、改动文件 ESLint、`preset:check`、`method-gates`（H1 138 / H2 205 / H3 2）全过；`build:weapp` 成功 + `release:check --dev` 14/2/0（角标 6dc3cac）；提交 `6dc3cac`（12 文件 +322/−25）；仅前端看板样式，生产无需部署；开发版 **2026.12.21.4** 已上传（1,542,825 B，wx48bf5ba9bae0bf39）。⚠️ 未真机、未 push。
+
+## D-298（2026-12-22）：自动分题「给题目加图形」（多题共用图组手绘框选）（P-139）
+
+- **触发**：思傅实测同一张卷子 4 道题：填空 / 选择题为节省篇幅把不同题目的图片放在一起，自动分题时这些图形会被框选在一起，需要用户手动框选；要求在当前自动分题流程中增加给题目增加图形的流程，方便用户手动框选对应的图形。
+- **实现（仅前端）**：`src/lib/question-box-groups.ts` 新增 `AutoFigure { key; url; box; page_index }`；`recognize` 的 `Draft` 新增 `auto_figures?: AutoFigure[]`（存在题组代表成员，随草稿保存/恢复）。`auto-split-board.tsx` 新增 `activeFigures` / `onAddFigure` / `onRemoveFigure` props、`addingFigure` 状态（与 `adding` 互斥，共用同一整图手绘层，仍 2 处 `catchMove`、3 处 `onTouchStart`）、操作条「＋ 加图形 / 取消加图形」、已加图形按页画蓝色虚线框（`FIGURE_COLOR = #2563EB`）+「图N」、操作条下方缩略图（点图预览 / 点 × 移除）；选中框手势层条件加 `!addingFigure`；切页/换图/换选题目自动退出加图形模式。`recognize` 新增 `handleAutoAddFigure(gi, raw)`（`fitAdjustedBox` 最小边 12 → 同页同框去重 → `boxToCropRect` → `cropBoxHighRes(temp: true)` → 仅代表成员追加 `auto_figures`）、`handleAutoRemoveFigure(gi, figureIndex)`；保存 `question_images: [cropKeys[gi], ...figureKeys]`（题图在前、图形按序、过滤空/重复 key），`question` 仍留空、`ocr_text` 与 `figure_mode` 不变。详情页 / PDF / Word 现有 `question_images` 多张消费口径直接可用。
+- **门禁**：新增 `M211`（A1 看板加图形手绘/图形框/缩略图；A2 识别页裁剪与保存追加；B1 纯函数真跑框夹紧/归一化；B2 旧门禁 M196/M199/M207 同步；C1 文档闭环）；修订 `M196`、`M199`、`M207`（题图断言接受 `[cropKeys[gi], ...figureKeys]`）。
+- **边界**：无后端/接口/库表/DDL/判定层/像素引擎改动；不做图形框拖动/调边（可移除重画）；不改自动分题版面块归属与「＋ 手动加题」/纠框/分段框/调整题图逻辑；不重跑识别；不宣称识别提升；⚠️ 未真机、未 push。
+- **验证/交付**：待回填。
