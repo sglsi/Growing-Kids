@@ -44,39 +44,44 @@ const stripComments = (src) => src
   .join('\n')
 const code = (f) => stripComments(read(f))
 
-m.test('A1 看板：手柄外观对齐裁剪框（四角 18×18 白边绿底 / 四边 32×3 白细条）+ 透明热区不缩水', (c) => {
+m.test('A1 共享手柄：外观对齐裁剪框（四角 18×18 白边色底 / 四边 32×3 白细条）+ 透明热区不缩水（看板接线）', (c) => {
+  // D-305：手柄渲染抽到共享 BoxHandles（自动分题 / 题答分传共用），断言改盯共享模块 + 看板接线
+  const h = code('src/components/box-gesture.tsx')
   const b = code(BOARD)
-  c.ok(/const reach = isEdge \? 12 : 14/.test(b), '外伸：边 12、角 14（热区居中覆盖手柄）')
-  c.ok(/width: isEdgeH \? 36 : isEdgeV \? 24 : 28/.test(b)
-    && /height: isEdgeV \? 36 : isEdgeH \? 24 : 28/.test(b),
+  c.ok(/const reach = isEdge \? 12 : 14/.test(h), '外伸：边 12、角 14（热区居中覆盖手柄）')
+  c.ok(/width: isEdgeH \? 36 : isEdgeV \? 24 : 28/.test(h)
+    && /height: isEdgeV \? 36 : isEdgeH \? 24 : 28/.test(h),
     '外层热区尺寸：横边 36×24、竖边 24×36、四角 28×28')
-  c.ok(/backgroundColor: 'transparent'/.test(b), '外层热区须透明（仅负责触摸，不占视觉）')
-  c.ok(/pos\.left = '50%'/.test(b) && /pos\.marginLeft = -18/.test(b)
-    && /pos\.top = '50%'/.test(b) && /pos\.marginTop = -18/.test(b),
+  c.ok(/backgroundColor: 'transparent'/.test(h), '外层热区须透明（仅负责触摸，不占视觉）')
+  c.ok(/pos\.left = '50%'/.test(h) && /pos\.marginLeft = -18/.test(h)
+    && /pos\.top = '50%'/.test(h) && /pos\.marginTop = -18/.test(h),
     '边热区须沿所在边中点居中（left/top 50% + 负 margin -18）')
-  c.ok(/width: isEdgeH \? 32 : 3/.test(b) && /height: isEdgeV \? 32 : 3/.test(b)
-    && /backgroundColor: '#fff'/.test(b),
+  c.ok(/width: isEdgeH \? 32 : 3/.test(h) && /height: isEdgeV \? 32 : 3/.test(h)
+    && /backgroundColor: '#fff'/.test(h),
     'D-297：边视觉为 32×3 白色细条（竖边 3×32，同裁剪框边手柄）')
-  c.ok(/left: isEdgeH \? 2 : handle === 'l' \? 3 : undefined/.test(b)
-    && /right: handle === 'r' \? 3 : undefined/.test(b)
-    && /top: isEdgeV \? 2 : handle === 't' \? 3 : undefined/.test(b)
-    && /bottom: handle === 'b' \? 3 : undefined/.test(b),
+  c.ok(/left: isEdgeH \? 2 : handle === 'l' \? 3 : undefined/.test(h)
+    && /right: handle === 'r' \? 3 : undefined/.test(h)
+    && /top: isEdgeV \? 2 : handle === 't' \? 3 : undefined/.test(h)
+    && /bottom: handle === 'b' \? 3 : undefined/.test(h),
     '边细条须居中于边热区并贴框外 6px（相对热区偏移 2 / 3）')
-  c.ok(/left: 5/.test(b) && /top: 5/.test(b) && /width: 18/.test(b) && /height: 18/.test(b)
-    && /borderRadius: 4/.test(b) && /borderWidth: 3/.test(b)
-    && /borderColor: '#fff'/.test(b) && /backgroundColor: 'rgba\(16, 185, 129, 0\.9\)'/.test(b),
-    'D-297：四角视觉为 18×18 白边 3px 圆角 4 + 半透明绿底（居中于角，同裁剪框角手柄）')
-  c.ok(!/const thick = isEdge \? 14 : 22/.test(b) && !/width: isEdgeH \? 30 : thick/.test(b),
+  c.ok(/left: 5/.test(h) && /top: 5/.test(h) && /width: 18/.test(h) && /height: 18/.test(h)
+    && /borderRadius: 4/.test(h) && /borderWidth: 3/.test(h)
+    && /borderColor: '#fff'/.test(h) && /backgroundColor: color/.test(h),
+    'D-297：四角视觉为 18×18 白边 3px 圆角 4 + 半透明色底（居中于角，颜色由调用方传）')
+  c.ok(!/const thick = isEdge \? 14 : 22/.test(h) && !/width: isEdgeH \? 30 : thick/.test(b),
     '旧的 30×14 / 14×30 粗描边长条须已移除')
-  c.ok(/HANDLES\.map\(\(handle\) => \{/.test(b), '手柄仍按 HANDLES 全集渲染（四角 + 四边）')
-  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, handle, e\)\}/.test(b),
-    '手柄起手仍在热区上绑定 onDragStart(activeGroup, segIdx, handle, e)')
-  c.ok(/onAdjustBox\?\.\(d\.gi, final, d\.si\)/.test(b), '抬手提交 onAdjustBox(gi, final, si) 不变')
-  c.ok(/if \(mode !== 'move'\) e\?\.stopPropagation\?\.\(\)/.test(b), '手柄起手 stopPropagation 不变')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 5,
-    'D-299：onTouchStart 5 处（题目框体层 + 题目手柄热区 + 图形框层 + 图形手柄热区 + 手绘加题层）')
-  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：catchMove 3 处（题目手势层 + 图形手势层 + 加题层）')
-  c.ok(/resizeBoxByEdge\(b, d\.mode, ddx, ddy, pageDim, MIN_BOX_PAGE_PX\)/.test(b),
+  c.ok(/BOX_DRAG_HANDLES\.map\(\(handle\) => \{/.test(h), '手柄仍按 BOX_DRAG_HANDLES 全集渲染（四角 + 四边）')
+  c.ok(/onTouchStart=\{\(e\) => onStart\(handle, e\)\}/.test(h), '手柄起手在热区上绑定 onStart(handle, e)')
+  c.ok(/<BoxDragLayer[\s\S]{0,300}color="rgba\(16, 185, 129, 0\.9\)"[\s\S]{0,200}onDragStart=\{\(mode: BoxDragMode, e: any\) => onDragStart\(activeGroup, segIdx, mode, e\)\}/.test(b),
+    '题目手势层须用共享 BoxDragLayer 并传品牌绿手柄色')
+  c.ok(/<BoxHandles[\s\S]{0,160}color="rgba\(37, 99, 235, 0\.9\)"[\s\S]{0,200}onStart=\{\(mode, e\) => onFigDragStart\(entry\.gi, entry\.fi, mode, e\)\}/.test(b),
+    '图形框选中手柄须用共享 BoxHandles 并传蓝色手柄色')
+  c.ok(/onAdjustBox\?\.\(target\.gi, box, target\.si\)/.test(b), '抬手提交 onAdjustBox(target.gi, box, target.si) 不变')
+  c.ok(/if \(mode !== 'move'\) e\?\.stopPropagation\?\.\(\)/.test(h), '手柄起手 stopPropagation 不变')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 2,
+    'D-305：看板内 onTouchStart 2 处（图形框体 + 手绘加题层）；题目手势层与手柄在共享模块内')
+  c.ok((b.match(/catchMove/g) || []).length === 2, 'D-305：看板内 catchMove 2 处（图形框 + 手绘层；题目层在共享 BoxDragLayer）')
+  c.ok(/resizeBoxByEdge\(startBox, mode, ddx, ddy, pageDim, minPx\)/.test(code('src/lib/box-drag.ts')),
     '拖边仍走 resizeBoxByEdge（纯函数与夹紧口径不变）')
 })
 

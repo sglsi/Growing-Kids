@@ -6,7 +6,7 @@ import { View, Text, ScrollView, Input, Image as TaroImage, Picker } from '@taro
 import { flushSync } from '@tarojs/react'
 import Taro from '@tarojs/taro'
 import { useState, useEffect, useRef } from 'react'
-import { Crop, Wand, Sparkles, Camera } from 'lucide-react-taro'
+import { Crop, Wand, Sparkles, Camera, FileText } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { HelpEntry, InlineHelpLink } from '@/components/help-entry'
@@ -3341,18 +3341,33 @@ export default function RecognizePage() {
                 <Text className="block text-sm text-muted-foreground">先选图识别，再到下方看板按题号框选区域</Text>
               </View>
               {!curPage ? (
-                <View className="w-full h-40 border-2 border-dashed border-border rounded-xl flex items-center justify-center" onClick={() => void addBoardPages()}>
-                  <View className="flex flex-col items-center">
-                    <Text className="block text-sm text-muted-foreground">点击拍照 / 选择作业图片</Text>
-                    <Text className="block text-sm text-muted-foreground mt-1">支持一次多选，再从图里逐题框选题目与答案区域</Text>
+                <>
+                  {/* D-305（思傅 12-22）：拍照/相册 与 从资料库选择 是两个并列来源，同款式并排摆放；
+                      不再把「从资料库选择文件」当小按钮塞进拍照框里（那会让用户以为只有一种方式）。 */}
+                  <View className="flex flex-row gap-3">
                     <View
-                      className="mt-2 rounded-lg border border-border px-3 py-1"
-                      onClick={(e) => { e.stopPropagation(); setPickerForBoard(true); setPicker(true) }}
+                      className="flex-1 h-36 rounded-xl flex flex-col items-center justify-center"
+                      style={{ backgroundColor: 'var(--brand-soft)', border: '1.5px solid var(--brand-line)' }}
+                      onClick={() => void addBoardPages()}
                     >
-                      <Text className="block text-sm text-primary">从资料库选择文件</Text>
+                      <Camera size={32} color={BRAND_TEXT} />
+                      <Text className="block text-sm font-medium mt-2" style={{ color: BRAND_TEXT }}>点击拍照 / 相册选择</Text>
+                      <Text className="block text-sm text-muted-foreground mt-1">支持一次多选</Text>
+                    </View>
+                    <View
+                      className="flex-1 h-36 rounded-xl flex flex-col items-center justify-center"
+                      style={{ backgroundColor: 'var(--brand-soft)', border: '1.5px solid var(--brand-line)' }}
+                      onClick={() => { setPickerForBoard(true); setPicker(true) }}
+                    >
+                      <FileText size={32} color={BRAND_TEXT} />
+                      <Text className="block text-sm font-medium mt-2" style={{ color: BRAND_TEXT }}>从资料库选择文件</Text>
+                      <Text className="block text-sm text-muted-foreground mt-1">PDF / Word / 图片</Text>
                     </View>
                   </View>
-                </View>
+                  <Text className="block text-sm text-muted-foreground text-center mt-2">
+                    支持一次多选，再从图里逐题框选题目与答案区域
+                  </Text>
+                </>
               ) : (
                 <>
                   {/* 来源图：点击 = 打开这张图并可编辑；看大图（多页连续预览）保留为下方独立入口 */}
@@ -3503,15 +3518,18 @@ export default function RecognizePage() {
                   border: `1px solid ${BRAND}`, backgroundColor: '#fff',
                   display: 'flex', flexDirection: 'row', alignItems: 'center',
                   paddingLeft: 12, paddingRight: 12, boxSizing: 'border-box',
+                  overflow: 'hidden',
                 }}
                 onClick={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
               >
+                {/* D-305（思傅 12-22）：去掉 alwaysEmbed —— 同层渲染下原生输入框的占位文案与正在输入的文字
+                    会脱离边框落到框外（真机复现）。改回与其它输入框一致的原生渲染，显式宽高 + overflow:hidden，
+                    让占位与输入文字稳定落在框内；键盘避让仍由 kb.reveal('#seq-inline-input') 负责（D-132）。 */}
                 <Input
-                  alwaysEmbed
                   {...(seqTopFocus ? { focus: true } : {})}
                   adjustPosition={false}
                   cursorSpacing={24}
-                  style={{ flex: 1, width: '100%', height: 42, fontSize: 16, lineHeight: '42px', padding: 0, margin: 0, color: INK }}
+                  style={{ display: 'block', width: '100%', height: 42, minHeight: 42, fontSize: 16, lineHeight: '42px', padding: 0, margin: 0, color: INK, backgroundColor: 'transparent' }}
                   value={seqInput}
                   placeholder="输入题号：如 3,5,8-12 或分节 一6,二5"
                   placeholderClass="text-muted-foreground"

@@ -57,49 +57,51 @@ async function loadTs(rel, name) {
   return import(pathToFileURL(out).href + '?t=' + Date.now())
 }
 
-m.test('A1 看板：DragMode 增四条边 + EDGES/HANDLES + 拖边走 resizeBoxByEdge + 边手柄居中', (c) => {
+m.test('A1 共享模块：DragMode 增四条边 + 四角/四边手柄 + 拖边走 resizeBoxByEdge + 边手柄居中（看板接线）', (c) => {
+  // D-305：拖拽纯函数与手柄/手势层抽到共享模块（自动分题 / 题答分传共用），断言改盯共享模块 + 看板接线
+  const d = code('src/lib/box-drag.ts')
+  const h = code('src/components/box-gesture.tsx')
   const b = code(BOARD)
-  c.ok(/type DragMode = 'move' \| 'tl' \| 'tr' \| 'bl' \| 'br' \| 't' \| 'b' \| 'l' \| 'r'/.test(b),
-    'DragMode 须含四条边 t/b/l/r')
-  c.ok(/const CORNERS: DragMode\[\] = \['tl', 'tr', 'bl', 'br'\]/.test(b), '保留四角手柄集合 CORNERS')
-  c.ok(/const EDGES: DragMode\[\] = \['t', 'b', 'l', 'r'\]/.test(b), '新增四边手柄集合 EDGES')
-  c.ok(/const HANDLES: DragMode\[\] = \[\.\.\.CORNERS, \.\.\.EDGES\]/.test(b), '手柄全集 HANDLES = 四角 + 四边')
-  c.ok(/import \{[\s\S]{0,160}resizeBoxByEdge,[\s\S]{0,120}\} from '@\/lib\/question-box-groups'/.test(b),
+  c.ok(/export type BoxDragMode = 'move' \| 'tl' \| 'tr' \| 'bl' \| 'br' \| 't' \| 'b' \| 'l' \| 'r'/.test(d),
+    'BoxDragMode 须含四条边 t/b/l/r')
+  c.ok(/const BOX_DRAG_CORNERS: BoxDragMode\[\] = \['tl', 'tr', 'bl', 'br'\]/.test(d), '保留四角手柄集合 BOX_DRAG_CORNERS')
+  c.ok(/const BOX_DRAG_EDGES: BoxDragMode\[\] = \['t', 'b', 'l', 'r'\]/.test(d), '新增四边手柄集合 BOX_DRAG_EDGES')
+  c.ok(/const BOX_DRAG_HANDLES: BoxDragMode\[\] = \[\.\.\.BOX_DRAG_CORNERS, \.\.\.BOX_DRAG_EDGES\]/.test(d), '手柄全集 BOX_DRAG_HANDLES = 四角 + 四边')
+  c.ok(/import \{ moveBoxBy, fitAdjustedBox, resizeBoxByEdge, type BoxRect \} from '\.\/question-box-groups'/.test(d),
     '须引入纯函数 resizeBoxByEdge')
-  c.ok(/d\.mode === 't' \|\| d\.mode === 'b' \|\| d\.mode === 'l' \|\| d\.mode === 'r'/.test(b),
-    'onDragMove 须分派四条边模式')
-  c.ok(/nb = resizeBoxByEdge\(b, d\.mode, ddx, ddy, pageDim, MIN_BOX_PAGE_PX\)/.test(b),
+  c.ok(/if \(mode === 't' \|\| mode === 'b' \|\| mode === 'l' \|\| mode === 'r'\) \{[\s\S]{0,120}return resizeBoxByEdge\(startBox, mode, ddx, ddy, pageDim, minPx\)/.test(d),
     '拖边须走 resizeBoxByEdge（最小边与页内夹紧统一口径）')
-  c.ok(/if \(d\.mode === 'move'\) \{\n\s*nb = moveBoxBy\(b, ddx, ddy, pageDim\)\n\s*\} else if \(/.test(b),
-    '移动/拖边/拖角三分支清晰，move 仍走 moveBoxBy')
-  c.ok(/fitAdjustedBox\(raw, pageDim, MIN_BOX_PAGE_PX\)/.test(b), '四角原链 fitAdjustedBox 须保留')
-  c.ok(/HANDLES\.map\(\(handle\) => \{/.test(b), '手势层手柄须按 HANDLES 渲染（四角+四边）')
-  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, handle, e\)\}/.test(b),
-    '手柄起手须带 handle 模式与段下标（拖边/拖角/移框共用链路）')
-  c.ok(/const isEdgeH = handle === 't' \|\| handle === 'b'/.test(b)
-    && /const isEdgeV = handle === 'l' \|\| handle === 'r'/.test(b),
+  c.ok(/if \(mode === 'move'\) return moveBoxBy\(startBox, ddx, ddy, pageDim\)/.test(d), 'move 仍走 moveBoxBy')
+  c.ok(/return fitAdjustedBox\(raw, pageDim, minPx\)/.test(d), '四角原链 fitAdjustedBox 须保留')
+  c.ok(/BOX_DRAG_HANDLES\.map\(\(handle\) => \{/.test(h), '手柄须按 BOX_DRAG_HANDLES 渲染（四角+四边）')
+  c.ok(/onTouchStart=\{\(e\) => onStart\(handle, e\)\}/.test(h),
+    '手柄起手须带 handle 模式（拖边/拖角/移框共用链路）')
+  c.ok(/const isEdgeH = handle === 't' \|\| handle === 'b'/.test(h)
+    && /const isEdgeV = handle === 'l' \|\| handle === 'r'/.test(h),
     '须区分横向（t/b）与纵向（l/r）边手柄')
-  c.ok(/pos\.left = '50%'/.test(b) && /pos\.marginLeft = -18/.test(b)
-    && /pos\.top = '50%'/.test(b) && /pos\.marginTop = -18/.test(b),
+  c.ok(/pos\.left = '50%'/.test(h) && /pos\.marginLeft = -18/.test(h)
+    && /pos\.top = '50%'/.test(h) && /pos\.marginTop = -18/.test(h),
     '边手柄热区须沿所在边中点居中（left/top 50% + 负 margin -18）')
-  c.ok(/const reach = isEdge \? 12 : 14/.test(b)
-    && /width: isEdgeH \? 36 : isEdgeV \? 24 : 28/.test(b)
-    && /height: isEdgeV \? 36 : isEdgeH \? 24 : 28/.test(b)
-    && /backgroundColor: 'transparent'/.test(b),
+  c.ok(/const reach = isEdge \? 12 : 14/.test(h)
+    && /width: isEdgeH \? 36 : isEdgeV \? 24 : 28/.test(h)
+    && /height: isEdgeV \? 36 : isEdgeH \? 24 : 28/.test(h)
+    && /backgroundColor: 'transparent'/.test(h),
     '外层透明热区：横边 36×24、竖边 24×36、四角 28×28（D-297 起视觉由内层手柄承担）')
-  c.ok(/width: isEdgeH \? 32 : 3/.test(b) && /height: isEdgeV \? 32 : 3/.test(b)
-    && /backgroundColor: '#fff'/.test(b),
+  c.ok(/width: isEdgeH \? 32 : 3/.test(h) && /height: isEdgeV \? 32 : 3/.test(h)
+    && /backgroundColor: '#fff'/.test(h),
     'D-297：边手柄视觉为 32×3 白色细条（同图片裁剪框边手柄）')
-  c.ok(/width: 18/.test(b) && /height: 18/.test(b) && /borderWidth: 3/.test(b)
-    && /borderColor: '#fff'/.test(b) && /backgroundColor: 'rgba\(16, 185, 129, 0\.9\)'/.test(b),
-    'D-297：四角视觉为 18×18 白边 3px + 半透明绿底方块（同图片裁剪框角手柄）')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 5,
-    'D-299：onTouchStart 5 处（题目框体层 + 题目手柄 + 图形框层 + 图形手柄 + 手绘层）')
-  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：catchMove 3 处（题目手势层 + 图形手势层 + 加题层）')
-  c.ok(/if \(mode !== 'move'\) e\?\.stopPropagation\?\.\(\)/.test(b),
+  c.ok(/width: 18/.test(h) && /height: 18/.test(h) && /borderWidth: 3/.test(h)
+    && /borderColor: '#fff'/.test(h) && /backgroundColor: color/.test(h),
+    'D-297：四角视觉为 18×18 白边 3px + 半透明色底方块（颜色由调用方传入）')
+  c.ok(/catchMove\s*\n\s*onTouchStart=\{\(e\) => onDragStart\('move', e\)\}/.test(h)
+    && /onTouchMove=\{onDragMove\}/.test(h) && /onTouchEnd=\{onDragEnd\}/.test(h) && /onTouchCancel=\{onDragEnd\}/.test(h),
+    '共享拖动层 catchMove + onTouchStart / Move / End / Cancel')
+  c.ok(/if \(mode !== 'move'\) e\?\.stopPropagation\?\.\(\)/.test(h),
     '手柄起手须 stopPropagation，防父手势层覆盖为 move')
-  c.ok(/onAdjustBox\?\.\(d\.gi, final, d\.si\)/.test(b),
-    '拖边与拖角共用抬手提交 onAdjustBox(gi, final, si)')
+  c.ok(/cfgRef\.current\.onCommit\(d\.target, final\)/.test(h),
+    '拖边与拖角共用抬手提交 onCommit（目标含 gi/si）')
+  c.ok(/useBoxDrag<\{ gi: number; si: number \}>/.test(b) && /onAdjustBox\?\.\(target\.gi, box, target\.si\)/.test(b),
+    '看板须接 useBoxDrag 并在 onCommit 带段下标回写 onAdjustBox')
   c.ok(/拖四角或四条边改范围/.test(b) && /拖四角或四条边改大小/.test(b),
     '文案须写明拖四角或四条边改范围/改大小')
 })
@@ -141,11 +143,12 @@ m.test('A2/B1 纯函数真跑：resizeBoxByEdge 只动被拖边 / 对边不动 /
 m.test('B2 旧门禁同步：M196/M208 已改 handle 手柄变量、resizeBoxByEdge 导入与四角或四条边文案', (c) => {
   const m196 = read('server/scripts/verify/modules/196-d282-auto-box-adjust-and-temp-crop.mjs')
   const m208 = read('server/scripts/verify/modules/208-d295-segment-box-per-segment-adjust.mjs')
-  c.ok(m196.includes('resizeBoxByEdge') && m196.includes('onDragStart\\(activeGroup, segIdx, handle, e\\)'),
-    'M196 须同步 resizeBoxByEdge 导入与 handle 手柄断言')
-  c.ok(m208.includes('onDragStart\\(activeGroup, segIdx, handle, e\\)')
+  c.ok(m196.includes('resizeBoxByEdge') && m196.includes('BoxDragLayer') && m196.includes('BoxHandles'),
+    'M196 须同步 resizeBoxByEdge 与手柄断言（D-305：手柄在共享 box-gesture BoxDragLayer / BoxHandles）')
+  c.ok(m208.includes('onDragStart\\(activeGroup, segIdx, mode, e\\)')
+    && m208.includes('BoxDragLayer')
     && m208.includes('每段都能单独拖动、拖四角或四条边改大小'),
-    'M208 须同步 handle 手柄与四角或四条边文案')
+    'M208 须同步手势层与四角或四条边文案（D-305：共享 BoxDragLayer 按 mode 分发手柄）')
 })
 
 m.test('C1 文档闭环：P-137 六栏 / 台账 D-296 / 报告 / 规则 04 / MEMORY / 手册 v3.4 / 说明书', (c) => {

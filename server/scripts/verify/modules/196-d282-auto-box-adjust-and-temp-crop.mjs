@@ -147,22 +147,49 @@ m.test('B3 AutoSplitBoard：仅选中框挂手势层（移动 + 四角改大小�
   c.ok(fs.existsSync(path.join(ROOT, BOARD)), `缺少 ${BOARD}`)
   const b = code(BOARD)
   c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect, segIndex\?: number\) => void/.test(b), '须有 onAdjustBox 回调（D-295：带分段下标 segIndex）')
-  c.ok(/import \{[\s\S]{0,220}circledNumber[\s\S]{0,220}moveBoxBy[\s\S]{0,220}fitAdjustedBox[\s\S]{0,220}resizeBoxByEdge[\s\S]{0,220}\} from '@\/lib\/question-box-groups'/.test(b),
-    '须复用纯函数 moveBoxBy / fitAdjustedBox / resizeBoxByEdge（D-296：拖边改大小；D-298：同导入补 AutoFigure 类型）')
-  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：静态 catchMove 三层（选中框手势层 + 图形框手势层（可拖动/调边）+ 手绘加题层）')
-  c.ok(/active && activeGroup !== null && canAdjust/.test(b), '手势层只在选中框且可调时渲染（active && canAdjust 门控）')
-  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, 'move', e\)\}/.test(b), '框体拖动须进入 move 模式（D-295：带段下标）')
-  c.ok(/onTouchMove=\{onDragMove\}/.test(b) && /onTouchEnd=\{onDragEnd\}/.test(b) && /onTouchCancel=\{onDragEnd\}/.test(b),
-    '手势层须接 onTouchMove / onTouchEnd / onTouchCancel')
-  c.ok(/const CORNERS: DragMode\[\] = \['tl', 'tr', 'bl', 'br'\]/.test(b), '四角手柄须覆盖 tl/tr/bl/br')
-  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, handle, e\)\}/.test(b), '角/边手柄须各自进入拖拽模式（D-295：带段下标；D-296：handle 覆盖四角+四边）')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 5, 'D-299：onTouchStart 5 处（题目手势层、题目手柄、图形框手势层 + 图形手柄、手绘加题层）')
-  c.ok(/rawDx \* \(pw \/ dispW\)/.test(b) && /rawDy \* \(ph \/ dispH\)/.test(b), '屏幕位移须按展示盒/页尺寸换算页像素')
-  c.ok(/Math\.hypot\(rawDx, rawDy\) < DRAG_START_PX/.test(b), '小位移当点击（阈值防误触）')
-  c.ok(/moveBoxBy\(b, ddx, ddy, pageDim\)/.test(b) && /fitAdjustedBox\(raw, pageDim, MIN_BOX_PAGE_PX\)/.test(b),
-    '移动/改大小须复用纯函数（夹紧与最小边统一口径）')
-  c.ok(/suppressClickRef\.current = true/.test(b) && /onAdjustBox\?\.\(d\.gi, final, d\.si\)/.test(b),
-    '抬手才提交 onAdjustBox（D-295：带段下标），并抑制补发 click')
+  // D-305：拖框 / 手柄 / 手绘抽到共享模块 box-gesture + box-drag，看板只接线
+  const shared = code('src/components/box-gesture.tsx')
+  const dragLib = code('src/lib/box-drag.ts')
+  c.ok(/import \{[\s\S]{0,80}circledNumber,[\s\S]{0,120}defaultBoxAtPoint[\s\S]{0,120}AutoFigure[\s\S]{0,120}BoxRect[\s\S]{0,120}DraftBoxGroup[\s\S]{0,120}\} from '@\/lib\/question-box-groups'/.test(b),
+    '须从 question-box-groups 引入 circledNumber / defaultBoxAtPoint / AutoFigure / BoxRect / DraftBoxGroup')
+  c.ok(/import \{[\s\S]{0,80}BoxDragLayer,[\s\S]{0,80}BoxHandles,[\s\S]{0,80}useBoxDrag,[\s\S]{0,80}useBoxHandDraw[\s\S]{0,80}\} from '@\/components\/box-gesture'/.test(b),
+    'D-305：看板须复用共享手势模块 box-gesture（BoxDragLayer / BoxHandles / useBoxDrag / useBoxHandDraw）')
+  c.ok(/import \{ BOX_MIN_PAGE_PX, type BoxDragMode \} from '@\/lib\/box-drag'/.test(b),
+    'D-305：看板须复用共享纯函数 box-drag（最小边 / 拖拽模式）')
+  c.ok(/const boxDrag = useBoxDrag<\{ gi: number; si: number \}>\(\{[\s\S]{0,260}onCommit: \(target, box\) => onAdjustBox\?\.\(target\.gi, box, target\.si\)/.test(b),
+    '题目框拖动须走 useBoxDrag，抬手提交 onAdjustBox(target.gi, box, target.si)')
+  c.ok(/const figDragApi = useBoxDrag<\{ gi: number; fi: number \}>\(\{[\s\S]{0,260}onCommit: \(target, box\) => onAdjustFigure\?\.\(target\.gi, target\.fi, box\)/.test(b),
+    '图形框拖动须走 useBoxDrag，抬手提交 onAdjustFigure(target.gi, target.fi, box)')
+  c.ok(/<BoxDragLayer[\s\S]{0,260}key=\{`handle-layer-\$\{activeGroup\}-\$\{segIdx\}`\}[\s\S]{0,320}box=\{liveBox\}[\s\S]{0,320}color="rgba\(16, 185, 129, 0\.9\)"[\s\S]{0,200}onDragStart=\{\(mode: BoxDragMode, e: any\) => onDragStart\(activeGroup, segIdx, mode, e\)\}/.test(b),
+    '选中框手势层须用共享 BoxDragLayer（每段独立，拖动 move / 手柄传模式）')
+  c.ok(/<BoxHandles[\s\S]{0,160}color="rgba\(37, 99, 235, 0\.9\)"[\s\S]{0,160}onStart=\{\(mode, e\) => onFigDragStart\(entry\.gi, entry\.fi, mode, e\)\}/.test(b),
+    '图形框选中手柄须用共享 BoxHandles（蓝底方块 + 白细条）')
+  c.ok(/const handDraw = useBoxHandDraw<'question' \| 'figure'>\(\{[\s\S]{0,200}stageId: 'auto-split-stage'[\s\S]{0,260}defaultBox: \(at, mode\) => defaultAddBoxAt\(at, mode === 'figure'\)[\s\S]{0,200}onCommit: \(box, mode\) => commitAddBox\(box, mode === 'figure'\)/.test(b),
+    '手绘加题 / 加图形须走 useBoxHandDraw（stageId = auto-split-stage，落框走 commitAddBox）')
+  c.ok(/const drag = boxDrag\.drag/.test(b) && /const figDrag = figDragApi\.drag/.test(b), '看板从两个 useBoxDrag 取实时拖动框')
+  c.ok(/if \(!canAdjust \|\| activeGroup !== gi\) return/.test(b) && /if \(activeGroup !== gi\) onSelectGroup\(gi\)/.test(b),
+    '未选中 / 不可调时不启动拖动；点图形切到所属题组')
+  c.ok(/const liveBox = drag && drag\.target\.gi === gi && drag\.target\.si === segIdx \? drag\.box : seg\.box/.test(b),
+    '题目分段渲染须按 drag.target 匹配实时框（拖动中框线跟手）')
+  c.ok(/const liveBox = figDrag && figDrag\.target\.gi === entry\.gi && figDrag\.target\.fi === entry\.fi \? figDrag\.box : f\.box/.test(b),
+    '图形框渲染须按 figDrag.target 匹配实时框')
+  c.ok(/drag && drag\.target\.gi === activeGroup && drag\.target\.si === segIdx \? drag\.box : segBox/.test(b),
+    '手势层实时位置须只跟本段（target.gi / target.si 全等）')
+  // 共享模块侧：拖动状态机（起手阈值 / 换算 / 抬手提交 / 点击抑制）与手柄触控
+  c.ok(/startBox: \{ \.\.\.box \}/.test(shared) && /applyBoxDrag\(/.test(shared), '手势模块起手须复制起始框并走 applyBoxDrag')
+  c.ok(/Math\.hypot\(rawDx, rawDy\) < BOX_DRAG_START_PX/.test(shared), '小位移当点击（阈值防误触）')
+  c.ok(/const nb = applyBoxDrag\(\s*\n\s*d\.startBox,\s*\n\s*d\.mode,\s*\n\s*rawDx,\s*\n\s*rawDy,/.test(shared), '屏幕位移须交给 applyBoxDrag 换算页像素')
+  c.ok(/ddx = screenDx \* \(page\.w \/ display\.w\)/.test(dragLib) && /ddy = screenDy \* \(page\.h \/ display\.h\)/.test(dragLib),
+    '共享纯函数：屏幕位移须按展示盒 / 页尺寸换算页像素')
+  c.ok(/moveBoxBy\(startBox, ddx, ddy, pageDim\)/.test(dragLib)
+    && /resizeBoxByEdge\(startBox, mode, ddx, ddy, pageDim, minPx\)/.test(dragLib)
+    && /fitAdjustedBox\(raw, pageDim, minPx\)/.test(dragLib),
+    '共享纯函数：移动 / 拖边 / 拖角分别走 moveBoxBy / resizeBoxByEdge / fitAdjustedBox')
+  c.ok(/suppressClickRef\.current = true/.test(shared) && /cfgRef\.current\.onCommit\(d\.target, final\)/.test(shared),
+    '抬手才提交 onCommit（带目标），并抑制补发 click')
+  c.ok(/onTouchStart=\{\(e\) => onDragStart\('move', e\)\}/.test(shared) && /onTouchStart=\{\(e\) => onStart\(handle, e\)\}/.test(shared),
+    '共享拖动层 / 手柄各自绑定 onTouchStart')
+  c.ok((b.match(/catchMove/g) || []).length === 2, 'D-305：看板内 catchMove 2 处（图形框 + 手绘层；题目手势层在共享 BoxDragLayer 内）')
   c.ok(/拖动框可移位置|拖动框移动/.test(b) && /四角/.test(b), '须有选中后可拖动/四角提示')
   c.ok(/measureImageSize\(imageSrc\)/.test(b) && !/getImageInfo/.test(b), '展盒测量仍走 measureImageSize（D-229 不回退）')
 })

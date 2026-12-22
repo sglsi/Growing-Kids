@@ -12,15 +12,14 @@
  */
 import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
 import Taro from '@tarojs/taro'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Card } from '@/components/ui/card'
 import { getWindowSize } from '@/lib/device-info'
 import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
-import {
-  circledNumber, moveBoxBy, fitAdjustedBox, resizeBoxByEdge, defaultBoxAtPoint,
-  type BoxRect, type BoxEdge,
-} from '@/lib/question-box-groups'
+import { circledNumber, defaultBoxAtPoint, type BoxRect } from '@/lib/question-box-groups'
+import { BOX_MIN_PAGE_PX, type BoxDragMode } from '@/lib/box-drag'
+import { BoxDragLayer, useBoxDrag, useBoxHandDraw } from '@/components/box-gesture'
 import type { SplitQuestion, SplitRegionKind } from '@/lib/split-regions'
 
 export interface SplitBoardPageInfo {
@@ -30,16 +29,8 @@ export interface SplitBoardPageInfo {
   h: number
 }
 
-type DragMode = 'move' | BoxEdge | 'tl' | 'tr' | 'bl' | 'br'
 type AddMode = 'question' | 'stem' | 'answer' | 'figure'
 
-const CORNERS: DragMode[] = ['tl', 'tr', 'bl', 'br']
-const EDGES: DragMode[] = ['t', 'b', 'l', 'r']
-const HANDLES: DragMode[] = [...CORNERS, ...EDGES]
-
-/** 最小边（页像素）与起手位移阈值（屏幕 px） */
-const MIN_BOX_PAGE_PX = 12
-const DRAG_START_PX = 4
 /** 三色区域：题目品牌绿 / 答案橙 / 图形蓝 */
 const ANSWER_COLOR = '#C2410C'
 const FIGURE_COLOR = '#2563EB'
@@ -131,30 +122,6 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
   const [activeQid, setActiveQid] = useState<number | null>(null)
   const [activeReg, setActiveReg] = useState<ActiveRegion | null>(null)
   const [addingMode, setAddingMode] = useState<AddMode | null>(null)
-  const [drag, setDrag] = useState<{ qid: number; kind: SplitRegionKind; index: number; box: BoxRect } | null>(null)
-  const dragRef = useRef<{
-    qid: number
-    kind: SplitRegionKind
-    index: number
-    mode: DragMode
-    startX: number
-    startY: number
-    startBox: BoxRect
-    moved: boolean
-  } | null>(null)
-  const dragLastRef = useRef<BoxRect | null>(null)
-  const suppressClickRef = useRef(false)
-  const [addRect, setAddRect] = useState<BoxRect | null>(null)
-  const addRectRef = useRef<BoxRect | null>(null)
-  const addStartRef = useRef<{
-    clientX: number
-    clientY: number
-    start?: { x: number; y: number }
-    fresh: boolean
-  } | null>(null)
-  const addLastMoveRef = useRef<{ clientX: number; clientY: number } | null>(null)
-  const stageRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null)
-
   const imageSrc = curPage?.url || ''
 
   useEffect(() => {
@@ -195,19 +162,6 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
         : q.answerSegments.length
     if (activeReg.index >= len) setActiveReg(null)
   }, [questions, activeQid, activeReg])
-
-  // 切页 / 换图：退出当前手绘与拖动
-  const pageKey = `${curPage?.id ?? 0}:${activePage}:${imageSrc}`
-  useEffect(() => {
-    setAddingMode(null)
-    setAddRect(null)
-    addRectRef.current = null
-    addStartRef.current = null
-    addLastMoveRef.current = null
-    dragRef.current = null
-    dragLastRef.current = null
-    setDrag(null)
-  }, [pageKey])
 
   const cardInnerW = Math.max(240, getWindowSize().width - 64)
   const dispW = cardInnerW
@@ -261,130 +215,10 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
     setActiveReg(first)
   }
 
-  const measureStage = (): Promise<{ left: number; top: number; width: number; height: number } | null> =>
-    new Promise((resolve) => {
-      Taro.createSelectorQuery()
-        .select('#split-region-stage')
-        .boundingClientRect()
-        .exec((res: any) => {
-          const r = Array.isArray(res) ? res[0] : res
-          if (r && r.width > 0 && r.height > 0) {
-            const rect = { left: Number(r.left), top: Number(r.top), width: Number(r.width), height: Number(r.height) }
-            stageRef.current = rect
-            resolve(rect)
-            return
-          }
-          resolve(stageRef.current)
-        })
-    })
-
-  useEffect(() => {
-    if (!addingMode || !imageSrc) return
-    void measureStage()
-    const t = setTimeout(() => {
-      void measureStage()
-    }, 150)
-    return () => clearTimeout(t)
-  }, [addingMode, imageSrc])
-
-  // ── 已有区域：选中 + 拖动移动 / 拖四角 / 四条边改大小 ──
-  const onDragStart = (e: any) => {
-    if (!canEdit || !activeQuestion || !activeReg || !activeBox || !activeBoxOnPage) return
-    const t = e?.touches?.[0]
-    if (!t) return
-    dragRef.current = {
-      qid: activeReg.qid,
-      kind: activeReg.kind,
-      index: activeReg.index,
-      mode: 'move',
-      startX: Number(t.clientX),
-      startY: Number(t.clientY),
-      startBox: { ...activeBox },
-      moved: false,
-    }
-    dragLastRef.current = { ...activeBox }
-  }
-
-  const onHandleStart = (mode: DragMode, e: any) => {
-    if (!canEdit || !activeQuestion || !activeReg || !activeBox || !activeBoxOnPage) return
-    const t = e?.touches?.[0]
-    if (!t) return
-    e?.stopPropagation?.()
-    dragRef.current = {
-      qid: activeReg.qid,
-      kind: activeReg.kind,
-      index: activeReg.index,
-      mode,
-      startX: Number(t.clientX),
-      startY: Number(t.clientY),
-      startBox: { ...activeBox },
-      moved: false,
-    }
-    dragLastRef.current = { ...activeBox }
-  }
-
-  const onDragMove = (e: any) => {
-    const d = dragRef.current
-    if (!d) return
-    const t = e?.touches?.[0]
-    if (!t) return
-    const rawDx = Number(t.clientX) - d.startX
-    const rawDy = Number(t.clientY) - d.startY
-    if (!d.moved) {
-      if (Math.hypot(rawDx, rawDy) < DRAG_START_PX) return
-      d.moved = true
-    }
-    const ddx = rawDx * (pw / dispW)
-    const ddy = rawDy * (ph / dispH)
-    const b = d.startBox
-    const pageDim = { w: pw, h: ph }
-    let nb: BoxRect
-    if (d.mode === 'move') {
-      nb = moveBoxBy(b, ddx, ddy, pageDim)
-    } else if (d.mode === 't' || d.mode === 'b' || d.mode === 'l' || d.mode === 'r') {
-      nb = resizeBoxByEdge(b, d.mode, ddx, ddy, pageDim, MIN_BOX_PAGE_PX)
-    } else {
-      const raw: BoxRect = { ...b }
-      if (d.mode === 'tl' || d.mode === 'bl') raw.x0 = b.x0 + ddx
-      if (d.mode === 'tr' || d.mode === 'br') raw.x1 = b.x1 + ddx
-      if (d.mode === 'tl' || d.mode === 'tr') raw.y0 = b.y0 + ddy
-      if (d.mode === 'bl' || d.mode === 'br') raw.y1 = b.y1 + ddy
-      nb = fitAdjustedBox(raw, pageDim, MIN_BOX_PAGE_PX)
-    }
-    const last = dragLastRef.current
-    if (last && nb.x0 === last.x0 && nb.y0 === last.y0 && nb.x1 === last.x1 && nb.y1 === last.y1) return
-    dragLastRef.current = nb
-    setDrag({ qid: d.qid, kind: d.kind, index: d.index, box: nb })
-  }
-
-  const onDragEnd = () => {
-    const d = dragRef.current
-    dragRef.current = null
-    if (!d) return
-    const final = dragLastRef.current
-    dragLastRef.current = null
-    setDrag(null)
-    if (!d.moved || !final) return
-    suppressClickRef.current = true
-    setTimeout(() => {
-      suppressClickRef.current = false
-    }, 80)
-    onAdjustRegion(d.qid, d.kind, d.index, final)
-  }
-
-  // ── 手绘新增：手动加题 / 补题目框 / 加答案框 / 加图形 ──
-  const clientToPage = (clientX: number, clientY: number): { x: number; y: number } | null => {
-    const r = stageRef.current
-    if (!r || !(r.width > 0) || !(r.height > 0) || !(pw > 0) || !(ph > 0)) return null
-    return {
-      x: Math.max(0, Math.min(pw, ((clientX - r.left) * pw) / r.width)),
-      y: Math.max(0, Math.min(ph, ((clientY - r.top) * ph) / r.height)),
-    }
-  }
   const defaultBoxAt = (at: { x: number; y: number }, mode: AddMode): BoxRect | null => {
     if (!(pw > 0) || !(ph > 0)) return null
     const ratio = DEFAULT_RATIO[mode]
-    return defaultBoxAtPoint(at, { w: pw, h: ph }, ratio.w, ratio.h, MIN_BOX_PAGE_PX)
+    return defaultBoxAtPoint(at, { w: pw, h: ph }, ratio.w, ratio.h, BOX_MIN_PAGE_PX)
   }
   const commitAdd = (box: BoxRect, mode: AddMode) => {
     setAddingMode(null)
@@ -396,111 +230,53 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
     if (mode === 'figure') onAddFigure(activeQid, box)
     else onAddRegion(activeQid, mode, box)
   }
-  const applyAddPreview = (
-    st: { clientX: number; clientY: number; start?: { x: number; y: number } },
-    clientX: number,
-    clientY: number,
-  ) => {
-    if (!st.start) st.start = clientToPage(st.clientX, st.clientY) || undefined
-    if (!st.start) return
-    const cur = clientToPage(clientX, clientY)
-    if (!cur) return
-    const box: BoxRect = {
-      x0: Math.round(Math.min(st.start.x, cur.x)),
-      y0: Math.round(Math.min(st.start.y, cur.y)),
-      x1: Math.round(Math.max(st.start.x, cur.x)),
-      y1: Math.round(Math.max(st.start.y, cur.y)),
-    }
-    addRectRef.current = box
-    setAddRect(box)
-  }
-  const onAddStart = (e: any) => {
-    if (!addingMode) return
-    const t = e?.touches?.[0]
-    if (!t) return
-    const cx = Number(t.clientX)
-    const cy = Number(t.clientY)
-    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return
-    const st = { clientX: cx, clientY: cy, start: clientToPage(cx, cy) || undefined, fresh: false }
-    addStartRef.current = st
-    addLastMoveRef.current = null
-    addRectRef.current = null
-    setAddRect(null)
-    void measureStage().then(() => {
-      if (addStartRef.current !== st) return
-      st.fresh = true
-      const at = clientToPage(st.clientX, st.clientY)
-      if (at) st.start = at
-      const mv = addLastMoveRef.current
-      if (mv) applyAddPreview(st, mv.clientX, mv.clientY)
-    })
-  }
-  const onAddMove = (e: any) => {
-    const st = addStartRef.current
-    const t = e?.touches?.[0]
-    if (!st || !t) return
-    const cx = Number(t.clientX)
-    const cy = Number(t.clientY)
-    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return
-    addLastMoveRef.current = { clientX: cx, clientY: cy }
-    applyAddPreview(st, cx, cy)
-  }
-  const onAddEnd = (e: any) => {
-    const st = addStartRef.current
-    const dragged = addRectRef.current
-    const mode = addingMode
-    addStartRef.current = null
-    addLastMoveRef.current = null
-    addRectRef.current = null
-    setAddRect(null)
-    if (!mode || e?.type === 'touchcancel' || !st) return
-    const draggedOk = !!dragged
-      && dragged.x1 - dragged.x0 >= MIN_BOX_PAGE_PX
-      && dragged.y1 - dragged.y0 >= MIN_BOX_PAGE_PX
-    if (draggedOk && dragged) {
-      commitAdd(dragged, mode)
-      return
-    }
-    const placeAtTouch = (at: { x: number; y: number } | null) => {
-      const box = at ? defaultBoxAt(at, mode) : null
-      if (!box) {
-        Taro.showToast({ title: '请先在照片上点一下或拖出范围', icon: 'none' })
-        return
-      }
-      commitAdd(box, mode)
-    }
-    if (st.fresh && st.start) {
-      placeAtTouch(st.start)
-      return
-    }
-    void measureStage().then(() => {
-      if (addStartRef.current !== null) return
-      placeAtTouch(clientToPage(st.clientX, st.clientY) || st.start || null)
-    })
-  }
+
+  // D-305：拖动 / 拖四角 / 拖四边 → 实时框 → 抬手提交（与自动分题共用 box-gesture）
+  const drag = useBoxDrag<ActiveRegion>({
+    enabled: canEdit && !addingMode,
+    pageW: pw,
+    pageH: ph,
+    dispW,
+    dispH,
+    onCommit: (reg, box) => onAdjustRegion(reg.qid, reg.kind, reg.index, box),
+  })
+
+  // D-305：手绘层（手动加题 / 补题目框 / 加答案框 / 加图形）共用 box-gesture
+  const pageKey = `${curPage?.id ?? 0}:${activePage}:${imageSrc}`
+  const handDraw = useBoxHandDraw<AddMode>({
+    stageId: 'split-region-stage',
+    enabled: canEdit,
+    mode: canEdit ? addingMode : null,
+    pageW: pw,
+    pageH: ph,
+    resetKey: pageKey,
+    defaultBox: defaultBoxAt,
+    emptyHint: () => '请先在照片上点一下或拖出范围',
+    onCommit: commitAdd,
+  })
+
+  // 切页 / 换图：退出当前手绘，清掉拖动中的状态
+  useEffect(() => {
+    setAddingMode(null)
+    drag.clearDrag()
+    handDraw.resetAdd()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageKey])
 
   const toggleAdding = (mode: AddMode) => {
     if (busy) return
     if (addingMode === mode) {
       setAddingMode(null)
-      setAddRect(null)
-      addStartRef.current = null
-      addLastMoveRef.current = null
-      addRectRef.current = null
+      handDraw.resetAdd()
       return
     }
     if ((mode === 'stem' || mode === 'answer' || mode === 'figure') && activeQid === null) {
       Taro.showToast({ title: '请先选中一道题', icon: 'none' })
       return
     }
-    dragRef.current = null
-    dragLastRef.current = null
-    setDrag(null)
-    addStartRef.current = null
-    addLastMoveRef.current = null
-    addRectRef.current = null
-    void measureStage()
-    setAddRect(null)
+    drag.clearDrag()
+    handDraw.resetAdd()
+    void handDraw.measureStage()
     setAddingMode(mode)
   }
 
@@ -541,7 +317,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
         key={`split-box-${q.id}-${kind}-${index}`}
         onClick={(e) => {
           e?.stopPropagation?.()
-          if (suppressClickRef.current) return
+          if (drag.suppressClickRef.current) return
           setActiveQid(q.id)
           setActiveReg({ qid: q.id, kind, index })
         }}
@@ -596,9 +372,13 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
     )
   }
 
-  const liveActiveBox = activeBox && activeReg && drag
-    && drag.qid === activeReg.qid && drag.kind === activeReg.kind && drag.index === activeReg.index
-    ? drag.box
+  const liveBoxFor = (qid: number, kind: SplitRegionKind, index: number, box: BoxRect): BoxRect => {
+    const d = drag.drag
+    return d && d.target.qid === qid && d.target.kind === kind && d.target.index === index ? d.box : box
+  }
+  const liveActiveBox = activeBox && activeReg && drag.drag
+    && drag.drag.target.qid === activeReg.qid && drag.drag.target.kind === activeReg.kind && drag.drag.target.index === activeReg.index
+    ? drag.drag.box
     : activeBox
 
   return (
@@ -674,126 +454,54 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
                     const badge = circledNumber(qi + 1)
                     out.push({
                       key: `s-${q.id}-${idx}`,
-                      node: renderBox(q, 'stem', idx, s.box, badge),
+                      node: renderBox(q, 'stem', idx, liveBoxFor(q.id, 'stem', idx, s.box), badge),
                     })
                   })
                   q.answerSegments.forEach((s, idx) => {
                     if (s.page_index !== activePage) return
                     out.push({
                       key: `a-${q.id}-${idx}`,
-                      node: renderBox(q, 'answer', idx, s.box, '答'),
+                      node: renderBox(q, 'answer', idx, liveBoxFor(q.id, 'answer', idx, s.box), '答'),
                     })
                   })
                   q.figures.forEach((f, idx) => {
                     if (f.page_index !== activePage) return
                     out.push({
                       key: `f-${q.id}-${idx}`,
-                      node: renderBox(q, 'figure', idx, f.box, circledNumber(qi + 1)),
+                      node: renderBox(q, 'figure', idx, liveBoxFor(q.id, 'figure', idx, f.box), circledNumber(qi + 1)),
                     })
                   })
                   return out.map((o) => o.node)
                 })
               : null}
 
-            {/* 选中区域的拖拽手势层：拖框移动 / 拖四角 / 拖四条边改大小 */}
+            {/* 选中区域的拖拽手势层（D-305 共用 BoxDragLayer，拖动中框线实时跟手） */}
             {canPlace && canEdit && activeQuestion && activeReg && activeBoxOnPage && liveActiveBox && !addingMode ? (
-              <View
-                catchMove
-                onTouchStart={onDragStart}
-                onTouchMove={onDragMove}
-                onTouchEnd={onDragEnd}
-                onTouchCancel={onDragEnd}
-                onClick={(e) => e?.stopPropagation?.()}
-                style={{
-                  position: 'absolute',
-                  left: Math.round(liveActiveBox.x0 * sx),
-                  top: Math.round(liveActiveBox.y0 * sy),
-                  width: Math.max(10, Math.round((liveActiveBox.x1 - liveActiveBox.x0) * sx)),
-                  height: Math.max(10, Math.round((liveActiveBox.y1 - liveActiveBox.y0) * sy)),
-                  zIndex: 4,
-                  backgroundColor: 'transparent',
-                  overflow: 'visible',
-                }}
-              >
-                {HANDLES.map((handle) => {
-                  const isEdgeH = handle === 't' || handle === 'b'
-                  const isEdgeV = handle === 'l' || handle === 'r'
-                  const isEdge = isEdgeH || isEdgeV
-                  const reach = isEdge ? 12 : 14
-                  const pos: Record<string, number | string> = { position: 'absolute' }
-                  if (handle === 'tl' || handle === 'bl' || handle === 'l') pos.left = -reach
-                  if (handle === 'tr' || handle === 'br' || handle === 'r') pos.right = -reach
-                  if (handle === 'tl' || handle === 'tr' || handle === 't') pos.top = -reach
-                  if (handle === 'bl' || handle === 'br' || handle === 'b') pos.bottom = -reach
-                  if (isEdgeH) {
-                    pos.left = '50%'
-                    pos.marginLeft = -18
-                  }
-                  if (isEdgeV) {
-                    pos.top = '50%'
-                    pos.marginTop = -18
-                  }
-                  const handleColor = activeReg.kind === 'answer'
-                    ? 'rgba(194, 65, 12, 0.9)'
-                    : activeReg.kind === 'figure'
-                      ? 'rgba(37, 99, 235, 0.9)'
-                      : 'rgba(16, 185, 129, 0.9)'
-                  return (
-                    <View
-                      key={`split-handle-${handle}`}
-                      onTouchStart={(e) => onHandleStart(handle, e)}
-                      onClick={(e) => e?.stopPropagation?.()}
-                      style={{
-                        ...pos,
-                        width: isEdgeH ? 36 : isEdgeV ? 24 : 28,
-                        height: isEdgeV ? 36 : isEdgeH ? 24 : 28,
-                        backgroundColor: 'transparent',
-                      }}
-                    >
-                      {isEdge ? (
-                        <View
-                          style={{
-                            position: 'absolute',
-                            left: isEdgeH ? 2 : handle === 'l' ? 3 : undefined,
-                            right: handle === 'r' ? 3 : undefined,
-                            top: isEdgeV ? 2 : handle === 't' ? 3 : undefined,
-                            bottom: handle === 'b' ? 3 : undefined,
-                            width: isEdgeH ? 32 : 3,
-                            height: isEdgeV ? 32 : 3,
-                            backgroundColor: '#fff',
-                          }}
-                        />
-                      ) : (
-                        <View
-                          style={{
-                            position: 'absolute',
-                            left: 5,
-                            top: 5,
-                            width: 18,
-                            height: 18,
-                            borderRadius: 4,
-                            borderWidth: 3,
-                            borderStyle: 'solid',
-                            borderColor: '#fff',
-                            backgroundColor: handleColor,
-                            boxSizing: 'border-box',
-                          }}
-                        />
-                      )}
-                    </View>
-                  )
-                })}
-              </View>
+              <BoxDragLayer
+                box={liveActiveBox}
+                sx={sx}
+                sy={sy}
+                zIndex={4}
+                color={activeReg.kind === 'answer'
+                  ? 'rgba(194, 65, 12, 0.9)'
+                  : activeReg.kind === 'figure'
+                    ? 'rgba(37, 99, 235, 0.9)'
+                    : 'rgba(16, 185, 129, 0.9)'}
+                onDragStart={(mode: BoxDragMode, e: any) => drag.startDrag(activeReg, liveActiveBox, mode, e)}
+                onDragMove={drag.onDragMove}
+                onDragEnd={drag.onDragEnd}
+                onClick={(e: any) => e?.stopPropagation?.()}
+              />
             ) : null}
 
             {/* 手绘层：手动加题 / 补题目框 / 加答案框 / 加图形（松手提交） */}
             {canPlace && canEdit && addingMode ? (
               <View
                 catchMove
-                onTouchStart={onAddStart}
-                onTouchMove={onAddMove}
-                onTouchEnd={onAddEnd}
-                onTouchCancel={onAddEnd}
+                onTouchStart={handDraw.onAddStart}
+                onTouchMove={handDraw.onAddMove}
+                onTouchEnd={handDraw.onAddEnd}
+                onTouchCancel={handDraw.onAddEnd}
                 style={{
                   position: 'absolute',
                   left: 0,
@@ -804,14 +512,14 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
                   backgroundColor: 'rgba(16, 185, 129, 0.04)',
                 }}
               >
-                {addRect ? (
+                {handDraw.addRect ? (
                   <View
                     style={{
                       position: 'absolute',
-                      left: Math.round(addRect.x0 * sx),
-                      top: Math.round(addRect.y0 * sy),
-                      width: Math.max(6, Math.round((addRect.x1 - addRect.x0) * sx)),
-                      height: Math.max(6, Math.round((addRect.y1 - addRect.y0) * sy)),
+                      left: Math.round(handDraw.addRect.x0 * sx),
+                      top: Math.round(handDraw.addRect.y0 * sy),
+                      width: Math.max(6, Math.round((handDraw.addRect.x1 - handDraw.addRect.x0) * sx)),
+                      height: Math.max(6, Math.round((handDraw.addRect.y1 - handDraw.addRect.y0) * sy)),
                       borderWidth: 2,
                       borderStyle: 'dashed',
                       borderColor: addingMode === 'answer' ? ANSWER_COLOR : BRAND_TEXT,

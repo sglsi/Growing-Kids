@@ -69,33 +69,37 @@ async function loadTs(rel, name) {
 }
 
 m.test('A1 看板手绘：每次起手重测展示盒（起点从按压处开始）+ 未拖动 / 过小落点击处默认选框', (c) => {
+  // D-305：手绘状态机抽到共享 useBoxHandDraw（自动分题 / 题答分传共用），断言改盯共享模块 + 看板接线
   const b = code(BOARD)
-  c.ok(/const measureStage = \(\): Promise<\{ left: number; top: number; width: number; height: number \} \| null> =>\s*\n\s*new Promise\(\(resolve\) => \{/.test(b),
+  const shared = code('src/components/box-gesture.tsx')
+  c.ok(/const handDraw = useBoxHandDraw<'question' \| 'figure'>\(\{[\s\S]{0,220}stageId: 'auto-split-stage'/.test(b),
+    'D-305：看板须用共享 useBoxHandDraw 并传 stageId = auto-split-stage')
+  c.ok(/const measureStage = \(\): Promise<\{ left: number; top: number; width: number; height: number \} \| null> =>\s*\n\s*new Promise\(\(resolve\) => \{/.test(shared),
     'D-299：measureStage 须改为 Promise（量到位就 resolve 最新 rect，量不到退回 stageRef）')
-  c.ok(/Taro\.createSelectorQuery\(\)\s*\n\s*\.select\('#auto-split-stage'\)\s*\n\s*\.boundingClientRect\(\)\s*\n\s*\.exec\(\(res: any\) => \{/.test(b),
-    'measureStage 须重新量 #auto-split-stage 的 boundingClientRect')
-  c.ok(/resolve\(stageRef\.current\)/.test(b), '量不到时须退回 stageRef（不阻塞起手）')
-  c.ok(/const st = \{ clientX: cx, clientY: cy, start: clientToPage\(cx, cy\) \|\| undefined, fresh: false \}/.test(b),
+  c.ok(/Taro\.createSelectorQuery\(\)\s*\n\s*\.select\(`#\$\{cfgRef\.current\.stageId\}`\)\s*\n\s*\.boundingClientRect\(\)\s*\n\s*\.exec\(\(res: any\) => \{/.test(shared),
+    'measureStage 须按注入的 stageId 量 boundingClientRect（自动分题 / 题答分传共用）')
+  c.ok(/resolve\(stageRef\.current\)/.test(shared), '量不到时须退回 stageRef（不阻塞起手）')
+  c.ok(/const st = \{ clientX: cx, clientY: cy, start: clientToPage\(cx, cy\) \|\| undefined, fresh: false \}/.test(shared),
     'onAddStart 须先用现有量测占位并标记 fresh=false（拖动立刻有反应）')
-  c.ok(/void measureStage\(\)\.then\(\(\) => \{[\s\S]{0,160}if \(addStartRef\.current !== st\) return[\s\S]{0,120}st\.fresh = true[\s\S]{0,120}st\.start = at[\s\S]{0,160}applyAddPreview\(st, mv\.clientX, mv\.clientY\)/.test(b),
+  c.ok(/void measureStage\(\)\.then\(\(\) => \{[\s\S]{0,160}if \(addStartRef\.current !== st\) return[\s\S]{0,120}st\.fresh = true[\s\S]{0,120}st\.start = at[\s\S]{0,160}applyAddPreview\(st, mv\.clientX, mv\.clientY\)/.test(shared),
     '每次起手须重测展示盒位置并校正起点、按最后触点重放预览（修从图片最底部开始）')
-  c.ok(/const defaultAddBoxAt = \(at: \{ x: number; y: number \}, figMode: boolean\): BoxRect \| null => \{[\s\S]{0,200}const ratio = figMode \? FIGURE_BOX_RATIO : QUESTION_BOX_RATIO[\s\S]{0,120}defaultBoxAtPoint\(at, \{ w: pw, h: ph \}, ratio\.w, ratio\.h, MIN_BOX_PAGE_PX\)/.test(b),
+  c.ok(/const defaultAddBoxAt = \(at: \{ x: number; y: number \}, figMode: boolean\): BoxRect \| null => \{[\s\S]{0,200}const ratio = figMode \? FIGURE_BOX_RATIO : QUESTION_BOX_RATIO[\s\S]{0,120}defaultBoxAtPoint\(at, \{ w: pw, h: ph \}, ratio\.w, ratio\.h, BOX_MIN_PAGE_PX\)/.test(b),
     '须有 defaultAddBoxAt：按题目 / 图形两套比例调用 defaultBoxAtPoint')
   c.ok(/const QUESTION_BOX_RATIO = \{ w: 0\.56, h: 0\.14 \}/.test(b) && /const FIGURE_BOX_RATIO = \{ w: 0\.34, h: 0\.22 \}/.test(b),
     '题目默认框 56%×14%、图形默认框 34%×22%')
-  c.ok(/defaultBoxAtPoint,\s*\n?\s*type AutoFigure/.test(read(BOARD)) || /import \{[^}]*defaultBoxAtPoint[^}]*\} from '@\/lib\/question-box-groups'/.test(read(BOARD)),
+  c.ok(/import \{[^}]*defaultBoxAtPoint[^}]*\} from '@\/lib\/question-box-groups'/.test(read(BOARD)),
     '看板须从 question-box-groups 引入 defaultBoxAtPoint')
-  c.ok(/const draggedOk = !!dragged\s*\n\s*&& dragged\.x1 - dragged\.x0 >= MIN_BOX_PAGE_PX\s*\n\s*&& dragged\.y1 - dragged\.y0 >= MIN_BOX_PAGE_PX/.test(b),
+  c.ok(/const draggedOk = !!dragged\s*\n\s*&& dragged\.x1 - dragged\.x0 >= BOX_MIN_PAGE_PX\s*\n\s*&& dragged\.y1 - dragged\.y0 >= BOX_MIN_PAGE_PX/.test(shared),
     'onAddEnd 须用 draggedOk（拖动框够大才算拖出框）')
-  c.ok(/if \(draggedOk && dragged\) \{\s*\n\s*commitAddBox\(dragged, figMode\)/.test(b),
-    '拖出有效框须直接 commitAddBox（加题 / 加图形）')
-  c.ok(/const placeAtTouch = \(at: \{ x: number; y: number \} \| null\) => \{[\s\S]{0,120}const box = at \? defaultAddBoxAt\(at, figMode\) : null[\s\S]{0,120}if \(!box\) \{[\s\S]{0,320}commitAddBox\(box, figMode\)/.test(b),
-    '未拖出有效框须在点击处落默认选框（figMode 区分加图形提示文案）')
-  c.ok(/if \(e\?\.type === 'touchcancel' \|\| !st\) return/.test(b), 'touchcancel 不落框')
-  c.ok(/if \(st\.fresh && st\.start\) \{[\s\S]{0,80}placeAtTouch\(st\.start\)[\s\S]{0,80}return/.test(b)
-    && /void measureStage\(\)\.then\(\(\) => \{[\s\S]{0,140}if \(addStartRef\.current !== null\) return[\s\S]{0,160}placeAtTouch\(clientToPage\(st\.clientX, st\.clientY\) \|\| st\.start \|\| null\)/.test(b),
+  c.ok(/if \(draggedOk && dragged\) \{\s*\n\s*cfgRef\.current\.onCommit\(dragged, m\)/.test(shared),
+    '拖出有效框须直接提交（加题 / 加图形按 mode 分发到 commitAddBox）')
+  c.ok(/const placeAtTouch = \(at: \{ x: number; y: number \} \| null\) => \{[\s\S]{0,120}const box = at \? cfgRef\.current\.defaultBox\(at, m\) : null[\s\S]{0,140}if \(!box\) \{[\s\S]{0,320}cfgRef\.current\.onCommit\(box, m\)/.test(shared),
+    '未拖出有效框须在点击处落默认选框（mode 区分加题 / 加图形）')
+  c.ok(/if \(!m \|\| !cfgRef\.current\.enabled \|\| e\?\.type === 'touchcancel' \|\| !st\) return/.test(shared), 'touchcancel 不落框')
+  c.ok(/if \(st\.fresh && st\.start\) \{[\s\S]{0,80}placeAtTouch\(st\.start\)[\s\S]{0,80}return/.test(shared)
+    && /void measureStage\(\)\.then\(\(\) => \{[\s\S]{0,140}if \(addStartRef\.current !== null\) return[\s\S]{0,160}placeAtTouch\(clientToPage\(st\.clientX, st\.clientY\) \|\| st\.start \|\| null\)/.test(shared),
     '量测已回来直接按起点落框；还没回来（快速点一下）等重测回来再按点击处落默认框')
-  c.ok(/请先在照片上点一下或拖出题目范围/.test(b) && /请先在照片上点一下或拖出图形范围/.test(b),
+  c.ok(/mode === 'figure' \? '请先在照片上点一下或拖出图形范围' : '请先在照片上点一下或拖出题目范围'/.test(b),
     '页尺寸未就绪时仍保留点击提示（题目 / 图形两套文案）')
   c.ok(/从按压处开始/.test(b) && /直接点一下会在点击处生成默认选框/.test(b),
     '提示文案须说明「从按压处开始」与「直接点一下会在点击处生成默认选框」')
@@ -122,38 +126,43 @@ m.test('A2 看板图形：全题蓝框常显 + 所属分题序号徽标 + 图形
   c.ok(/key=\{`figure-\$\{entry\.gi\}-\$\{entry\.fi\}`\}/.test(b) && /catchMove\s*\n\s*onTouchStart=\{\(e\) => onFigDragStart\(entry\.gi, entry\.fi, 'move', e\)\}/.test(b)
     && /onTouchMove=\{onFigDragMove\}\s*\n\s*onTouchEnd=\{onFigDragEnd\}\s*\n\s*onTouchCancel=\{onFigDragEnd\}/.test(b),
     '图形框须可手势操作（catchMove + 拖动移动 / 抬手提交）')
-  c.ok(/zIndex: isSel \? 5 : 4/.test(b) && /zIndex: 6/.test(b) && /zIndex: 3/.test(b),
-    '层级：题目手势层 3 < 图形框 4 / 选中 5 < 手绘层 6')
+  c.ok(/zIndex: isSel \? 5 : 4/.test(b) && /zIndex: 6/.test(b) && /zIndex=\{3\}/.test(b)
+    && /zIndex = 3/.test(code('src/components/box-gesture.tsx')),
+    '层级：题目手势层 3（共享 BoxDragLayer 默认值，看板传 3）< 图形框 4 / 选中 5 < 手绘层 6')
   c.ok(/const canAdjustFigure = !!onAdjustFigure && !busy && canPlace/.test(b)
-    && /const onFigDragStart = \(gi: number, fi: number, mode: DragMode, e: any\) => \{[\s\S]{0,120}if \(!canAdjustFigure\) return/.test(b)
+    && /const onFigDragStart = \(gi: number, fi: number, mode: BoxDragMode, e: any\) => \{[\s\S]{0,120}if \(!canAdjustFigure\) return/.test(b)
     && /if \(activeGroup !== gi\) onSelectGroup\(gi\)/.test(b)
     && /setFigSel\(\{ gi, fi \}\)/.test(b),
     'onFigDragStart 须带模式（move / 手柄）、点图形选中并切到所属题')
-  c.ok(/nb = moveBoxBy\(b, ddx, ddy, pageDim\)/.test(b)
-    && /nb = resizeBoxByEdge\(b, d\.mode, ddx, ddy, pageDim, MIN_BOX_PAGE_PX\)/.test(b)
-    && /nb = fitAdjustedBox\(raw, pageDim, MIN_BOX_PAGE_PX\)/.test(b),
-    '图形拖动须分别走 moveBoxBy（移动）/ resizeBoxByEdge（四边）/ fitAdjustedBox（四角）')
-  c.ok(/if \(!d\.moved \|\| !final\) return\s*\n\s*suppressClickRef\.current = true[\s\S]{0,200}onAdjustFigure\?\.\(d\.gi, d\.fi, final\)/.test(b),
-    '抬手提交 onAdjustFigure(gi, fi, final)，并短暂抑制补发 click')
+  c.ok(/const figDragApi = useBoxDrag<\{ gi: number; fi: number \}>\(\{[\s\S]{0,260}onCommit: \(target, box\) => onAdjustFigure\?\.\(target\.gi, target\.fi, box\)/.test(b),
+    'D-305：图形框拖动须走共享 useBoxDrag，抬手提交 onAdjustFigure(target.gi, target.fi, box)')
+  c.ok(/if \(mode === 'move'\) return moveBoxBy\(startBox, ddx, ddy, pageDim\)/.test(code('src/lib/box-drag.ts'))
+    && /return resizeBoxByEdge\(startBox, mode, ddx, ddy, pageDim, minPx\)/.test(code('src/lib/box-drag.ts'))
+    && /return fitAdjustedBox\(raw, pageDim, minPx\)/.test(code('src/lib/box-drag.ts')),
+    '图形拖动仍分别走 moveBoxBy（移动）/ resizeBoxByEdge（四边）/ fitAdjustedBox（四角）（共享 applyBoxDrag）')
+  c.ok(/suppressClickRef\.current = true/.test(code('src/components/box-gesture.tsx'))
+    && /cfgRef\.current\.onCommit\(d\.target, final\)/.test(code('src/components/box-gesture.tsx')),
+    '抬手提交目标（gi / fi 由看板 onCommit 映射），并短暂抑制补发 click')
   c.ok(/const isSel = !!selectedFig && selectedFig\.gi === entry\.gi && selectedFig\.fi === entry\.fi/.test(b)
-    && /\{isSel\s*\n\s*\? HANDLES\.map\(\(handle\) => \{/.test(b)
-    && /onTouchStart=\{\(e\) => onFigDragStart\(entry\.gi, entry\.fi, handle, e\)\}/.test(b),
-    '选中图形须显示四角 / 四边手柄并可拖动手柄调大小')
-  c.ok(/const isEdge = isEdgeH \|\| isEdgeV[\s\S]{0,120}const reach = isEdge \? 12 : 14/.test(b)
-    && /backgroundColor: 'rgba\(37, 99, 235, 0\.9\)'/.test(b)
-    && /width: isEdgeH \? 32 : 3/.test(b),
-    '图形手柄样式：四角蓝底方块 + 四边白细条（未选中无手柄）')
+    && /\{isSel \? \(|isSel \? \(/.test(b)
+    && /<BoxHandles[\s\S]{0,160}color="rgba\(37, 99, 235, 0\.9\)"[\s\S]{0,200}onStart=\{\(mode, e\) => onFigDragStart\(entry\.gi, entry\.fi, mode, e\)\}/.test(b),
+    '选中图形须显示四角 / 四边手柄（共享 BoxHandles，蓝底）并可拖动手柄调大小')
+  c.ok(/const isEdge = isEdgeH \|\| isEdgeV[\s\S]{0,120}const reach = isEdge \? 12 : 14/.test(code('src/components/box-gesture.tsx'))
+    && /backgroundColor: color/.test(code('src/components/box-gesture.tsx'))
+    && /width: isEdgeH \? 32 : 3/.test(code('src/components/box-gesture.tsx')),
+    '手柄样式：四角蓝底方块 + 四边白细条（未选中无手柄）')
   c.ok(/const figGrowRef = useRef<\{ gi: number \| null; count: number \}>\(\{ gi: null, count: 0 \}\)/.test(b)
     && /if \(prev\.gi === activeGroup && list\.length > prev\.count\) \{[\s\S]{0,260}if \(target\) setFigSel\(\{ gi: target\.gi, fi: target\.fi \}\)/.test(b),
     'D-299：新加入的图形须自动选中（可直接拖动 / 拖角边调大小）')
   c.ok(/const selectedFig = figSel && figureItems\.some\(\(it\) => it && it\.gi === figSel\.gi && it\.fi === figSel\.fi\) \? figSel : null/.test(b),
     '选中的图形须仍存在（否则不显示手柄）')
-  c.ok(/if \(pageIndex, imageSrc\) \[\]/.test(b) || /setFigSel\(null\)\s*\n\s*figDragRef\.current = null/.test(b),
+  c.ok(/figDragApi\.clearDrag\(\)[\s\S]{0,120}\[pageIndex, imageSrc\]/.test(b) && /setFigSel\(null\)[\s\S]{0,80}\[pageIndex, imageSrc\]/.test(b),
     '切页 / 换图须清掉图形选中与拖动状态')
-  c.ok((b.match(/catchMove/g) || []).length === 3, 'catchMove 3 处（题目手势层 + 图形框手势层 + 手绘层）')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 5, 'onTouchStart 5 处（题目框体 + 题目手柄 + 图形框体 + 图形手柄 + 手绘层）')
-  c.ok(/setAdding\(false\)[\s\S]{0,420}setAddingFigure\(true\)/.test(b) && /if \(addingFigure\) \{[\s\S]{0,260}setAddingFigure\(false\)/.test(b),
-    '加图形与加题模式互斥（切换时清图形选中与手绘 refs）')
+  c.ok((b.match(/catchMove/g) || []).length === 2, 'D-305：看板内 catchMove 2 处（图形框 + 手绘层；题目手势层在共享 BoxDragLayer）')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 2, 'D-305：看板内 onTouchStart 2 处（图形框体 + 手绘层）；题目手势层与手柄在共享模块内')
+  c.ok(/setAdding\(false\)[\s\S]{0,420}setAddingFigure\(true\)/.test(b) && /if \(addingFigure\) \{[\s\S]{0,260}setAddingFigure\(false\)/.test(b)
+    && /handDraw\.resetAdd\(\)/.test(b),
+    '加图形与加题模式互斥（切换时清图形选中并重置手绘状态 resetAdd）')
   c.ok(/本题图形 \{activeGroupFigures\.length\} 张/.test(b) && /onRemoveFigure\(activeGroup, fi\)/.test(b),
     '本题图形缩略图与移除口径保持不变')
 })
@@ -241,19 +250,19 @@ m.test('B1 纯函数真跑：defaultBoxAtPoint 默认选框（居中 / 夹紧 / 
 m.test('B2 旧门禁同步：M196 / M207 / M208 / M209 / M210 / M211', (c) => {
   const readMod = (id) => read(`server/scripts/verify/modules/${id}`)
   const m196 = readMod('196-d282-auto-box-adjust-and-temp-crop.mjs')
-  c.ok(m196.includes('catchMove') && m196.includes('length === 3') && m196.includes('onTouchStart') && m196.includes('length === 5') && m196.includes('D-299'),
-    'M196 手势计数须同步 3 / 5 并注明 D-299')
+  c.ok(m196.includes('catchMove') && m196.includes('length === 2') && m196.includes('BoxDragLayer') && m196.includes('D-305'),
+    'M196 手势计数须同步为 2 并注明 D-305（题目手势层收进共享 BoxDragLayer）')
   const m207 = readMod('207-d294-manual-add-box-and-text-reassign.mjs')
   c.ok(m207.includes('defaultBoxAtPoint') && m207.includes('draggedOk') && m207.includes('D-299'),
     'M207 手绘框断言须同步 D-299 默认选框（draggedOk + defaultBoxAtPoint）')
   const m208 = readMod('208-d295-segment-box-per-segment-adjust.mjs')
-  c.ok(m208.includes('catchMove') && m208.includes('length === 3'), 'M208 catchMove 计数须同步为 3（D-299）')
+  c.ok(m208.includes('catchMove') && m208.includes('length === 2'), 'M208 catchMove 计数须同步为 2（D-305）')
   const m209 = readMod('209-d296-box-edge-drag-adjust.mjs')
-  c.ok(m209.includes('catchMove') && m209.includes('length === 3') && m209.includes('onTouchStart') && m209.includes('length === 5') && m209.includes('D-299'),
-    'M209 手势计数须同步 3 / 5（D-299）')
+  c.ok(m209.includes('catchMove') && m209.includes('BoxDragLayer') && m209.includes('D-305'),
+    'M209 须按 D-305 共享模块口径改写手柄/拖动断言（BoxDragLayer + 手柄样式在 box-gesture）')
   const m210 = readMod('210-d297-box-handle-style-crop-like.mjs')
-  c.ok(m210.includes('catchMove') && m210.includes('length === 3') && m210.includes('onTouchStart') && m210.includes('length === 5') && m210.includes('D-299'),
-    'M210 手势计数须同步 3 / 5（D-299）')
+  c.ok(m210.includes('catchMove') && m210.includes('length === 2') && m210.includes('onTouchStart') && m210.includes('D-305'),
+    'M210 手势计数须同步为 2 并注明 D-305（手柄样式在共享 BoxHandles）')
   const m211 = readMod('211-d298-add-figure-to-question.mjs')
   c.ok(m211.includes('AutoFigureItem') && m211.includes('onAdjustFigure') && m211.includes('D-299'),
     'M211 须同步 D-299（AutoFigureItem / onAdjustFigure / 题号徽标）')

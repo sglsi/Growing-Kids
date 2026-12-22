@@ -33,6 +33,8 @@ const m = new Module('M215', 'D-303 题答分传按题号存储框选区域（P-
 
 const ROOT = path.resolve(process.cwd(), '..')
 const SPLIT_LIB = 'src/lib/split-regions.ts'
+const BOX_DRAG = 'src/lib/box-drag.ts'
+const HAND_GESTURE = 'src/components/box-gesture.tsx'
 const GROUPS = 'src/lib/question-box-groups.ts'
 const BOARD = 'src/components/split-region-board.tsx'
 const RECOG = 'src/pages/recognize/index.tsx'
@@ -193,14 +195,40 @@ m.test('A2 看板：三色区域框 / 拖动与四边手柄 / 手绘默认框 / 
   c.ok(/区域看板（\{questions\.length\} 题）/.test(raw), '看板标题须为「区域看板（N 题）」')
   c.ok(/const ANSWER_COLOR = '#C2410C'/.test(b) && /const FIGURE_COLOR = '#2563EB'/.test(b), '答案橙 / 图形蓝配色')
   c.ok(/borderStyle: \(kind === 'answer' \|\| kind === 'figure'\) \? 'dashed' : 'solid'/.test(b), '题目实线、答案与图形虚线')
-  c.ok(/circledNumber\(qi \+ 1\)/.test(b) && /renderBox\(q, 'answer', idx, s\.box, '答'\)/.test(b), '题目框带题序号、答案框标「答」')
-  c.ok(/const CORNERS: DragMode\[\] = \['tl', 'tr', 'bl', 'br'\]/.test(b) && /const EDGES: DragMode\[\] = \['t', 'b', 'l', 'r'\]/.test(b) && /const HANDLES: DragMode\[\] = \[\.\.\.CORNERS, \.\.\.EDGES\]/.test(b),
-    '选中区域须有 8 个手柄（四角 + 四条边）')
-  c.ok(/moveBoxBy\(b, ddx, ddy, pageDim\)/.test(b) && /resizeBoxByEdge\(b, d\.mode, ddx, ddy, pageDim, MIN_BOX_PAGE_PX\)/.test(b), '拖框走 moveBoxBy、拖边走 resizeBoxByEdge')
-  c.ok(/else \{\s*const raw: BoxRect = \{ \.\.\.b \}/.test(b) && /fitAdjustedBox\(raw, pageDim, MIN_BOX_PAGE_PX\)/.test(b), '拖四角走 fitAdjustedBox（夹紧页内）')
-  c.ok((b.match(/catchMove/g) || []).length >= 2, '拖动层与手绘层都须 catchMove 防滚动')
-  c.ok(/select\('#split-region-stage'\)/.test(b) && /clientToPage/.test(b), '手绘坐标须按展示盒实测换算')
-  c.ok(/defaultBoxAtPoint\(at, \{ w: pw, h: ph \}, ratio\.w, ratio\.h, MIN_BOX_PAGE_PX\)/.test(b), '只点一下须在点击处生成默认框')
+  const hand = code(HAND_GESTURE)
+  const dragLib = code(BOX_DRAG)
+  c.ok(/circledNumber\(qi \+ 1\)/.test(b) && /renderBox\(q, 'answer', idx, liveBoxFor\(q\.id, 'answer', idx, s\.box\), '答'\)/.test(b), '题目框带题序号、答案框标「答」')
+  c.ok(/import \{[\s\S]{0,60}BoxDragLayer,[\s\S]{0,60}useBoxDrag,[\s\S]{0,60}useBoxHandDraw[\s\S]{0,60}\} from '@\/components\/box-gesture'/.test(b),
+    'D-305：选框手势（拖动层 / 手柄 / 手绘层）须复用共享模块 box-gesture')
+  c.ok(/const drag = useBoxDrag<ActiveRegion>\(\{[\s\S]{0,220}onCommit: \(reg, box\) => onAdjustRegion\(reg\.qid, reg\.kind, reg\.index, box\)/.test(b),
+    '拖框 / 拖边 / 拖角须走 useBoxDrag，抬手提交 onAdjustRegion')
+  c.ok(/const handDraw = useBoxHandDraw<AddMode>\(\{[\s\S]{0,200}stageId: 'split-region-stage'[\s\S]{0,200}defaultBox: defaultBoxAt[\s\S]{0,200}onCommit: commitAdd/.test(b),
+    '手绘层须走 useBoxHandDraw（stageId = split-region-stage，落框走 commitAdd）')
+  c.ok(/defaultBoxAtPoint\(at, \{ w: pw, h: ph \}, ratio\.w, ratio\.h, BOX_MIN_PAGE_PX\)/.test(b), '只点一下须在点击处生成默认框')
+  c.ok(/const liveBoxFor = \(qid: number, kind: SplitRegionKind, index: number, box: BoxRect\): BoxRect => \{[\s\S]{0,220}d\.target\.qid === qid && d\.target\.kind === kind && d\.target\.index === index \? d\.box : box/.test(b),
+    'D-305：拖动中框线须用实时框渲染（liveBoxFor 按 qid/kind/index 匹配，拖时跟手）')
+  c.ok(/renderBox\(q, 'stem', idx, liveBoxFor\(q\.id, 'stem', idx, s\.box\), badge\)/.test(b)
+    && /renderBox\(q, 'figure', idx, liveBoxFor\(q\.id, 'figure', idx, f\.box\), circledNumber\(qi \+ 1\)\)/.test(b),
+    '题目区 / 图形框渲染也须取 liveBoxFor（否则只有透明层在动）')
+  c.ok(/<BoxDragLayer[\s\S]{0,200}box=\{liveActiveBox\}[\s\S]{0,420}onDragStart=\{\(mode: BoxDragMode, e: any\) => drag\.startDrag\(activeReg, liveActiveBox, mode, e\)\}/.test(b),
+    '选中区域手势层须用共享 BoxDragLayer，并传 liveActiveBox 作实时框')
+  c.ok(/drag\.drag\.target\.qid === activeReg\.qid && drag\.drag\.target\.kind === activeReg\.kind/.test(b),
+    '选中区域实时框须与当前选中区域对齐（qid/kind/index 全等）')
+  c.ok(/catchMove\s*\n\s*onTouchStart=\{handDraw\.onAddStart\}/.test(b), '手绘层须 catchMove 防滚动并接 useBoxHandDraw 起手')
+  // 共享模块侧：8 个手柄 + 拖框/拖边/拖角分支
+  c.ok(/const BOX_DRAG_CORNERS: BoxDragMode\[\] = \['tl', 'tr', 'bl', 'br'\]/.test(dragLib)
+    && /const BOX_DRAG_EDGES: BoxDragMode\[\] = \['t', 'b', 'l', 'r'\]/.test(dragLib)
+    && /const BOX_DRAG_HANDLES: BoxDragMode\[\] = \[\.\.\.BOX_DRAG_CORNERS, \.\.\.BOX_DRAG_EDGES\]/.test(dragLib),
+    '共享纯函数须提供 8 个手柄（四角 + 四条边）')
+  c.ok(/if \(mode === 'move'\) return moveBoxBy\(startBox, ddx, ddy, pageDim\)/.test(dragLib)
+    && /return resizeBoxByEdge\(startBox, mode, ddx, ddy, pageDim, minPx\)/.test(dragLib)
+    && /return fitAdjustedBox\(raw, pageDim, minPx\)/.test(dragLib),
+    '共享 applyBoxDrag：拖框走 moveBoxBy、拖边走 resizeBoxByEdge、拖角走 fitAdjustedBox')
+  c.ok(/catchMove\s*\n\s*onTouchStart=\{\(e\) => onDragStart\('move', e\)\}/.test(hand)
+    && /onTouchMove=\{onDragMove\}/.test(hand) && /onTouchEnd=\{onDragEnd\}/.test(hand),
+    '共享拖动层须 catchMove 防滚动并接 onTouchMove / onTouchEnd / onTouchCancel')
+  c.ok(/Taro\.createSelectorQuery\(\)\s*\n\s*\.select\(`#\$\{cfgRef\.current\.stageId\}`\)/.test(hand) && /clientToPage/.test(hand),
+    '手绘坐标须按展示盒实测换算（stageId 注入，自动分题 / 题答分传共用）')
   for (const kw of ['改题号', '＋ 补题目框', '＋ 加答案框', '＋ 加图形', '删除所选区域', '删除本题', '＋ 手动加题', '隐藏文字']) {
     c.ok(b.includes(kw), `看板操作条须含「${kw}」`)
   }

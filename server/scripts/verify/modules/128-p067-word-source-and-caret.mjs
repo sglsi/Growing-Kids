@@ -65,13 +65,15 @@ m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) 
   c.ok(/return unwrap</.test(api.slice(api.indexOf('export function fetchDocxImagePages'), api.indexOf('export function fetchDocxImagePages') + 300)), 'service 自己 unwrap，禁止调用方 .data.data')
 })
 
-m.test('A4 题号输入框：同层渲染 + 条件 focus + 光标纪律不回退', (c) => {
+m.test('A4 题号输入框：框内渲染（D-305 去 alwaysEmbed）+ 条件 focus + 光标纪律不回退', (c) => {
   const s = read(RECOG)
   const cardStart = s.indexOf('D-303：按题号提取 ——')
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/id="seq-inline-input"/.test(card), '容器 id 不能被改掉，键盘避让靠它量')
-  c.ok(/alwaysEmbed/.test(card), 'iOS 上必须强制同层，否则 ScrollView 一滚原生光标就压到背景文字上')
+  c.ok(!/<Input[\s\S]{0,120}alwaysEmbed/.test(card), 'D-305：禁止 alwaysEmbed——同层渲染下占位/输入文字会脱离边框（12-22 真机复现）')
+  c.ok(/display: 'block', width: '100%', height: 42, minHeight: 42/.test(card), 'D-305：输入框须显式块级宽高（不再 flex:1 撑高）')
+  c.ok(/overflow: 'hidden'/.test(card), 'D-305：容器须 overflow:hidden，占位与文字不溢出框外')
   c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), 'focus 只在 true 时下发；微信里 focus={false} 是强制失焦')
   c.ok(!/focus=\{seqTopFocus\}/.test(card), '不许再无条件下发布尔 focus')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), 'D-132 键盘避让不能丢')

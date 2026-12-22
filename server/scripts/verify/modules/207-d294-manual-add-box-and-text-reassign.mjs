@@ -207,16 +207,19 @@ m.test('B3 看板与编辑器：手动加题手绘层、按钮合并、裁剪原
   c.ok(/label=\{adding \? '取消加题' : '＋ 手动加题'\}/.test(b), '须有「＋ 手动加题 / 取消加题」按钮')
   c.ok(/const \[adding, setAdding\] = useState\(false\)/.test(b), '须有 adding 状态')
   c.ok(/id="auto-split-stage"/.test(b), '照片展示盒须有 id 供手绘层换算位置')
-  c.ok(/const clientToPage = \(clientX: number, clientY: number\)/.test(b), '手绘框须按展示盒比例换算成页像素')
+  // D-305：手绘状态机抽到共享 box-gesture（useBoxHandDraw），clientToPage 在共享模块内
+  const shared = code('src/components/box-gesture.tsx')
+  c.ok(/const clientToPage = \(clientX: number, clientY: number\)/.test(shared)
+    && /stageId: 'auto-split-stage'/.test(b), '手绘框须按展示盒比例换算成页像素（共享 useBoxHandDraw + stageId 接线）')
   c.ok(/catchMove\s*\n?\s*onTouchStart=\{onAddStart\}/.test(b.replace(/catchMove\s+onTouchStart/, 'catchMove\nonTouchStart'))
     && /onTouchMove=\{onAddMove\}/.test(b) && /onTouchEnd=\{onAddEnd\}/.test(b),
     '手绘层须挂 catchMove + touch 三事件（防页面滚动抢手势）')
   c.ok(/addRect \? \(/.test(b) && /borderStyle: 'dashed'/.test(b), '拖动时须绘制虚线实时预览框')
-  c.ok(/const draggedOk = !!dragged/.test(b)
-    && /dragged\.x1 - dragged\.x0 >= MIN_BOX_PAGE_PX/.test(b)
-    && /dragged\.y1 - dragged\.y0 >= MIN_BOX_PAGE_PX/.test(b)
-    && /defaultBoxAtPoint\(at, \{ w: pw, h: ph \}, ratio\.w, ratio\.h, MIN_BOX_PAGE_PX\)/.test(b),
-    'D-299：没拖动 / 框太小时改为在点击处生成默认选框（不再弹过小拒绝）')
+  c.ok(/const draggedOk = !!dragged/.test(shared)
+    && /dragged\.x1 - dragged\.x0 >= BOX_MIN_PAGE_PX/.test(shared)
+    && /dragged\.y1 - dragged\.y0 >= BOX_MIN_PAGE_PX/.test(shared)
+    && /defaultBoxAtPoint\(at, \{ w: pw, h: ph \}, ratio\.w, ratio\.h, BOX_MIN_PAGE_PX\)/.test(b),
+    'D-299：没拖动 / 框太小时改为在点击处生成默认选框（共享 useBoxHandDraw 保 draggedOk，看板夹紧调 defaultBoxAtPoint）')
   c.ok(/setAdding\(false\)\s*\n\s*onAddBox\?\.\(final\)/.test(b), '松手后须提交 onAddBox 并退出加题模式')
   c.ok(/active && activeGroup !== null && canAdjust && !adding/.test(b)
     && !/\(active\.segments\?\.length \?\? 1\) <= 1/.test(b),

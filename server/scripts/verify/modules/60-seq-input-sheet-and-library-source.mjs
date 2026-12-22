@@ -35,6 +35,8 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   c.ok(/placeholder="输入题号/.test(card), '输入框须自带占位说明')
   c.ok(!/scrollTo\(0\)/.test(card), 'D-130：不再「跳回页顶再输入」，输入框就在本卡')
   c.ok(/id="seq-inline-input"/.test(card), '须有稳定的容器 id 供键盘避让测量（量容器不量原生 input）')
+  c.ok(!/<Input[\s\S]{0,120}alwaysEmbed/.test(card), 'D-305：题号输入不得再用 alwaysEmbed（占位与输入文字会脱离边框）')
+  c.ok(/overflow: 'hidden'/.test(card), 'D-305：输入容器须 overflow:hidden（占位/文字不溢出框外）')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
     '聚焦时须调 kb.reveal，把输入框滚到键盘上方')
   c.ok(/onClick=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
@@ -44,6 +46,19 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   c.ok(!/defaultValue\s*=/.test(s), '不许下发 defaultValue 属性（会覆盖原生当前文本、光标甩末尾）')
   const pagesAt = s.indexOf('>来源页<')
   c.ok(pagesAt > 0 && cardStart > pagesAt, '「题号提取」卡片须在来源页之后（打字时原图仍在上方可见）')
+  // D-305：来源页空态的两个来源（拍照/相册 与 从资料库选择）须并列、同款式
+  const emptyStart = s.indexOf('{!curPage ? (')
+  const emptyEnd = s.indexOf(') : (', emptyStart)
+  c.ok(emptyStart > 0 && emptyEnd > emptyStart, '须能找到来源页空态分支')
+  const empty = s.slice(emptyStart, emptyEnd)
+  c.ok((empty.match(/flex-1 h-36 rounded-xl/g) || []).length === 2,
+    'D-305：来源页空态须两块同尺寸并列卡片（拍照/相册 与 从资料库选择）')
+  c.ok(/<Camera size=\{32\}/.test(empty) && /<FileText size=\{32\}/.test(empty),
+    'D-305：两块来源各带同规格图标，视觉权重相同')
+  c.ok(!/mt-2 rounded-lg border border-border px-3 py-1/.test(empty),
+    'D-305：不得再把「从资料库选择文件」做成嵌在拍照框里的小按钮')
+  c.ok(/点击拍照 \/ 相册选择/.test(empty) && /从资料库选择文件/.test(empty),
+    'D-305：两块来源文案各自明确')
 })
 
 m.test('A2 输入光标纪律：同步上抛 + flushSync + 丢非字符串回抛', (c) => {

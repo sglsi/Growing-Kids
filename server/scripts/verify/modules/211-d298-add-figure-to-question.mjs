@@ -74,14 +74,16 @@ m.test('A1 看板：加图形手绘层复用、蓝色虚线图形框（题号徽
     && /onRemoveFigure\?: \(gi: number, figureIndex: number\) => void/.test(b),
     '看板须提供 figures / onAddFigure / onAdjustFigure / onRemoveFigure props')
   c.ok(/const \[addingFigure, setAddingFigure\] = useState\(false\)/.test(b), '须有 addingFigure（加图形）状态')
-  c.ok(/if \(!onAddBox && !onAddFigure\) return/.test(b), '手绘起手守卫须同时接受加图形模式')
+  c.ok(/enabled: canPlace && !busy && \(\(adding && !!onAddBox\) \|\| \(addingFigure && !!onAddFigure\)\)/.test(b)
+    && /if \(!cfgRef\.current\.enabled \|\| !cfgRef\.current\.mode\) return/.test(code('src/components/box-gesture.tsx')),
+    '手绘起手守卫须同时接受加图形模式（D-305：看板 enabled 与共享 useBoxHandDraw 双层守卫）')
   c.ok(/const commitAddBox = \(final: BoxRect, figMode: boolean\) => \{[\s\S]{0,140}if \(figMode\) \{[\s\S]{0,120}setAddingFigure\(false\)[\s\S]{0,120}onAddFigure\(activeGroup, final\)/.test(b),
     '落框须按加图形模式提交 onAddFigure(activeGroup, final) 并退出加图形模式')
   c.ok(/setAdding\(false\)\s*\n\s*onAddBox\?\.\(final\)/.test(b), '加题分支仍保持 setAdding(false) + onAddBox?.(final)')
   c.ok(/\(\(adding && onAddBox\) \|\| \(addingFigure && onAddFigure\)\)/.test(b),
     '加题与加图形须共用同一手绘层（互斥条件）')
-  c.ok((b.match(/catchMove/g) || []).length === 3, 'catchMove 3 处（题目手势层 + 图形框手势层（D-299）+ 共用手绘层）')
-  c.ok((b.match(/onTouchStart=/g) || []).length === 5, 'onTouchStart 5 处（题目框体 + 题目手柄 + 图形框体 + 图形手柄（D-299）+ 共用手绘层）')
+  c.ok((b.match(/catchMove/g) || []).length === 2, 'D-305：看板内 catchMove 2 处（图形框 + 手绘层；题目手势层在共享 BoxDragLayer）')
+  c.ok((b.match(/onTouchStart=/g) || []).length === 2, 'D-305：看板内 onTouchStart 2 处（图形框体 + 手绘层；题目层/手柄在共享模块）')
   c.ok(/active && activeGroup !== null && canAdjust && !adding && !addingFigure/.test(b),
     '加图形手绘时须禁用选中框手势层（避免抢手势）')
   c.ok(/const FIGURE_COLOR = '#2563EB'/.test(b), '图形虚线框须用独立颜色（与题目绿框区分）')
@@ -193,10 +195,10 @@ m.test('B1 纯函数真跑：图形框夹紧/归一化 + 默认选框 + 保存�
 
 m.test('B2 旧门禁同步：M196 / M199 / M207 / M209 / M210', (c) => {
   const m196 = read('server/scripts/verify/modules/196-d282-auto-box-adjust-and-temp-crop.mjs')
-  c.ok(m196.includes('circledNumber') && m196.includes('resizeBoxByEdge') && m196.includes('D-298：同导入补 AutoFigure 类型'),
-    'M196 导入断言须接受同导入的 AutoFigure 类型')
-  c.ok(m196.includes('D-299：静态 catchMove 三层') && m196.includes('catchMove/g) || []).length === 3'),
-    'M196 catchMove 计数须同步为 D-299 三层')
+  c.ok(m196.includes('circledNumber') && m196.includes('resizeBoxByEdge') && m196.includes('AutoFigure') && m196.includes('D-305'),
+    'M196 导入断言须接受同导入的 AutoFigure 类型（D-305 起改盯共享模块）')
+  c.ok(m196.includes('D-305') && m196.includes('catchMove/g) || []).length === 2'),
+    'M196 catchMove 计数须同步为 D-305 看板 2 处（题目层在共享 BoxDragLayer）')
   const m199 = read('server/scripts/verify/modules/199-d285-box-save-hidden-ocr-and-top-box-fix.mjs')
   c.ok(m199.includes('question_images: \\[cropKeys\\[gi\\], \\.\\.\\.figureKeys\\]'),
     'M199 题图断言须接受 [cropKeys[gi], ...figureKeys]')
@@ -206,11 +208,11 @@ m.test('B2 旧门禁同步：M196 / M199 / M207 / M209 / M210', (c) => {
   c.ok(m207.includes('defaultBoxAtPoint') && m207.includes('D-299'),
     'M207 手绘框断言须同步 D-299 点击兜底默认框')
   const m209 = read('server/scripts/verify/modules/209-d296-box-edge-drag-adjust.mjs')
-  c.ok(m209.includes('onTouchStart=/g) || []).length === 5'), 'M209 onTouchStart 计数须同步为 5（D-299）')
-  c.ok(m209.includes('catchMove/g) || []).length === 3'), 'M209 catchMove 计数须同步为 3（D-299）')
+  c.ok(m209.includes('BOX_DRAG_HANDLES') && m209.includes('onStart\\(handle, e\\)') && m209.includes('D-305'),
+    'M209 手柄断言须按 D-305 改盯共享 box-gesture（BOX_DRAG_HANDLES / onStart）')
   const m210 = read('server/scripts/verify/modules/210-d297-box-handle-style-crop-like.mjs')
-  c.ok(m210.includes('onTouchStart=/g) || []).length === 5'), 'M210 onTouchStart 计数须同步为 5（D-299）')
-  c.ok(m210.includes('catchMove/g) || []).length === 3'), 'M210 catchMove 计数须同步为 3（D-299）')
+  c.ok(m210.includes('BoxHandles') && m210.includes('onTouchStart=/g) || []).length === 2'), 'M210 onTouchStart 计数须同步为 2（D-305）')
+  c.ok(m210.includes('BoxHandles') && m210.includes('catchMove/g) || []).length === 2'), 'M210 catchMove 计数须同步为 2（D-305）')
 })
 
 m.test('C1 文档闭环：P-139 六栏 / 台账 D-298 / 报告 / 规则 04 / MEMORY / 手册 v3.6 / 说明书', (c) => {

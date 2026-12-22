@@ -62,36 +62,40 @@ async function loadTs(rel, name) {
 
 m.test('A1 看板：分段题每段独立手势层（拖动/四角）+ 拖拽/提交带段下标 + 文案', (c) => {
   const b = code(BOARD)
+  const shared = code('src/components/box-gesture.tsx')
   c.ok(/onAdjustBox\?: \(gi: number, box: BoxRect, segIndex\?: number\) => void/.test(b),
     'onAdjustBox 签名须带分段下标 segIndex?（D-295）')
-  c.ok(/const \[drag, setDrag\] = useState<\{ gi: number; si: number; box: BoxRect \} \| null>\(null\)/.test(b),
-    '拖拽实时态须记录被拖段下标 si')
-  c.ok(/const onDragStart = \(gi: number, si: number, mode: DragMode, e: any\) => \{/.test(b),
+  // D-305：拖动状态机收进共享 useBoxDrag，目标带段下标 si
+  c.ok(/const boxDrag = useBoxDrag<\{ gi: number; si: number \}>\(\{[\s\S]{0,260}onCommit: \(target, box\) => onAdjustBox\?\.\(target\.gi, box, target\.si\)/.test(b),
+    '拖拽目标须带段下标 si（useBoxDrag<{ gi; si }>，抬手提交 onAdjustBox(target.gi, box, target.si)）')
+  c.ok(/const \[drag, setDrag\] = useState<\{ target: T; box: BoxRect \} \| null>\(null\)/.test(shared)
+    && /setDrag\(\{ target: d\.target, box: nb \}\)/.test(shared), '共享 useBoxDrag 实时态须记录目标（含段下标）与框')
+  c.ok(/const onDragStart = \(gi: number, si: number, mode: BoxDragMode, e: any\) => \{/.test(b),
     'onDragStart 须接收段下标 si')
   c.ok(/const segs = g\.segments && g\.segments\.length \? g\.segments : \[\{ box: g\.box, page_index: pageNo \}\]/.test(b)
-    && /const seg = segs\[si\]/.test(b) && /startBox: \{ \.\.\.seg\.box \}/.test(b),
-    '起手基准框须取被拖的那一段（单段题回退 g.box）')
-  c.ok(/setDrag\(\{ gi: d\.gi, si: d\.si, box: nb \}\)/.test(b), '拖动中实时框须带段下标')
-  c.ok(/onAdjustBox\?\.\(d\.gi, final, d\.si\)/.test(b), '抬手提交 onAdjustBox 须带段下标（只回写被拖段）')
+    && /const seg = segs\[si\]/.test(b) && /boxDrag\.startDrag\(\{ gi, si \}, seg\.box, mode, e\)/.test(b),
+    '起手基准框须取被拖的那一段（单段题回退 g.box），并带上 { gi, si } 目标')
+  c.ok(/cfgRef\.current\.onCommit\(d\.target, final\)/.test(shared), '抬手提交须带目标（含段下标）')
 
   // 渲染：按组内真实段下标匹配实时框（跨页组只画本页段；不改真实下标）
   c.ok(/\.map\(\(s, idx\) => \(\{ s, idx \}\)\)/.test(b) && /\.filter\(\(\{ s \}\) => s\.page_index === pageNo\)/.test(b),
     '渲染须保留分段在组内真实下标再筛本页')
-  c.ok(/const liveBox = dragging && drag && drag\.si === segIdx \? drag\.box : seg\.box/.test(b),
-    '分段框实时框须按段匹配（只动被拖段）')
+  c.ok(/const liveBox = drag && drag\.target\.gi === gi && drag\.target\.si === segIdx \? drag\.box : seg\.box/.test(b),
+    '分段框实时框须按 target.gi + target.si 匹配（只动被拖段）')
   c.ok(/key=\{`box-\$\{gi\}-\$\{segIdx\}`\}/.test(b), '分段框 key 须含真实段下标')
 
-  // 手势层：每段一个（不再按段数禁用）
+  // 手势层：每段一个（不再按段数禁用），由共享 BoxDragLayer 渲染
   c.ok(/const targets = entries\.length \? entries : \[\{ box: active\.box, page_index: pageNo, idx: 0 \}\]/.test(b),
     '选中组须逐个本页段生成手势目标（空则回退整组 box）')
   c.ok(/targets\.map\(\(\{ box: segBox, idx: segIdx \}\) => \{/.test(b), '手势层须按段循环渲染（D-295）')
-  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, 'move', e\)\}/.test(b), '每段框体拖动须带段下标')
-  c.ok(/onTouchStart=\{\(e\) => onDragStart\(activeGroup, segIdx, handle, e\)\}/.test(b), '每段角/边手柄须带段下标（D-296：handle 覆盖四角+四边）')
-  c.ok(/const liveBox = drag && drag\.gi === activeGroup && drag\.si === segIdx \? drag\.box : segBox/.test(b),
+  c.ok(/<BoxDragLayer[\s\S]{0,160}key=\{`handle-layer-\$\{activeGroup\}-\$\{segIdx\}`\}[\s\S]{0,320}onDragStart=\{\(mode: BoxDragMode, e: any\) => onDragStart\(activeGroup, segIdx, mode, e\)\}/.test(b),
+    '每段手势层须带段下标（共享 BoxDragLayer，拖动 move / 手柄按模式）')
+  c.ok(/const liveBox = drag && drag\.target\.gi === activeGroup && drag\.target\.si === segIdx \? drag\.box : segBox/.test(b),
     '手势层实时位置须只跟本段')
   c.ok(/key=\{`handle-layer-\$\{activeGroup\}-\$\{segIdx\}`\}/.test(b), '每段手势层须有独立 key')
   c.ok(!/\(active\.segments\?\.length \?\? 1\) <= 1/.test(b), '不再按段数禁用多段题的手势层')
-  c.ok((b.match(/catchMove/g) || []).length === 3, 'D-299：静态 catchMove 三层（选中框手势层 + 图形框手势层 + 手绘加题层）')
+  c.ok((b.match(/catchMove/g) || []).length === 2 && /catchMove/.test(shared),
+    'D-305：看板内 catchMove 2 处（图形框 + 手绘层），题目手势层与手柄在共享 BoxDragLayer 内 catchMove')
 
   // 文案
   c.ok(/每段都能单独拖动、拖四角或四条边改大小/.test(b) && !/暂不支持整体拖动/.test(b),
@@ -223,10 +227,10 @@ m.test('B2 旧门禁同步：M195/M196/M206/M207 已按分段逐段调框口径�
   const m207 = read('server/scripts/verify/modules/207-d294-manual-add-box-and-text-reassign.mjs')
   c.ok(m195.includes('onAdjustBox\\?: \\(gi: number, box: BoxRect, segIndex\\?: number\\) => void'),
     'M195 须断言新的 onAdjustBox 签名（带 segIndex）')
-  c.ok(m196.includes('onDragStart\\(activeGroup, segIdx, \'move\', e\\)')
-    && m196.includes('onDragStart\\(activeGroup, segIdx, handle, e\\)')
-    && m196.includes('onAdjustBox\\?\\.\\(d\\.gi, final, d\\.si\\)'),
-    'M196 须断言带段下标的拖动/四角/提交')
+  c.ok(m196.includes('useBoxDrag<\\{ gi: number; si: number \\}>')
+    && m196.includes('onAdjustBox\\?\\.\\(target\\.gi, box, target\\.si\\)')
+    && m196.includes('drag\\.target\\.si === segIdx'),
+    'M196 须断言带段下标的拖动/提交（D-305：共享 useBoxDrag，onAdjustBox(target.gi, box, target.si)，按 target.si 匹配实时框）')
   c.ok(m196.includes('const handleAutoAdjustBox = (gi: number, box: BoxRect, segIndex = 0) => {')
     && m196.includes('ocrTextForSegments\\(autoRegions, nextSegs\\)')
     && !m196.includes('g\\.box\\.x0 === next\\.x0'),
