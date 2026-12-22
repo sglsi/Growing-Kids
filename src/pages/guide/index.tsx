@@ -141,29 +141,29 @@ function TaskCard({ t, onGo }: { t: HelpTask; onGo: (t: HelpTask) => void }) {
         <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">{`${i + 1}. ${s}`}</Text>
       ))}
       <View className="mt-3 rounded-xl bg-muted px-3 py-2">
-        <Text className="block text-xs leading-5 text-foreground">{`做完的样子：${t.done}`}</Text>
+        <Text className="block text-sm leading-5 text-foreground">{`做完的样子：${t.done}`}</Text>
       </View>
 
       <View className="mt-1 py-2" onClick={() => setShowPitfalls((v) => !v)}>
-        <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
+        <Text className="block text-sm" style={{ color: BRAND_TEXT }}>
           {showPitfalls ? '收起常见卡点' : '常见卡点（点开看）'}
         </Text>
       </View>
       {showPitfalls && t.pitfalls.map((p, i) => (
-        <Text key={i} className="mt-1 block text-xs leading-5 text-muted-foreground">{`· ${p}`}</Text>
+        <Text key={i} className="mt-1 block text-sm leading-5 text-muted-foreground">{`· ${p}`}</Text>
       ))}
 
       {t.faq && t.faq.length > 0 && (
         <View className="mt-1">
           <View className="py-2" onClick={() => setShowFaq((v) => !v)}>
-            <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
+            <Text className="block text-sm" style={{ color: BRAND_TEXT }}>
               {showFaq ? '收起常见问题' : `常见问题（${t.faq.length} 条，点开看）`}
             </Text>
           </View>
           {showFaq && t.faq.map((f, i) => (
             <View key={i} className="mt-1">
-              <Text className="block text-xs font-medium text-foreground">{`问：${f.q}`}</Text>
-              <Text className="mt-1 block text-xs leading-5 text-muted-foreground">{`答：${f.a}`}</Text>
+              <Text className="block text-sm font-medium text-foreground">{`问：${f.q}`}</Text>
+              <Text className="mt-1 block text-sm leading-5 text-muted-foreground">{`答：${f.a}`}</Text>
             </View>
           ))}
         </View>
@@ -244,7 +244,7 @@ export default function GuidePage() {
           ) : null}
 
           {q && found.tasks.length > 0 ? (
-            <Text className="mt-3 block text-xs text-muted-foreground">{`找到 ${found.tasks.length} 条相关任务`}</Text>
+            <Text className="mt-3 block text-sm text-muted-foreground">{`找到 ${found.tasks.length} 条相关任务`}</Text>
           ) : null}
 
           {visible.length ? (
@@ -269,13 +269,13 @@ export default function GuidePage() {
                   <Text className="block text-sm" style={{ color: BRAND_TEXT }}>{`· ${HELP_TOPIC_LABEL[id]}`}</Text>
                 </View>
               ))}
-              <Text className="mt-2 block text-xs text-muted-foreground">也可以换个词再搜，或清空搜索看全部任务。</Text>
+              <Text className="mt-2 block text-sm text-muted-foreground">也可以换个词再搜，或清空搜索看全部任务。</Text>
             </View>
           )}
 
           <View className="mt-6 rounded-2xl border border-border p-4">
             <Text className="block text-sm font-semibold text-foreground">没找到答案？</Text>
-            <Text className="mt-1 block text-xs leading-5 text-muted-foreground">
+            <Text className="mt-1 block text-sm leading-5 text-muted-foreground">
               识别不准、用起来别扭，或有想加的功能，到「我的」最下面「意见与建议」告诉我，只有开发者本人能看到。
             </Text>
             <View className="mt-2" onClick={() => Taro.navigateTo({ url: '/pages/profile/index' })}>
@@ -285,7 +285,7 @@ export default function GuidePage() {
 
           <View className="mt-8 mb-1">
             <Text className="block text-base font-semibold text-foreground">为什么这样设计</Text>
-            <Text className="mt-1 block text-xs text-muted-foreground">设计来由与功能一览（不搜索时完整展示）</Text>
+            <Text className="mt-1 block text-sm text-muted-foreground">设计来由与功能一览（不搜索时完整展示）</Text>
           </View>
 
           {!q && SECTIONS.map((s) => (
@@ -296,13 +296,13 @@ export default function GuidePage() {
                 <Text key={i} className="mt-2 block text-sm leading-6 text-foreground">{p}</Text>
               ))}
               {s.related && (
-                <Text className="mt-2 block text-xs text-muted-foreground">对应功能：{s.related}</Text>
+                <Text className="mt-2 block text-sm text-muted-foreground">对应功能：{s.related}</Text>
               )}
             </View>
           ))}
 
           <View className="mt-6 rounded-2xl border border-border p-4">
-            <Text className="block text-xs leading-5 text-muted-foreground">
+            <Text className="block text-sm leading-5 text-muted-foreground">
               这些安排参考了公开的间隔练习与错题重做研究，也做了本项目的取舍；效果因人而异。
               本页只说明工具的用法与设计来由，不代替课堂讲解，不对学习效果或成绩作任何承诺。
             </Text>
@@ -311,7 +311,7 @@ export default function GuidePage() {
           {/* D-276：重新显示首页首用 3 步条（清空本机进度与「不再提示」，不写服务端） */}
           <View className="mt-4 mb-2 flex flex-row items-center justify-center">
             <View className="px-4 py-2 rounded-xl border border-border" onClick={restartOnboarding}>
-              <Text className="block text-xs text-foreground">重新显示新手上路</Text>
+              <Text className="block text-sm text-foreground">重新显示新手上路</Text>
             </View>
           </View>
         </View>

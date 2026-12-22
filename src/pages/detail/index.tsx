@@ -972,7 +972,7 @@ export default function DetailPage() {
     <View className="mb-4">
       {inlineFigures.length > 0 ? (
         <View className="rounded-2xl border border-border p-3 mb-3" style={{ backgroundColor: '#FCFBF8' }}>
-          <Text className="block text-xs text-muted-foreground mb-2">题干配图（文字在上方输入框校对）</Text>
+          <Text className="block text-sm text-muted-foreground mb-2">题干配图（文字在上方输入框校对）</Text>
           {/* D-164：这里只渲染切出的图形，不再渲染 OCR 题干文字——
               题干文字由上方那套经过光标调试的 Textarea + 数学符号栏独占，
               避免同一段文字在 Textarea 与 RichText 里各出现一遍。 */}
@@ -1391,8 +1391,8 @@ export default function DetailPage() {
             style={{ backgroundColor: '#FCFBF8' }}
           >
             <View className="flex-1 min-w-0">
-              <Text className="block text-xs font-medium text-foreground">母卷（原卷）</Text>
-              <Text className="block text-xs text-muted-foreground">裁剪不贴合或文字有误时，可对照原卷核对</Text>
+              <Text className="block text-sm font-medium text-foreground">母卷（原卷）</Text>
+              <Text className="block text-sm text-muted-foreground">裁剪不贴合或文字有误时，可对照原卷核对</Text>
             </View>
             <View
               className="px-3 rounded-lg"

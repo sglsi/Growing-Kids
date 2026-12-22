@@ -127,7 +127,7 @@ function ActionChip({
         opacity: disabled ? 0.5 : 1,
       }}
     >
-      <Text className="block text-xs" style={{ color: danger ? DANGER : BRAND_TEXT }}>
+      <Text className="block text-sm" style={{ color: danger ? DANGER : BRAND_TEXT }}>
         {label}
       </Text>
     </View>
@@ -608,7 +608,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     <Card className="rounded-2xl border-border p-4 mb-4">
       <View className="flex flex-row items-center justify-between mb-3">
         <Text className="block text-sm font-medium text-foreground">拍照自动分题</Text>
-        <Text className="block text-xs text-muted-foreground">拍完自动分题并编号</Text>
+        <Text className="block text-sm text-muted-foreground">拍完自动分题并编号</Text>
       </View>
 
       {!imageSrc ? (
@@ -707,7 +707,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                               <Text
                                 className="block"
                                 style={{
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   lineHeight: '18px',
                                   fontWeight: 600,
                                   color: isActive ? BRAND_FOREGROUND : BRAND_TEXT,
@@ -781,7 +781,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                             borderBottomRightRadius: 3,
                           }}
                         >
-                          <Text className="block" style={{ fontSize: 10, lineHeight: '16px', color: '#fff', fontWeight: 600 }}>
+                          <Text className="block" style={{ fontSize: 12, lineHeight: '16px', color: '#fff', fontWeight: 600 }}>
                             {circledNumber(groupNo(entry.gi))}
                           </Text>
                         </View>
@@ -1014,23 +1014,23 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
           </View>
 
           {addingFigure ? (
-            <Text className="block text-xs text-center mt-2" style={{ color: BRAND_TEXT }}>
+            <Text className="block text-sm text-center mt-2" style={{ color: BRAND_TEXT }}>
               在照片上拖动，框住要加给本题的图形（从按压处开始，松手完成）；直接点一下会在点击处生成默认选框，再拖动或拖四角 / 四条边调整
             </Text>
           ) : adding ? (
-            <Text className="block text-xs text-center mt-2" style={{ color: BRAND_TEXT }}>
+            <Text className="block text-sm text-center mt-2" style={{ color: BRAND_TEXT }}>
               在照片上拖动，框住要补充的那道题（从按压处开始，松手完成）；直接点一下会在点击处生成默认选框，再拖动或拖四角 / 四条边调整
             </Text>
           ) : busy ? (
-            <Text className="block text-xs text-center mt-2" style={{ color: BRAND_TEXT }}>
+            <Text className="block text-sm text-center mt-2" style={{ color: BRAND_TEXT }}>
               正在自动分题，请稍候…
             </Text>
           ) : groups.length > 0 ? (
-            <Text className="block text-xs text-muted-foreground mt-2">
+            <Text className="block text-sm text-muted-foreground mt-2">
               点框或下方序号选中题目；选中后可拖动框移动、拖四角或四条边改范围（看大图 / 调整题图按新框，隐藏文字同步按新框重划），框内是一整道题（含小题）。分题少了一道：点「＋ 手动加题」在照片上手绘新框补上（直接点一下会在点击处生成默认选框）；多题共用图组被框在一起：选中本题点「＋ 加图形」手绘框出本题的图形（直接点一下生成默认选框）。已加图形按所在页常显蓝色虚线框并标所属题号，点选后可拖动移动、拖四角或四条边改大小。跨栏 / 跨页题已按分段框出并自动拼接为一张题图：每段都能单独拖动、拖四角或四条边改大小，段序不变
             </Text>
           ) : (
-            <Text className="block text-xs text-muted-foreground mt-2">
+            <Text className="block text-sm text-muted-foreground mt-2">
               {hasDrafts
                 ? '题目已按文字列出，但没能定位到题目框；可重新分题或换一张更清晰的照片，下方文字仍可正常编辑保存'
                 : '这次没分出题目：可点「重新分题」或换一张更清楚的照片（纸张摆正、光线均匀）'}
@@ -1064,7 +1064,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                       }}
                     >
                       <Text
-                        className="block text-xs whitespace-nowrap"
+                        className="block text-sm whitespace-nowrap"
                         style={{ color: isActive ? BRAND_FOREGROUND : BRAND_TEXT, fontWeight: isActive ? 600 : 400 }}
                       >
                         {circledNumber(groupNo(gi))}
@@ -1121,7 +1121,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
               </View>
               {activeGroupFigures.length ? (
                 <View className="mt-2">
-                  <Text className="block text-xs text-muted-foreground">
+                  <Text className="block text-sm text-muted-foreground">
                     本题图形 {activeGroupFigures.length} 张（存入收件箱时随题一起保存；照片上蓝框可点选后拖动 / 拖角边调整，点图可放大，点 × 移除）
                   </Text>
                   <View className="flex flex-row flex-wrap gap-2 mt-1">
@@ -1173,7 +1173,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                   </View>
                 </View>
               ) : null}
-              <Text className="block text-xs text-muted-foreground mt-2">
+              <Text className="block text-sm text-muted-foreground mt-2">
                 {textHidden
                   ? '拖动框可移位置，拖四角或四条边可改范围（跨栏 / 跨页题每段单独调，按阅读序拼接）；「＋ 加图形」可在照片上手绘框出本题对应的图形（直接点一下生成默认选框），已加图形按页常显蓝框并标所属题号，点选后可拖动 / 拖四角或四条边调整（多题共用图组时可加多张，随题保存）；存入收件箱时按当前框裁图作为本题题图，识别文字按当前框重新划分后随题隐藏保存。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'
                   : '拖动框可移位置，拖四角或四条边可改范围；「＋ 加图形」可在照片上手绘框出本题对应的图形，已加图形点选后可拖动 / 拖角边调整；纠框只影响本题框与隐藏识别文字（看大图 / 调整题图按新框裁图）。「调整题图」可先按当前框裁出，再用完整编辑器裁剪 / 旋转 / 灰度 / 高清后设为本题题图'}

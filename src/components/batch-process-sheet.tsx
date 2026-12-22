@@ -205,12 +205,12 @@ export default function BatchProcessSheet({
 
         <ScrollView scrollY style={{ maxHeight: '66vh' }}>
           <View className="p-4">
-            <Text className="block text-xs text-muted-foreground mb-3">
+            <Text className="block text-sm text-muted-foreground mb-3">
               选中 {count} 张图片，按名称顺序一图一页合成一份 PDF（最多 20 张）
             </Text>
 
             <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 h-10 mb-3">
-              <Text className="block text-xs text-muted-foreground">名称</Text>
+              <Text className="block text-sm text-muted-foreground">名称</Text>
               <Input
                 className="flex-1 text-sm bg-transparent"
                 value={name}
@@ -221,7 +221,7 @@ export default function BatchProcessSheet({
             </View>
 
             <View className="rounded-xl px-3 py-2 mb-3" style={{ backgroundColor: '#fff7e8' }}>
-              <Text className="block text-xs" style={{ color: '#8A5A12' }}>{warningText}</Text>
+              <Text className="block text-sm" style={{ color: '#8A5A12' }}>{warningText}</Text>
             </View>
 
             {current ? (
@@ -230,9 +230,9 @@ export default function BatchProcessSheet({
                   <Text className="block text-sm font-medium text-foreground">
                     合成预览（前 {current.pages.length} 页）
                   </Text>
-                  <Text className="block text-xs text-muted-foreground">共 {current.pageCount} 页</Text>
+                  <Text className="block text-sm text-muted-foreground">共 {current.pageCount} 页</Text>
                 </View>
-                <Text className="block text-xs text-muted-foreground mb-2">
+                <Text className="block text-sm text-muted-foreground mb-2">
                   点缩略图可放大查看；旋转 / 裁剪 / 调整会写入最终 PDF（未调整的页仍按所选效果）
                 </Text>
                 <View className="flex flex-row flex-wrap mb-2">
@@ -249,7 +249,7 @@ export default function BatchProcessSheet({
                         <TaroImage src={t.editedPath || t.url} mode="aspectFit" style={{ width: '100%', height: 108 }} />
                       </View>
                       <Text
-                        className="block text-xs text-center mt-1"
+                        className="block text-sm text-center mt-1"
                         style={{ color: t.editedPath ? BRAND_TEXT : undefined }}
                       >
                         第 {t.page} 页{t.editedPath ? ' · 已调整' : ''}
@@ -258,14 +258,14 @@ export default function BatchProcessSheet({
                   ))}
                 </View>
                 {current.pageCount > current.pages.length ? (
-                  <Text className="block text-xs text-muted-foreground mb-3">
+                  <Text className="block text-sm text-muted-foreground mb-3">
                     这里先预览前 {current.pages.length} 页；完成后全部 {current.pageCount} 页都会按所选效果生成。
                   </Text>
                 ) : (
                   <View className="mb-1" />
                 )}
 
-                <Text className="block text-xs text-muted-foreground mb-2">
+                <Text className="block text-sm text-muted-foreground mb-2">
                   批量编辑（点选效果后点「预览效果」查看前 5 页）
                 </Text>
                 {PROCESS_PRESET_OPTIONS.map((opt) => {
@@ -280,7 +280,7 @@ export default function BatchProcessSheet({
                       <Text className={`block flex-1 text-sm ${active ? 'text-brand-text font-medium' : 'text-foreground'}`}>
                         {opt.label}
                       </Text>
-                      <Text className="block text-xs text-muted-foreground">{isCurrent ? '当前预览' : opt.hint}</Text>
+                      <Text className="block text-sm text-muted-foreground">{isCurrent ? '当前预览' : opt.hint}</Text>
                       {active ? <Check size={16} color={BRAND_TEXT} /> : null}
                     </View>
                   )
@@ -305,18 +305,18 @@ export default function BatchProcessSheet({
                   </View>
                 </View>
 
-                <Text className="block text-xs text-muted-foreground mb-2">
+                <Text className="block text-sm text-muted-foreground mb-2">
                   将按「{presetLabel(pendingPreset)}」生成全部 {current.pageCount} 页
                   {pendingPreset !== current.preset ? '（该效果尚未预览，可先点「预览效果」）' : ''}
                 </Text>
 
                 {busy && (
-                  <Text className="block text-xs text-muted-foreground text-center mb-2">
+                  <Text className="block text-sm text-muted-foreground text-center mb-2">
                     {stage || '正在处理…'}
                   </Text>
                 )}
                 {!!shownError && !busy && (
-                  <Text className="block text-xs text-center mb-2" style={{ color: '#c0392b' }}>{shownError}</Text>
+                  <Text className="block text-sm text-center mb-2" style={{ color: '#c0392b' }}>{shownError}</Text>
                 )}
 
                 <View
@@ -328,19 +328,19 @@ export default function BatchProcessSheet({
                     {busy ? '处理中…' : preparing ? '正在上传调整页…' : '完成并替换原图'}
                   </Text>
                 </View>
-                <Text className="block text-xs text-muted-foreground text-center mt-2">
+                <Text className="block text-sm text-muted-foreground text-center mt-2">
                   一次最多 20 张；完成前不会改动原图
                 </Text>
               </View>
             ) : (
               <View>
                 {previewBusy && (
-                  <Text className="block text-xs text-muted-foreground text-center mb-2">
+                  <Text className="block text-sm text-muted-foreground text-center mb-2">
                     正在合成并生成前 5 页预览（不改动原图）…
                   </Text>
                 )}
                 {!!shownError && !previewBusy && (
-                  <Text className="block text-xs text-center mb-2" style={{ color: '#c0392b' }}>{shownError}</Text>
+                  <Text className="block text-sm text-center mb-2" style={{ color: '#c0392b' }}>{shownError}</Text>
                 )}
                 <View
                   className="flex flex-row items-center justify-center h-11 rounded-xl bg-brand"
@@ -351,7 +351,7 @@ export default function BatchProcessSheet({
                     {previewBusy ? '正在合成预览…' : '开始合成'}
                   </Text>
                 </View>
-                <Text className="block text-xs text-muted-foreground text-center mt-2">
+                <Text className="block text-sm text-muted-foreground text-center mt-2">
                   先合成前 5 页预览（默认增亮），下方再选批量编辑效果；确认前不改动原图
                 </Text>
               </View>

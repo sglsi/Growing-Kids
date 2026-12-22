@@ -836,9 +836,9 @@ export default function IndexPage() {
     setSavingEdit(true)
     Taro.showLoading({ title: '保存中…', mask: true })
     // 归一：老路径上传；key 路径原样用。三个分支共用，避免漏掉哪一处又二次上传。
-    const asUpload = async (purpose: 'attach' | 'save') => (
+    const asUpload = async (purpose: 'attach' | 'save', opts?: { archiveTo: 'source' }) => (
       typeof result === 'string'
-        ? await uploadImage(result, { purpose })
+        ? await uploadImage(result, { purpose, ...(opts || {}) })
         : { key: result.key, url: result.url, thumb_key: result.thumb_key, timeline_id: undefined }
     )
     try {
@@ -855,13 +855,12 @@ export default function IndexPage() {
         // 设计红线「始终保留原图可回退」（自动调正与智能高清重构方案 §3.4）：
         // 处理可能把图改得不适合阅读，覆盖后用户就再也回不到原图。
         // 🔴 D-286（Option A）：整图另存为「母卷/来源图」（资料库条目）⛔ 不建普通题目条目
-        if (typeof result === 'string') {
-          const up = await uploadImage(result, { purpose: 'save', archiveTo: 'source' })
-          if (!up?.key) throw new Error('保存未生效，请重试')
-        } else {
+        const up = await asUpload('save', { archiveTo: 'source' })
+        if (!up?.key) throw new Error('保存未生效，请重试')
+        if (typeof result !== 'string') {
           const doc = await createLibrarySource({
-            file_key: result.key,
-            ...(result.thumb_key ? { thumb_key: result.thumb_key } : {}),
+            file_key: up.key,
+            ...(up.thumb_key ? { thumb_key: up.thumb_key } : {}),
           })
           if (!doc?.id) throw new Error('保存未生效，请重试')
         }
@@ -1142,21 +1141,21 @@ export default function IndexPage() {
                 </Text>
               </View>
             </View>
-            <Text className="block text-xs text-muted-foreground mt-1">拍照 / 相册录入，把题目整理成属于你的知识地图</Text>
+            <Text className="block text-sm text-muted-foreground mt-1">拍照 / 相册录入，把题目整理成属于你的知识地图</Text>
           </View>
 
           {/* D-276（GK-SRS-25 P2 / §7.1）：L0 首用三步细条 —— 单行、bg-muted、可关、不拦路；
               隐私同意前 / 年级提示未处理时不渲染；题数 ≥5 自动退场（熟手少打扰，M6）。 */}
           {onboardBanner ? (
             <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2 mb-3">
-              <Text className="block text-xs text-foreground flex-1 leading-5">
+              <Text className="block text-sm text-foreground flex-1 leading-5">
                 {`${onboardBanner.step}/3 · ${onboardBanner.hint}`}
               </Text>
               <View
                 className="flex items-center justify-center rounded-lg border border-border px-3 h-8 flex-shrink-0"
                 onClick={runOnboardAction}
               >
-                <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{onboardBanner.actionLabel}</Text>
+                <Text className="block text-sm" style={{ color: BRAND_TEXT }}>{onboardBanner.actionLabel}</Text>
               </View>
               <View
                 className="flex items-center justify-center w-8 h-8 flex-shrink-0"
@@ -1207,7 +1206,7 @@ export default function IndexPage() {
               </View>
               <View className="flex-1 min-w-0">
                 <Text className="block text-base font-semibold text-brand-foreground">拍照 / 相册识别</Text>
-                <Text className="block text-xs text-brand-foreground opacity-70 mt-1">拍下一道错题，自动整理到收件箱</Text>
+                <Text className="block text-sm text-brand-foreground opacity-70 mt-1">拍下一道错题，自动整理到收件箱</Text>
               </View>
               <Text className="block text-brand-foreground opacity-70 text-2xl flex-shrink-0">›</Text>
             </View>

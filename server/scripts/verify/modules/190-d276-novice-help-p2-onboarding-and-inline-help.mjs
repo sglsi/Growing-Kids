@@ -150,7 +150,7 @@ m.test('A4 空态内联帮助：EmptyState/EmptyCard 支持文字链，8 处均�
     'EmptyCard 须透传 helpLabel/helpTopic')
   const entry = code(ENTRY)
   c.ok(/export function InlineHelpLink/.test(entry) && /onClick=\{\(\) => openHelp\(topic\)\}/.test(entry), 'InlineHelpLink 复用 openHelp')
-  c.ok(/text-xs/.test(entry) && /color: BRAND_TEXT/.test(entry), '文字链为 12px 品牌色次级链接')
+  c.ok(/text-sm/.test(entry) && /color: BRAND_TEXT/.test(entry), '文字链为 14px 品牌色次级链接（D-302 上提，ui-check V3 新增文件不得含 text-xs）')
 
   const idx = code(INDEX)
   c.ok(/helpLabel="不知道怎么开始？看 3 步上手"/.test(idx) && /helpTopic="start"/.test(idx), '首页空态 → start')

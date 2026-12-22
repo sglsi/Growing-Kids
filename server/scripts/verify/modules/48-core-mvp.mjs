@@ -83,11 +83,12 @@ m.test('A4 识别页「另存 Word」把题面图 key 传给后端', (c) => {
 })
 
 // ---------- B 智能高清护栏 ----------
-m.test('B1 默认档是「原图（不处理）」，不再点开即黑白', (c) => {
+m.test('B1 默认档不得是黑白（D-234 起相机两端统一默认增亮），且不会自动出黑白预览', (c) => {
   const e = read(EDITOR)
-  c.ok(/useState<'original' \| 'enhance'[^>]*>\('original'\)/.test(e), 'activeMode 默认值必须是 original')
-  c.ok(!e.includes("void pickEnhanceModeLocal('bw')"), '不得再自动出黑白预览')
-  c.ok(e.includes("setActiveMode('original')"), 'dispatchAi 打开面板时必须置为 original')
+  const cam = read('src/lib/camera-enhance.ts')
+  c.ok(/CAMERA_DEFAULT_PRESET = 'brighten'/.test(cam), '相机默认档须为增亮（两端统一），不得回退到黑白')
+  c.ok(/useState<string>\(cameraDefaultPreset\(\)\)/.test(e), 'activePreset 初值须取 cameraDefaultPreset()')
+  c.ok(!/pickEnhanceModeLocal\('bw'\)/.test(e), '不得再自动出黑白预览（黑白必须用户显式选择）')
 })
 
 m.test('B2 预览/成品输出为 PNG，避免二值图 JPEG 振铃', (c) => {
@@ -99,12 +100,14 @@ m.test('B2 预览/成品输出为 PNG，避免二值图 JPEG 振铃', (c) => {
   c.eq((e.match(/quality: 0\.95/g) || []).length, 1, '仅裁剪导出保留 jpg q0.95')
 })
 
-m.test('B3 破坏性参数已收敛（低风险加护栏，不改算法）', (c) => {
-  const e = read(EDITOR)
-  c.ok(e.includes('const GAIN_MAX = 2.0'), '光照增益上限 3.5 → 2.0')
-  c.ok(e.includes('normalizeIllumination(d, w, h, 0.5)'), '归一化强度 0.9 → 0.5')
-  c.ok(e.includes('Math.min(0.6, 0.15 + slider * 0.45)'), '锐化上限 1.65 → 0.6')
-  c.ok(e.includes('stretchPercentileGray(g, n, 0.02, 0.98)'), '分位拉伸回到保守区间')
+m.test('B3 破坏性参数已收敛（统一像素引擎护栏常量仍在，放宽即拦）', (c) => {
+  const p = read('src/lib/preset-pixels.ts')
+  c.ok(p.includes('PRESET_LUT_SIZE = 2048'), '色阶 LUT 须为 2048 项（降到 256 有量化误差）')
+  c.ok(p.includes('PRESET_PAPER_LO = 0.75'), '纸面峰搜索下沿 0.75（防墨峰误判洗白）')
+  c.ok(p.includes('PRESET_INK_PCT = 0.01'), '黑场取 p1（不得吃掉画面最暗 2% 当黑场）')
+  c.ok(p.includes('PRESET_MIN_SPAN = 0.08'), '黑场最小跨度防低对比除零过冲')
+  c.ok(p.includes('PRESET_SHARPEN_MAX = 0.45'), '锐化上限 0.45（D-231 克制原则）')
+  c.ok(p.includes('brighten: [0.95, 0.95]') && p.includes('bw: [1.25, 1.30]'), '四档 gamma 表须保留')
 })
 
 m.test('B4 黑白模式需二次确认，且 OCR 校验失败回退原图', (c) => {
@@ -112,7 +115,7 @@ m.test('B4 黑白模式需二次确认，且 OCR 校验失败回退原图', (c) 
   const s = read(IMG_SVC)
   c.ok(e.includes('黑白模式会丢失颜色'), '显式选黑白也要说清代价')
   c.ok(s.includes('一致性校验失败，回退原图'), '校验失败不得放行未经验证的处理图')
-  c.ok(s.includes('return { accept: false, verified: false'), 'catch 必须 fail-closed')
+  c.ok(/return \{\s*accept: false,\s*verified: false/.test(s), 'catch 必须 fail-closed')
 })
 
 m.test('B5 高清结果不覆盖原图', (c) => {

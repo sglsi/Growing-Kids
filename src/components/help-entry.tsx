@@ -20,7 +20,7 @@ export function openHelp(topic?: HelpTopic) {
 export function InlineHelpLink({ topic, label, className = '' }: { topic: HelpTopic; label: string; className?: string }) {
   return (
     <View className={`py-1 ${className}`} onClick={() => openHelp(topic)}>
-      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>{`${label} ›`}</Text>
+      <Text className="block text-sm" style={{ color: BRAND_TEXT }}>{`${label} ›`}</Text>
     </View>
   )
 }

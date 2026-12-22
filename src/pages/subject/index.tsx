@@ -907,9 +907,9 @@ export default function SubjectPage() {
     if (!item) return
     setSavingEdit(true)
     Taro.showLoading({ title: '保存中…', mask: true })
-    const asUpload = async (purpose: 'attach' | 'save') => (
+    const asUpload = async (purpose: 'attach' | 'save', opts?: { archiveTo: 'source' }) => (
       typeof result === 'string'
-        ? await uploadImage(result, { purpose })
+        ? await uploadImage(result, { purpose, ...(opts || {}) })
         : { key: result.key, url: result.url, thumb_key: result.thumb_key, timeline_id: undefined }
     )
     try {
@@ -923,13 +923,12 @@ export default function SubjectPage() {
       } else if (editorAction === 'enhance' || editorAction === 'auto') {
         // 智能高清 / 自动调正：结果另存为新图片，原图保留（见首页同款说明）
         // D-286（Option A）：整图另存为母卷/来源图（资料库条目），⛔ 不建普通题目条目
-        if (typeof result === 'string') {
-          const up = await uploadImage(result, { purpose: 'save', archiveTo: 'source' })
-          if (!up?.key) throw new Error('保存未生效，请重试')
-        } else {
+        const up = await asUpload('save', { archiveTo: 'source' })
+        if (!up?.key) throw new Error('保存未生效，请重试')
+        if (typeof result !== 'string') {
           const doc = await createLibrarySource({
-            file_key: result.key,
-            ...(result.thumb_key ? { thumb_key: result.thumb_key } : {}),
+            file_key: up.key,
+            ...(up.thumb_key ? { thumb_key: up.thumb_key } : {}),
           })
           if (!doc?.id) throw new Error('保存未生效，请重试')
         }
@@ -1290,7 +1289,7 @@ export default function SubjectPage() {
                 onConfirm={() => applyDocKeyword(docKeyword)}
               />
               {docKeyword ? (
-                <View className="block text-xs text-muted-foreground" onClick={() => applyDocKeyword('')}>清空</View>
+                <View className="block text-sm text-muted-foreground" onClick={() => applyDocKeyword('')}>清空</View>
               ) : null}
             </View>
             <View className="mt-2">
@@ -1323,17 +1322,17 @@ export default function SubjectPage() {
                   className="px-3 py-2 rounded-lg"
                   style={{ backgroundColor: activeFolder === 'root' ? '#e8efe0' : '#f3f4f0' }}
                 >
-                  <Text className="block text-xs text-foreground">全部资料</Text>
+                  <Text className="block text-sm text-foreground">全部资料</Text>
                 </View>
                 {folderPathOf(docFolders, activeFolder === 'root' ? null : activeFolder).map((f) => (
                   <View key={f.id} className="flex flex-row items-center">
-                    <Text className="block text-xs text-muted-foreground" style={{ padding: '0 4px' }}>›</Text>
+                    <Text className="block text-sm text-muted-foreground" style={{ padding: '0 4px' }}>›</Text>
                     <View
                       onClick={() => goDocFolder(f.id)}
                       className="px-3 py-2 rounded-lg"
                       style={{ backgroundColor: f.id === activeFolder ? '#e8efe0' : '#f3f4f0' }}
                     >
-                      <Text className="block text-xs text-foreground">{f.name}</Text>
+                      <Text className="block text-sm text-foreground">{f.name}</Text>
                     </View>
                   </View>
                 ))}
@@ -1344,14 +1343,14 @@ export default function SubjectPage() {
                 className="px-3 py-2 rounded-xl bg-brand-soft"
                 onClick={() => setFolderDialog({ mode: 'create', initial: '' })}
               >
-                <Text className="block text-xs text-brand-text">＋ 新建文件夹</Text>
+                <Text className="block text-sm text-brand-text">＋ 新建文件夹</Text>
               </View>
               {currentDocFolder && (
                 <View
                   className="px-3 py-2 rounded-xl bg-muted"
                   onClick={() => handleFolderActions(currentDocFolder)}
                 >
-                  <Text className="block text-xs text-foreground">管理当前目录</Text>
+                  <Text className="block text-sm text-foreground">管理当前目录</Text>
                 </View>
               )}
             </View>

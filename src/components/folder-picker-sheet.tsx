@@ -23,7 +23,7 @@ interface Props<T extends FolderNode> {
  *
  * 根目录（未归类）+ `folderTreeRows()` 树形缩进（`depth * 16`）；
  * 整页遮罩点击关闭，抽屉内 `stopPropagation`；底部让开 iOS 安全区（D-144）。
- * ⚠️ Taro 红线：交互元素用 View；字号不低于 text-xs。
+ * ⚠️ Taro 红线：交互元素用 View；字号不低于 text-sm。
  */
 export default function FolderPickerSheet<T extends FolderNode>({
   visible = true, title, folders, excludeId = null, busy = false, onPick, onCancel,

@@ -53,7 +53,7 @@ function ViewerTool({ icon, label, disabled, onClick }: {
   return (
     <View className="flex flex-col items-center" style={{ opacity: disabled ? 0.4 : 1 }} onClick={onClick}>
       {icon}
-      <Text style={{ color: '#fff', fontSize: 11, marginTop: 4 }}>{label}</Text>
+      <Text style={{ color: '#fff', fontSize: 12, marginTop: 4 }}>{label}</Text>
     </View>
   )
 }
@@ -144,7 +144,7 @@ export default function PagePreviewViewer({
               </SwiperItem>
             ))}
           </Swiper>
-          <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 11, textAlign: 'center', padding: '6px 0 2px' }}>
+          <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 12, textAlign: 'center', padding: '6px 0 2px' }}>
             {hint || DEFAULT_HINT}
           </Text>
           <View

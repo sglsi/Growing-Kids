@@ -4153,14 +4153,14 @@ export default function RecognizePage() {
               onRemoveFigure={handleAutoRemoveFigure}
             />
             {autoAllGroups.length > 0 ? (
-              <Text className="block text-xs text-muted-foreground mt-2 mb-2">
+              <Text className="block text-sm text-muted-foreground mt-2 mb-2">
                 已按框自动分题：点「存入收件箱」把每题框内图片存为一道题；识别文字随题保存、不在此展示，详情页点图片「识别」可直接查看
               </Text>
             ) : null}
           </>
         ) : (
           <Card className="rounded-2xl border-border p-4 mb-4">
-            <Text className="block text-xs text-muted-foreground mb-3">
+            <Text className="block text-sm text-muted-foreground mb-3">
               支持 PDF / Word(.docx) / TXT：先「导入」文档，再「识别题目」；识别结果自行确认后，自选是否存入收件箱
             </Text>
             {/* 页数上限提醒（2026-10-31）：PDF 链路固定走 PP-StructureV3（paddle），单页约 26 秒，

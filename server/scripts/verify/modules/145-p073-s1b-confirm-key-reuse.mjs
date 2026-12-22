@@ -171,8 +171,8 @@ m.test('B4 🔴 调用页收到 CropUploaded 时不得再 uploadImage（防二�
   // 首页/复习本的另存新图分支必须走归一器，不能偷偷再传一次
   for (const [f, label] of [[INDEX, '首页'], [SUBJECT, '复习本']]) {
     const s = read(f)
-    c.ok(/const asUpload = async \(purpose: 'attach' \| 'save'\)/.test(s), `${label} 须有统一归一器`)
-    c.ok(/await asUpload\('attach'\)/.test(s) && /await asUpload\('save'\)/.test(s),
+    c.ok(/const asUpload = async \(purpose: 'attach' \| 'save'[^)]*\)/.test(s), `${label} 须有统一归一器`)
+    c.ok(/await asUpload\('attach'\)/.test(s) && /await asUpload\('save'[^)]*\)/.test(s),
       `${label} 两个上传分支都要走归一器`)
     c.ok(/replaceTimelineImageByKey\(/.test(s), `${label} 原位替换须有 key 版本`)
   }
