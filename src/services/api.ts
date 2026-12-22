@@ -615,9 +615,12 @@ export interface TimelineContentPayload {
   question_label?: string
   /** D-285：隐藏 OCR 文本（自动分题按框入库时随题保存；不展示，供检索/「识别」直接取回） */
   ocr_text?: string
-  /** D-286：来源母卷引用（母卷在资料库不算题；拆出的题只引用它作来源/裁图源） */
+  /** D-286：来源母卷引用（旧数据：资料库 mother 条目 id；D-300 起新保存路径不再写） */
   source_doc_id?: string
+  /** D-300：母卷随题保存——母卷原图 key（只存一张，同一母卷拆出的多题共用；不建资料库条目） */
   source_image_key?: string
+  /** D-300：本题涉及的全部母卷来源页 key（按页序去重；跨页题链接多页，单页题仅一项） */
+  source_image_keys?: string[]
   /** P-034 §3.4：家长/孩子在「做错了」后选的错因（写入由 recordMistakeReason 负责） */
   error_analysis?: ErrorAnalysis
   /** P-034 §3.4：当时有多确信（可选，高信心错误优先纠正 M4） */

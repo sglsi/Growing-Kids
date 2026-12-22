@@ -244,9 +244,13 @@ m.test('C2 前端：快速录入/自动分题/编辑器/首页/学科页改存�
     /已保存到最近题目/.test(direct),
     'D-290：快速录入直存须补学科建档并提示「已保存到最近题目」')
   const save = rec.slice(rec.indexOf('const handleSave = async () =>'), rec.indexOf('const handleSaveImageDirect'))
-  c.ok(/createLibrarySource\(\{[\s\S]{0,200}file_key: srcKey/.test(save) &&
-    /source_doc_id: srcRef\.docId, source_image_key: srcRef\.key/.test(save),
-    '自动分题按框保存：先登记来源页母卷，每题 payload 带 source_doc_id/source_image_key（D-290 保留）')
+  // D-300 修订（思傅 2026-12-22）：分题母卷不再登记成资料库条目——母卷随题保存，
+  // 同一张母卷只存一张原图，拆出的每道题写 source_image_key / source_image_keys 链接它。
+  c.ok(!/createLibrarySource\(/.test(save) && !/source_doc_id/.test(save),
+    'D-300：自动分题按框保存不得再建资料库母卷 / 不再写 source_doc_id')
+  c.ok(/const sourceKeysByPage = new Map<number, string>\(\)/.test(save) &&
+    /source_image_key: srcKeys\[0\], source_image_keys: srcKeys/.test(save),
+    'D-300：自动分题每题写 source_image_key / source_image_keys（多题共用同一母卷 key）')
   const editor = stripComments(read(EDITOR))
   const edSave = editor.slice(editor.indexOf('const handleSave = async () =>'), editor.indexOf('const handleConfirm = async () =>'))
   c.ok(/createLibrarySource\(/.test(edSave) && !/createTimeline\(payload\)/.test(edSave) &&

@@ -91,6 +91,11 @@ export interface QuestionContent {
   error_analysis?: ErrorAnalysis
   /** P3：规范题号标签（如 "预习案·Ⅱ.汉译英 18"），收件箱唯一指认题目 */
   question_label?: string
+  /** D-300：母卷随题——母卷原图 key / 全部来源页 key（自动分题保存；只存一张，多题共用） */
+  source_image_key?: string | null
+  source_image_keys?: string[]
+  /** D-286：旧数据资料库母卷条目 id（仅兼容读取，新保存不写） */
+  source_doc_id?: string | null
   /** P2-18 艾宾浩斯复习阶段计数：已完成复习次数 */
   review_count?: number
   // ---------- 答案（思傅 2026-10-21）----------
@@ -239,6 +244,8 @@ export interface TimelineItem {
   question_inline_figure_urls?: (string | undefined)[]
   /** 答题卡/答案图签名 URL（来自 content.answer_images） */
   answer_image_urls?: string[]
+  /** D-300：母卷原图签名 URL（来自 content.source_image_keys / source_image_key；详情页核对原卷） */
+  source_image_urls?: string[]
   /** 答案附件（后端已补签名 URL / 缩略图 URL） */
   answer_attachments?: (AnswerAttachment & { url?: string; thumb_url?: string })[]
 }

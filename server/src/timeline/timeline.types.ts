@@ -93,11 +93,16 @@ export interface QuestionContent {
   ocr_text?: string
   /**
    * D-286：来源母卷引用（整图存资料库母卷，⛔ 不是题；拆出的题只引用它）。
-   * source_doc_id = library_docs.id（source=paper_source），source_image_key = 母卷原图 key。
+   * D-300：母卷改为随分题保存（不再建资料库条目）——新数据只写 source_image_key /
+   * source_image_keys（只存一张原图，同页/同题组的多道分题共用同一个 key）。
+   * source_doc_id 仅保留读取旧数据（旧版资料库 paper_source 条目 id），新代码不写。
    * content 是 jsonb 浅合并 ⇒ 免迁移；老数据无此字段。
    */
   source_doc_id?: string | null
+  /** D-300：母卷原图 key（= source_image_keys[0]，老数据/单页题兼容） */
   source_image_key?: string | null
+  /** D-300：本题涉及的母卷来源页 key 列表（分段/跨页题按分段页序去重；多题共用同一 key） */
+  source_image_keys?: string[]
   /** 层级：1=大题/父题，2=小题/子题 */
   level?: number
   /** 所属父题在识别结果数组中的下标；顶层题为 null */
@@ -188,6 +193,8 @@ export interface TimelineItemWithUrl extends TimelineItem {
   question_inline_figure_urls?: (string | undefined)[]
   /** 答题卡/答案图签名 URL（来自 content.answer_images） */
   answer_image_urls?: string[]
+  /** D-300：母卷原图签名 URL（来自 content.source_image_keys / source_image_key；详情页核对原卷） */
+  source_image_urls?: string[]
   /** 答案附件（已补签名 URL / 缩略图 URL） */
   answer_attachments?: (AnswerAttachment & { url?: string; thumb_url?: string })[]
 }

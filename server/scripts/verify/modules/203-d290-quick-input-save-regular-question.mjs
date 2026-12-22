@@ -94,18 +94,18 @@ m.test('A2 原图与优化处理后共用同一保存入口（编辑确认回填
     '快速录入编辑器不提供独立保存按钮（避免绕开「以图片形式保存」）')
 })
 
-m.test('B1 自动分题按框保存仍走母卷：先登记来源页母卷，每题带 source_doc_id/source_image_key', (c) => {
+m.test('B1 自动分题按框保存母卷随题（D-300 修订：不再建资料库条目，只存一张原图多题链接）', (c) => {
   const rec = code(RECOGNIZE)
   const autoStart = rec.indexOf("if (mode === 'auto') {")
   const autoEnd = rec.indexOf('const picked = drafts.filter', autoStart)
   c.ok(autoStart > 0 && autoEnd > autoStart, '必须存在 mode===\'auto\' 按框保存分支')
   const auto = autoStart > 0 && autoEnd > autoStart ? rec.slice(autoStart, autoEnd) : ''
-  c.ok(/const sourceRefByPage = new Map<number, \{ docId: string; key: string \}>\(\)/.test(auto),
-    '自动分题须按页登记母卷引用')
-  c.ok(/createLibrarySource\(\{[\s\S]{0,220}file_key: srcKey/.test(auto) && /name: `母卷 · /.test(auto),
-    '自动分题须 createLibrarySource 建母卷（资料库条目，不算题）')
-  c.ok(/source_doc_id: srcRef\.docId, source_image_key: srcRef\.key/.test(auto),
-    '自动分题每题 payload 须引用母卷 source_doc_id/source_image_key')
+  c.ok(/const sourceKeysByPage = new Map<number, string>\(\)/.test(auto),
+    'D-300：自动分题须按来源页记母卷原图 key（同一页只记一个 key，多题复用）')
+  c.ok(!/createLibrarySource\(/.test(auto) && !/source_doc_id/.test(auto),
+    'D-300：自动分题不得再 createLibrarySource / 写 source_doc_id（资料库不出现母卷）')
+  c.ok(/source_image_key: srcKeys\[0\], source_image_keys: srcKeys/.test(auto),
+    'D-300：每题 payload 须带 source_image_key / source_image_keys（母卷与分题强关联）')
   c.ok(/createTimelineBatch\(payloads\)/.test(auto) && /已存入收件箱/.test(auto),
     '自动分题仍把拆出的题目批量存入收件箱（列表显示的是分题而非母卷）')
   c.ok(!/uploadImage\(paperImage, \{ purpose: 'save', archiveTo: 'source' \}\)/.test(rec),

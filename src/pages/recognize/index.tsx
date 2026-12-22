@@ -44,7 +44,7 @@ import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-p
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import {
   fetchSubjects, recognizePaper, recognizeAutoSplit, recognizeSeparate,
-  recognizeDocumentByUrl, uploadFile, uploadImage, createLibrarySource, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
+  recognizeDocumentByUrl, uploadFile, uploadImage, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
   recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
   cropBoxHighRes,
   warmupOcr, warmupQuiet,
@@ -2852,12 +2852,14 @@ export default function RecognizePage() {
         setSaving(true)
         try {
           const cropKeys: string[] = []
-          // 🔴 D-286（Option A）：整张来源图存为「母卷」（资料库 paper_source 条目，不算题），
-          //    拆出的每道题只引用母卷（source_doc_id / source_image_key）。同一页只登记一次。
-          const sourceRefByPage = new Map<number, { docId: string; key: string }>()
+          // 🔴 D-300（思傅 2026-12-22）：母卷不再存成资料库条目——本意是母卷随分题保存（强关联），
+          //    一道母卷拆出的多题共用同一张原图 key（只存一张，其余题目引用它），方便后期核对原卷。
+          //    这里只收来源页的 file_key（同一页一次保存只记一个 key，多题复用）；
+          //    不再 createLibrarySource / 不再写 source_doc_id（资料库不出现母卷）。
+          const sourceKeysByPage = new Map<number, string>()
           for (const g of pickedGroups) {
-            // D-293：本题涉及的全部来源页（跨栏 1 页 / 跨页多页；按分段顺序去重）都登记母卷，
-            // 题图按分段框逐段裁出并纵向拼接；主来源引用首段所在页。
+            // D-293：本题涉及的全部来源页（跨栏 1 页 / 跨页多页；按分段顺序去重）都核对来源就绪并记 key，
+            // 题图按分段框逐段裁出并纵向拼接；来源引用按分段页序记录到 source_image_keys。
             const segPages: number[] = []
             for (const s of g.segments) if (!segPages.includes(s.page_index)) segPages.push(s.page_index)
             if (!segPages.length) segPages.push(0)
@@ -2867,16 +2869,7 @@ export default function RecognizePage() {
               const srcUrl = pageInfo?.sourceUrl || (pageNo === 0 ? autoSourceUrl : '')
               const srcKey = pageInfo?.sourceKey || ''
               if (!pageDim || !srcUrl) throw new Error('来源图未就绪，请重新分题后再试')
-              if (srcKey && !sourceRefByPage.has(pageNo)) {
-                const doc = await createLibrarySource({
-                  file_key: srcKey,
-                  name: `母卷 · ${new Date().toISOString().slice(0, 10)} 第${pageNo + 1}页`,
-                  ...(pageDim.w ? { width: pageDim.w } : {}),
-                  ...(pageDim.h ? { height: pageDim.h } : {}),
-                  mime_type: 'image/webp',
-                })
-                if (doc?.id) sourceRefByPage.set(pageNo, { docId: doc.id, key: srcKey })
-              }
+              if (srcKey && !sourceKeysByPage.has(pageNo)) sourceKeysByPage.set(pageNo, srcKey)
             }
             const { crop } = await cropAutoGroupOnce(g)
             cropKeys.push(crop.key)
@@ -2890,9 +2883,18 @@ export default function RecognizePage() {
               : [...new Set(
                   g.members.map((i) => String(drafts[i]?.question_content || '').trim()).filter(Boolean),
                 )].join('\n')
-            const pageNoRaw = Number(g.segments[0]?.page_index ?? d?.page_index ?? 0)
-            const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
-            const srcRef = sourceRefByPage.get(pageNo)
+            // D-300：本题全部来源页的母卷 key（按分段顺序去重；跨页题链接多页，单页题只一个）
+            const srcKeys: string[] = []
+            for (const s of g.segments) {
+              const k = sourceKeysByPage.get(s.page_index)
+              if (k && !srcKeys.includes(k)) srcKeys.push(k)
+            }
+            if (!srcKeys.length) {
+              const pageNoRaw = Number(g.segments[0]?.page_index ?? d?.page_index ?? 0)
+              const pageNo = Number.isFinite(pageNoRaw) && pageNoRaw >= 0 ? Math.floor(pageNoRaw) : 0
+              const k = sourceKeysByPage.get(pageNo)
+              if (k) srcKeys.push(k)
+            }
             // D-298：本题手绘框选的图形追加在题图之后（题图在前、图形按添加顺序在后）
             const figureKeys = (d?.auto_figures || [])
               .map((f) => f?.key)
@@ -2913,8 +2915,8 @@ export default function RecognizePage() {
                 figure_mode: 'whole' as const,
                 question_inline_figures: [],
                 ocr_text: ocrText,
-                // D-286：引用母卷（整图在资料库，不算题）
-                ...(srcRef ? { source_doc_id: srcRef.docId, source_image_key: srcRef.key } : {}),
+                // D-300：母卷随题（同一母卷只存一张原图，拆出的题都链接到它；不建资料库条目）
+                ...(srcKeys.length ? { source_image_key: srcKeys[0], source_image_keys: srcKeys } : {}),
                 level: 1,
                 parent_index: null,
                 stem: '',

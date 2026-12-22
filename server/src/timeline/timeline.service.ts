@@ -292,6 +292,14 @@ export class TimelineService {
         if (Array.isArray(aImgs) && aImgs.length) {
           enriched.answer_image_urls = await Promise.all(aImgs.map((k) => this.storageService.getPublicUrl(k)))
         }
+        // D-300：母卷随题——来源页 key 逐个签成 URL（详情页「核对原卷」）；老数据仅有 source_image_key 也兼容
+        const rawSrcKeys = Array.isArray(it.content?.source_image_keys) && it.content.source_image_keys.length
+          ? it.content.source_image_keys
+          : (it.content?.source_image_key ? [it.content.source_image_key] : [])
+        const srcKeys = Array.from(new Set(rawSrcKeys.filter((k): k is string => typeof k === 'string' && !!k)))
+        if (srcKeys.length) {
+          enriched.source_image_urls = await Promise.all(srcKeys.map((k) => this.storageService.getPublicUrl(k)))
+        }
         // 答案附件（图片 / 文档 / 文本）：逐个补签名 URL，前端直接渲染即可
         const atts = it.content?.answer_attachments
         if (Array.isArray(atts) && atts.length) {
@@ -886,9 +894,17 @@ export class TimelineService {
         ...(typeof c.raw_ocr_text === 'string' && c.raw_ocr_text ? { raw_ocr_text: c.raw_ocr_text } : {}),
         // D-285：自动分题按框入库时随题保存的隐藏 OCR 文本（供检索 + 详情页「识别」直接取回）
         ...(typeof c.ocr_text === 'string' && c.ocr_text ? { ocr_text: c.ocr_text } : {}),
-        // D-286：来源母卷引用（母卷存资料库不算题，拆出的题只引用它作来源/裁图源）
+        // D-286：来源母卷引用（母卷不算题，拆出的题只引用它作来源/裁图源）
+        // D-300：新数据母卷随题（只写 source_image_key / source_image_keys，不再建资料库条目）；
+        //        source_doc_id 仅兼容旧数据读取，新保存路径不传。
         ...(typeof c.source_doc_id === 'string' && c.source_doc_id ? { source_doc_id: c.source_doc_id } : {}),
         ...(typeof c.source_image_key === 'string' && c.source_image_key ? { source_image_key: c.source_image_key } : {}),
+        ...(Array.isArray(c.source_image_keys)
+          ? (() => {
+            const keys = Array.from(new Set(c.source_image_keys.filter((k): k is string => typeof k === 'string' && !!k)))
+            return keys.length ? { source_image_keys: keys } : {}
+          })()
+          : {}),
         level: typeof c.level === 'number' ? c.level : null,
         parent_index: c.parent_index ?? null,
         stem: c.stem || '',

@@ -1383,6 +1383,31 @@ export default function DetailPage() {
             </View>
           ) : null}
         </View>
+        {/* D-300：母卷随题（自动分题保存在题目上，不再进资料库）——核对原卷入口：
+            裁剪不贴合或文字核对有误时，随时对照原始整页照片（多页题列出全部来源页）。 */}
+        {item?.source_image_urls?.length ? (
+          <View
+            className="rounded-xl border border-border px-3 py-2 mb-4 flex flex-row items-center justify-between gap-2"
+            style={{ backgroundColor: '#FCFBF8' }}
+          >
+            <View className="flex-1 min-w-0">
+              <Text className="block text-xs font-medium text-foreground">母卷（原卷）</Text>
+              <Text className="block text-xs text-muted-foreground">裁剪不贴合或文字有误时，可对照原卷核对</Text>
+            </View>
+            <View
+              className="px-3 rounded-lg"
+              style={{ backgroundColor: 'rgba(16, 185, 129,0.08)', paddingTop: 4, paddingBottom: 4 }}
+              onClick={() => {
+                const urls = item.source_image_urls || []
+                if (urls.length) void Taro.previewImage({ current: urls[0], urls })
+              }}
+            >
+              <Text className="block text-xs" style={{ color: BRAND_TEXT }}>
+                看原卷{item.source_image_urls.length > 1 ? `（${item.source_image_urls.length} 页）` : ''}
+              </Text>
+            </View>
+          </View>
+        ) : null}
         {item?.question_image_urls?.length ? (
           <View className="mb-4">
             <View className="flex flex-row items-center justify-between mb-2">
