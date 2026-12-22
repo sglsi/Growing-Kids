@@ -973,11 +973,11 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
                       }}
                       style={{
                         position: 'absolute',
-                        right: -6,
-                        top: -6,
-                        width: 20,
-                        height: 20,
-                        borderRadius: 10,
+                        right: -8,
+                        top: -8,
+                        width: 28,
+                        height: 28,
+                        borderRadius: 999,
                         display: 'flex',
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -985,7 +985,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
                         backgroundColor: DANGER,
                       }}
                     >
-                      <Text className="block" style={{ fontSize: 12, lineHeight: '18px', color: '#fff', fontWeight: 600 }}>
+                      <Text className="block" style={{ fontSize: 14, lineHeight: '22px', color: '#fff', fontWeight: 600 }}>
                         ×
                       </Text>
                     </View>

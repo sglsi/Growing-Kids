@@ -235,8 +235,9 @@ m.test('A3 recognize：看板接线 / 旧裁剪 OCR 面板移除 / 存入区域 
     && /const handleSplitRenameQuestion = \(qid: number\) =>/.test(r),
     '看板各回调处理函数须齐全')
   c.ok(/kind === 'figure'[\s\S]{0,1600}cropBoxHighRes\(\{ image_url: page\.url, box: rect, temp: true \}\)/.test(r)
-    && /splitFigureSeqRef\.current\[seqKey\]/.test(r) && /调整后的图形裁图失败/.test(r),
-    '图形调整须重裁 temp 并序号防乱序、失败回退')
+    && /splitFigureSeqRef\.current\[seqKey\]/.test(r) && /title: '图形重新裁剪失败'/.test(r)
+    && /if \(res2\.confirm\) handleSplitAdjustRegion\(qid, 'figure', index, box\)/.test(r),
+    '图形调整须重裁 temp 并序号防乱序、失败回退并可重试')
   c.ok(/splitQuestions\.length >= MAX_SPLIT_QUESTIONS/.test(r) && /list\.length >= MAX_SPLIT_SEGMENTS/.test(r) && /q\.figures\.length >= MAX_SPLIT_FIGURES/.test(r), '加题/补框/加图形须校验上限')
   c.ok(/Taro\.showModal\(\{[\s\S]{0,300}editable: true/.test(r) && /placeholderText:\s*'如 3 或 一6；留空 = 不设题号'/.test(r), '改题号须弹可编辑输入（留空 = 不设题号）')
   // 题号提取 → 存入区域

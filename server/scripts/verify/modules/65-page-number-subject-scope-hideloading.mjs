@@ -44,7 +44,7 @@ m.test('A2 答案选资料默认只看本科目，可一键切全部', (c) => {
   const p = read(PICKER)
   c.ok(/subjectId\?: string \| null/.test(p), '资料选择器须接受 subjectId')
   c.ok(/setScope\(subjectId \? 'subject' : 'all'\)/.test(p), '未归类的题目不显示筛选条（恒为全部）')
-  c.ok(/scope === 'subject'/.test(p) && /fetchLibrary\(\{ pageSize: 100, subjectId:/.test(p),
+  c.ok(/scope === 'subject'/.test(p) && /fetchLibrary\(\{[\s\S]{0,80}pageSize: 100,[\s\S]{0,80}subjectId:/.test(p),
     '本科目范围须走服务端 subject_id 过滤（不是前端截断）')
   c.ok(/仅\{subjectName \|\| '本科目'\}/.test(p) && /全部资料/.test(p), '须有「仅X / 全部资料」切换')
   c.ok(/visible && !prevVisibleRef\.current/.test(p), '每次打开都要回到本科目，不延续上次的「全部」')

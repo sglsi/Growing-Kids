@@ -101,8 +101,12 @@ m.test('A5 裁剪卡死：手势同步起手 + 帧节流 + 强制退出通道', 
   c.ok(/const begin = \(\) => \{[\s\S]{0,900}\}\s*begin\(\)/.test(s), '手势须同步起手，不能只在测量回调里设 dragRef')
   c.ok(/layerMeasuredRef/.test(s), '触摸层矩形须缓存，避免每次 touchstart 都发 SelectorQuery')
   c.ok(/lastMoveTsRef/.test(s), '拖动帧须节流，防高频 setState 压死渲染层')
+  const exitAt = s.indexOf('const handleForceExit = () => {')
+  const exitBody = exitAt >= 0 ? s.slice(exitAt, exitAt + 2400) : ''
+  const exitLoad = exitBody.indexOf('hideLoadingSafe()')
+  const exitCancel = exitBody.indexOf('onCancel()')
   c.ok(
-    /const handleForceExit = \(\) => \{[\s\S]{0,500}hideLoadingSafe\(\)[\s\S]{0,500}onCancel\(\)/.test(s),
+    exitAt >= 0 && exitLoad >= 0 && exitCancel > exitLoad && /setBusy\(false\)|setAiBusy\(false\)/.test(exitBody),
     '须有强制退出通道：先收 loading 与忙态再关闭（busy 卡住时也能出来）',
   )
   c.ok(/onClick=\{handleForceExit\}/.test(s), '顶部「退出」须绑定强制退出')

@@ -72,10 +72,11 @@ m.test('C4 离线：独立侧车 + 低峰 + 并发1 + 预算 + 失败上限', (c
 m.test('C5 回写：校对文本才展示，机器 OCR 文本前端零渲染', (c) => {
   const types = read('src/types/index.ts')
   c.ok(/ocr_status\?: 'pending' \| 'indexed' \| 'failed' \| 'skipped'/.test(types), '前端类型须带 ocr_status')
-  c.ok(!/ocr_text\??:/.test(types), 'LibraryDoc 不得把 ocr_text 暴露到前端')
+  c.ok(!/(?<![A-Za-z0-9_])ocr_text\??:/.test(types), 'LibraryDoc 不得把 ocr_text 暴露到前端（raw_ocr_text 是合法快照字段）')
   const lib = read('src/pages/library/index.tsx')
-  c.ok(/内容由机器识别，仅供检索；如需准确文字请用识别功能校对/.test(lib), '机器索引状态须如实说明且指明校对路径')
-  c.ok(/内容已按你校对的结果建立检索/.test(lib), '校对版本须给出可区分状态')
+  // D-279：资料库改为后台自动建索引，列表不再展示手动索引提示（原 contentIndexHint 文案已移除）
+  c.ok(!/contentIndexHint/.test(lib), '列表不再展示手动索引提示（后台自动完成）')
+  c.ok(/canBuildIndex/.test(read('src/utils/library-index-entry.ts')), '索引入口纯函数保留（旧版/运维兼容）')
   const api = read('src/services/api.ts')
   c.ok(/\/api\/library\/\$\{encodeURIComponent\(id\)\}\/ocr-reviewed/.test(api), '须有校对回写接口')
   const rec = read('src/pages/recognize/index.tsx')

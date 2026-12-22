@@ -41,7 +41,7 @@ m.test('A2 确定裁剪：先记录应用框（含叠加），再重置 crop 为
   const ed = read(EDITOR)
   const at = ed.indexOf('const handleConfirmCrop = async () =>')
   c.ok(at >= 0, '须有 handleConfirmCrop')
-  const body = ed.slice(at, at + 1600)
+  const body = ed.slice(at, at + 3000)
   const recordAt = body.indexOf('highResBoxRef.current =')
   const resetAt = body.indexOf('setCrop({ x: 0, y: 0, w: 1, h: 1 })')
   c.ok(recordAt >= 0, '确定裁剪须记录本次应用的框')

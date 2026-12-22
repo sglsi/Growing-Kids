@@ -1150,7 +1150,19 @@ export default function RecognizePage() {
               }
             : d
         )))
-        Taro.showToast({ title: '调整后的图形裁图失败，请再拖一次重试', icon: 'none' })
+        // D-304：拖后重裁失败不仅提示，还给「重试」入口（按刚调整的框重新裁一次）
+        Taro.showModal({
+          title: '图形重新裁剪失败',
+          content: '已恢复原来的框和图片。要按刚调整的框重新裁剪吗？',
+          confirmText: '重试',
+          cancelText: '取消',
+        })
+          .then((res2) => {
+            if (res2.confirm) handleAutoAdjustFigure(gi, figureIndex, box)
+          })
+          .catch((err) => {
+            console.warn('[auto] 图形重试提示弹窗失败', err)
+          })
       }
     })()
   }
@@ -2269,7 +2281,19 @@ export default function RecognizePage() {
                 }
               : x)),
           )
-          Taro.showToast({ title: '调整后的图形裁图失败，请再拖一次重试', icon: 'none' })
+          // D-304：拖后重裁失败给出「重试」入口（按刚调整的框重新裁一次）
+          Taro.showModal({
+            title: '图形重新裁剪失败',
+            content: '已恢复原来的框和图片。要按刚调整的框重新裁剪吗？',
+            confirmText: '重试',
+            cancelText: '取消',
+          })
+            .then((res2) => {
+              if (res2.confirm) handleSplitAdjustRegion(qid, 'figure', index, box)
+            })
+            .catch((err) => {
+              console.warn('[split] 图形重试提示弹窗失败', err)
+            })
         }
       })()
       return

@@ -69,11 +69,25 @@ function loadEntryModule(taroStub) {
   js = js
     .replace(/require\("@tarojs\/taro"\)/g, 'globalThis.__TARO_STUB__')
     .replace(/require\("@\/utils\/url"\)/g, 'globalThis.__URL_STUB__')
+    .replace(/require\("@\/lib\/image-measure"\)/g, 'globalThis.__MEASURE_STUB__')
   // TS 的 `import Taro from …` 在 CJS 下编译成 `taro_1.default.xxx`
   // ⇒ 桩必须自带 default 指向自己，否则 getImageInfo 是 undefined 直接抛
   globalThis.__TARO_STUB__ = Object.assign(taroStub, { default: taroStub })
   globalThis.__URL_STUB__ = {
     isRemoteImageUrl: (p) => /^https?:\/\//i.test(p) && !/^http:\/\/tmp\//i.test(p),
+  }
+  // D-229：image-entry 经 tryMeasureImageSize 量尺寸（webp 兼容）；测试桩转调 taro stub
+  globalThis.__MEASURE_STUB__ = {
+    tryMeasureImageSize: async (src) => {
+      try {
+        const info = await taroStub.getImageInfo({ src })
+        const width = Number(info?.width) || 0
+        const height = Number(info?.height) || 0
+        return width > 0 && height > 0 ? { width, height } : null
+      } catch {
+        return null
+      }
+    },
   }
   fs.mkdirSync(OUT, { recursive: true })
   const file = path.join(OUT, `image-entry-${Date.now()}-${Math.random().toString(36).slice(2)}.cjs`)

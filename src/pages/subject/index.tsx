@@ -487,10 +487,11 @@ export default function SubjectPage() {
 
   /** D-274 P2：删除文件夹——确认文案与资料库一致；里面的内容提升到上一级，不删文件 */
   const handleFolderDelete = async (f: DocumentFolder) => {
-    const ok = await Taro.showModal({
-      title: '删除文件夹',
-      content: `「${f.name}」里的资料和子文件夹会移到上一级，不会删除文件。`,
-    }).then((r) => !!r.confirm).catch(() => false)
+    const ok = await confirmDelete(1, '个文件夹', {
+      labels: [f.name],
+      detail: '里面的成品会移到上一级，不会删除文件。',
+      reversible: true,
+    })
     if (!ok) return
     setDocsBusy(true)
     try {

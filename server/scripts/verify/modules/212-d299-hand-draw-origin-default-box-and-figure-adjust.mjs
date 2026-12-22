@@ -187,7 +187,9 @@ m.test('A3 recognize：handleAutoAdjustFigure 重裁新框（乐观写回 / 序�
     '裁图成功须替换该图形的 key / url（框与图配套）')
   c.ok(/const committed = figureCommittedRef\.current\[commitKey\]\s*\n\s*const fallback = committed && committed\.key === cur\.key \? committed : \{ box: cur\.box, key: cur\.key, url: cur\.url \}/.test(body),
     '裁图失败须回退到上次已裁成的框与图（key 一致才用缓存）')
-  c.ok(/调整后的图形裁图失败，请再拖一次重试/.test(body), '裁图失败须提示重试')
+  c.ok(/title: '图形重新裁剪失败'/.test(body) && /confirmText: '重试'/.test(body)
+    && /if \(res2\.confirm\) handleAutoAdjustFigure\(gi, figureIndex, box\)/.test(body),
+    '裁图失败须给出可重试的提示（重试按刚调整的框重新裁）')
   c.ok(!/recognizeAutoSplit|runAutoSplit/.test(body) && !/question_image_keys/.test(body),
     '调整图形不得重跑识别、不改题图 / 隐藏文字')
   const rs = r.indexOf('const handleAutoRemoveFigure = (gi: number, figureIndex: number) => {')
