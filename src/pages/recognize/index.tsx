@@ -33,22 +33,29 @@ import { collectDocxImages, dedupeImageKeys } from '@/lib/recognize-image-keys'
 import { planEditorFlowSwitch, planModeTabCarry, type FlowMode, type EditorFlowSlot } from '@/lib/recognize-mode-handoff'
 // D-281：「自动分题」页分题框分组（纯函数）；D-283：叠加层坐标/换算统一到同一真源；D-293：分段框
 import {
-  buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects, rect01ToBox, boxToRect01, circledNumber,
+  buildDraftBoxGroups, segmentsCropKey, segmentsToCropRects, rect01ToBox, circledNumber,
   ocrTextForSegments, fitAdjustedBox, boxToCropRect,
-  type AutoFigure, type BoxRect, type DraftBoxGroup, type BoxSegment,
+  type AutoFigure, type BoxRect, type DraftBoxGroup, type BoxSegment, type OcrTextRegion, type PageDim,
 } from '@/lib/question-box-groups'
+// D-303 / P-143：题答分传按题号存储框选区域（题目/答案/图形 + 隐藏文字纯函数）
+import {
+  createSplitQuestion, upsertSplitRegionSeeds, adjustSplitRegion, addSplitRegionSegment, attachSplitFigure,
+  removeSplitRegion, rescaleSplitQuestionPage, summarizeSplitQuestions, recalcSplitQuestionText, splitQuestionPageIndexes,
+  MIN_SPLIT_BOX, MAX_SPLIT_QUESTIONS, MAX_SPLIT_SEGMENTS, MAX_SPLIT_FIGURES,
+  type SplitQuestion, type SplitRegionKind, type SplitRegionSeed,
+} from '@/lib/split-regions'
 import { CheckDot } from '@/components/selection-bar'
 import AutoSplitBoard, { type AutoGroupAction } from '@/components/auto-split-board'
+import SplitRegionBoard from '@/components/split-region-board'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
-import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import {
   fetchSubjects, recognizePaper, recognizeAutoSplit, recognizeSeparate,
   recognizeDocumentByUrl, uploadFile, uploadImage, saveQuestionAsImage, exportRecognizedDocx, createTimelineBatch, markLibraryOcrReviewed,
-  recropWrongBlock, ocrPage, exportBoardDocx, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
+  recropWrongBlock, ocrPage, diagnoseOcr, fetchDocPages, fetchDocxImagePages,
   cropBoxHighRes,
   warmupOcr, warmupQuiet,
-  type Subject, type RecognizeResult, type LibraryDoc, type ImageAction, type WrongBlockSummary, type PageTextSegment, type BoardExportItem, type CreateTimelinePayload, type PageFigure, type CropUploaded, type AutoSplitRegion,
+  type Subject, type RecognizeResult, type LibraryDoc, type ImageAction, type WrongBlockSummary, type PageTextSegment, type CreateTimelinePayload, type PageFigure, type CropUploaded, type AutoSplitRegion,
 } from '@/services/api'
 import { openStorageFile } from '@/services/net'
 import { isJobAborted } from '@/services/jobs'
@@ -56,8 +63,6 @@ import { nudgeLoginIfAnonymous } from '@/services/auth'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, INK } from '@/lib/theme'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
-// P-014 / D-017：录入侧引导（前端镜像，与 server/src/shared/input-guard.ts 逐字一致）
-import { guardQuestionInput } from '@/constants/input-guard'
 // P-031：按题号定位候选框（零依赖纯函数，可离线实证）
 import {
   parseSeqSpec,
@@ -98,39 +103,7 @@ interface Draft extends RecognizeResult {
   auto_figures?: AutoFigure[]
 }
 
-// ---------- #150 人工辅助错题整理（替代 split 自动识别的主流程） ----------
-
-/**
- * 题目卡片的一道题：文本 + 裁剪图 + **该题自己的 OCR 段落**。
- *
- * ⭐ 思傅 2026-10-20 定的流程：**先裁剪题目，再对裁剪出的内容做 OCR**。
- *   文本与图片同挂在「这一道题」上——文字不再是整页流水账里摘出来的孤儿，
- *   选文字即选本题，从根上消灭「图文分家」。
- */
-interface BoardEntry {
-  id: number
-  text: string
-  images: { url: string; key: string }[]
-  /**
-   * P-031：解答区裁剪图（保存时挂 `content.answer_images`）。
-   * 可选：既有构造点不必全部改，读取侧一律 `?? []`。
-   */
-  answerImages?: { url: string; key: string }[]
-  /**
-   * 印刷题号（D-085）：按题号提取时用户输入的号，入库写 `content.question_label`。
-   * 没有它，详情页「答案添加」的按题号定位找不到号，只能靠缩略图手工找页。
-   * 分节模式存「一6」这样的组合，与文档导入的题号口径一致。
-   */
-  questionLabel?: string
-  /** 本题（首图）OCR 出的段落 */
-  segments: PageTextSegment[]
-  /** idle=未识别 | busy=识别中 | done=已识别 | error=识别失败 */
-  ocr: 'idle' | 'busy' | 'done' | 'error'
-  /** 识别失败原因 */
-  err?: string
-  /** 上次使用的识别模式（失败重试沿用） */
-  lastMode?: 'fast' | 'precise'
-}
+// ---------- #150 人工辅助（D-303：题答分传改为按题号存储框选区域，见 lib/split-regions） ----------
 
 /** 一个来源页：上传的页面图（整页识别后 url 换成摆正图，作为展示/裁剪基准） */
 interface BoardPage {
@@ -155,9 +128,11 @@ interface BoardPage {
   figures?: PageFigure[]
   /** 图形块是否已尝试补全（避免用户反复点） */
   figTried?: boolean
+  /** D-300：本页母卷原图 file_key（保存时写入 source_image_key / source_image_keys，不建资料库条目） */
+  sourceKey?: string
 }
 
-/** P-031：按题号提取的一行——题号、是否定位到、候选框、已裁出的图 */
+/** P-031：按题号提取的一行——题号、是否定位到、候选框（D-303 起只存区域框，不再裁图） */
 interface SeqRow {
   label: number
   /** 方案 A 分节号（'一'~'十'）；null/缺省 = 无分节普通题 */
@@ -165,14 +140,6 @@ interface SeqRow {
   located: boolean
   stemRect: Rect01
   answerRect: Rect01 | null
-  stem?: { key: string; url: string }
-  answer?: { key: string; url: string }
-  /**
-   * 补充裁剪图（思傅 2026-11-17）：跨 2~3 栏 / 跨 2 页的题，一个矩形框不住，
-   * 需要再裁几块补进同一题。这些图与 stem 一起进 `content.question_images`，顺序即裁剪顺序。
-   * 存在这里而不是把 stem 改成数组，是为了老逻辑（stem 单张、解答单张）逐字不变。
-   */
-  extra?: { key: string; url: string }[]
 }
 
 /** 人工整理流程的上限（防滥用 + 控导出体积） */
@@ -185,12 +152,10 @@ const MAX_AUTO_PAGES = 9
  */
 const MAX_WORD_BOARD_PAGES = 60
 const WORD_BATCH_SIZE = 9
-const MAX_BOARD_ENTRIES = 30
-const MAX_ENTRY_IMAGES = 9
 
 /** D-125 操作草稿：字段一改必须 bump 版本（旧草稿自动作废，避免半新半旧的数据打崩页面） */
 const RECOG_DRAFT_KEY = 'recognize'
-const RECOG_DRAFT_V = 1
+const RECOG_DRAFT_V = 2
 
 /**
  * D-283 / P-124（多图/多页 page_index）：自动分题页的一页来源。
@@ -221,7 +186,8 @@ interface RecogDraft {
   docName: string
   docUrl: string
   boardPages: BoardPage[]
-  board: BoardEntry[]
+  /** D-303：题答分传按题号存储的框选区域（题目/答案/图形/隐藏文字） */
+  splitQuestions: SplitQuestion[]
   activePage: number
   /** D-281：自动分题页的本机照片 / 页尺寸 / 来源图 URL（可选，兼容旧草稿） */
   autoImage?: string
@@ -234,12 +200,25 @@ interface RecogDraft {
   autoRegions?: AutoSplitRegion[]
 }
 
+/** D-303：把各页 OCR 段落拼成隐藏文字重划用的文本行（页像素框 + 页下标） */
+function boardPageRegions(pages: BoardPage[]): OcrTextRegion[] {
+  const out: OcrTextRegion[] = []
+  pages.forEach((p, pi) => {
+    for (const seg of p.segments || []) {
+      const text = String(seg?.text || '').trim()
+      if (!text || !seg?.box) continue
+      out.push({ text, box: seg.box, page_index: pi })
+    }
+  })
+  return out
+}
+
 /** 草稿里有没有"值得恢复"的实质内容（空壳不恢复，免得每次进来都弹提示条） */
 function draftHasContent(d: RecogDraft): boolean {
   if (d.paperImage || d.docUrl || d.autoImage || (d.autoPages || []).length) return true
   if ((d.drafts || []).length > 0) return true
   if ((d.boardPages || []).length > 0) return true
-  return (d.board || []).some((e) => !!e.text?.trim() || (e.images?.length ?? 0) > 0 || (e.answerImages?.length ?? 0) > 0)
+  return (d.splitQuestions || []).length > 0
 }
 
 export default function RecognizePage() {
@@ -341,9 +320,6 @@ export default function RecognizePage() {
   const autoPage = autoCurPage?.page
   /** 当前页上传后得到的来源图公网 URL（裁出本题题图 / 看大图调用 crop-box 用） */
   const autoSourceUrl = autoCurPage?.sourceUrl || ''
-  /** P-040/D-119：文字/解答降为次要——OCR 面板默认收起，用户主动展开才占屏 */
-  const [expandedOcrEntries, setExpandedOcrEntries] = useState<Record<number, boolean>>({})
-  const [pageOcrExpanded, setPageOcrExpanded] = useState(false)
   const [questionImage, setQuestionImage] = useState('')
   const [answerImage, setAnswerImage] = useState('')
   const [docFile, setDocFile] = useState('')
@@ -369,7 +345,6 @@ export default function RecognizePage() {
   const [seqRows, setSeqRows] = useState<SeqRow[]>([])
   /** 本次定位时本页实际识别到的题号（用于解释「为什么第 N 题没定位」） */
   const [seqDetected, setSeqDetected] = useState<number[]>([])
-  const [seqCropping, setSeqCropping] = useState<{ idx: number; kind: 'stem' | 'answer' | 'extra' } | null>(null)
   const [seqBusy, setSeqBusy] = useState(false)
   /** P-031 r4：正在补全图形（精准模式跑版面分析，较慢，独立于定位本身的忙碌态） */
   const [figBusy, setFigBusy] = useState(false)
@@ -444,28 +419,22 @@ export default function RecognizePage() {
       setBoardScrollLeft(want)
     })
   }
-  const [board, setBoard] = useState<BoardEntry[]>([])
+  const [splitQuestions, setSplitQuestions] = useState<SplitQuestion[]>([])
   const [boardBusy, setBoardBusy] = useState(false)
   /** P-068：Word 分批续加游标（doc + 下一张序号）；其它来源/保存后清空 */
   const [wordBatch, setWordBatch] = useState<{ doc: LibraryDoc; total: number; next: number } | null>(null)
-  /**
-   * 页内裁剪编辑器（D-082）：
-   *  - `entryIdx >= 0`：裁出的图进指定题（补图 / 裁答案）；
-   *  - `entryIdx < 0`：**新建一题**再放图——思傅 2026-11-17 报「多图时后一张裁完
-   *    把前面裁的题覆盖」，根因就是所有页都往同一道题里塞。现在一次裁剪任务默认一题。
-   */
-  const [cropEditor, setCropEditor] = useState<{
-    src: string
-    entryIdx: number
-    kind: 'stem' | 'answer' | 'extra'
-  } | null>(null)
-  // 题目卡里点开已裁剪的图 → 编辑器（思傅 2026-10-21：支持裁剪/旋转/灰度/高清等）
-  const [editImg, setEditImg] = useState<{ entryIdx: number; imgIdx: number; url: string } | null>(null)
-  // 来源页点开大图 → 编辑器（思傅 2026-10-21：来源页同样「点图片 = 打开并编辑」，与「＋裁剪题目」分开）
+  // 来源页点开大图 → 编辑器（思傅 2026-10-21：来源页同样「点图片 = 打开并编辑」）
   const [pageEditImg, setPageEditImg] = useState<{ pageIdx: number; url: string } | null>(null)
   /** D-125：保存成功后 state 会清空，但「另存 Word」还要用到这批识别结果 */
   const savedDraftsRef = useRef<Draft[] | null>(null)
   const boardIdRef = useRef(0)
+  /** D-303：题答分传区域题 id 游标 / 图形调整裁图序号与防重入 */
+  const splitQIdRef = useRef(0)
+  const splitFigureSeqRef = useRef<Record<string, number>>({})
+  const splitFigureBusyRef = useRef(false)
+  /** D-303：异步 OCR / 换图回来时读取最新来源页列表（避免闭包拿到旧值） */
+  const boardPagesRef = useRef<BoardPage[]>([])
+  boardPagesRef.current = boardPages
 
   // #150 诊断：OCR 自检弹层（定位「未检测到文本」根因）
   const [diagLoading, setDiagLoading] = useState(false)
@@ -517,19 +486,19 @@ export default function RecognizePage() {
     // 草稿不保存来源资料 id ⇒ 恢复的批次不能回写到当前文档，避免写错资料
     setRecognizedLibraryId('')
     const pages = Array.isArray(d.boardPages) ? d.boardPages : []
-    const entries = Array.isArray(d.board) ? d.board : []
+    const restoredQs = Array.isArray(d.splitQuestions) ? d.splitQuestions : []
     setBoardPages(pages)
-    setBoard(entries)
+    setSplitQuestions(restoredQs)
     setActivePage(Math.min(d.activePage || 0, Math.max(0, pages.length - 1)))
     // id 游标必须推到已恢复条目的最大值之后再 ++，否则新增会撞 key（列表错乱/覆盖）
-    boardIdRef.current = entries.reduce((m, e) => Math.max(m, e.id || 0), 0)
+    boardIdRef.current = pages.reduce((m, x) => Math.max(m, x.id || 0), 0)
+    splitQIdRef.current = restoredQs.reduce((m, q) => Math.max(m, q.id || 0), 0)
     setRestoredAt(box.at)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   /** 恢复后的实质内容计数（提示条文案用，同时决定要不要挂离开确认） */
-  const draftCount = drafts.length + boardPages.length
-    + board.reduce((n, e) => n + ((e.text?.trim() ? 1 : 0) + (e.images?.length ?? 0) + (e.answerImages?.length ?? 0)), 0)
+  const draftCount = drafts.length + boardPages.length + splitQuestions.length
 
   /**
    * D-125 ②：自动存草稿（防抖 400ms）。
@@ -544,7 +513,7 @@ export default function RecognizePage() {
       docName,
       docUrl,
       boardPages,
-      board,
+      splitQuestions,
       activePage,
       autoImage,
       autoPage,
@@ -563,7 +532,7 @@ export default function RecognizePage() {
       saveDraft(RECOG_DRAFT_KEY, RECOG_DRAFT_V, snap)
     }, 400)
     return () => clearTimeout(timer)
-  }, [mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage, autoRegions])
+  }, [mode, paperImage, drafts, docName, docUrl, boardPages, splitQuestions, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage, autoRegions])
 
   /**
    * D-125 ③：离开前确认。**只对 Android 生效**（平台限制，见 lib/leave-guard.ts 注释）；
@@ -599,7 +568,7 @@ export default function RecognizePage() {
     setDocName('')
     setDocUrl('')
     setBoardPages([])
-    setBoard([])
+    setSplitQuestions([])
     setActivePage(0)
     setPageText([])
     setRecognizedLibraryId('')
@@ -634,14 +603,6 @@ export default function RecognizePage() {
     clearWorkspaceAfterSave()
     Taro.showToast({ title: '已丢弃上次的草稿', icon: 'none' })
   }
-
-  // 进入错题提取模式时给一条空题目，降低「从哪开始」的迷茫（用户删光后不补）
-  useEffect(() => {
-    if (mode === 'split' && board.length === 0) {
-      setBoard([{ id: ++boardIdRef.current, text: '', images: [], segments: [], ocr: 'idle' }])
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode])
 
   // #111 doc 模式的「默认归类学科」Picker 也依赖 subjects：改为挂载即拉（原来只在
   // split 模式拉，doc 用户先点 Picker 时 subjects 恒为空数组 → 弹出空白页）
@@ -1805,7 +1766,7 @@ export default function RecognizePage() {
     try {
       for (const f of files) {
         const up = await uploadImage(f.tempFilePath)
-        added.push({ id: ++boardIdRef.current, url: up.url, w: 0, h: 0, segments: [], ocr: 'idle' })
+        added.push({ id: ++boardIdRef.current, url: up.url, w: 0, h: 0, segments: [], ocr: 'idle', sourceKey: up.key })
       }
     } catch (e) {
       console.error('页面图上传失败', e)
@@ -1840,7 +1801,7 @@ export default function RecognizePage() {
     Taro.showLoading({ title: '正在加入来源页…', mask: true })
     try {
       const up = await uploadImage(path)
-      const added: BoardPage = { id: ++boardIdRef.current, url: up.url, w: 0, h: 0, segments: [], ocr: 'idle' }
+      const added: BoardPage = { id: ++boardIdRef.current, url: up.url, w: 0, h: 0, segments: [], ocr: 'idle', sourceKey: up.key }
       const firstNew = boardPages.length
       setBoardPages((prev) => [...prev, added])
       setActivePage(firstNew)
@@ -2029,6 +1990,7 @@ export default function RecognizePage() {
         h: d.height || 0,
         segments: [],
         ocr: 'idle' as const,
+        sourceKey: d.file_key,
       }]
       setBoardPages((prev) => [...prev, ...added])
       setActivePage(boardPages.length)
@@ -2151,31 +2113,37 @@ export default function RecognizePage() {
         },
         shouldAbort: () => unmountedRef.current,
       })
-      setBoardPages((prev) =>
-        prev.map((x) =>
-          x.id === p.id
-            ? {
-                ...x,
-                url: r.image_url || x.url,
-                w: r.page.w,
-                h: r.page.h,
-                segments: r.page_text,
-                // P-031 r4：精准模式才有图形块（快速模式恒空 ⇒ 定位行为与旧版完全一致）
-                figures: r.page_figures || [],
-                figTried: (r.page_figures || []).length > 0,
-                ocr: 'done' as const,
-                err: undefined,
-                lastMode: ocrMode,
-                suspect: r.orient_suspect,
-              }
-            : x,
-        ),
-      )
-      // D-136：识别成功就把整页文字展开并滚到结果，别让用户只看到一闪而过的 toast
-      // 再自己猜「到底成没成功」；题号定位内部的自动 OCR 除外（用户还在题号流程里）
-      if (r.page_text.length && !suppressOcrRevealRef.current) {
-        setPageOcrExpanded(true)
-        revealRecognitionResult('#page-ocr-result')
+      const curPages = boardPagesRef.current
+      const oldPage = curPages.find((x) => x.id === p.id) || p
+      const nextPage: BoardPage = {
+        ...oldPage,
+        url: r.image_url || oldPage.url,
+        w: r.page.w,
+        h: r.page.h,
+        segments: r.page_text,
+        // P-031 r4：精准模式才有图形块（快速模式恒空 ⇒ 定位行为与旧版完全一致）
+        figures: r.page_figures || [],
+        figTried: (r.page_figures || []).length > 0,
+        ocr: 'done' as const,
+        err: undefined,
+        lastMode: ocrMode,
+        suspect: r.orient_suspect,
+      }
+      const nextPages = curPages.map((x) => (x.id === p.id ? nextPage : x))
+      setBoardPages(nextPages)
+      // D-303：OCR 可能把来源页换成摆正图/新尺寸 ⇒ 该页上已框选的区域与图形按新尺寸等比缩放，
+      // 再按新段落重划隐藏 OCR 文字（文字不展示，随题保存）。
+      const pageIdx = curPages.findIndex((x) => x.id === p.id)
+      if (pageIdx >= 0) {
+        const fromDim: PageDim | null = oldPage.w > 0 && oldPage.h > 0 ? { w: oldPage.w, h: oldPage.h } : null
+        const toDim: PageDim = { w: r.page.w, h: r.page.h }
+        const regions = boardPageRegions(nextPages)
+        setSplitQuestions((prev) =>
+          prev.map((q) => {
+            const scaled = fromDim ? rescaleSplitQuestionPage(q, pageIdx, fromDim, toDim) : q
+            return recalcSplitQuestionText(scaled, regions)
+          }),
+        )
       }
       // D-086：precise 有 mask loading，先关再提示（否则提示被抢关且报 toast can't be found）
       if (precise) hideLoadingSafe()
@@ -2227,237 +2195,231 @@ export default function RecognizePage() {
     centerPageThumb(i)
   }
 
-  const addEntry = () => {
-    if (board.length >= MAX_BOARD_ENTRIES) {
-      Taro.showToast({ title: `最多 ${MAX_BOARD_ENTRIES} 题`, icon: 'none' })
+  /** D-303：各页像素尺寸表（区域/图形框坐标基准；未识别但已量的页也可框选） */
+  const splitPageDims = (): Record<number, PageDim | undefined> => {
+    const out: Record<number, PageDim | undefined> = {}
+    boardPages.forEach((p, i) => {
+      out[i] = p.w > 0 && p.h > 0 ? { w: p.w, h: p.h } : undefined
+    })
+    return out
+  }
+
+  /** D-303：指定页像素尺寸（无效返回 null） */
+  const splitPageDimAt = (idx: number): PageDim | null => {
+    const p = boardPages[idx]
+    return p && p.w > 0 && p.h > 0 ? { w: p.w, h: p.h } : null
+  }
+
+  const sameSplitBox = (a: BoxRect, b: BoxRect): boolean =>
+    a.x0 === b.x0 && a.y0 === b.y0 && a.x1 === b.x1 && a.y1 === b.y1
+
+  /** D-303：拖动/拖四角/拖边调整区域框；图形框改动后按新框重新高分裁图（temp），失败回退原框原图 */
+  const handleSplitAdjustRegion = (qid: number, kind: SplitRegionKind, index: number, raw: BoxRect) => {
+    const q = splitQuestions.find((x) => x.id === qid)
+    if (!q) return
+    if (kind === 'figure') {
+      const cur = q.figures[index]
+      if (!cur) return
+      const dim = splitPageDimAt(cur.page_index)
+      const page = boardPages[cur.page_index]
+      if (!dim || !page) return
+      const box = fitAdjustedBox(raw, dim, MIN_SPLIT_BOX)
+      if (!(box.x1 - box.x0 >= MIN_SPLIT_BOX && box.y1 - box.y0 >= MIN_SPLIT_BOX)) return
+      if (sameSplitBox(box, cur.box)) return
+      const dup = q.figures.some((f, k) => k !== index && f.page_index === cur.page_index && sameSplitBox(f.box, box))
+      if (dup) {
+        Taro.showToast({ title: '这个范围和本题另一张图形重合了，请挪开一点', icon: 'none' })
+        return
+      }
+      const rect = boxToCropRect(box, dim)
+      if (!rect) return
+      setSplitQuestions((prev) =>
+        prev.map((x) => (x.id === qid
+          ? { ...x, figures: x.figures.map((f, k) => (k === index ? { ...f, box } : f)) }
+          : x)),
+      )
+      const seqKey = `fig:${qid}:${index}`
+      const seq = (splitFigureSeqRef.current[seqKey] || 0) + 1
+      splitFigureSeqRef.current[seqKey] = seq
+      void (async () => {
+        try {
+          const res = await cropBoxHighRes({ image_url: page.url, box: rect, temp: true })
+          if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
+          if (splitFigureSeqRef.current[seqKey] !== seq) return
+          setSplitQuestions((prev) =>
+            prev.map((x) => (x.id === qid
+              ? {
+                  ...x,
+                  figures: x.figures.map((f, k) => (
+                    k === index && sameSplitBox(f.box, box) ? { ...f, box, key: res.key, url: res.url } : f
+                  )),
+                }
+              : x)),
+          )
+        } catch (e) {
+          console.error('调整图形裁图失败', e)
+          if (splitFigureSeqRef.current[seqKey] !== seq) return
+          setSplitQuestions((prev) =>
+            prev.map((x) => (x.id === qid
+              ? {
+                  ...x,
+                  figures: x.figures.map((f, k) => (
+                    k === index && sameSplitBox(f.box, box) ? { ...f, box: cur.box, key: cur.key, url: cur.url } : f
+                  )),
+                }
+              : x)),
+          )
+          Taro.showToast({ title: '调整后的图形裁图失败，请再拖一次重试', icon: 'none' })
+        }
+      })()
       return
     }
-    setBoard((prev) => [...prev, { id: ++boardIdRef.current, text: '', images: [], segments: [], ocr: 'idle' }])
+    const next = adjustSplitRegion(q, kind, index, raw, splitPageDims(), boardPageRegions(boardPages))
+    if (!next) return
+    setSplitQuestions((prev) => prev.map((x) => (x.id === qid ? next : x)))
   }
 
-  const removeEntry = (idx: number) => {
-    /**
-     * 思傅 2026-11-17：删除后列表跳到顶部，应该停在「被删那题的上一个」位置。
-     * 受控 ScrollView 在 children 变化时会把 scrollTop 打回 0，所以先量被删
-     * 卡片高度，删完显式把滚动位置回退这一段（相当于上一题顶到被删题原位）。
-     */
-    if (idx < 0 || idx >= board.length) return
-    Taro.createSelectorQuery().select(`#board-entry-${idx}`).boundingClientRect().exec((res) => {
-      const rect = res?.[0] as { height?: number } | null
-      const shift = (rect?.height || 0) + 12 // 卡片 mb-3
-      const keepAt = Math.max(0, kb.scrollTop - shift)
-      setBoard((prev) => prev.filter((_, i) => i !== idx))
-      // 等新列表渲染完再写 scrollTop，否则会被下一次受控更新覆盖
-      setTimeout(() => kb.scrollTo(keepAt), 30)
-    })
-  }
-
-  const moveEntry = (idx: number, dir: -1 | 1) => {
-    setBoard((prev) => {
-      const j = idx + dir
-      if (j < 0 || j >= prev.length) return prev
-      const next = [...prev]
-      const tmp = next[idx]
-      next[idx] = next[j]
-      next[j] = tmp
-      return next
-    })
-  }
-
-  const setEntryText = (idx: number, text: string) => {
-    setBoard((prev) => prev.map((e, i) => (i === idx ? { ...e, text } : e)))
-  }
-
-  /** 把文本追加进指定题题干（「存入题目」与「加入题干」共用） */
-  const appendTextToEntry = (idx: number, t: string) => {
-    setBoard((prev) =>
-      prev.map((e, i) => (i === idx ? { ...e, text: e.text.trim() ? `${e.text.trim()}\n${t}` : t } : e)),
-    )
-    Taro.showToast({ title: `已存入第 ${idx + 1} 题`, icon: 'success' })
-  }
-
-  /**
-   * OCR 面板「存入题目」直通：弹题目选择器，把所选文本追加进指定题的题干。
-   * 思傅 2026-10-20 决策：文字与裁剪图必须绑定同一题——复制粘贴靠用户心记
-   * 「哪段文字属于哪题」极易错配，保存后同题图文"分家"成两道题；此按钮把
-   * 「选文字 → 定题目」变成一步显式操作。
-   * ⚠️ 防分家三重加固（思傅 2026-10-21 复测仍分家后）：
-   *    ① 选项带「·有图」标记——文字要存回已有裁剪图的那道题；
-   *    ② 选「＋存入新题目」时若存在「有图无文字」的题，弹确认引导并入
-   *       （这正是 10-21 复测的分家路径：整页选文字 → 新建文字题 →
-   *        裁剪图在另一题 → 存成两道）；
-   *    ③ 主流程（本题 OCR →「加入题干」）不经过此选择器，结构上不会分家。
-   */
-  const handlePasteToEntry = (text: string) => {
-    const t = text.trim()
-    if (!t) return
-    const items = board.map((e, i) => {
-      const prev = e.text.trim()
-      const img = e.images.length ? '·有图' : ''
-      return prev
-        ? `第 ${i + 1} 题${img}：${prev.slice(0, 12)}${prev.length > 12 ? '…' : ''}`
-        : `第 ${i + 1} 题${img}（空）`
-    })
-    const canAdd = board.length < MAX_BOARD_ENTRIES
-    if (canAdd) items.push('＋ 存入新题目')
-    const createNewEntry = () => {
-      setBoard((prev) => [...prev, { id: ++boardIdRef.current, text: t, images: [], segments: [], ocr: 'idle' }])
-      Taro.showToast({ title: `已存入新题（第 ${board.length + 1} 题）`, icon: 'success' })
+  /** D-303：手动加题（照片上手绘新题目框；直接点一下生成默认选框） */
+  const handleSplitAddQuestion = (raw: BoxRect) => {
+    if (splitQuestions.length >= MAX_SPLIT_QUESTIONS) {
+      Taro.showToast({ title: `最多 ${MAX_SPLIT_QUESTIONS} 题`, icon: 'none' })
+      return
     }
-    Taro.showActionSheet({
-      itemList: items,
-      success: (res) => {
-        const idx = res.tapIndex
-        if (idx < board.length) {
-          appendTextToEntry(idx, t)
-          return
-        }
-        if (!canAdd) return
-        // ② 分家守护：新建纯文字题前，若已有「有图无文字」的题，极可能是同题文字存丢了
-        const imgOnly = board.findIndex((e) => e.images.length && !e.text.trim())
-        if (imgOnly >= 0) {
-          Taro.showModal({
-            title: '可能存错题了',
-            content: `第 ${imgOnly + 1} 题有裁剪图但还没有文字。要把这段文字并入第 ${imgOnly + 1} 题吗？选「仍然新建」会多出一道只有文字的题。`,
-            confirmText: `并入第 ${imgOnly + 1} 题`,
-            cancelText: '仍然新建',
-            success: (m) => {
-              if (m.confirm) appendTextToEntry(imgOnly, t)
-              else createNewEntry()
-            },
-          })
-        } else {
-          createNewEntry()
-        }
-      },
-    })
-  }
-
-  /**
-   * ⭐ 新流程核心：对「已裁剪好的题目图」单独 OCR（快速 1~3s / 精准 15~20s）。
-   *
-   * 为什么先裁剪再识别（思傅 2026-10-20 定）：
-   *  - 整页 OCR 得到的是流水账，用户要在几十段里凭记忆找「哪几段是这一题」；
-   *  - 先裁出题目区域再识别，返回的段落天然属于本题，勾选即可，不必再认亲；
-   *  - 小图识别本身也更准（版面简单、字更大）。
-   *
-   * rectify=false：裁剪图已在摆正页图上切出，再摆正只会二次透视（37×39 裂图教训）。
-   */
-  const runEntryOcr = async (entryIdx: number, ocrMode: 'fast' | 'precise', imageUrl?: string) => {
-    const e = board[entryIdx]
-    // imageUrl：裁剪刚完成时用它（此时 board 状态还没更新出这张图）
-    const src = imageUrl || e?.images[0]?.url
-    if (!e || !src) return
-    // ⭐ 思傅 2026-10-21：切到**精准识别时先清空上次的段落**。
-    //    换精准本就是因为快速识别效果不理想，若不清空：识别中旧内容还摊在那里、
-    //    完成后新旧段落混在一起，用户分不清哪份是新的（快速重识别则保留，便于对比）。
-    //    注意只清「识别框」的段落，不动用户已编辑的题干。
-    setBoard((prev) =>
-      prev.map((x, i) =>
-        i === entryIdx
-          ? { ...x, segments: ocrMode === 'precise' ? [] : x.segments, ocr: 'busy', err: undefined, lastMode: ocrMode }
-          : x,
-      ),
-    )
-    const precise = ocrMode === 'precise'
-    if (precise) Taro.showLoading({ title: '精准识别中，约需 1 分钟', mask: true })
-    let shownAt = 0
-    try {
-      // D-079：同上，先烘热侧车
-      await warmupQuiet()
-      const r = await ocrPage(src, ocrMode, {
-        rectify: false,
-        onProgress: ({ waitedMs }) => {
-          const sec = Math.round(waitedMs / 1000)
-          if (sec >= shownAt + 10) {
-            shownAt = sec
-            Taro.showLoading({ title: `精准识别中…已等待 ${sec}s`, mask: true })
-          }
-        },
-        shouldAbort: () => unmountedRef.current,
-      })
-      setBoard((prev) =>
-        prev.map((x, i) =>
-          i === entryIdx
-            ? { ...x, segments: r.page_text, ocr: 'done', err: undefined, lastMode: ocrMode }
-            : x,
-        ),
-      )
-      // D-136：本题识别成功必须当场展开文字面板并滚到结果——否则结果写进了一个
-      // 收起的框，用户只看到 toast 和原来的空题干，跟详情页 D-124 的假丢失同型。
-      if (r.page_text.length) {
-        setExpandedOcrEntries((m) => ({ ...m, [entryIdx]: true }))
-        revealRecognitionResult(`#ocr-entry-result-${entryIdx}`)
-      }
-      if (precise) hideLoadingSafe()
-      if (!r.page_text.length) {
-        Taro.showToast({ title: '本图未识别到文字，可手动输入', icon: 'none' })
-      } else {
-        Taro.showToast({ title: `识别到 ${r.page_text.length} 段`, icon: 'success' })
-      }
-    } catch (err) {
-      if (isJobAborted(err) || unmountedRef.current) return
-      const msg = OCR_FAIL_HINT
-      console.error('题目图 OCR 失败', err)
-      setBoard((prev) => prev.map((x, i) => (i === entryIdx ? { ...x, ocr: 'error', err: msg, lastMode: ocrMode } : x)))
-      if (precise) hideLoadingSafe()
-      Taro.showToast({ title: OCR_FAIL_TOAST, icon: 'none', duration: 2500 })
-    } finally {
-      if (precise) hideLoadingSafe()
+    const dim = splitPageDimAt(activePage)
+    if (!dim) {
+      Taro.showToast({ title: '来源页还在加载，请稍候再框选', icon: 'none' })
+      return
     }
-  }
-
-  /** 把本题勾选的段落追加进本题题干（一步到位，不再靠剪贴板中转） */
-  const appendSegmentsToEntry = (entryIdx: number, text: string) => {
-    const t = text.trim()
-    if (!t) return
-    setBoard((prev) =>
-      prev.map((e, i) => (i === entryIdx ? { ...e, text: e.text.trim() ? `${e.text.trim()}\n${t}` : t } : e)),
+    const box = fitAdjustedBox(raw, dim, MIN_SPLIT_BOX)
+    if (!(box.x1 - box.x0 >= MIN_SPLIT_BOX && box.y1 - box.y0 >= MIN_SPLIT_BOX)) return
+    const dup = splitQuestions.some((q) =>
+      q.stemSegments.some((s) => s.page_index === activePage && sameSplitBox(s.box, box)),
     )
-    Taro.showToast({ title: `已加入第 ${entryIdx + 1} 题`, icon: 'success' })
-  }
-
-  const removeEntryImage = (idx: number, imgIdx: number) => {
-    setBoard((prev) =>
-      prev.map((e, i) => (i === idx ? { ...e, images: e.images.filter((_, j) => j !== imgIdx) } : e)),
+    if (dup) {
+      Taro.showToast({ title: '这个框和已有题目完全重合，请挪开一点', icon: 'none' })
+      return
+    }
+    const q = createSplitQuestion(
+      ++splitQIdRef.current,
+      '',
+      [{ box, page_index: activePage }],
+      [],
+      [],
+      boardPageRegions(boardPages),
     )
+    setSplitQuestions((prev) => [...prev, q])
+    Taro.showToast({ title: '已手动添加一题，可拖动调整、点「改题号」设题号', icon: 'none', duration: 2000 })
   }
 
-  /**
-   * 题目图「编辑」完成（思傅 2026-10-21：点开已裁剪的图支持裁剪/旋转/灰度/高清）：
-   * 编辑器结果以 attach 上传（持久化、不建条目）→ 原位替换该题这张图。
-   * ⚠️ 换图后旧 OCR 段落作废（图都换了，文字不再是这张图的）→ 清空等用户重新识别。
-   */
-  const handleEntryImgEdited = async (result: string | CropUploaded) => {
-    const t = editImg
-    setEditImg(null)
-    if (!t || !result) return
-    setBoardBusy(true)
+  /** D-303：给选中题补题目框 / 加答案框（可同页或切到其它页添加） */
+  const handleSplitAddRegion = (qid: number, kind: 'stem' | 'answer', raw: BoxRect) => {
+    const q = splitQuestions.find((x) => x.id === qid)
+    if (!q) return
+    const dim = splitPageDimAt(activePage)
+    if (!dim) {
+      Taro.showToast({ title: '来源页还在加载，请稍候再框选', icon: 'none' })
+      return
+    }
+    const list = kind === 'stem' ? q.stemSegments : q.answerSegments
+    if (list.length >= MAX_SPLIT_SEGMENTS) {
+      Taro.showToast({ title: `每题最多 ${MAX_SPLIT_SEGMENTS} 块${kind === 'stem' ? '题目' : '答案'}区域`, icon: 'none' })
+      return
+    }
+    const box = fitAdjustedBox(raw, dim, MIN_SPLIT_BOX)
+    if (!(box.x1 - box.x0 >= MIN_SPLIT_BOX && box.y1 - box.y0 >= MIN_SPLIT_BOX)) return
+    const next = addSplitRegionSegment(
+      q,
+      kind,
+      { box, page_index: activePage },
+      splitPageDims(),
+      boardPageRegions(boardPages),
+    )
+    if (next === q) {
+      Taro.showToast({ title: '这个范围已经框过了，无需重复添加', icon: 'none' })
+      return
+    }
+    setSplitQuestions((prev) => prev.map((x) => (x.id === qid ? next : x)))
+    Taro.showToast({ title: kind === 'stem' ? '已补题目框，可拖动调整' : '已加答案框，可拖动调整', icon: 'none' })
+  }
+
+  /** D-303：给选中题加图形 —— 手绘框高分裁图（temp），存入收件箱时追加到本题 question_images */
+  const handleSplitAddFigure = async (qid: number, raw: BoxRect) => {
+    const q = splitQuestions.find((x) => x.id === qid)
+    if (!q) return
+    if (q.figures.length >= MAX_SPLIT_FIGURES) {
+      Taro.showToast({ title: `每题最多 ${MAX_SPLIT_FIGURES} 张图形`, icon: 'none' })
+      return
+    }
+    const dim = splitPageDimAt(activePage)
+    const page = boardPages[activePage]
+    if (!dim || !page) {
+      Taro.showToast({ title: '来源页还在加载，请稍候再框选', icon: 'none' })
+      return
+    }
+    const box = fitAdjustedBox(raw, dim, MIN_SPLIT_BOX)
+    if (!(box.x1 - box.x0 >= MIN_SPLIT_BOX && box.y1 - box.y0 >= MIN_SPLIT_BOX)) return
+    const dup = q.figures.some((f) => f.page_index === activePage && sameSplitBox(f.box, box))
+    if (dup) {
+      Taro.showToast({ title: '这个范围已加为本题图形，无需重复添加', icon: 'none' })
+      return
+    }
+    const rect = boxToCropRect(box, dim)
+    if (!rect) {
+      Taro.showToast({ title: '图形范围无效，请重新框选', icon: 'none' })
+      return
+    }
+    if (splitFigureBusyRef.current) return
+    splitFigureBusyRef.current = true
     try {
-      // P-073 / S1b：CropUploaded = 编辑器里后端刚产出的库内成品 ⇒ 直接复用 key，不再上传
-      const up = typeof result === 'string'
-        ? await uploadImage(result, { purpose: 'attach' })
-        : { key: result.key, url: result.url }
-      setBoard((prev) =>
-        prev.map((e, i) =>
-          i === t.entryIdx
-            ? {
-                ...e,
-                images: e.images.map((im, j) => (j === t.imgIdx ? { url: up.url, key: up.key } : im)),
-                segments: [],
-                ocr: 'idle',
-                err: undefined,
-              }
-            : e,
-        ),
-      )
-      Taro.showToast({ title: '图片已替换，可重新「识别本题」', icon: 'success' })
+      const res = await cropBoxHighRes({ image_url: page.url, box: rect, temp: true })
+      if (!res?.key || !res?.url) throw new Error('裁图失败，请重试')
+      const fig: AutoFigure = { key: res.key, url: res.url, box, page_index: activePage }
+      setSplitQuestions((prev) => prev.map((x) => (x.id === qid ? attachSplitFigure(x, fig) : x)))
+      Taro.showToast({ title: '已给本题添加图形，存入收件箱时随题保存', icon: 'none' })
     } catch (e) {
-      console.error('题目图替换失败', e)
-      Taro.showToast({ title: e instanceof Error ? e.message : '替换失败，请重试', icon: 'none' })
+      console.error('加图形裁图失败', e)
+      Taro.showToast({ title: e instanceof Error ? e.message.slice(0, 40) : '添加图形失败，请重试', icon: 'none' })
     } finally {
-      setBoardBusy(false)
+      splitFigureBusyRef.current = false
     }
+  }
+
+  /** D-303：删除所选区域（题目区域删空 = 整题移除；答案区域/图形只删该块） */
+  const handleSplitDeleteRegion = (qid: number, kind: SplitRegionKind, index: number) => {
+    const q = splitQuestions.find((x) => x.id === qid)
+    if (!q) return
+    const next = removeSplitRegion(q, kind, index, boardPageRegions(boardPages))
+    if (!next) {
+      setSplitQuestions((prev) => prev.filter((x) => x.id !== qid))
+      Taro.showToast({ title: '题目区域已删空，整题已移除', icon: 'none' })
+      return
+    }
+    setSplitQuestions((prev) => prev.map((x) => (x.id === qid ? next : x)))
+  }
+
+  /** D-303：删除整题 */
+  const handleSplitDeleteQuestion = (qid: number) => {
+    setSplitQuestions((prev) => prev.filter((x) => x.id !== qid))
+    Taro.showToast({ title: '已删除本题', icon: 'none' })
+  }
+
+  /** D-303：改题号（存入区域与题号标签同源；留空 = 不设题号） */
+  const handleSplitRenameQuestion = (qid: number) => {
+    const idx = splitQuestions.findIndex((x) => x.id === qid)
+    const q = splitQuestions[idx]
+    if (!q) return
+    Taro.showModal({
+      title: `第 ${idx + 1} 题 · 改题号`,
+      editable: true,
+      placeholderText: '如 3 或 一6；留空 = 不设题号',
+      content: q.label || '',
+      confirmText: '保存',
+      success: (res: { confirm?: boolean; content?: string }) => {
+        if (!res.confirm) return
+        const label = String(res.content ?? '').replace(/\s+/g, '')
+        setSplitQuestions((prev) => prev.map((x) => (x.id === qid ? { ...x, label } : x)))
+      },
+    } as any)
   }
 
   /**
@@ -2485,13 +2447,28 @@ export default function RecognizePage() {
       } catch {
         /* 拿不到尺寸就沿用旧值，不影响主流程 */
       }
+      const prevPage = boardPagesRef.current[t.pageIdx]
+      const nextDims = prevPage
+        ? {
+            url: up.url,
+            w: w || prevPage.w,
+            h: h || prevPage.h,
+            segments: [] as PageTextSegment[],
+            ocr: 'idle' as const,
+            err: undefined,
+          }
+        : null
       setBoardPages((prev) =>
-        prev.map((p, i) =>
-          i === t.pageIdx
-            ? { ...p, url: up.url, w: w || p.w, h: h || p.h, segments: [], ocr: 'idle', err: undefined }
-            : p,
-        ),
+        prev.map((p, i) => (i === t.pageIdx && nextDims ? { ...p, ...nextDims } : p)),
       )
+      // D-303：换图后页尺寸可能变化 ⇒ 该页区域/图形按新尺寸缩放（文字等重新识别后再按框重划）
+      if (prevPage && prevPage.w > 0 && prevPage.h > 0 && nextDims && nextDims.w > 0 && nextDims.h > 0) {
+        setSplitQuestions((prev) =>
+          prev.map((q) =>
+            rescaleSplitQuestionPage(q, t.pageIdx, { w: prevPage.w, h: prevPage.h }, { w: nextDims.w, h: nextDims.h }),
+          ),
+        )
+      }
       Taro.showToast({ title: '来源页已更新', icon: 'success' })
     } catch (e) {
       console.error('来源页替换失败', e)
@@ -2502,40 +2479,6 @@ export default function RecognizePage() {
   }
 
   /**
-   * 打开页内裁剪编辑器（D-082）。
-   *  - entryIdx='new'：一次裁剪 = 一道新题（默认入口，跨页连裁不再互相覆盖）；
-   *  - entryIdx=数字 + kind='extra'：把另一块补进同一题（跨栏/跨页的同一道题）；
-   *  - entryIdx=数字 + kind='answer'：裁这道题的解答图。
-   */
-  const startCrop = (entryIdx: number | 'new', kind: 'stem' | 'answer' | 'extra' = 'stem') => {
-    const page = boardPages[activePage]
-    if (!page) {
-      Taro.showToast({ title: '请先选择页面图片', icon: 'none' })
-      return
-    }
-    if (entryIdx === 'new') {
-      if (board.length >= MAX_BOARD_ENTRIES) {
-        Taro.showToast({ title: `最多 ${MAX_BOARD_ENTRIES} 题`, icon: 'none' })
-        return
-      }
-      setCropEditor({ src: page.url, entryIdx: -1, kind: 'stem' })
-      return
-    }
-    const e = board[entryIdx]
-    if (!e) return
-    const list = kind === 'answer' ? (e.answerImages ?? []) : e.images
-    if (list.length >= MAX_ENTRY_IMAGES) {
-      Taro.showToast({ title: `每题最多 ${MAX_ENTRY_IMAGES} 张图`, icon: 'none' })
-      return
-    }
-    setCropEditor({ src: page.url, entryIdx, kind })
-  }
-
-  /**
-   * 裁剪确认：上传裁剪图 → 新建一题或追加到指定题的题干图 / 解答图。
-   * ⚠️ 新题在**确认之后**才建（不是打开编辑器时就建）：中途退出不会留下空题。
-   */
-  /**
    * P-032：裁剪结果归一。老路径传本地 path（要 uploadImage），
    * 后端高分直裁传已入库的 CropUploaded（直接用，不二次上传）。
    */
@@ -2545,211 +2488,6 @@ export default function RecognizePage() {
     if (typeof input !== 'string') return input
     const up = await uploadImage(input, { purpose: 'attach' })
     return { key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url }
-  }
-
-  const handleCropConfirm = async (path: string | CropUploaded) => {
-    const task = cropEditor
-    setCropEditor(null)
-    if (!task || !path) return
-    setBoardBusy(true)
-    try {
-      // ⭐⚠️ purpose='attach'（思傅 2026-10-21 复测修复，勿改回 'save'）：
-      //    裁剪图是「挂到题目上」的附件，**不能**再单独建一条记录——
-      //    purpose='save' 会让后端 upload.controller 在上传时就建一条 kind='image'
-      //    的 timeline 记录（archive=true 分支），之后「存入收件箱」又建一条
-      //    kind='question' ⇒ **首页出现两道题**（图一条、题一条），即分家的真正根因。
-      //    'attach' 在后端属于「非 archive、非 temp」：走 ingest() 正式存储
-      //    （引用计数 +1，永久保留，不会被 24h 孤儿 GC 回收），且不建任何条目，
-      //    只返回 key/url，由本题保存时写进 content.question_images。
-      //    对照：handleSaveImageDirect（整卷图直存）确需 'save'，那是要单独成条目的。
-      const up = await resolveCropResult(path)
-      const img = { url: up.url, key: up.key }
-      if (task.entryIdx < 0) {
-        // 一次裁剪任务 = 一道新题；空题在退出时不会建，只有确认成图才落进清单
-        setBoard((prev) => [
-          ...prev,
-          { id: ++boardIdRef.current, text: '', images: [img], segments: [], ocr: 'idle' },
-        ])
-      } else {
-        setBoard((prev) =>
-          prev.map((e, i) => {
-            if (i !== task.entryIdx) return e
-            return task.kind === 'answer'
-              ? { ...e, answerImages: [...(e.answerImages ?? []), img] }
-              : { ...e, images: [...e.images, img] }
-          }),
-        )
-      }
-      // ⚠️ 思傅 2026-10-21：裁剪后**不再自动识别**——识别与否交给用户点「识别本题」决定。
-      //    （旧行为裁完自动跑快速 OCR：不想要文字的题白等 1~3s，想精准识别的还要先清一遍）
-      //    不识别也能直接存入收件箱（只存图），后端已放宽「无题干但有题面图」的校验。
-      Taro.showToast({
-        title: task.kind === 'answer'
-          ? '已裁剪解答图，随本题一起存入'
-          : '已作为新题加入，需要文字请点「识别本题」',
-        icon: 'success',
-      })
-    } catch (e) {
-      console.error('裁剪图上传失败', e)
-      Taro.showToast({ title: '裁剪图上传失败，请重试', icon: 'none' })
-    } finally {
-      setBoardBusy(false)
-    }
-  }
-
-  /** 粘贴栏导出 Word：空条目（无文字且无图）跳过 */  const handleBoardExport = async () => {
-    const items: BoardExportItem[] = board
-      .map((e) => ({ question_content: e.text.trim(), images: e.images.map((i) => i.url) }))
-      .filter((it) => it.question_content || (it.images && it.images.length))
-    if (!items.length) {
-      Taro.showToast({ title: '请先输入文字或裁剪入图', icon: 'none' })
-      return
-    }
-    setExporting(true)
-    try {
-      const res = await exportBoardDocx(items, `错题整理 · ${new Date().toLocaleDateString('zh-CN')}`)
-      Taro.showToast({ title: 'Word 已生成', icon: 'success' })
-      if (res?.url) openStorageFile(res.url, false, res.file_key)
-    } catch (e) {
-      console.error('导出 Word 失败', e)
-      Taro.showToast({ title: e instanceof Error ? e.message : '导出失败，请重试', icon: 'none' })
-    } finally {
-      setExporting(false)
-    }
-  }
-
-  /** 粘贴栏有效条目（有文字或有图） */
-  const boardValidItems = () =>
-    board.filter((e) => e.text.trim() || e.images.length || (e.answerImages?.length ?? 0) > 0)
-
-  /**
-   * 粘贴栏存入收件箱（#150）：条目 → kind=question timeline 批量落库。
-   * 文字进 content.question，手动裁剪图进 content.question_images（file_key）。
-   * ⚠️ 分家守护（思傅 2026-10-21 复测：同题图文仍被存成两道）：
-   *    「恰好 1 个只有图 + 1 个只有文字」是经典分家签名（文字存进了另一题/新题）。
-   *    落库前弹一次确认给合并机会；合法场景（本来就是两道题）点「仍然存两道」不拦截。
-   */
-  const handleBoardSave = async () => {
-    const items = boardValidItems()
-    if (!items.length) {
-      Taro.showToast({ title: '请先输入文字或裁剪入图', icon: 'none' })
-      return
-    }
-    const subs = await ensureSubjects()
-    const sid = defaultSubject || subs[1]?.id || subs[0]?.id
-    if (!sid) {
-      Taro.showToast({ title: '请先选择学科', icon: 'none' })
-      return
-    }
-    // ── 分家守护：1 图 + 1 文字 → 确认是否合并 ──
-    // ⚠️ 「只有图」必须限定为**跑过识别却没有文字**（e.segments.length>0）：
-    //    思傅 2026-10-21 起允许「只裁剪、不识别」（图片题），那是有意为之，
-    //    此时若还弹合并提示就是误报，白打扰。
-    let list = items
-    const imgOnlyIdx = board.findIndex((e) => e.images.length && !e.text.trim() && e.segments.length > 0)
-    const textOnlyIdx = board.findIndex((e) => !e.images.length && e.text.trim())
-    if (imgOnlyIdx >= 0 && textOnlyIdx >= 0) {
-      const merge = await new Promise<boolean>((resolve) => {
-        Taro.showModal({
-          title: '确认题目数量',
-          content: `第 ${imgOnlyIdx + 1} 题只有裁剪图、第 ${textOnlyIdx + 1} 题只有文字——这样会存成两道题。如果是同一题，建议合并为一道。`,
-          confirmText: '合并为一道',
-          cancelText: '仍然存两道',
-          success: (m) => resolve(m.confirm),
-          fail: () => resolve(false),
-        })
-      })
-      if (merge) {
-        const t = board[textOnlyIdx].text.trim()
-        list = board
-          .map((e, i) => {
-            if (i === textOnlyIdx) return null
-            if (i === imgOnlyIdx) return { ...e, text: e.text.trim() ? `${e.text.trim()}\n${t}` : t }
-            return e
-          })
-          .filter((e): e is BoardEntry => e !== null && (!!e.text.trim() || e.images.length > 0))
-      }
-    }
-    setSaving(true)
-    try {
-      const payloads: CreateTimelinePayload[] = list.map((e) => ({
-        kind: 'question' as const,
-        subject_id: sid,
-        source: '人工整理',
-        content: {
-          question: e.text.trim(),
-          answer: '',
-          solution: '',
-          wrong_answer: '',
-          status: 'pending' as const,
-          // D-085：题号入库（详情页按题号定位解答页的来源之一；空串不写，保持老行为）
-          ...(e.questionLabel ? { question_label: e.questionLabel } : {}),
-          question_images: e.images.map((i) => i.key),
-          // P-031：解答区裁剪图单独落 answer_images（Q2=A 只存图片，不解文本）
-          ...((e.answerImages?.length ?? 0) > 0 ? { answer_images: e.answerImages!.map((i) => i.key) } : {}),
-        },
-      }))
-      await createTimelineBatch(payloads)
-      Taro.showToast({ title: `已存入收件箱 ${payloads.length} 题`, icon: 'success' })
-      // ⚠️ 成功必须清空粘贴栏（2026-10-29 分模块测试发现并修复，缺陷 P2-H）：
-      // 原来只置 saving=false，内容仍在、按钮立刻可再点 ⇒ 同一批题被重复存两遍。
-      // D-142：连来源页/识别文本一起清，否则离开确认仍按旧草稿计数误报。
-      clearWorkspaceAfterSave()
-      nudgeLoginIfAnonymous()
-    } catch (e) {
-      console.error('存入收件箱失败', e)
-      Taro.showToast({ title: e instanceof Error ? e.message : '保存失败，请重试', icon: 'none' })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  /**
-   * 打印（#150）：
-   *  - H5：新开窗口写打印视图（题目文字 + 裁剪图）→ window.print()，走浏览器打印；
-   *  - 小程序/tt：无打印 API，引导「导出 Word」后在微信内打印/转发。
-   */
-  const handleBoardPrint = () => {
-    const items = boardValidItems()
-    if (!items.length) {
-      Taro.showToast({ title: '请先输入文字或裁剪入图', icon: 'none' })
-      return
-    }
-    if (Taro.getEnv() !== Taro.ENV_TYPE.WEB) {
-      Taro.showToast({ title: '小程序端请「导出 Word」后打印/转发', icon: 'none' })
-      return
-    }
-    const w = (globalThis as { window?: Window }).window
-    if (!w) return
-    const esc = (s: string) =>
-      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>')
-    const html =
-      `<!DOCTYPE html><html><head><meta charset="utf-8"><title>错题打印</title>` +
-      `<style>body{font-family:-apple-system,"PingFang SC",sans-serif;padding:24px;color:#1a1a1a}` +
-      `h1{font-size:18px;margin:0 0 16px}.q{margin-bottom:22px;page-break-inside:avoid}` +
-      `.q .no{font-weight:600;font-size:14px;margin-bottom:6px}` +
-      `.q .tx{font-size:14px;line-height:1.7;white-space:pre-wrap}` +
-      `.q img{max-width:100%;margin-top:8px;border:1px solid #eee;border-radius:4px}</style></head>` +
-      `<body><h1>错题整理 · ${new Date().toLocaleDateString('zh-CN')}</h1>` +
-      items
-        .map(
-          (e, i) =>
-            `<div class="q"><div class="no">第 ${i + 1} 题</div>` +
-            `<div class="tx">${esc(e.text.trim())}</div>` +
-            e.images.map((im) => `<img src="${im.url}"/>`).join('') +
-            `</div>`,
-        )
-        .join('') +
-      `</body></html>`
-    const pw = w.open('', '_blank')
-    if (!pw) {
-      Taro.showToast({ title: '请允许弹出窗口后重试', icon: 'none' })
-      return
-    }
-    pw.document.write(html)
-    pw.document.close()
-    pw.focus()
-    setTimeout(() => pw.print(), 400)
   }
 
   /**
@@ -3090,6 +2828,24 @@ export default function RecognizePage() {
   const subjectName = (id: string) => subjects.find((s) => s.id === id)?.name || '选择学科'
   /** #150 人工整理：当前展示/裁剪的来源页 */
   const curPage = boardPages[activePage]
+  /** D-303：题答分传区域看板汇总（底部操作条文案与保存前校验用） */
+  const splitSummary = summarizeSplitQuestions(splitQuestions)
+  /** D-303：未识别的新加入来源页先量原图尺寸（区域框按页像素坐标，没尺寸无法框选/换算） */
+  useEffect(() => {
+    for (const p of boardPages) {
+      if (p.w > 0 && p.h > 0) continue
+      void measureImageSize(p.url)
+        .then((info) => {
+          if (!(info.width > 0 && info.height > 0)) return
+          setBoardPages((prev) =>
+            prev.map((x) => (x.id === p.id && !(x.w > 0 && x.h > 0) ? { ...x, w: info.width, h: info.height } : x)),
+          )
+        })
+        .catch((err) => {
+          console.warn('[split] 量来源页尺寸失败', err)
+        })
+    }
+  }, [boardPages])
 
   // ── P-031 按题号提取：定位 → 逐题确认裁图 → 加入题目清单 ──
   /**
@@ -3148,7 +2904,7 @@ export default function RecognizePage() {
         setSeqBusy(false)
       }
       if (!segs.length) {
-        Taro.showToast({ title: '本页没识别到文字，可直接「裁题目图」手工框', icon: 'none', duration: 2500 })
+        Taro.showToast({ title: '本页没识别到文字，可在下方区域看板「＋ 手动加题」手工框', icon: 'none', duration: 2500 })
         return
       }
     }
@@ -3158,10 +2914,9 @@ export default function RecognizePage() {
     // 否则文字框会跟着变，等于偷偷换了另一套结果）
     lastLocateRef.current = { pageId: page.id, seqs, refs: sectioned, segs, pw, ph, figs }
     setSeqDetected(detectedLabels(segs, seqs))
-    // ⭐ D-082：换页/换题号重新定位时，先把上一批**已裁好但还没加入**的题收编进清单，
-    //    否则 setSeqRows 直接覆盖，上一页的裁剪成果全丢（思傅报的「被后一张图覆盖」）。
-    //    没有已裁题目图时原样替换，不弹空题、不打扰。
-    const carried = appendSeqRowsToBoard(seqRows)
+    // D-303：换页/换题号重新定位时，先把上一批已定位但还没点「存入区域」的题号按题号存入区域看板，
+    // 否则 setSeqRows 直接覆盖，上一批定位成果就白算了（存入区域按同题号合并，不重复建题）。
+    const carried = seqRows.some((r) => r.located) ? storeSeqRowsToRegions(seqRows) : { added: 0, updated: 0 }
     setSeqRows(
       got.map((g, i) => ({
         label: g.label,
@@ -3172,13 +2927,14 @@ export default function RecognizePage() {
       })),
     )
     const miss = got.filter((g) => !g.located).map((g) => g.label)
-    const prefix = carried ? `上一批 ${carried} 题已先加入清单；` : ''
+    const carriedN = carried.added + carried.updated
+    const prefix = carriedN ? `上一批 ${carriedN} 题已先存入区域；` : ''
     Taro.showToast({
       title: miss.length
-        ? `${prefix}第 ${miss.join('、')} 题未定位，可手工框`
-        : `${prefix}已定位 ${got.length} 题`,
+        ? `${prefix}第 ${miss.join('、')} 题未定位，可在区域看板「＋ 手动加题」手工框`
+        : `${prefix}已定位 ${got.length} 题，点下方「存入区域」`,
       icon: 'none',
-      duration: carried ? 2500 : 1500,
+      duration: carriedN || miss.length ? 2500 : 1500,
     })
   }
 
@@ -3247,7 +3003,7 @@ export default function RecognizePage() {
           return g ? { ...row, located: g.located, stemRect: g.stemRect, answerRect: g.answerRect } : row
         })
       })
-      Taro.showToast({ title: `已把 ${figs.length} 处图形并入题目框`, icon: 'none', duration: 2500 })
+      Taro.showToast({ title: `已把 ${figs.length} 处图形并入候选框，点下方「存入区域」`, icon: 'none', duration: 2500 })
     } catch (e) {
       if (isJobAborted(e)) return
       console.error('补全图形失败', e)
@@ -3259,89 +3015,142 @@ export default function RecognizePage() {
     }
   }
 
-  /** 编辑器确认：先把裁好的图传成附件（不建条目，避免首页多出重复行），再回填该行 */
-  const handleSeqCropConfirm = async (tempPath: string | CropUploaded) => {
-    const task = seqCropping
-    setSeqCropping(null)
-    if (!task) return
-    setSeqBusy(true)
-    try {
-      const up = await resolveCropResult(tempPath)
-      setSeqRows((prev) =>
-        prev.map((r, i) => {
-          if (i !== task.idx) return r
-          if (task.kind === 'extra') {
-            // 跨栏/跨页补齐：追加到本题图组，与主图一起入库；与主图合计不超上限
-            const cur = r.extra || []
-            if (cur.length >= MAX_ENTRY_IMAGES - 1) return r
-            return { ...r, extra: [...cur, { key: up.key, url: up.url }] }
-          }
-          return task.kind === 'stem'
-            ? { ...r, stem: { key: up.key, url: up.url } }
-            : { ...r, answer: { key: up.key, url: up.url } }
-        }),
-      )
-      if (task.kind === 'extra') {
-        Taro.showToast({ title: '已补充一块，可继续补', icon: 'success' })
-      }
-    } catch (e) {
-      console.error('按题号裁剪上传失败', e)
-      Taro.showToast({ title: '上传失败，请重试', icon: 'none' })
-    } finally {
-      setSeqBusy(false)
+  /** D-303：把题号提取的候选框按题号存入区域看板（同题号更新题目/答案区域，保留图形） */
+  const storeSeqRowsToRegions = (rows: SeqRow[]): { added: number; updated: number } => {
+    const page = boardPages[activePage]
+    if (!page || !(page.w > 0) || !(page.h > 0)) return { added: 0, updated: 0 }
+    const pageDim: PageDim = { w: page.w, h: page.h }
+    const seeds: SplitRegionSeed[] = []
+    for (const r of rows) {
+      if (!r.located) continue
+      const stemBox = rect01ToBox(r.stemRect, pageDim)
+      if (!stemBox) continue
+      const answerBox = r.answerRect ? rect01ToBox(r.answerRect, pageDim) : null
+      seeds.push({
+        label: r.section ? `${r.section}${r.label}` : String(r.label),
+        pageIndex: activePage,
+        stemBox,
+        answerBox,
+      })
     }
+    if (!seeds.length) return { added: 0, updated: 0 }
+    const res = upsertSplitRegionSeeds(
+      splitQuestions,
+      seeds,
+      () => ++splitQIdRef.current,
+      splitPageDims(),
+      boardPageRegions(boardPages),
+    )
+    setSplitQuestions(res.list)
+    return { added: res.added, updated: res.updated }
   }
 
-  /**
-   * 已裁好的题追加进题目清单：一题一条，题目图→question_images、解答图→answer_images。
-   * 返回真正加入的条数，供「换页重新定位」先收编上一页成果（D-082：多页裁剪不互相覆盖）。
-   */
-  const appendSeqRowsToBoard = (rows: SeqRow[]): number => {
-    // 题目区是必需的：只有解答图没有题面的条目，后端「题干或题面图至少有一个」也会拒，
-    // 且复习时无法作答。解答可以没有（Q「无解答时只存题目区」）。
-    const usable = rows.filter((r) => r.stem)
-    if (!usable.length) return 0
-    setBoard((prev) => [
-      ...prev,
-      ...usable.map((r) => ({
-        id: ++boardIdRef.current,
-        // Q2=A：只存图片，题干文本留空（后端已放宽为「有题面图即可」）
-        text: '',
-        // D-085：把用户输入的题号带到题库里，详情页「按题号定位解答页」才找得到
-        questionLabel: r.section ? `${r.section}${r.label}` : String(r.label),
-        // 跨栏/跨页补的图跟在主裁图之后，顺序即用户的裁剪顺序
-        images: r.stem ? [r.stem, ...(r.extra || [])] : [...(r.extra || [])],
-        answerImages: r.answer ? [r.answer] : [],
-        segments: [] as PageTextSegment[],
-        ocr: 'idle' as const,
-      })),
-    ])
-    return usable.length
-  }
-
+  /** D-303：把已定位的题号候选框存入区域看板（文字按区域框重划后隐藏随题保存） */
   const handleSeqApply = () => {
-    const n = appendSeqRowsToBoard(seqRows)
-    if (!n) {
-      Taro.showToast({ title: '请先裁剪题目图', icon: 'none' })
+    if (!seqRows.some((r) => r.located)) {
+      Taro.showToast({ title: '请先输入题号点「定位」，或在看板「＋ 手动加题」手工框', icon: 'none' })
+      return
+    }
+    const res = storeSeqRowsToRegions(seqRows)
+    if (!res.added && !res.updated) {
+      Taro.showToast({ title: '本页还没识别到文字或页尺寸未就绪，可先识别本页或手动框选', icon: 'none' })
       return
     }
     setSeqRows([])
-    Taro.showToast({ title: `已加入 ${n} 题`, icon: 'success' })
+    Taro.showToast({
+      title: `已存入区域：新增 ${res.added} 题${res.updated ? `，更新 ${res.updated} 题` : ''}`,
+      icon: 'success',
+      duration: 2000,
+    })
   }
 
-  /** 当前待裁行（给编辑器预置候选框；kind 决定用题目区还是解答区） */
-  const seqCropRow = seqCropping ? seqRows[seqCropping.idx] : undefined
   /**
-   * D-283 / P-124（R9 三处叠加口径统一）：题号提取候选框是 Rect01，喂给裁剪器前走共享
-   * rect01ToBox → boxToRect01 夹紧到页内（与自动分题的 boxToRect01 同一真源；页尺寸缺失时原样返回）。
+   * D-303：题答分传存入收件箱 —— 按每题当前框选区域高分裁图（temp）：
+   * 题目区域分段裁图 + 题目图形 → question_images；答案区域分段裁图 → answer_images；
+   * 题干留空、OCR 文字隐藏进 ocr_text（不展示，供检索/详情页「识别」取回）；
+   * 来源页母卷 key 按本题涉及页去重写入 source_image_key / source_image_keys（D-300：只存一张母卷随题关联）。
    */
-  const seqCropInitialRect = (r: Rect01 | null | undefined): Rect01 | undefined => {
-    if (!r) return undefined
-    const page = { w: curPage?.w || 0, h: curPage?.h || 0 }
-    const b = rect01ToBox(r, page)
-    if (!b) return r
-    return boxToRect01(b, page) ?? r
+  const handleSaveSplit = async () => {
+    if (!splitQuestions.length) {
+      Taro.showToast({ title: '请先在区域看板框选题目区域', icon: 'none' })
+      return
+    }
+    const missing = splitQuestions.filter((q) => !q.stemSegments.length).length
+    if (missing) {
+      Taro.showToast({ title: `有 ${missing} 题没有题目区域，请补框或删除本题`, icon: 'none' })
+      return
+    }
+    if (!(await guardPolicy('存入收件箱'))) return
+    const subs = await ensureSubjects()
+    const sid = defaultSubject || subs[1]?.id || subs[0]?.id
+    if (!sid) {
+      Taro.showToast({ title: '请先选择学科', icon: 'none' })
+      return
+    }
+    setSaving(true)
+    try {
+      const dims: Array<PageDim | undefined> = boardPages.map((p) => (p.w > 0 && p.h > 0 ? { w: p.w, h: p.h } : undefined))
+      const pageUrls = boardPages.map((p) => p.url)
+      const cropKeysOf = async (segments: BoxSegment[]): Promise<string[]> => {
+        const rects = segmentsToCropRects(segments, dims)
+        if (!rects) throw new Error('区域框位置不完整，请调整后再保存')
+        if (rects.some((r) => !pageUrls[r.page_index])) throw new Error('来源图未就绪，请重新识别后再保存')
+        const res = rects.length === 1
+          ? await cropBoxHighRes({ image_url: pageUrls[rects[0].page_index], box: rects[0].rect, temp: true })
+          : await cropBoxHighRes({
+              segments: rects.map((r) => ({ image_url: pageUrls[r.page_index], box: r.rect })),
+              temp: true,
+            })
+        if (!res?.key) throw new Error('裁图失败，请重试')
+        return [res.key]
+      }
+      const payloads: CreateTimelinePayload[] = []
+      for (const q of splitQuestions) {
+        const stemKeys = await cropKeysOf(q.stemSegments)
+        const answerKeys = q.answerSegments.length ? await cropKeysOf(q.answerSegments) : []
+        const figureKeys = q.figures.map((f) => f.key).filter((k): k is string => !!k)
+        const srcKeys: string[] = []
+        for (const pi of splitQuestionPageIndexes(q)) {
+          const k = boardPages[pi]?.sourceKey || ''
+          if (k && !srcKeys.includes(k)) srcKeys.push(k)
+        }
+        const label = String(q.label || '').trim()
+        payloads.push({
+          kind: 'question' as const,
+          subject_id: sid,
+          source: '人工整理',
+          content: {
+            question: '',
+            answer: '',
+            solution: '',
+            wrong_answer: '',
+            status: 'pending' as const,
+            question_images: [...stemKeys, ...figureKeys],
+            answer_images: answerKeys,
+            figure_mode: 'whole' as const,
+            question_inline_figures: [],
+            ocr_text: q.ocrText,
+            ...(srcKeys.length ? { source_image_key: srcKeys[0], source_image_keys: srcKeys } : {}),
+            level: 1,
+            parent_index: null,
+            stem: '',
+            ...(label ? { question_label: label } : {}),
+          },
+        })
+      }
+      await createTimelineBatch(payloads)
+      nudgeLoginIfAnonymous()
+      setSaving(false)
+      clearWorkspaceAfterSave()
+      Taro.showToast({ title: `已存入收件箱 ${payloads.length} 题`, icon: 'success' })
+      setTimeout(() => Taro.navigateBack(), 700)
+    } catch (e) {
+      console.error('题答分传区域保存失败', e)
+      Taro.showToast({ title: e instanceof Error ? e.message.slice(0, 40) : '保存失败，请重试', icon: 'none' })
+      setSaving(false)
+    }
   }
+
   // D-281：自动分题页派生状态 —— 分题框组（按相同 box 归组）与当前选中组是否全部勾选
   // D-283（多图/多页）：autoAllGroups 用于全局序号与卡片标签；autoPageGroups 只取当前页（画框/选中用）
   const autoAllGroups = buildDraftBoxGroups(drafts)
@@ -3500,31 +3309,29 @@ export default function RecognizePage() {
           </Card>
         ) : mode === 'split' ? (
           <>
-            {/* ⭐ 新流程（思傅 2026-10-20 定）：选图 → 在题目卡片「＋裁剪题目」框出本题 → 对该裁剪图 OCR → 勾选段落入题干。
-                整页识别降级为次要入口（不裁剪、直接看全页文字时用）。 */}
+            {/* D-303：题答分传 = 按题号存储框选区域（题目区 / 答案区 / 题目图形 + 隐藏文字），看板在下方。
+                来源页负责拍照/选图/资料库/PDF/Word 取页图与识别本页文字；区域与框选全部在看板完成。 */}
             <Card className="rounded-2xl border-border p-4 mb-4">
               <View className="flex flex-row items-center justify-between mb-3">
                 <Text className="block text-sm font-semibold text-foreground">来源页</Text>
-                <Text className="block text-xs text-muted-foreground">先选图，再到下方题目里「＋裁剪题目」</Text>
+                <Text className="block text-sm text-muted-foreground">先选图识别，再到下方看板按题号框选区域</Text>
               </View>
               {!curPage ? (
                 <View className="w-full h-40 border-2 border-dashed border-border rounded-xl flex items-center justify-center" onClick={() => void addBoardPages()}>
                   <View className="flex flex-col items-center">
                     <Text className="block text-sm text-muted-foreground">点击拍照 / 选择作业图片</Text>
-                    <Text className="block text-xs text-muted-foreground mt-1">支持一次多选，再从图里逐题裁剪</Text>
-                    {/* 思傅 2026-11-17：错题提取也能从资料库直接选 PDF / 图片 */}
+                    <Text className="block text-sm text-muted-foreground mt-1">支持一次多选，再从图里逐题框选题目与答案区域</Text>
                     <View
                       className="mt-2 rounded-lg border border-border px-3 py-1"
                       onClick={(e) => { e.stopPropagation(); setPickerForBoard(true); setPicker(true) }}
                     >
-                      <Text className="block text-xs text-primary">从资料库选择文件</Text>
+                      <Text className="block text-sm text-primary">从资料库选择文件</Text>
                     </View>
                   </View>
                 </View>
               ) : (
                 <>
-                  {/* 来源图：点击 = 打开这张图并可编辑（思傅 2026-10-21 定）。
-                      看大图（多页连续预览）保留为下方独立入口；「＋裁剪题目」仍在下方题目卡片。 */}
+                  {/* 来源图：点击 = 打开这张图并可编辑；看大图（多页连续预览）保留为下方独立入口 */}
                   <View className="rounded-xl overflow-hidden bg-muted mb-2" style={{ height: 260, position: 'relative' }}>
                     <TaroImage
                       src={curPage.url}
@@ -3544,9 +3351,7 @@ export default function RecognizePage() {
                     </View>
                   </View>
 
-                  {/* 多图切换条：当前选中页自动滚到视图水平正中（思傅 2026-11-29）。
-                      ⛔ 微信 scroll-view 没有 scroll-into-view-alignment，用 scrollIntoView
-                      只能「滚到可见」无法居中；这里用受控 scrollLeft 手算偏移（见 centerPageThumb）。 */}
+                  {/* 多图切换条：当前选中页自动滚到视图水平正中（D-181 受控 scrollLeft） */}
                   <ScrollView
                     id="boardPageStrip"
                     scrollX
@@ -3579,7 +3384,7 @@ export default function RecognizePage() {
                           ) : null}
                         </View>
                       ))}
-                      {/* P-070b：「＋」同时承接 Word 续加——不必再单独放一个「续加 Word 图」键 */}
+                      {/* P-070b：「＋」同时承接 Word 续加 */}
                       <View
                         onClick={handleAddSource}
                         style={{
@@ -3592,32 +3397,32 @@ export default function RecognizePage() {
                     </View>
                   </ScrollView>
                   <View className="flex flex-row items-center justify-between mt-2">
-                    <Text className="block text-xs text-muted-foreground">点图片可编辑 · 共 {boardPages.length} 页</Text>
+                    <Text className="block text-sm text-muted-foreground">点图片可编辑 · 共 {boardPages.length} 页</Text>
                     <View className="flex flex-row items-center gap-3">
                       <View
                         className="rounded-lg border border-border px-2 py-1"
                         onClick={() => Taro.previewImage({ urls: boardPages.map((p) => p.url), current: curPage.url })}
                       >
-                        <Text className="block text-xs text-primary">看大图</Text>
+                        <Text className="block text-sm text-primary">看大图</Text>
                       </View>
                       {curPage.ocr === 'error' ? (
-                        <View className="block text-xs" style={{ color: BRAND_TEXT }} onClick={() => void retryPageOcr(activePage)}>
+                        <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => void retryPageOcr(activePage)}>
                           重新识别本页
                         </View>
                       ) : null}
                       <View className="rounded-lg border border-border px-2 py-1" onClick={() => void addBoardPages()}>
-                        <Text className="block text-xs text-primary">添加图片</Text>
+                        <Text className="block text-sm text-primary">添加图片</Text>
                       </View>
                       <View
                         className="rounded-lg border border-border px-2 py-1"
                         onClick={() => { setPickerForBoard(true); setPicker(true) }}
                       >
-                        <Text className="block text-xs text-primary">资料库</Text>
+                        <Text className="block text-sm text-primary">资料库</Text>
                       </View>
                     </View>
                   </View>
 
-                  {/* OCR 诊断入口：识别异常时一键自查端口·侧车·引擎是否就绪（显眼样式，避免找不到） */}
+                  {/* OCR 诊断入口：识别异常时一键自查端口·侧车·引擎是否就绪 */}
                   <View
                     className="flex-row items-center justify-center mt-2 py-2 px-3 rounded-lg"
                     style={{
@@ -3628,7 +3433,7 @@ export default function RecognizePage() {
                     onClick={() => { if (!diagLoading) void handleDiagnose() }}
                   >
                     <Text
-                      className="block text-xs"
+                      className="block text-sm"
                       style={{ color: diagLoading ? '#B08D84' : BRAND_TEXT, fontWeight: '500' }}
                     >
                       {diagLoading ? '诊断中…（约 30 秒）' : 'OCR 识别异常？点此「一键诊断」'}
@@ -3639,44 +3444,33 @@ export default function RecognizePage() {
                       <InlineHelpLink topic="input" label="识别不准怎么办" />
                     </View>
                   ) : null}
-
                 </>
               )}
             </Card>
 
-            {/* P-031：按题号提取 —— 输入题号 → 系统给候选框 → 逐题确认裁图（Q2=A 只存图片） */}
+            {/* D-303：按题号提取 —— 输入题号定位候选框后按题号存入区域看板（文字隐藏） */}
             <Card className="rounded-2xl border-border p-4 mb-4">
               <View className="flex flex-row items-center justify-between mb-2">
                 <Text className="block text-sm font-semibold text-foreground">题号提取</Text>
-                <Text className="block text-xs text-muted-foreground">只存图片，不写题干文字</Text>
+                <Text className="block text-sm text-muted-foreground">定位后按题号存入区域，文字隐藏随题保存</Text>
               </View>
-              <Text className="block text-xs text-muted-foreground mb-2">
-                输入题号后点「定位」，系统会自动识别本页文字并算出每题候选框；定位不到的题会给整页框，由你手工圈定
+              <Text className="block text-sm text-muted-foreground mb-2">
+                输入题号后点「定位」，系统会自动识别本页文字并算出每题候选框；定位结果点「存入区域」按题号写入下方区域看板（题目区 + 可选答案区）；定位不到的题可在看板「＋ 手动加题」手工框
               </Text>
               <View className="flex flex-row items-center gap-2 mb-2">
                 <View className="px-3 py-1 rounded-lg border border-border" onClick={() => void addBoardPagesFromPdf()}>
-                  <Text className="block text-xs text-primary">从 PDF 取页图</Text>
+                  <Text className="block text-sm text-primary">从 PDF 取页图</Text>
                 </View>
                 <View
                   className="px-3 py-1 rounded-lg border border-border"
                   onClick={() => { setPickerForBoard(true); setPicker(true) }}
                 >
-                  <Text className="block text-xs text-primary">从资料库选择</Text>
+                  <Text className="block text-sm text-primary">从资料库选择</Text>
                 </View>
               </View>
-              <Text className="block text-xs text-muted-foreground mb-3">
+              <Text className="block text-sm text-muted-foreground mb-3">
                 资料库里 PDF 生成页图、Word 提取内嵌图片（点上方「＋」续加）、图片直接作来源页；TXT 没有页图
               </Text>
-              {/*
-                思傅 2026-11-17 二修：这里只做展示与「回到顶部输入框」的快捷入口，
-                真正打字在当前页顶部的常驻输入框（不弹层，能边看原图边输入）。
-              */}
-              {/* D-130：真输入框（原在页顶那张重复卡片里）。点了直接聚焦本框，
-                  不再「滚回页顶再聚焦」——输入与「定位」在同一屏，少一次跳转。 */}
-              {/* D-132：D-130 把输入框从页顶搬进这张靠下的卡片后，键盘避让没跟着搬——
-                  `adjustPosition={false}` 关掉了原生上推，而 ScrollView 本身不随页面上推，
-                  结果键盘一起来就把输入框整片盖住。这里补回 kb.reveal（量**包裹容器**的
-                  位置，不是原生 input 自身），和页面其它三处输入框同一套做法。 */}
               <View
                 id="seq-inline-input"
                 className="mb-3"
@@ -3689,11 +3483,7 @@ export default function RecognizePage() {
                 onClick={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
               >
                 <Input
-                  // P-067 / D-175：iOS 上 input 聚焦会切成非同层，受控 ScrollView 一滚，
-                  // 原生光标就留在旧屏幕坐标、压到背景文字上（思傅复现）。同层渲染根治。
                   alwaysEmbed
-                  // 聚焦属性只在 true 时下发：微信里 `focus={false}` 是「强制失焦」，
-                  // 不是「不指定」（工程教训录 L29 / fce5703）。
                   {...(seqTopFocus ? { focus: true } : {})}
                   adjustPosition={false}
                   cursorSpacing={24}
@@ -3708,13 +3498,13 @@ export default function RecognizePage() {
                 />
               </View>
               {seqInput ? (
-                <Text className="block text-xs mb-2" style={{ color: BRAND_TEXT }}>当前题号：{seqInput}</Text>
+                <Text className="block text-sm mb-2" style={{ color: BRAND_TEXT }}>当前题号：{seqInput}</Text>
               ) : null}
               <View className="flex flex-row items-center gap-2 mb-3">
                 <View className="h-9 px-4 rounded-xl bg-muted flex items-center justify-center" onClick={() => void handleLocateBySeq()}>
-                  <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>{seqBusy ? '识别中…' : '定位'}</Text>
+                  <Text className="block text-sm font-medium" style={{ color: BRAND_TEXT }}>{seqBusy ? '识别中…' : '定位'}</Text>
                 </View>
-                <Text className="block text-xs text-muted-foreground">打完题号点「定位」，系统按本页文字算出每题候选框</Text>
+                <Text className="block text-sm text-muted-foreground">打完题号点「定位」，系统按本页文字算出每题候选框</Text>
               </View>
               {seqRows.length > 0 && !(curPage?.figures?.length) ? (
                 <View className="flex flex-row items-center gap-2 mb-2">
@@ -3723,20 +3513,20 @@ export default function RecognizePage() {
                     style={{ backgroundColor: '#F4F1EA', opacity: figBusy ? 0.6 : 1 }}
                     onClick={() => { if (!figBusy) void handleFillFigures() }}
                   >
-                    <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>
+                    <Text className="block text-sm font-medium" style={{ color: BRAND_TEXT }}>
                       {figBusy ? '检测中…' : '补全图形'}
                     </Text>
                   </View>
-                  <Text className="block text-xs" style={{ color: '#8A7F72' }}>
+                  <Text className="block text-sm" style={{ color: '#8A7F72' }}>
                     题里有几何图？把图也框进来（要等十几秒）
                   </Text>
                 </View>
               ) : null}
               {seqRows.some((r) => !r.located) ? (
-                <Text className="block text-xs leading-4 mb-2" style={{ color: '#8A7F72' }}>
+                <Text className="block text-sm leading-5 mb-2" style={{ color: '#8A7F72' }}>
                   {seqDetected.length
-                    ? `本页 OCR 只认出题号 ${seqDetected.join('、')}；未列出的题号没被认出，可手工框或换清晰图重试`
-                    : '本页没认出任何题号，可手工框，或换更清晰/正对拍摄的图'}
+                    ? `本页 OCR 只认出题号 ${seqDetected.join('、')}；未列出的题号没被认出，可在看板手工框或换清晰图重试`
+                    : '本页没认出任何题号，可在看板手工框，或换更清晰/正对拍摄的图'}
                 </Text>
               ) : null}
               {seqRows.map((r, i) => (
@@ -3745,337 +3535,98 @@ export default function RecognizePage() {
                   className="rounded-xl p-3 mb-2"
                   style={{ backgroundColor: '#fff', border: '1px solid #ece8e0' }}
                 >
-                  <View className="flex flex-row items-center justify-between mb-2">
-                    <Text className="block text-xs font-medium text-foreground">
+                  <View className="flex flex-row items-center justify-between">
+                    <Text className="block text-sm font-medium text-foreground">
                       {r.section ? `（${r.section}）第 ${r.label} 题` : `第 ${r.label} 题`}
                     </Text>
-                    <Text className="block text-xs" style={{ color: r.located ? BRAND_TEXT : '#B08D84' }}>
-                      {r.located ? (r.answerRect ? '含解答区候选' : '无解答，只存题目区') : '未定位，请手工框'}
+                    <Text className="block text-sm" style={{ color: r.located ? BRAND_TEXT : '#B08D84' }}>
+                      {r.located ? (r.answerRect ? '题目区 + 答案区候选（待存入）' : '仅题目区候选（待存入）') : '未定位，请在区域看板手工框'}
                     </Text>
                   </View>
-                  <View className="flex flex-row gap-2">
-                    <View
-                      className="flex-1 rounded-lg border border-border px-2 py-2"
-                      onClick={() => setSeqCropping({ idx: i, kind: 'stem' })}
-                    >
-                      <Text className="block text-xs text-center" style={{ color: r.stem ? BRAND_TEXT : INK }}>
-                        {r.stem ? '✓ 题目图已裁（点击重裁）' : '裁题目图'}
-                      </Text>
-                    </View>
-                    {r.answerRect || r.answer ? (
-                      <View
-                        className="flex-1 rounded-lg border border-border px-2 py-2"
-                        onClick={() => setSeqCropping({ idx: i, kind: 'answer' })}
-                      >
-                        <Text className="block text-xs text-center" style={{ color: r.answer ? BRAND_TEXT : INK }}>
-                          {r.answer ? '✓ 解答图已裁（点击重裁）' : '裁解答图'}
-                        </Text>
-                      </View>
-                    ) : null}
-                    {/* 思傅 2026-11-17：跨 2~3 栏 / 跨 2 页的题，一个框框不住 ⇒ 补裁一块追加到本题 */}
-                    <View
-                      className="flex-1 rounded-lg px-2 py-2"
-                      style={{ border: `1px dashed ${BRAND}`, backgroundColor: '#FFF9F4' }}
-                      onClick={() => setSeqCropping({ idx: i, kind: 'extra' })}
-                    >
-                      <Text className="block text-xs text-center" style={{ color: BRAND_TEXT }}>
-                        ＋补一块{(r.extra && r.extra.length) ? `（已${r.extra.length}）` : ''}
-                      </Text>
-                    </View>
-                  </View>
-                  {r.stem || r.answer || (r.extra && r.extra.length) ? (
-                    <View className="flex flex-row gap-2 mt-2" style={{ flexWrap: 'wrap' }}>
-                      {r.stem ? (
-                        <TaroImage
-                          src={r.stem.url}
-                          mode="aspectFit"
-                          style={{ width: 72, height: 72, borderRadius: 6, backgroundColor: '#f6f2ea' }}
-                        />
-                      ) : null}
-                      {/* 补充裁剪块：跨栏/跨页的另一段，和主图一起入库 */}
-                      {(r.extra || []).map((ex, j) => (
-                        <TaroImage
-                          key={`ex-${j}`}
-                          src={ex.url}
-                          mode="aspectFit"
-                          style={{ width: 72, height: 72, borderRadius: 6, backgroundColor: '#f6f2ea', border: `1px dashed ${BRAND}` }}
-                        />
-                      ))}
-                      {r.answer ? (
-                        <TaroImage
-                          src={r.answer.url}
-                          mode="aspectFit"
-                          style={{ width: 72, height: 72, borderRadius: 6, backgroundColor: '#f6f2ea' }}
-                        />
-                      ) : null}
-                    </View>
-                  ) : null}
                 </View>
               ))}
-              {/* 思傅 2026-11-17：「加入题目」放到按题号提取区最下方，逐题确认完再统一加入 */}
               {seqRows.length > 0 ? (
                 <View
                   className="w-full h-11 rounded-xl flex items-center justify-center mt-1"
-                  style={{ backgroundColor: BRAND, opacity: seqBusy ? 0.6 : 1 }}
-                  onClick={() => { if (!seqBusy) handleSeqApply() }}
+                  style={{ backgroundColor: BRAND, opacity: seqBusy || boardBusy ? 0.6 : 1 }}
+                  onClick={() => { if (!seqBusy && !boardBusy) handleSeqApply() }}
                 >
                   <Text className="block text-sm font-medium" style={{ color: BRAND_FOREGROUND }}>
-                    加入题目（{seqRows.filter((r) => r.stem).length}）
+                    存入区域（{seqRows.filter((r) => r.located).length}）
                   </Text>
                 </View>
               ) : null}
             </Card>
 
-            {/* 题目清单：每题 = 裁剪图 + 本题 OCR 段落 + 题干（① 裁剪 ② 识别 ③ 勾选入题干） */}
-            <Card className="rounded-2xl border-border p-4 mb-4">
-              <View className="flex flex-row items-center justify-between mb-2">
-                <Text className="block text-sm font-semibold text-foreground">题目（{board.length} 题）</Text>
-                <Text className="block text-xs text-muted-foreground">① 裁剪题目 ② 识别本题（可选）③ 勾选入题干 · 点图=打开编辑</Text>
-              </View>
-              {board.map((e, idx) => (
-                <View key={e.id} id={`board-entry-${idx}`} className="rounded-xl p-3 mb-3" style={{ backgroundColor: '#fff', border: `1px solid ${cropEditor?.entryIdx === idx ? BRAND : '#ece8e0'}` }}>
-                  <View className="flex flex-row items-center justify-between mb-2">
-                    <View className="flex flex-row items-center gap-2">
-                      <Text className="block text-xs font-medium text-foreground">第 {idx + 1} 题</Text>
-                      {cropEditor?.entryIdx === idx ? (
-                        <Text className="block text-xs" style={{ color: BRAND_TEXT }}>裁剪中…</Text>
-                      ) : e.ocr === 'busy' ? (
-                        <Text className="block text-xs" style={{ color: BRAND_TEXT }}>识别中…</Text>
-                      ) : null}
-                    </View>
-                    <View className="flex flex-row items-center gap-3">
-                      <View className="block text-xs text-muted-foreground" onClick={() => moveEntry(idx, -1)}>上移</View>
-                      <View className="block text-xs text-muted-foreground" onClick={() => moveEntry(idx, 1)}>下移</View>
-                      <View className="block text-xs" style={{ color: BRAND_TEXT }} onClick={() => removeEntry(idx)}>删除</View>
-                    </View>
-                  </View>
+            {/* D-303：区域看板 —— 按题号存储框选区域（题目区 / 答案区 / 图形 + 隐藏文字） */}
+            <SplitRegionBoard
+              pages={boardPages.map((p) => ({ id: p.id, url: p.url, w: p.w, h: p.h }))}
+              activePage={activePage}
+              busy={boardBusy || saving}
+              questions={splitQuestions}
+              onSwitchPage={switchPage}
+              onAdjustRegion={handleSplitAdjustRegion}
+              onAddQuestion={handleSplitAddQuestion}
+              onAddRegion={handleSplitAddRegion}
+              onAddFigure={(qid, box) => { void handleSplitAddFigure(qid, box) }}
+              onDeleteRegion={handleSplitDeleteRegion}
+              onDeleteQuestion={handleSplitDeleteQuestion}
+              onRenameQuestion={handleSplitRenameQuestion}
+            />
 
-                  {/* ① 裁剪图组 + 裁剪入口 */}
-                  <View className="flex flex-row items-center flex-wrap gap-2 mb-2">
-                    {e.images.map((img, j) => (
-                      <View key={j} style={{ width: 80, height: 80, borderRadius: 8, overflow: 'hidden', position: 'relative', border: `1px solid ${j === 0 ? BRAND : '#ece8e0'}` }}>
-                        <TaroImage
-                          src={img.url}
-                          mode="aspectFill"
-                          style={{ width: '100%', height: '100%' }}
-                          onClick={() => setEditImg({ entryIdx: idx, imgIdx: j, url: img.url })}
-                        />
-                        <View
-                          onClick={() => removeEntryImage(idx, j)}
-                          style={{
-                            position: 'absolute', top: 2, right: 2, width: 28, height: 28, borderRadius: 999,
-                            backgroundColor: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          }}
-                        >
-                          <Text style={{ color: '#fff', fontSize: 16, lineHeight: '16px' }}>×</Text>
-                        </View>
-                      </View>
-                    ))}
-                    {/* P-031：解答区裁剪图（与题目图同排展示，左下角标「解答」以免混淆） */}
-                    {(e.answerImages ?? []).map((img, j) => (
-                      <View
-                        key={`ans-${j}`}
-                        style={{ width: 80, height: 80, borderRadius: 8, overflow: 'hidden', position: 'relative', border: '1.5px solid #cfe3d8' }}
-                      >
-                        <TaroImage src={img.url} mode="aspectFill" style={{ width: '100%', height: '100%' }} />
-                        <View
-                          style={{
-                            position: 'absolute', left: 0, bottom: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2,
-                            borderTopRightRadius: 6, backgroundColor: 'rgba(0,0,0,0.62)',
-                          }}
-                        >
-                          <Text style={{ color: '#fff', fontSize: 11, lineHeight: '14px' }}>解答图</Text>
-                        </View>
-                      </View>
-                    ))}
-                    {/*
-                      D-082：一次裁剪 = 一道题。默认入口「＋新题」不往当前题里塞图，
-                      跨页/跨栏属于同一道题时用「补图」；解答另走「裁答案」。
-                    */}
-                    <View
-                      onClick={() => startCrop('new', 'stem')}
-                      className="flex flex-col items-center justify-center"
-                      style={{ width: 64, height: 64, borderRadius: 8, border: '1px dashed #C9C2B8' }}
-                    >
-                      <Text style={{ fontSize: 14, color: BRAND_TEXT, lineHeight: '16px' }}>＋</Text>
-                      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>新题</Text>
-                    </View>
-                    <View
-                      onClick={() => startCrop(idx, 'extra')}
-                      className="flex flex-col items-center justify-center"
-                      style={{ width: 64, height: 64, borderRadius: 8, border: `1px solid ${BRAND}`, backgroundColor: '#FFF9F4' }}
-                    >
-                      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>补图</Text>
-                      <Text className="block text-xs" style={{ color: '#8A7F72' }}>同一题</Text>
-                    </View>
-                    <View
-                      onClick={() => startCrop(idx, 'answer')}
-                      className="flex flex-col items-center justify-center"
-                      style={{ width: 64, height: 64, borderRadius: 8, border: `1px solid ${BRAND}`, backgroundColor: '#F4F9F6' }}
-                    >
-                      <Text className="block text-xs" style={{ color: BRAND_TEXT }}>裁答案</Text>
-                      <Text className="block text-xs" style={{ color: '#8A7F72' }}>解答图</Text>
-                    </View>
-                  </View>
-
-                  {/* ② 对裁剪出的题目图做 OCR（有图才出现；裁完会自动跑一次快速识别） */}
-                  {e.images.length ? (
-                    <View className="flex flex-row items-center gap-2 mb-2">
-                      <View
-                        className="flex-1 rounded-xl flex flex-col items-center justify-center py-2"
-                        style={{
-                          backgroundColor: '#FFF7F0',
-                          border: '1px solid rgba(16, 185, 129, 0.25)',
-                          opacity: e.ocr === 'busy' ? 0.5 : 1,
-                        }}
-                        onClick={() => {
-                          if (e.ocr === 'busy') return
-                          void runEntryOcr(idx, 'fast')
-                        }}
-                      >
-                        <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>
-                          {e.ocr === 'busy' && e.lastMode === 'fast' ? '识别中…' : '识别本题（快速）'}
-                        </Text>
-                      </View>
-                      <View
-                        className="flex-1 rounded-xl flex flex-col items-center justify-center py-2"
-                        style={{ backgroundColor: BRAND, opacity: e.ocr === 'busy' ? 0.5 : 1 }}
-                        onClick={() => {
-                          if (e.ocr === 'busy') return
-                          void runEntryOcr(idx, 'precise')
-                        }}
-                      >
-                        <Text className="block text-xs font-medium text-brand-foreground">
-                          {e.ocr === 'busy' && e.lastMode !== 'fast' ? '识别中…' : '识别本题（精准）'}
-                        </Text>
-                      </View>
-                    </View>
-                  ) : (
-                    <Text className="block text-xs text-muted-foreground mb-2">
-                      「＋新题」从当前来源页框一道题（多页连裁互不覆盖）；同一道题跨页/跨栏用「补图」，有解答用「裁答案」
-                    </Text>
-                  )}
-
-                  {/* ③ 本题 OCR 段落：P-040/D-119 初始收起（文字是可选增强，不抢图片主位）；
-                      D-136：识别成功即自动展开 + 滚到结果，用户自己再点「收起」才收起。
-                      展开后功能不变：勾选 → 直接进本题题干（不经剪贴板中转）。 */}
-                  {e.segments.length ? (
-                    <View className="mb-2" id={`ocr-entry-result-${idx}`}>
-                      <View
-                        className="flex flex-row items-center justify-between py-1"
-                        onClick={() => setExpandedOcrEntries((m) => ({ ...m, [idx]: !m[idx] }))}
-                      >
-                        <Text className="block text-sm text-muted-foreground">
-                          {e.ocr === 'done' ? '已识别 · ' : ''}本题文字（{e.segments.length} 段，可选）· {expandedOcrEntries[idx] ? '收起' : '展开'}
-                        </Text>
-                      </View>
-                      {expandedOcrEntries[idx] ? (
-                        <View className="rounded-xl overflow-hidden" style={{ height: 200, border: '1px solid #ece8e0' }}>
-                          <WrongqOcrPanel
-                            segments={e.segments}
-                            title="本题文字"
-                            busy={e.ocr === 'busy'}
-                            error={e.ocr === 'error' ? e.err : undefined}
-                            saveLabel="加入题干"
-                            onPasteToEntry={(t) => appendSegmentsToEntry(idx, t)}
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
-
-                  <View className="bg-muted rounded-xl p-2" id={`ocr-entry-${idx}`}>
-                    <Textarea
-                      className="min-h-20 border-0 ring-0 focus-within:ring-0 rounded-lg"
-                      onFocus={() => kb.reveal(`#ocr-entry-${idx}`)}
-                      value={e.text}
-                      placeholder="点上方段落的「加入题干」自动填入，也可手动输入 / 长按粘贴"
-                      maxlength={-1}
-                      // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不动光标
-                      onInput={(ev) => setEntryText(idx, ev.detail.value)}
-                    />
-                  </View>
-                  {/* P-014 / D-017：只提示、不拦截保存；整页 / 多小问 / 非题目文本
-                      拿去搜答案会撞出「题干 A＋别人解析」的假 exact（20a M10/M11） */}
-                  {e.text.trim() && !guardQuestionInput(e.text).ok ? (
-                    <Text className="block text-xs mt-2" style={{ color: '#B45309' }}>
-                      提示：{guardQuestionInput(e.text).message}
-                    </Text>
-                  ) : null}
-                </View>
-              ))}
-              <View onClick={addEntry} className="w-full h-10 rounded-xl flex items-center justify-center" style={{ border: '1px dashed #C9C2B8' }}>
-                <Text className="block text-xs text-primary">＋ 添加题目</Text>
-              </View>
-
-              {/* ⭐ 整页识别 = 次要入口（思傅 2026-10-21 要求移到「＋添加题目」下方）：
-                  主流程是上方的「裁剪题目 → 识别本题 → 加入题干」——文字天然属于本题，不会图文分家；
-                  只有不想裁剪、直接看全页文字时才用这里，存文字时务必选「·有图」的同一道题。 */}
-              {curPage ? (
-                <View className="w-full mt-3 pt-3" style={{ borderTopWidth: 0.5, borderTopColor: '#f0ece4', borderTopStyle: 'solid' }}>
-                  <View className="flex flex-row items-center gap-2">
-                    <View
-                      className="flex-1 rounded-xl flex flex-col items-center justify-center py-2"
-                      style={{
-                        backgroundColor: '#FFF7F0',
-                        border: '1px solid rgba(16, 185, 129, 0.25)',
-                        opacity: boardBusy || curPage.ocr === 'busy' ? 0.5 : 1,
-                      }}
-                      onClick={() => {
-                        if (boardBusy || curPage.ocr === 'busy') return
-                        void runPageOcr(curPage, 'fast')
-                      }}
-                    >
-                      <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>
-                        {curPage.ocr === 'busy' && curPage.lastMode === 'fast' ? '整页快速识别中…' : '整页快速识别'}
-                      </Text>
-                    </View>
-                    <View
-                      className="flex-1 rounded-xl flex flex-col items-center justify-center py-2"
-                      style={{
-                        backgroundColor: BRAND,
-                        opacity: boardBusy || curPage.ocr === 'busy' ? 0.5 : 1,
-                      }}
-                      onClick={() => {
-                        if (boardBusy || curPage.ocr === 'busy') return
-                        void runPageOcr(curPage, 'precise')
-                      }}
-                    >
-                      <Text className="block text-xs font-medium text-brand-foreground">
-                        {curPage.ocr === 'busy' && curPage.lastMode !== 'fast' ? '整页精准识别中…' : '整页精准识别'}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text className="block text-xs text-muted-foreground mt-1">
-                    次要入口：整页识别会把本页换成摆正后的图；文字请存入「·有图」的同一道题，避免图文分家
+            {/* D-303：本页文字识别（文字不展示、按区域框重划后隐藏随题保存） */}
+            {curPage ? (
+              <Card className="rounded-2xl border-border p-4 mb-4">
+                <View className="flex flex-row items-center justify-between mb-2">
+                  <Text className="block text-sm font-semibold text-foreground">本页文字识别（隐藏保存）</Text>
+                  <Text className="block text-sm text-muted-foreground">
+                    {curPage.ocr === 'busy'
+                      ? '识别中…'
+                      : curPage.segments.length
+                        ? `已识别 ${curPage.segments.length} 段`
+                        : '未识别'}
                   </Text>
-                  {curPage.segments.length ? (
-                    <View className="mt-2" id="page-ocr-result">
-                      <View
-                        className="flex flex-row items-center justify-between py-1"
-                        onClick={() => setPageOcrExpanded((v) => !v)}
-                      >
-                        <Text className="block text-xs text-muted-foreground">
-                          {curPage.ocr === 'done' ? '已识别 · ' : ''}整页文字（{curPage.segments.length} 段，可选）· {pageOcrExpanded ? '收起' : '展开'}
-                        </Text>
-                      </View>
-                      {pageOcrExpanded ? (
-                        <View className="rounded-xl overflow-hidden" style={{ height: 220, border: '1px solid #ece8e0' }}>
-                          <WrongqOcrPanel
-                            segments={curPage.segments}
-                            title="整页文字"
-                            pageLabel={`第 ${activePage + 1}/${boardPages.length} 页`}
-                            busy={curPage.ocr === 'busy'}
-                            error={curPage.err}
-                            onPasteToEntry={handlePasteToEntry}
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
                 </View>
-              ) : null}
-            </Card>
+                <View className="flex flex-row items-center gap-2">
+                  <View
+                    className="flex-1 h-10 rounded-xl flex items-center justify-center"
+                    style={{
+                      backgroundColor: '#FFF7F0',
+                      border: '1px solid rgba(16, 185, 129, 0.25)',
+                      opacity: boardBusy || curPage.ocr === 'busy' ? 0.5 : 1,
+                    }}
+                    onClick={() => {
+                      if (boardBusy || curPage.ocr === 'busy') return
+                      void runPageOcr(curPage, 'fast')
+                    }}
+                  >
+                    <Text className="block text-sm font-medium" style={{ color: BRAND_TEXT }}>
+                      {curPage.ocr === 'busy' && curPage.lastMode === 'fast' ? '快速识别中…' : '快速识别本页'}
+                    </Text>
+                  </View>
+                  <View
+                    className="flex-1 h-10 rounded-xl flex items-center justify-center"
+                    style={{ backgroundColor: BRAND, opacity: boardBusy || curPage.ocr === 'busy' ? 0.5 : 1 }}
+                    onClick={() => {
+                      if (boardBusy || curPage.ocr === 'busy') return
+                      void runPageOcr(curPage, 'precise')
+                    }}
+                  >
+                    <Text className="block text-sm font-medium text-brand-foreground">
+                      {curPage.ocr === 'busy' && curPage.lastMode !== 'fast' ? '精准识别中…' : '精准识别本页'}
+                    </Text>
+                  </View>
+                </View>
+                <Text className="block text-sm text-muted-foreground mt-2">
+                  识别本页文字后，各区域框内的文字自动重划并隐藏随题保存（不展示、不手输）；未识别也能只按框裁图保存
+                </Text>
+                {curPage.ocr === 'error' ? (
+                  <View className="mt-1 flex flex-row items-center justify-center">
+                    <InlineHelpLink topic="input" label="识别不准怎么办" />
+                  </View>
+                ) : null}
+              </Card>
+            ) : null}
           </>
         ) : mode === 'auto' ? (
           /* D-281 / P-122：「自动分题」页 —— 拍照/选图确认后直接分题，框 + 序号 + 单题操作 */
@@ -4421,11 +3972,11 @@ export default function RecognizePage() {
         </View>
       )}
 
-      {/* #150 人工整理：粘贴栏底部操作条（有内容才出现）：入库 / Word / 打印 */}
-      {mode === 'split' && board.some((e) => e.text.trim() || e.images.length) ? (
+      {/* D-303：题答分传底部操作条（有题目区域才出现）：区域汇总 + 存入收件箱 */}
+      {mode === 'split' && splitQuestions.length > 0 ? (
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,
-          display: 'flex', flexDirection: 'column', gap: 8,
+          display: 'flex', flexDirection: 'column', gap: 6,
           paddingTop: '12px', paddingLeft: '16px', paddingRight: '16px',
           // D-144：贴底操作条避开 iPhone 安全区；安卓恒 12px（safeArea.bottom===windowHeight）
           paddingBottom: `${bottomBarPadding()}px`,
@@ -4433,33 +3984,22 @@ export default function RecognizePage() {
         }}
         >
           <View className="flex flex-row items-center gap-3">
-            <Text className="block text-xs text-muted-foreground shrink-0">共 {board.length} 题</Text>
+            <Text className="block text-sm text-muted-foreground shrink-0">
+              {splitSummary.questions} 题 · 题框{splitSummary.stemSegments} · 答框{splitSummary.answerSegments} · 图{splitSummary.figures} · 隐藏字{splitSummary.hiddenChars}
+            </Text>
             <Button
               className="flex-1 h-11 rounded-xl"
-              disabled={saving || exporting}
-              onClick={handleBoardSave}
+              disabled={saving || exporting || splitSummary.missingStem > 0}
+              onClick={() => void handleSaveSplit()}
             >
-              <Text className="block text-sm">{saving ? '保存中…' : '存入收件箱'}</Text>
+              <Text className="block text-sm">{saving ? '保存中…' : `存入收件箱（${splitQuestions.length}）`}</Text>
             </Button>
           </View>
-          <View className="flex flex-row items-center gap-3">
-            <Button
-              className="flex-1 h-9 rounded-xl"
-              variant="outline"
-              disabled={exporting || saving}
-              onClick={handleBoardExport}
-            >
-              <Text className="block text-xs">{exporting ? '生成中…' : '导出 Word'}</Text>
-            </Button>
-            <Button
-              className="flex-1 h-9 rounded-xl"
-              variant="outline"
-              disabled={exporting || saving}
-              onClick={handleBoardPrint}
-            >
-              <Text className="block text-xs">打印</Text>
-            </Button>
-          </View>
+          {splitSummary.missingStem > 0 ? (
+            <Text className="block text-sm" style={{ color: '#B45309' }}>
+              有 {splitSummary.missingStem} 题没有题目区域，请在看板补框或删除本题
+            </Text>
+          ) : null}
         </View>
       ) : null}
 
@@ -4518,67 +4058,6 @@ export default function RecognizePage() {
         onCancel={() => setEditor(null)}
         onConfirm={handleEditorConfirm}
       />
-
-      {/* #150 人工整理：页内裁剪编辑器（只裁不处理，结果入粘贴栏题目） */}
-      {/* P-031 按题号提取：把系统候选框预置进裁剪器，用户确认/微调后才出图（Q3=B / Q4=C） */}
-      {seqCropping && seqCropRow ? (
-        <ImageEditor
-          visible
-          cropOnly
-          src={curPage?.url || ''}
-          initialCrop={
-            seqCropping.kind === 'stem'
-              ? seqCropInitialRect(seqCropRow.stemRect)
-              // 'extra'（跨栏/跨页补块）不从原题框起步：要在整页上另框一块，给满页更省事
-              : seqCropping.kind === 'extra'
-                ? undefined
-                : seqCropInitialRect(seqCropRow.answerRect ?? seqCropRow.stemRect)
-          }
-          cropKey={`p031-${seqCropRow.label}-${seqCropping.kind}-${(seqCropRow.extra || []).length}`}
-          confirmText="用这张图"
-          cropTargetLabel={`第 ${seqCropRow.label} 题 · ${seqCropping.kind === 'stem' ? '题目区' : seqCropping.kind === 'extra' ? '补充块（跨栏/跨页）' : '解答区'}`}
-          enableSaveToInbox={false}
-          highResCrop
-          onConfirm={(p) => void handleSeqCropConfirm(p)}
-          onConfirmUploaded={(r) => void handleSeqCropConfirm(r)}
-          onCancel={() => setSeqCropping(null)}
-        />
-      ) : null}
-
-      {cropEditor ? (
-        <ImageEditor
-          visible
-          cropOnly
-          src={cropEditor.src}
-          cropKey={`manual-${cropEditor.entryIdx}-${cropEditor.kind}-${cropEditor.src}`}
-          confirmText={cropEditor.kind === 'answer' ? '裁剪答案' : '裁剪入题'}
-          cropTargetLabel={cropEditor.entryIdx < 0
-            ? '这张图将作为一道新题'
-            : cropEditor.kind === 'answer'
-              ? `解答图将存入：第 ${cropEditor.entryIdx + 1} 题`
-              : `题目图将补进：第 ${cropEditor.entryIdx + 1} 题`}
-          enableSaveToInbox={false}
-          highResCrop
-          onConfirm={(p) => void handleCropConfirm(p)}
-          onConfirmUploaded={(r) => void handleCropConfirm(r)}
-          onCancel={() => setCropEditor(null)}
-        />
-      ) : null}
-
-      {/* 题目卡点开已裁剪的图 → 全功能编辑器（思傅 2026-10-21：裁剪/旋转/灰度/高清）。
-          点「保存并替换原图」原位替换该题这张图（handleEntryImgEdited），不新建条目。 */}
-      {editImg ? (
-        <ImageEditor
-          visible
-          src={editImg.url}
-          enableSaveToInbox={false}
-          confirmText="保存并替换原图"
-          onCancel={() => setEditImg(null)}
-          onConfirm={(p) => void handleEntryImgEdited(p)}
-          // P-073 / S1b：后端成品已入库 ⇒ 直接复用 key，不再二次上传
-          onConfirmUploaded={(r) => void handleEntryImgEdited(r)}
-        />
-      ) : null}
 
       {/* 来源页点开图片 → 全功能编辑器（思傅 2026-10-21）：裁剪/旋转/灰度/高清，
           点「保存并替换原图」原位替换该来源页（handlePageImgEdited），不新建条目。 */}

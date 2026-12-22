@@ -109,7 +109,7 @@ m.test('C4 前后端链条支持 title 透传', (c) => {
 m.test('C5 保存成功后工作台整体清空，离开守卫不再误报', (c) => {
   const s = read('src/pages/recognize/index.tsx')
   const helper = slice(s, 'const clearWorkspaceAfterSave = () => {', '/** D-125：丢弃上次的草稿')
-  for (const setter of ['setRestoredAt(0)', 'setPaperImage(\'\')', 'setDrafts([])', 'setBoardPages([])', 'setBoard([])', 'setPageText([])', 'clearDraft(RECOG_DRAFT_KEY)']) {
+  for (const setter of ['setRestoredAt(0)', 'setPaperImage(\'\')', 'setDrafts([])', 'setBoardPages([])', 'setSplitQuestions([])', 'setPageText([])', 'clearDraft(RECOG_DRAFT_KEY)']) {
     c.ok(helper.includes(setter), `${setter} 必须一起清（漏一项 draftCount 就仍 >0）`)
   }
   c.ok(/const draftDirty = !!restoredAt \|\| draftCount > 0/.test(s), '守卫仍以实质内容为唯一判据')

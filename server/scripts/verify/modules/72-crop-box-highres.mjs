@@ -70,10 +70,12 @@ m.test('A4 前端 ImageEditor：highResCrop prop + onConfirmUploaded + 失败回
   c.ok(/后端高分直裁失败，回退前端 Canvas 裁剪/.test(ed), '后端失败须回退老路径，不留死出口')
 })
 
-m.test('A5 三处调用方接入（recognize 两处 / answer-editor 一处）', async (c) => {
+m.test('A5 调用方接入（recognize 区域/图形直裁 + answer-editor 高分裁剪，D-303）', async (c) => {
   const recog = read(RECOG)
-  c.ok((recog.match(/highResCrop/g) || []).length >= 2, 'recognize 页须至少两处开启 highResCrop')
-  c.ok((recog.match(/onConfirmUploaded=/g) || []).length >= 2, 'recognize 页须至少两处接结果出口')
+  c.ok((recog.match(/cropBoxHighRes\(/g) || []).length >= 3, 'recognize 区域保存/加图形/自动分题须走 cropBoxHighRes 高分直裁')
+  c.ok(/await cropBoxHighRes\(\{ image_url: pageUrls\[rects\[0\]\.page_index\], box: rects\[0\]\.rect, temp: true \}\)/.test(recog),
+    '题答分传保存按当前区域框高分裁图（temp）')
+  c.ok((recog.match(/onConfirmUploaded=/g) || []).length >= 2, 'recognize 页须接结果出口（题图精修 + 来源页替换）')
   c.ok(/resolveCropResult/.test(recog), 'recognize 须有结果归一 helper（老路径仍 uploadImage）')
   const answer = read(ANSWER)
   c.ok(/highResCrop/.test(answer) && /onConfirmUploaded=/.test(answer), 'answer-editor 须接入高分裁剪')

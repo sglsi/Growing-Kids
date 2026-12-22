@@ -613,6 +613,10 @@ export interface TimelineContentPayload {
   stem?: string
   /** P3：规范题号标签（如 "预习案·Ⅱ.汉译英 18"），收件箱唯一指认题目 */
   question_label?: string
+  /** D-155 / P1：出卷定档（inline=文字+原位图 / whole=整题图 / none=纯文字） */
+  figure_mode?: 'inline' | 'whole' | 'none' | 'page'
+  /** D-155 / P2：首次识别原文快照（不被编辑覆盖，可一键恢复） */
+  raw_ocr_text?: string
   /** D-285：隐藏 OCR 文本（自动分题按框入库时随题保存；不展示，供检索/「识别」直接取回） */
   ocr_text?: string
   /** D-286：来源母卷引用（旧数据：资料库 mother 条目 id；D-300 起新保存路径不再写） */

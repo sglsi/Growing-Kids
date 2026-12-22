@@ -67,8 +67,8 @@ m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) 
 
 m.test('A4 题号输入框：同层渲染 + 条件 focus + 光标纪律不回退', (c) => {
   const s = read(RECOG)
-  const cardStart = s.indexOf('P-031：按题号提取 ——')
-  const cardEnd = s.indexOf('题目清单：每题', cardStart)
+  const cardStart = s.indexOf('D-303：按题号提取 ——')
+  const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/id="seq-inline-input"/.test(card), '容器 id 不能被改掉，键盘避让靠它量')
   c.ok(/alwaysEmbed/.test(card), 'iOS 上必须强制同层，否则 ScrollView 一滚原生光标就压到背景文字上')

@@ -22,17 +22,15 @@ const slice = (s, from, to) => {
   return a >= 0 && b > a ? s.slice(a, b) : ''
 }
 
-m.test('C1 split：识别成功即展开并滚到结果，题号内部 OCR 例外', (c) => {
+m.test('C1 split：区域框文字隐藏随题保存（D-303），定位内部 OCR 不抢视口', (c) => {
   const s = read('src/pages/recognize/index.tsx')
-  const entry = slice(s, 'const runEntryOcr = async', 'const appendSegmentsToEntry')
   const page = slice(s, 'const runPageOcr = async', 'const retryPageOcr')
-  const seq = slice(s, 'const handleLocateBySeq = async', 'const handleSeqCropConfirm')
-  c.ok(entry.includes('segments: r.page_text, ocr: \'done\''), '本题 OCR 成功仍须写 done 和段落')
-  c.ok(entry.includes('setExpandedOcrEntries((m) => ({ ...m, [entryIdx]: true }))'), '本题识别成功必须自动展开文字面板')
-  c.ok(/revealRecognitionResult\(`#ocr-entry-result-\$\{entryIdx\}`\)/.test(entry), '展开后须滚到本题结果，不能只靠 toast')
-  c.ok(page.includes('setPageOcrExpanded(true)'), '整页识别成功必须自动展开整页文字面板')
-  c.ok(page.includes('revealRecognitionResult(\'#page-ocr-result\')'), '展开后须滚到整页结果')
-  c.ok(/r\.page_text\.length && !suppressOcrRevealRef\.current/.test(page), '题号定位内部 OCR 不得抢走用户视口')
+  const seq = slice(s, 'const handleLocateBySeq = async', 'const handleFillFigures')
+  c.ok(page.includes('recalcSplitQuestionText(scaled, regions)'), 'OCR 成功须按当前区域框重划隐藏文字')
+  c.ok(page.includes('rescaleSplitQuestionPage'), '摆正/换图后区域框按页尺寸缩放')
+  c.ok(!page.includes('setPageOcrExpanded'), '不再展开整页文字面板（文字隐藏保存）')
+  c.ok(!/expandedOcrEntries/.test(s), '不再有逐题文字折叠面板')
+  c.ok(/ocr_text: q\.ocrText/.test(s), '隐藏文字随题保存到 ocr_text')
   c.ok(seq.includes('suppressOcrRevealRef.current = true') && seq.includes('suppressOcrRevealRef.current = false'),
     '按题号提取调用内部 OCR 时必须置/清抑制标记（finally 里清）')
   c.ok(seq.includes("const r = await runPageOcr(page, 'fast')"), 'M53 A12 内部自动 OCR 调用形态不得改')
@@ -46,22 +44,18 @@ m.test('C2 paper/doc：识别到结果后把卡片滚进视口', (c) => {
   c.ok(doc.includes('const result = await recognizeDocumentByUrl'), 'doc 识别入口须保留')
   c.ok(paper.includes("revealRecognitionResult('#recognition-results')"), 'paper 识别成功须滚到结果卡片')
   c.ok(doc.includes("revealRecognitionResult('#recognition-results')"), '文档识别成功须滚到结果卡片')
-  // D-144：根 ScrollView 改多行（接了边缘手势监听），断言只看「有 id 且是 scrollY」这个不变量
   c.ok(/<ScrollView[\s\S]{0,400}?id="recognize-scroll"[\s\S]{0,400}?scrollY/.test(s), '滚动助手必须有可定位的 ScrollView id')
-  c.ok(s.includes('id="recognition-results"') && s.includes('id="page-ocr-result"'), '结果锚点须存在')
-  c.ok(/id=\{`ocr-entry-result-\$\{idx\}`\}/.test(s), '本题结果锚点须按序号存在')
+  c.ok(s.includes('id="recognition-results"'), '识别结果锚点须存在')
   c.ok(/q\.select\('#recognize-scroll'\)\.scrollOffset\(\)/.test(s), '滚动量须用 SelectorQuery 量 ScrollView，不能量原生 input')
 })
 
-m.test('C3 不丢旧契约：初始收起、可选标签、手动折叠、详情页有字必展开', (c) => {
+m.test('C3 不丢旧契约：区域文字隐藏保存；自动分题按框存图不展示文字；详情页有字必展开', (c) => {
   const s = read('src/pages/recognize/index.tsx')
-  c.ok(/const \[expandedOcrEntries, setExpandedOcrEntries\] = useState<Record<number, boolean>>\(\{\}\)/.test(s), '初始仍全部收起')
-  c.ok(/const \[pageOcrExpanded, setPageOcrExpanded\] = useState\(false\)/.test(s), '整页面板初始仍收起')
-  c.ok(s.includes('setExpandedOcrEntries((m) => ({ ...m, [idx]: !m[idx] }))'), '用户仍能手动展开/收起本题文字')
-  c.ok(s.includes('setPageOcrExpanded((v) => !v)'), '用户仍能手动展开/收起整页文字')
-  c.ok((s.match(/段，可选）/g) || []).length >= 2, '「可选」标签不得丢（文字是增强不是主路径）')
-  c.ok(s.includes('已识别 · '), '成功后须有常驻的「已识别」状态，不再只靠 toast')
-  c.ok(/expandedOcrEntries\[idx\] \? \(/.test(s) && /pageOcrExpanded \? \(/.test(s), '条件渲染不得删（未识别时仍不占屏）')
+  const b = read('src/components/split-region-board.tsx')
+  c.ok(/隐藏文字/.test(b), '看板明示文字隐藏（不显示、不手输）')
+  c.ok(!/expandedOcrEntries/.test(s) && !/setPageOcrExpanded/.test(s), '旧文字面板折叠 state 须已退场')
+  c.ok(/const splitSummary = summarizeSplitQuestions\(splitQuestions\)/.test(s), '底部操作条按区域汇总')
+  c.ok(/按题号存储框选区域/.test(b), '看板标注区域存储口径')
   const detail = read('src/pages/detail/index.tsx')
   c.ok(detail.includes('const ocrOpen = ocrSegments.length > 0 || !!ocrError'), '详情页识别成功弹出面板的范式不动')
   c.ok(/qTextOpen === null \? qContent\.trim\(\)\.length > 0/.test(detail), '详情页有字必展开不动')

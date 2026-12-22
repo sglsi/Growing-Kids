@@ -14,16 +14,14 @@ const REC = 'src/pages/recognize/index.tsx'
 const HOOK = 'src/lib/use-keyboard-avoid.ts'
 const PICKER = 'src/components/material-picker.tsx'
 
-m.test('A1 删除题目后停在原位，不跳列表顶部', (c) => {
+m.test('A1 删除本题 / 所选区域：按 id 精准移除，不误删其它题', (c) => {
   const s = read(REC)
-  c.ok(/id=\{`board-entry-\$\{idx\}`\}/.test(s), '题目卡须有可测量的 id')
-  const start = s.indexOf('const removeEntry =')
-  const end = s.indexOf('const moveEntry =', start)
-  const fn = s.slice(start, end)
-  c.ok(/createSelectorQuery\(\)\.select\(`#board-entry-\$\{idx\}`\)/.test(fn), '删前须量被删卡片高度')
-  c.ok(/kb\.scrollTop - shift/.test(fn), '滚动位置须按被删卡片高度回退，而不是置 0')
-  c.ok(/setTimeout\(\(\) => kb\.scrollTo\(keepAt\), 30\)/.test(fn), '须等新列表渲染完再写回 scrollTop')
-  c.ok(/prev\.filter\(\(_, i\) => i !== idx\)/.test(fn), '仍只删指定那一条，不连带改数据')
+  const delQ = s.slice(s.indexOf('const handleSplitDeleteQuestion ='), s.indexOf('const handleSplitRenameQuestion ='))
+  c.ok(/prev\.filter\(\(x\) => x\.id !== qid\)/.test(delQ), '删除本题须按题目 id 精准过滤')
+  const delR = s.slice(s.indexOf('const handleSplitDeleteRegion ='), s.indexOf('const handleSplitDeleteQuestion ='))
+  c.ok(/removeSplitRegion\(q, kind, index/.test(delR), '删除所选区域须走纯函数（题目区域删空=整题移除）')
+  c.ok(/prev\.filter\(\(x\) => x\.id !== qid\)/.test(delR), '题目区域删空须整题移除')
+  c.ok(/prev\.map\(\(x\) => \(x\.id === qid \? next : x\)\)/.test(delR), '只替换被改的那道题，不连带改其它题')
 })
 
 m.test('A2 Hook 提供受控滚动写入口', (c) => {

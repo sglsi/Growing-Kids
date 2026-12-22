@@ -32,7 +32,8 @@ m.test('C2 录入页：恢复 + 自动存 + 明示 + 保存后清', async (c) =>
   const s = read('src/pages/recognize/index.tsx')
   c.ok(/loadDraft<RecogDraft>/.test(s), '进页面须读草稿')
   c.ok(/draftRestoredRef/.test(s), '恢复只允许跑一次（防重复覆盖用户新操作）')
-  c.ok(/boardIdRef\.current = entries\.reduce/.test(s), '恢复后 id 游标须推到最大值，避免新增撞 key')
+  c.ok(/boardIdRef\.current = pages\.reduce/.test(s) && /splitQIdRef\.current = restoredQs\.reduce/.test(s),
+    '恢复后 id 游标须推到最大值（来源页 + 区域题），避免新增撞 key')
   c.ok(/}, 400\)/.test(s) && /saveDraft\(RECOG_DRAFT_KEY/.test(s), '须防抖自动存草稿')
   c.ok(/已恢复上次未完成的录入/.test(s) && /handleDiscardDraft/.test(s), '恢复必须有明示 + 一键丢弃（不搞悄悄恢复）')
   const clears = (s.match(/clearDraft\(RECOG_DRAFT_KEY\)/g) || []).length

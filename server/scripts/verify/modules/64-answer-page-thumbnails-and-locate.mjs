@@ -21,7 +21,7 @@ m.test('A1 页选择改为缩略图网格，不再用文字页码 ActionSheet', 
   c.ok(/onClick=\{\(\) => onPick\(p, hit\?\.rect \|\| null\)\}/.test(p), '点缩略图须直接进裁剪')
   c.ok(/e\.stopPropagation\(\)[\s\S]{0,80}onPreview\(p\.url\)/.test(p), '「看大图」须独立热区且不触发裁剪')
   const a = read(ANS)
-  c.ok(!/Taro\.showActionSheet\(/.test(a), '不许再用 ActionSheet 列页码（6 项上限且看不到内容）')
+  c.ok(!/showActionSheet\([\s\S]{0,160}pages\.map/.test(a) && !/showActionSheet\([\s\S]{0,160}第 \$\{/.test(a), '不许再用 ActionSheet 列页码（6 项上限且看不到内容）')
   c.ok(/pages = r\.pages\.map\(\(p\) => \(\{ index: p\.index, url: p\.url \}\)\)/.test(a),
     '页图须转成带页码的项再交给面板（页码在 fetchDocPages 统一成 1 基，见 M65/D-086）')
   c.ok(/setPdfPages\(session\)/.test(a), '多页 PDF 须打开缩略图面板')
@@ -50,11 +50,10 @@ m.test('A3 按题号定位：题号来源 + 纯函数定位 + 命中页预置框
   c.ok(/initialCrop=\{cropRect \|\| undefined\}/.test(a), '命中后进裁剪须预置框住该题')
   c.ok(/if \(!hit \|\| !hit\.located\) continue/.test(a), '未定位的页不得给假框（fail-closed）')
 
-  // 题号要在录入时真的存下来，否则详情页根本没有号可用
   const rec = read('src/pages/recognize/index.tsx')
-  c.ok(/questionLabel: r\.section \? `\$\{r\.section\}\$\{r\.label\}` : String\(r\.label\)/.test(rec),
-    '按题号提取入库须把用户输入的题号带进题目')
-  c.ok(/\.\.\.\(e\.questionLabel \? \{ question_label: e\.questionLabel \} : \{\}\)/.test(rec),
+  c.ok(/label: r\.section \? `\$\{r\.section\}\$\{r\.label\}` : String\(r\.label\)/.test(rec),
+    '按题号存入区域须把用户输入的题号带进题目')
+  c.ok(/\.\.\.\(label \? \{ question_label: label \} : \{\}\)/.test(rec),
     '题号须写进 content.question_label（详情页定位的唯一来源）')
 })
 

@@ -143,8 +143,8 @@ m.test('🔴 A6 前端镜像与后端真相源逐字一致，且录入侧真的�
   c.eq(fg.guardQuestionInput(S_ESSAY_FRAGMENT).ok, false, '前端镜像放行作文要求片段')
   c.eq(fg.guardQuestionInput(S_CLEAN).ok, true, '前端镜像误挡干净单题')
   const rz = read(RECOGNIZE)
-  c.ok(/import \{ guardQuestionInput \} from '@\/constants\/input-guard'/.test(rz), 'recognize 页没引入镜像')
-  c.ok(/guardQuestionInput\(e\.text\)/.test(rz), '录入卡片没按题干显示引导')
+  c.ok(/question: '',[\s\S]{0,320}ocr_text: q\.ocrText/.test(rz),
+    'D-303：题答分传不再手输题干（题干留空、OCR 文字隐藏随题），没有绕过输入闸门的入口')
 })
 
 m.test('🔴 A7 文档：拍板 / 六栏 / 仍锁 / 不宣称 / 可重跑诊断', (c) => {

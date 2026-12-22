@@ -13,43 +13,37 @@ const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 const REC = 'src/pages/recognize/index.tsx'
 const ANS = 'src/components/answer-editor.tsx'
 
-m.test('A1 手动裁剪：一次任务=一道新题，取消不留空题', (c) => {
+m.test('A1 区域框选：手动加题 / 拖动调框 / 删除区域（D-303）', (c) => {
   const s = read(REC)
-  c.ok(/const startCrop = \(entryIdx: number \| 'new'/.test(s), '裁剪入口须区分「新题」与「补到本题」')
-  c.ok(/onClick=\{\(\) => startCrop\('new', 'stem'\)\}/.test(s), '默认入口必须是新题，不能往当前题里塞')
-  c.ok(/setCropEditor\(\{ src: page\.url, entryIdx: -1, kind: 'stem' \}\)/.test(s), '-1 = 确认后才建的新题')
-  c.ok(
-    /if \(task\.entryIdx < 0\) \{[\s\S]{0,260}\.\.\.prev,[\s\S]{0,160}images: \[img\]/.test(s),
-    '新题只在裁剪确认后创建，图随题一起建',
-  )
-  c.ok(!/setBoard\(prev => \[\.\.\.prev, \{ id: \+\+boardIdRef\.current, text: '', images: \[\]\}\]\)/.test(s),
-    '打开编辑器时不许先建空题（退出会留垃圾题）')
-  c.ok(/cropKey=\{`manual-\$\{cropEditor\.entryIdx\}-\$\{cropEditor\.kind\}/.test(s), '换题/换类型须重置裁剪框')
+  c.ok(/const handleSplitAddQuestion = \(raw: BoxRect\) =>/.test(s), '须支持用户手动加题（看板手绘新题目框）')
+  c.ok(/const handleSplitAdjustRegion = \(qid: number, kind: SplitRegionKind, index: number, raw: BoxRect\) =>/.test(s),
+    '须支持拖动 / 拖四角 / 拖四条边调整区域框')
+  c.ok(/adjustSplitRegion\(q, kind, index, raw, splitPageDims\(\), boardPageRegions\(boardPages\)\)/.test(s),
+    '调整须走纯函数（按页夹紧 + 最小边限制）')
+  c.ok(s.includes('<SplitRegionBoard'), '看板组件须接入识别页')
+  c.ok(/const handleSplitDeleteRegion =/.test(s), '须支持删除所选区域')
 })
 
-m.test('A2 按题号提取：换页重新定位前先收编上一批已裁题', (c) => {
+m.test('A2 按题号提取：换页重新定位前先把上一批已定位题号存入区域', (c) => {
   const s = read(REC)
   const start = s.indexOf('const handleLocateBySeq =')
   const end = s.indexOf('const handleFillFigures =', start)
   const fn = s.slice(start, end)
-  c.ok(/appendSeqRowsToBoard\(seqRows\)/.test(fn), '重新定位前须把上一批已裁题加入清单')
-  c.ok(/const carried = appendSeqRowsToBoard\(seqRows\)/.test(fn), '须记录收编条数用于提示')
-  c.ok(/prefix = carried \?/.test(fn), '提示须说明上一批题已收编，不能静默')
+  c.ok(/seqRows\.some\(\(r\) => r\.located\) \? storeSeqRowsToRegions\(seqRows\)/.test(fn), '重新定位前须把上一批已定位题号存入区域')
+  c.ok(/const carried =/.test(fn), '须记录收编条数用于提示')
+  c.ok(/prefix = carriedN \?/.test(fn), '提示须说明上一批题已先存入区域，不能静默')
   c.ok(/setSeqRows\(\s*got\.map/.test(fn), '收编后仍用本页新定位结果替换候选行')
-  c.ok(/const handleSeqApply = \(\) => \{/.test(s), '保留手动「加入题目」入口')
-  c.ok(/const n = appendSeqRowsToBoard\(seqRows\)/.test(s), '手动加入与自动收编共用同一路径（不重复实现）')
-  c.ok(/answerImages: r\.answer \? \[r\.answer\] : \[\]/.test(s), '解答图仍随题入库 answer_images')
+  c.ok(/const handleSeqApply = \(\) => \{/.test(s), '保留手动「存入区域」入口')
+  c.ok(/upsertSplitRegionSeeds\(/.test(s), '存入区域走按题号合并纯函数（同题号更新，不重复建题）')
 })
 
-m.test('A3 错题提取过程可裁答案', (c) => {
+m.test('A3 答案区域与题目图形随题保存', (c) => {
   const s = read(REC)
-  c.ok(/kind: 'stem' \| 'answer' \| 'extra'/.test(s), '裁剪任务须区分题目图/解答图/补块')
-  c.ok(/onClick=\{\(\) => startCrop\(idx, 'answer'\)\}/.test(s), '题目卡须有「裁答案」入口')
-  c.ok(/task\.kind === 'answer'[\s\S]{0,140}answerImages/.test(s), '解答图须写进本题 answerImages')
-  c.ok(/confirmText=\{cropEditor\.kind === 'answer' \? '裁剪答案'/ .test(s), '答案裁剪按钮文案须与目标一致')
-  c.ok(/解答图将存入：第 \$\{cropEditor\.entryIdx \+ 1\} 题/.test(s), '编辑器须明示存入哪道题')
-  c.ok(/question_images: e\.images\.map/.test(s), '题干图仍写 question_images')
-  c.ok(/answer_images: e\.answerImages!\.map/.test(s), '入库时解答图仍单独落 answer_images')
+  c.ok(/const handleSplitAddRegion = \(qid: number, kind: 'stem' \| 'answer', raw: BoxRect\) =>/.test(s), '须支持补题目框 / 加答案框')
+  c.ok(/const handleSplitAddFigure = async \(qid: number, raw: BoxRect\) =>/.test(s), '须支持增加题目图形')
+  c.ok(/cropBoxHighRes\(\{ image_url: page\.url, box: rect, temp: true \}\)/.test(s), '图形裁图走高分直裁 temp')
+  c.ok(/attachSplitFigure\(/.test(s), '图形追加到本题（上限 9）')
+  c.ok(/answerSegments/.test(s) && /answer_images: answerKeys/.test(s), '答案区域单独裁图落 answer_images')
 })
 
 m.test('A4 已存题目：答案可从本地图片/文件/PDF/资料库裁剪', (c) => {

@@ -85,23 +85,15 @@ m.test('A3 前端：所有 OCR 入口统一先烘热，冷启动不算进 60s �
   )
 })
 
-m.test('A4 跨栏 / 跨页：补裁图真的进 question_images', (c) => {
+m.test('A4 跨栏 / 跨页：分段区域框裁图拼接进 question_images（D-303）', (c) => {
   const s = read(REC)
-  c.ok(/extra\?: \{ key: string; url: string \}\[\]/.test(s), 'SeqRow 须有 extra（补充裁剪块）')
-  c.ok(
-    /task\.kind === 'extra'[\s\S]{0,400}extra: \[\.\.\.cur, \{ key: up\.key, url: up\.url \}\]/.test(s),
-    '补块须真的追加进 extra（不能只弹 toast）',
-  )
-  c.ok(
-    /images: r\.stem \? \[r\.stem, \.\.\.\(r\.extra \|\| \[\]\)\]/.test(s),
-    '入库时主裁图与补块须一起进 content.question_images',
-  )
-  c.ok(/＋补一块/.test(s), '题目行须有「＋补一块」入口')
-  c.ok(/kind === 'extra' \? '补充块（跨栏\/跨页）'/.test(s), '补块裁剪器须有明确目标提示')
-  c.ok(
-    /cur\.length >= MAX_ENTRY_IMAGES - 1/.test(s),
-    '补块须与主图合计受上限约束（防无限追加）',
-  )
+  c.ok(/stemSegments/.test(s) && /answerSegments/.test(s), '题目/答案区域须支持多块分段（跨栏/跨页）')
+  c.ok(/addSplitRegionSegment\(/.test(s), '须支持补题目框 / 加答案框（分段追加，上限 9 块）')
+  c.ok(/const stemKeys = await cropKeysOf\(q\.stemSegments\)/.test(s), '保存时题目区域多段裁图')
+  c.ok(/question_images: \[\.\.\.stemKeys, \.\.\.figureKeys\]/.test(s), '分段主图与图形一起进 question_images')
+  c.ok(/rects\.length === 1[\s\S]{0,300}cropBoxHighRes\(\{[\s\S]{0,140}segments: rects\.map/.test(s),
+    '多段交后端逐段裁剪并拼接（segments 参数）')
+  c.ok(/if \(rects\.some\(\(r\) => !pageUrls\[r\.page_index\]\)\)/.test(s), '跨页来源图须逐页就绪')
 })
 
 m.test('A5 裁剪卡死：手势同步起手 + 帧节流 + 强制退出通道', (c) => {

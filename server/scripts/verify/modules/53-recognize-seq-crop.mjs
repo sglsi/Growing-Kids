@@ -75,24 +75,30 @@ m.test('A6 裁剪器支持预置候选框（Q3=B 的落地前提）', (c) => {
   c.ok(s.includes('}, [visible, src, cropKey])'), 'useEffect 依赖须含 cropKey，否则沿用上一题的框')
 })
 
-m.test('A7 页面接入：改造现有错题提取入口，只存图片', (c) => {
+m.test('A7 页面接入：D-303 题答分传改为区域看板（按题号存储框选区域，文字隐藏）', (c) => {
   const s = read(FE)
-  c.ok(s.includes('按题号提取'), '须新增「按题号提取」区块')
-  c.ok(s.includes('parseSeqSpec') && s.includes('locateQuestions'), '须接入定位纯函数')
-  c.ok(s.includes('initialCrop={'), '须把候选框传给裁剪器')
-  c.ok(s.includes('cropKey={`p031-'), '须传稳定 cropKey')
-  c.ok(s.includes('只存图片'), '须明示「只存图片」口径')
-  c.ok(/text: '',\s*\n\s*images:/.test(s) || s.includes("// Q2=A：只存图片，题干文本留空"), 'Q2=A：题干文本必须留空')
-  c.ok(s.includes('answerImages'), 'BoardEntry 须支持解答图')
-  c.ok(s.includes("purpose: 'attach'"), '裁出的图须以 attach 上传（不建条目）')
+  c.ok(s.includes('区域看板'), '须有「区域看板」区块（题答分传主流程）')
+  c.ok(s.includes('parseSeqSpec') && s.includes('locateQuestions'), '须接入定位纯函数（题号提取）')
+  c.ok(s.includes('<SplitRegionBoard'), '须渲染区域看板组件（框选题目/答案/图形）')
+  c.ok(s.includes('onAdjustRegion={handleSplitAdjustRegion}') && s.includes('onAddQuestion={handleSplitAddQuestion}'), '看板须能拖框调整 / 手动加题')
+  c.ok(s.includes('onAddRegion={handleSplitAddRegion}') && s.includes('onAddFigure={(qid, box) => { void handleSplitAddFigure(qid, box) }}'), '看板须能补题目框 / 加答案框 / 加图形')
+  c.ok(s.includes('onDeleteRegion={handleSplitDeleteRegion}') && s.includes('onDeleteQuestion={handleSplitDeleteQuestion}'), '看板须能删除所选区域 / 删除本题')
+  c.ok(s.includes('onRenameQuestion={handleSplitRenameQuestion}'), '看板须能改题号')
+  c.ok(s.includes('文字隐藏') || s.includes('隐藏保存'), '须明示文字隐藏存储口径')
+  c.ok(!/placeholder="点上方段落的「加入题干」/.test(s), 'split 不再展示题干文字输入框（文字隐藏存储）')
+  c.ok(s.includes('cropBoxHighRes') && s.includes('temp: true'), '裁图走高分直裁 temp（不建条目）')
+  c.ok(/recalcSplitQuestionText/.test(s), '文字按当前区域框重划后隐藏保存（不手输）')
 })
 
-m.test('A8 落库：题目图与解答图分开写', (c) => {
+m.test('A8 落库：题目区图/图形与答案区图分开写（按框裁图 + 隐藏文字）', (c) => {
   const s = read(FE)
-  c.ok(s.includes('question_images: e.images.map'), '题目图须写 question_images')
-  c.ok(s.includes('answer_images: e.answerImages'), '解答图须写 answer_images')
-  c.ok(s.includes('(e.answerImages?.length ?? 0) > 0'), '空解答不得写入空数组')
-  c.ok(s.includes('seqRows.filter((r) => r.stem)'), '题目区为必需（只有解答图的条目不提交）')
+  c.ok(/question_images: \[\.\.\.stemKeys, \.\.\.figureKeys\]/.test(s), '题目区域图 + 题目图形须写 question_images')
+  c.ok(/answer_images: answerKeys/.test(s), '答案区域图须写 answer_images')
+  c.ok(/question: '',[\s\S]{0,320}ocr_text: q\.ocrText/.test(s), 'Q2=A：题干文字留空、隐藏 OCR 文字随题写 ocr_text')
+  c.ok(/source_image_key: srcKeys\[0\], source_image_keys: srcKeys/.test(s), '母卷来源页 key 随题保存（D-300）')
+  c.ok(/cropKeysOf\(q\.stemSegments\)/.test(s) && /cropKeysOf\(q\.answerSegments\)/.test(s), '保存前按当前框分别裁出题目区/答案区')
+  c.ok(/segmentsToCropRects\(segments, dims\)/.test(s), '分段框走统一裁图坐标换算（跨页/多块）')
+  c.ok(/figure_mode: 'whole' as const/.test(s), '区域裁图按整题图口径落库（figure_mode=whole）')
 })
 
 m.test('A9 文档：PDF 出页图，Word/TXT 明确拒绝', (c) => {

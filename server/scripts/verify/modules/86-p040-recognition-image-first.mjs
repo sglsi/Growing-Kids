@@ -29,14 +29,15 @@ m.test('C1 paper：拍照主视觉 + 存图为主/识别为次', async (c) => {
     '存图须为实心主按钮、识别文字为 outline 次要')
 })
 
-m.test('C2 split：题号核心保留 + 图放大 + OCR 折叠', async (c) => {
+m.test('C2 split：区域看板图优先（图像区 + 分层框 + 隐藏文字）', async (c) => {
   const s = read('src/pages/recognize/index.tsx')
-  c.ok(/`1px solid \$\{BRAND\}`/.test(s), '题号框仍用 BRAND 绿边（split 核心不弱化）')
-  c.ok(/width: 80, height: 80/.test(s), '题目裁剪图须放大到 80px')
-  c.ok(/解答图<\/Text>/.test(s), '解答图须有文字角标（不只靠颜色）')
-  c.ok(/const \[expandedOcrEntries/.test(s) && /const \[pageOcrExpanded/.test(s), 'OCR 折叠 state 须存在')
-  c.ok(/expandedOcrEntries\[idx\] \?/.test(s) && /pageOcrExpanded \?/.test(s), 'OCR 面板须默认收起、展开才渲染')
-  c.ok(/段，可选）/.test(s), '折叠标签须标明"可选"（文字是增强非主路径）')
+  const b = read('src/components/split-region-board.tsx')
+  c.ok(s.includes('<SplitRegionBoard'), 'split 页须渲染区域看板')
+  c.ok(/style=\{\{ width: dispW, height: dispH, position: 'relative' \}\}/.test(b), '看板图像区占满卡片宽度（图优先）')
+  c.ok(/borderStyle: \(kind === 'answer' \|\| kind === 'figure'\) \? 'dashed' : 'solid'/.test(b),
+    '题目框实线 / 答案与图形虚线（不靠颜色单通道）')
+  c.ok(/backgroundColor: isAct \? BRAND : '#fff'/.test(b), '题号条选中态品牌色（题号核心保留）')
+  c.ok(!/Textarea/.test(b), '看板不展示文字输入框（文字隐藏随题保存）')
 })
 
 m.test('C3 其它页显示重点', async (c) => {

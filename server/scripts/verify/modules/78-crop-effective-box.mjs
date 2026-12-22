@@ -76,7 +76,9 @@ m.test('A5 回归护栏：后端端点与三处调用方仍在，判定层未动
   const answer = read(ANSWER)
   c.ok(/highResCrop/.test(answer) && /onConfirmUploaded=/.test(answer), 'answer-editor 仍接高分裁剪')
   const recog = read(RECOG)
-  c.ok((recog.match(/highResCrop/g) || []).length >= 2, 'recognize 两处仍接高分裁剪')
+  c.ok((recog.match(/cropBoxHighRes\(/g) || []).length >= 3, 'recognize 区域保存/加图形/自动分题仍接高分裁剪（D-303）')
+  c.ok(/segments: rects\.map\(\(r\) => \(\{ image_url: pageUrls\[r\.page_index\], box: r\.rect \}\)\)/.test(recog),
+    '跨页多段仍按段高分裁剪并拼接')
   const match = read('server/src/shared/question-match.ts')
   c.ok(match.length > 1000 && /export /.test(match), '判定层真相源未删未改结构')
 })

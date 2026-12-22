@@ -24,20 +24,16 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   c.ok(!/题号提取 · 在这里输入题号<\/Text>/.test(s), 'D-130：旧卡片标题不得回流（同名两张卡=用户无法分辨）')
   c.ok(!/SeqSpecInputSheet/.test(s), 'D-080 的弹层组件必须撤销（打字时看不到已输入内容）')
   c.ok(!/fixed inset-0/.test(s), '不许再盖一层全屏弹层')
-  // 页内另有一处「序号快选」（识别结果勾选导出用）也绑同一 state，属**另一个功能**，
-  // 不在本断言范围；这里只锁「题号提取卡片内只有一个原生输入」。
   c.ok(/当前题号：\{seqInput\}/.test(s), '须有回显，已输入内容看得见')
   c.ok(/adjustPosition=\{false\}/.test(s), '不许微信再上推页面')
   c.ok(/cursorSpacing=\{24\}/.test(s), '光标与键盘之间须留空隙')
 
-  const cardStart = s.indexOf('P-031：按题号提取 ——')
-  const cardEnd = s.indexOf('题目清单：每题', cardStart)
+  const cardStart = s.indexOf('D-303：按题号提取 ——')
+  const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<Input[\s\S]{0,900}value=\{seqInput\}/.test(card), '原生输入须在「题号提取」卡片内（唯一打字处）')
   c.ok(/placeholder="输入题号/.test(card), '输入框须自带占位说明')
   c.ok(!/scrollTo\(0\)/.test(card), 'D-130：不再「跳回页顶再输入」，输入框就在本卡')
-  // D-132：搬进靠下的卡片后必须补键盘避让——adjustPosition=false 关掉了原生上推，
-  // ScrollView 又不会随页面上推，少了 reveal 就会重现「输入框被键盘盖住」。
   c.ok(/id="seq-inline-input"/.test(card), '须有稳定的容器 id 供键盘避让测量（量容器不量原生 input）')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
     '聚焦时须调 kb.reveal，把输入框滚到键盘上方')
@@ -46,7 +42,6 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   c.ok(/id="seq-quick-input"/.test(s) && /onFocus=\{\(\) => kb\.reveal\('#seq-quick-input'\)\}/.test(s),
     '序号快选同在 ScrollView 下方，也须接同一套键盘避让')
   c.ok(!/defaultValue\s*=/.test(s), '不许下发 defaultValue 属性（会覆盖原生当前文本、光标甩末尾）')
-  // 卡片仍在来源页图下方 ⇒ 打字时图片在上方可看（D-081 的诉求没丢）
   const pagesAt = s.indexOf('>来源页<')
   c.ok(pagesAt > 0 && cardStart > pagesAt, '「题号提取」卡片须在来源页之后（打字时原图仍在上方可见）')
 })
@@ -66,18 +61,18 @@ m.test('A2 输入光标纪律：同步上抛 + flushSync + 丢非字符串回抛
   c.ok(!/setTimeout[\s\S]{0,80}setSeqInput/.test(s), '不许延迟上抛（实测会把文本改回上一拍）')
 })
 
-m.test('A3 加入题目：只在按题号提取区最下方出现一次', (c) => {
+m.test('A3 存入区域：只在按题号提取区最下方出现一次', (c) => {
   const s = read(REC)
   const applyCount = (s.match(/handleSeqApply\(\)/g) || []).length
-  c.ok(applyCount === 1, `加入题目按钮须只有一处（实际 ${applyCount} 处）`)
-  const cardStart = s.indexOf('P-031：按题号提取 ——')
-  const cardEnd = s.indexOf('题目清单：每题', cardStart)
+  c.ok(applyCount === 1, `存入区域按钮须只有一处（实际 ${applyCount} 处）`)
+  const cardStart = s.indexOf('D-303：按题号提取 ——')
+  const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   const applyAt = card.indexOf('handleSeqApply()')
   const rowsAt = card.lastIndexOf('seqRows.map(')
-  c.ok(applyAt > rowsAt, '加入题目须放在逐题列表之后（区域最下方）')
-  c.ok(/加入题目（\{seqRows/.test(card), '按钮须显示已裁题数')
-  c.ok(/w-full h-11/.test(card.slice(applyAt - 400, applyAt)), '按钮须占整行，位置与原来的行内小按钮不同')
+  c.ok(applyAt > rowsAt, '存入区域须放在逐题列表之后（区域最下方）')
+  c.ok(/存入区域（\{seqRows/.test(card), '按钮须显示已定位题数')
+  c.ok(/w-full h-11/.test(card.slice(applyAt - 400, applyAt)), '按钮须占整行')
 })
 
 m.test('A4 错题提取从资料库选文件：PDF 出页图 / 图片直用 / 其它格式不静默跳过', (c) => {

@@ -360,7 +360,7 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
     && /d\.autoImage[\s\S]{0,160}\[\{[\s\S]{0,220}src: d\.autoImage/.test(r),
     '草稿恢复须优先多页列表，旧草稿 autoImage 兜底单页')
   c.ok(/autoPages,\s*\n\s*autoActivePage,[\s\S]{0,220}autoRegions,\s*\n\s*\}\s*\n\s*const timer = setTimeout/.test(r)
-    && /\[mode, paperImage, drafts, docName, docUrl, boardPages, board, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage, autoRegions\]/.test(r),
+    && /\[mode, paperImage, drafts, docName, docUrl, boardPages, splitQuestions, activePage, autoImage, autoPage, autoSourceUrl, autoPages, autoActivePage, autoRegions\]/.test(r),
     '自动保存草稿须带上多页列表、当前页与 OCR 文本行（D-294）')
 
   // 页切换与全局序号
@@ -395,11 +395,10 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
     && /circledNumber\(groupNo\(gi\)\)/.test(b), 'AutoSplitBoard 须支持全局序号 groupNumbers')
 
   // 题号提取候选框走同一坐标口径（R9）
-  c.ok(/const seqCropInitialRect = \(r: Rect01 \| null \| undefined\): Rect01 \| undefined => \{[\s\S]{0,300}rect01ToBox\(r, page\)[\s\S]{0,120}boxToRect01\(b, page\) \?\? r/.test(r),
-    '题号提取候选框须经 rect01ToBox → boxToRect01 夹紧（R9 统一坐标口径）')
-  c.ok(/seqCropInitialRect\(seqCropRow\.stemRect\)/.test(r)
-    && /seqCropInitialRect\(seqCropRow\.answerRect \?\? seqCropRow\.stemRect\)/.test(r),
-    '题号提取题目/解答候选框均须使用 seqCropInitialRect')
+  c.ok(/const stemBox = rect01ToBox\(r\.stemRect, pageDim\)/.test(r) && /segmentsToCropRects\(segments, dims\)/.test(r),
+    '题号提取候选框须经 rect01ToBox → segmentsToCropRects/boxToCropRect 夹紧（R9 统一坐标口径）')
+  c.ok(/onAdjustRegion=\{handleSplitAdjustRegion\}/.test(r) && /onAddRegion=\{handleSplitAddRegion\}/.test(r),
+    '题答分传区域框统一走看板调整（D-303 取代旧 seqCropInitialRect 裁剪预置框）')
 
   // api 与 D-278 图片 key 工具
   c.ok(/export interface AutoSplitResult \{[\s\S]{0,260}pages\?: Array<\{ w: number; h: number \}>[\s\S]{0,240}sourceKey: string[\s\S]{0,80}sourceUrl: string[\s\S]{0,120}sourceKeys: string\[\][\s\S]{0,80}sourceUrls: string\[\]/.test(api),

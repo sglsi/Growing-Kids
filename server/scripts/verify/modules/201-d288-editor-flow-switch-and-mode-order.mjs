@@ -106,7 +106,7 @@ m.test('A3 recognize 接线：仅 paper/auto 整图编辑器传 flowMode；切�
   const add = r.slice(r.indexOf('const addBoardPageFromPath = async'), r.indexOf('const handleFlowModeChange = async'))
   c.ok(/MAX_BOARD_PAGES - boardPages\.length/.test(add), '来源页上限沿用 MAX_BOARD_PAGES')
   c.ok(/const up = await uploadImage\(path\)/.test(add), '须上传当前图（uploadImage）')
-  c.ok(/BoardPage = \{ id: \+\+boardIdRef\.current, url: up\.url, w: 0, h: 0, segments: \[\], ocr: 'idle' \}/.test(add),
+  c.ok(/BoardPage = \{ id: \+\+boardIdRef\.current, url: up\.url, w: 0, h: 0, segments: \[\], ocr: 'idle', sourceKey: up\.key \}/.test(add),
     '来源页以 idle 加入（不自动 OCR，与 addBoardPages 同口径）')
   c.ok(/setBoardPages\(\(prev\) => \[\.\.\.prev, added\]\)[\s\S]{0,100}setActivePage\(firstNew\)/.test(add), '加入后设为当前页')
   c.ok(/hideLoadingSafe\(\)[\s\S]{0,100}if \(toastText\) Taro\.showToast/.test(add), '先关 loading 再 toast（D-086：不抢关）')

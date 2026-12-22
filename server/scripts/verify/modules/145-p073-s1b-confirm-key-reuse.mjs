@@ -152,7 +152,7 @@ m.test('B3 四个调用页都补了 onConfirmUploaded', (c) => {
     [INDEX, 1, '首页'],
     [SUBJECT, 1, '复习本'],
     [DETAIL, 3, '详情页（题面图 ×2 + 内嵌图 ×1）'],
-    [RECOGNIZE, 4, '识别页（两个裁剪 + 题目图 + 来源页）'],
+    [RECOGNIZE, 2, '识别页（自动分题题图精修 + 来源页替换，D-303 起题答分传不再走页内裁剪编辑器）'],
   ]
   for (const [f, min, label] of expected) {
     const s = read(f)

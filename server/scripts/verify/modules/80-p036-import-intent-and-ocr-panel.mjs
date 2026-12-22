@@ -101,27 +101,26 @@ m.test('A5 面板参数化：替换动作可选、三处拼接共用 pickedText'
   c.ok(/n > 0 && onReplaceToEntry/.test(p), '替换动作须仅在调用方传入时渲染（识别页零变化）')
 })
 
-m.test('A6 防串写：识别文字只写题干，不碰答案', async (c) => {
+m.test('A6 防串写：识别文字写入目标按 ocrTarget 分流，题干/答案互不串写', async (c) => {
   const d = read(DETAIL)
   c.ok(/const applyOcrText = \(text: string, mode: 'append' \| 'replace'\)/.test(d), '须有 applyOcrText')
-  c.ok(/const cur = qDraftRef\.current/.test(d), '读取目标须是题干草稿 qDraftRef')
-  c.ok(/qDraftRef\.current = next/.test(d), '写入目标须是题干草稿 qDraftRef')
-  // 函数体内不得出现答案草稿：OCR 补文只服务题干（答案/解析有自己的 AnswerEditor）
   const body = d.slice(d.indexOf('const applyOcrText'), d.indexOf('const renderOcrSheet'))
-  c.ok(!/aDraftRef|setAContent/.test(body), 'OCR 写回不得触碰答案草稿（防串写）')
+  c.ok(/if \(ocrTarget === 'answer'\) \{[\s\S]{0,320}aDraftRef\.current = next[\s\S]{0,520}return/.test(body),
+    '答案目标分支只写答案草稿并提前返回')
+  const stemPart = body.slice(body.indexOf('const cur = qDraftRef.current'))
+  c.ok(/qDraftRef\.current = next/.test(stemPart), '题干分支写入题干草稿')
+  c.ok(!/aDraftRef|setAnswerDraft/.test(stemPart), '题干分支不得触碰答案草稿（防串写）')
   c.ok(/setOcrSegments\(\[\]\)/.test(body) && /setOcrError\(''\)/.test(body), '写入后须清空面板状态')
 })
 
-m.test('A7 回归护栏：识别页用法不变、上传契约未动、不承诺效果', async (c) => {
+m.test('A7 回归护栏：识别页不再挂文字勾选面板（D-303），上传契约未动、不承诺效果', async (c) => {
   const r = read(RECOGNIZE)
-  c.ok(/<WrongqOcrPanel/.test(r) && /segments=/.test(r), '识别页仍使用同一面板')
-  c.ok(!/onReplaceToEntry/.test(r), '识别页不得传替换动作（行为必须零变化）')
-  // 上传契约：识别页导入文档仍只拿 URL（不落库），这是 D3 文案修正的依据
+  c.ok(!/<WrongqOcrPanel/.test(r), '识别页不再渲染 WrongqOcrPanel（D-303：按框存图、文字隐藏随题保存）')
+  c.ok(!/onReplaceToEntry/.test(r), '识别页不得传替换动作')
   c.ok(/const up = await uploadFile\(docFile\)/.test(r), '识别页文档导入仍只上传拿 URL（不改后端契约）')
   const lib = read(LIBRARY)
   c.ok(/purpose: 'save', archiveTo: 'library'/.test(lib), '资料库导入仍走 purpose=save + archive_to=library')
   const home = read(HOME)
   c.ok(!/提高成绩|一定记住|科学最优|疗效|保证提升/.test(home), '面客文案不得承诺效果')
 })
-
 export default m
