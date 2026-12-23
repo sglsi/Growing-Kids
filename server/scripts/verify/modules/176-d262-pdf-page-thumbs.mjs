@@ -62,7 +62,8 @@ m.test('B1 后端缩略图端点：隔离读取 + 只读渲染 + 1 基页码 + �
   c.ok(/async pdfPageThumbs\(/.test(svc), 'LibraryFileEditService 缺少 pdfPageThumbs')
   const i = svc.indexOf('async pdfPageThumbs(')
   const fn = svc.slice(i, i + 9000)
-  c.ok(/this\.loadOwner\(userId, source, body\.doc_id\)/.test(fn), '必须经 loadOwner 走 user_id 隔离读原文件')
+  c.ok(/loadEditOwner\(this\.ownerDeps, userId, source, body\.doc_id\)/.test(fn),
+    '必须经共用 loadEditOwner 走 user_id 隔离读原文件（D-312 收口 doc-edit-owner）')
   c.ok(/extractDocContent\(\{[\s\S]*renderAll: true/.test(fn), '必须用 pdf_tool 的 renderAll 渲染页面')
   c.ok(/renderDir: tmpDir/.test(fn) && /imageFormat: 'jpeg'/.test(fn), '渲染图应落盘临时目录 + JPEG 缩略图')
   c.ok(/Math\.min\(Math\.max\([\s\S]*10\)/.test(fn), '单次缩略图页数必须钳制到 ≤10')

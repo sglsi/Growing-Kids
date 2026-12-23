@@ -7,15 +7,16 @@ import {
   parseDocxStructure, extractDocxImageBytes, editDocx,
   type DocEditOp, type DocStructure,
 } from '../document/ooxml-docx-edit'
+// D-312：归属读取 / 写回 / 对象 key 白名单与 library-file-edit 共用（不再各写一份）
+import {
+  OBJECT_KEY_RE, loadEditOwner, writeBackEditOwner, type EditSource,
+} from './doc-edit-owner'
 
 /**
  * P-042：docx 保真编辑写回（解析 + OOXML 改写）。
  * 🔴 归属：file_key 只能从 getForEdit(user_id 隔离) 拿到，绝不信任前端传的 key。
  * 🔴 fail-closed：改写任一步失败都不写回；旧对象由孤儿 GC 回收。
  */
-const OBJECT_KEY_RE = /^(?:tmp|blobs|raw)\/[A-Za-z0-9._/-]+$/
-type Source = 'library' | 'document'
-
 @Injectable()
 export class LibraryDocxEditService {
   private readonly logger = new Logger(LibraryDocxEditService.name)
@@ -26,23 +27,14 @@ export class LibraryDocxEditService {
     private readonly documents: DocumentsService,
   ) {}
 
-  private async loadOwner(userId: string, source: Source, id: string) {
-    if (source === 'document') {
-      const d = await this.documents.getForEdit(userId, id)
-      return { fileKey: d.file_key, name: d.title, mime: d.mime_type }
-    }
-    const d = await this.library.getForEdit(userId, id)
-    return { fileKey: d.file_key, name: d.name, mime: d.mime_type }
-  }
-
-  private async writeBack(userId: string, source: Source, id: string, fileKey: string, size: number) {
-    if (source === 'document') return this.documents.updateFile(userId, id, { file_key: fileKey, size_bytes: size })
-    return this.library.updateFile(userId, id, { file_key: fileKey, size_bytes: size })
+  /** D-312：两表各自的编辑读写（隔离与写回校验留在 LibraryService / DocumentsService） */
+  private get ownerDeps() {
+    return { library: this.library, documents: this.documents }
   }
 
   /** 只读解析段落与图片，供前端渲染编辑界面 */
-  async structure(userId: string, source: Source, id: string): Promise<DocStructure> {
-    const owner = await this.loadOwner(userId, source, id)
+  async structure(userId: string, source: EditSource, id: string): Promise<DocStructure> {
+    const owner = await loadEditOwner(this.ownerDeps, userId, source, id)
     if (!/\.docx$/i.test(owner.name) && !/wordprocessingml|docx/.test(owner.mime)) {
       throw new BadRequestException('该资料不是 Word(docx)，不能编辑')
     }
@@ -59,12 +51,12 @@ export class LibraryDocxEditService {
    */
   async imagePages(
     userId: string,
-    source: Source,
+    source: EditSource,
     id: string,
     maxPages = 9,
     offset = 0,
   ): Promise<{ total: number; pages: Array<{ index: number; url: string; width: number; height: number; ext: string }> }> {
-    const owner = await this.loadOwner(userId, source, id)
+    const owner = await loadEditOwner(this.ownerDeps, userId, source, id)
     if (!/\.docx$/i.test(owner.name) && !/wordprocessingml|docx/.test(owner.mime)) {
       throw new BadRequestException('该资料不是 Word(docx)，不能提取图片页')
     }
@@ -103,15 +95,15 @@ export class LibraryDocxEditService {
   /** 保真改写并写回。前端传 ops，服务端按序执行；图片 data 从 temp key 现读。 */
   async edit(
     userId: string,
-    body: { source?: Source; doc_id?: string; ops?: DocEditOp[] & Array<{ key?: string }> },
+    body: { source?: EditSource; doc_id?: string; ops?: DocEditOp[] & Array<{ key?: string }> },
   ): Promise<{ id: string; applied: number; paragraphs: number; images: number }> {
-    const source: Source = body?.source === 'document' ? 'document' : 'library'
+    const source: EditSource = body?.source === 'document' ? 'document' : 'library'
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
     const ops = body?.ops
     if (!Array.isArray(ops) || !ops.length) throw new BadRequestException('ops 必须是非空数组')
     if (ops.length > 100) throw new BadRequestException('一次最多 100 个编辑操作')
 
-    const owner = await this.loadOwner(userId, source, body.doc_id)
+    const owner = await loadEditOwner(this.ownerDeps, userId, source, body.doc_id)
     if (!/\.docx$/i.test(owner.name) && !/wordprocessingml|docx/.test(owner.mime)) {
       throw new BadRequestException('该资料不是 Word(docx)，不能编辑')
     }
@@ -136,7 +128,7 @@ export class LibraryDocxEditService {
     const result = await editDocx(buf, resolved)
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const newKey = await this.storage.uploadBuffer(result.bytes, `docx-edit-${stamp}.docx`, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-    await this.writeBack(userId, source, body.doc_id, newKey, result.bytes.length)
+    await writeBackEditOwner(this.ownerDeps, userId, source, body.doc_id, newKey, result.bytes.length)
     this.logger.log(`[docx-edit] ${source}/${body.doc_id} 应用 ${result.applied} 个操作`)
 
     return {

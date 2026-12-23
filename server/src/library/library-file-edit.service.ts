@@ -19,6 +19,10 @@ import {
   type ProcessPreset,
 } from './library-batch-process.service'
 import { parsePageOverrides } from './page-overrides'
+// D-312：归属读取 / 写回 / 对象 key 白名单与 library-docx-edit 共用（不再各写一份）
+import {
+  OBJECT_KEY_RE, loadEditOwner, writeBackEditOwner, type EditSource,
+} from './doc-edit-owner'
 
 /**
  * P-042：资料库 / 导出产物的文件内容编辑写回（PDF 加删页）。
@@ -27,11 +31,6 @@ import { parsePageOverrides } from './page-overrides'
  *    再读该 key 的对象、改写、上传新 key、写回同一条记录。全程不信任前端传的 file_key。
  * 🔴 fail-closed：任何一步失败都不写回，原文件保持可打开；旧对象不立即删，由孤儿 GC 回收。
  */
-
-/** 与 D-063 一致的对象 key 白名单（内容寻址 hash，不可枚举） */
-const OBJECT_KEY_RE = /^(?:tmp|blobs|raw)\/[A-Za-z0-9._/-]+$/
-
-type Source = 'library' | 'document'
 
 /** D-263：批量编辑档位校验（与 D-261 四档白名单同源；⛔ 不接受 original） */
 function requireBatchPreset(raw: unknown): ProcessPreset {
@@ -51,25 +50,16 @@ export class LibraryFileEditService {
     private readonly documents: DocumentsService,
   ) {}
 
-  private async loadOwner(userId: string, source: Source, id: string) {
-    if (source === 'document') {
-      const d = await this.documents.getForEdit(userId, id)
-      return { fileKey: d.file_key, name: d.title, mime: d.mime_type }
-    }
-    const d = await this.library.getForEdit(userId, id)
-    return { fileKey: d.file_key, name: d.name, mime: d.mime_type }
-  }
-
-  private async writeBack(userId: string, source: Source, id: string, fileKey: string, size: number) {
-    if (source === 'document') return this.documents.updateFile(userId, id, { file_key: fileKey, size_bytes: size })
-    return this.library.updateFile(userId, id, { file_key: fileKey, size_bytes: size })
+  /** D-312：两表各自的编辑读写（隔离与写回校验留在 LibraryService / DocumentsService） */
+  private get ownerDeps() {
+    return { library: this.library, documents: this.documents }
   }
 
   /** PDF 加图（追加末尾）/ 删页 / D-263 批量编辑（整份套预设）。返回新页数与写回后的记录 id。 */
   async editPdf(
     userId: string,
     body: {
-      source?: Source
+      source?: EditSource
       doc_id?: string
       op?: string
       keys?: string[]
@@ -81,14 +71,14 @@ export class LibraryFileEditService {
       pages?: Array<{ page?: number; key?: string }>
     },
   ): Promise<{ id: string; before: number; after: number }> {
-    const source: Source = body?.source === 'document' ? 'document' : 'library'
+    const source: EditSource = body?.source === 'document' ? 'document' : 'library'
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
     const op = body.op
     if (op !== 'append' && op !== 'remove' && op !== 'preset' && op !== 'arrange') {
       throw new BadRequestException('op 必须是 append、remove、preset 或 arrange')
     }
 
-    const owner = await this.loadOwner(userId, source, body.doc_id)
+    const owner = await loadEditOwner(this.ownerDeps, userId, source, body.doc_id)
     if (!/\.pdf$/i.test(owner.name) && !/pdf/.test(owner.mime)) {
       throw new BadRequestException('该资料不是 PDF，不能做页编辑')
     }
@@ -196,7 +186,7 @@ export class LibraryFileEditService {
       })
       await this.library.enqueueOcrIfEnabled(userId, body.doc_id)
     } else {
-      await this.writeBack(userId, source, body.doc_id, newKey, result.bytes.length)
+      await writeBackEditOwner(this.ownerDeps, userId, source, body.doc_id, newKey, result.bytes.length)
     }
     this.logger.log(`[pdf-edit] ${source}/${body.doc_id} ${op}: ${result.beforePages}→${result.afterPages} 页`)
 
@@ -213,11 +203,11 @@ export class LibraryFileEditService {
    */
   async pdfPageThumbs(
     userId: string,
-    body: { source?: Source; doc_id?: string; start_page?: number; max_pages?: number; preset?: string },
+    body: { source?: EditSource; doc_id?: string; start_page?: number; max_pages?: number; preset?: string },
   ): Promise<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }> {
-    const source: Source = body?.source === 'document' ? 'document' : 'library'
+    const source: EditSource = body?.source === 'document' ? 'document' : 'library'
     if (!body?.doc_id) throw new BadRequestException('doc_id 必填')
-    const owner = await this.loadOwner(userId, source, body.doc_id)
+    const owner = await loadEditOwner(this.ownerDeps, userId, source, body.doc_id)
     if (!/\.pdf$/i.test(owner.name) && !/pdf/.test(owner.mime)) {
       throw new BadRequestException('该资料不是 PDF，不能查看页面缩略图')
     }

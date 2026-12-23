@@ -138,7 +138,7 @@
 
 | 项 | 条件 | 行为 |
 |---|---|---|
-| 编辑内容 | `editable`（`isPdfFile(mime/type)` 或 `mime.includes('word')` 或 `/\.docx?$/i.test(title)`） | 跳 `doc-editor?source=document&doc_id=&kind=pdf|docx&name=`（不变） |
+| 编辑内容 | `editable`（`isPdfFile(mime/type)` 或 `mime.includes('word')` 或 `/\.docx?$/i.test(title)`） | 跳 `doc-editor?source=document&doc_id=&kind=pdf\|docx&name=`（不变） |
 | 重命名 | 总是 | 页内 `RenameDialog`（`title="重命名资料"`，`initialValue={d.title}`） |
 | 移动到文件夹… | 总是 | 打开共享 `FolderPickerSheet`（见 §4.4） |
 | 删除 | 总是 | `confirmDelete(1, '份资料', { labels: [d.title] })` → `deleteDocument(d.id)` |
@@ -162,7 +162,7 @@
 | 按钮 | 图标/样式 | 行为 |
 |---|---|---|
 | 移动到… | `FolderInput` 主色 | 打开 `FolderPickerSheet`（`kind: 'batch'`，名称「选中的 N 份」）；逐条 `moveDocumentToFolder`，统计 `ok/fail`；结束 `selDocs.exit()` + `loadDocs({ silent: true })`；toast：`已移动 N 份` / `已移动 N 份，M 份失败`（不回滚已成功项） |
-| 批量命名 | `Pencil` | 打开 `BatchRenameDialog`，`items = 选中文档.map(d => ({ name: d.title, subjectName: docSubjectLabel(d) || '未分类' }))`；回调里逐条 `renameDocument(id, name)`，统计成功/失败，toast 如实；全部完成后 `selDocs.exit()` + `loadDocs({ silent: true })` |
+| 批量命名 | `Pencil` | 打开 `BatchRenameDialog`，`items = 选中文档.map(d => ({ name: d.title, subjectName: docSubjectLabel(d) \|\| '未分类' }))`；回调里逐条 `renameDocument(id, name)`，统计成功/失败，toast 如实；全部完成后 `selDocs.exit()` + `loadDocs({ silent: true })` |
 | 删除选中 | `Trash2` 危险色 | 沿用 `handleDocsBatchDelete`（`confirmDelete` 带名称清单 → `batchDeleteDocuments`） |
 
 细节：

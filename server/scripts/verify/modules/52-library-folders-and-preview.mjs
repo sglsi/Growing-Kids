@@ -21,6 +21,8 @@ const exists = (f) => fs.existsSync(path.join(ROOT, f))
 
 const MIG = 'migrations/0033_library_folders.sql'
 const FSVC = 'server/src/library/library-folder.service.ts'
+/** D-312：两份文件夹服务的实现收口到泛型核心（薄入口只注入表名/关联表/tag/日志前缀） */
+const CORE = 'server/src/shared/folder-service.core.ts'
 const FCTRL = 'server/src/library/library-folder.controller.ts'
 const LSVC = 'server/src/library/library.service.ts'
 const LCTRL = 'server/src/library/library.controller.ts'
@@ -43,27 +45,32 @@ m.test('A1 无限层级 schema 与软删字段齐备', (c) => {
   c.ok(/create index if not exists/.test(s), 'parent_id / folder_id 须建索引')
 })
 
-m.test('A2 文件夹服务：用户隔离 / UGC 守卫 / 防成环 / 提升后物理删除（D-156）', (c) => {
+m.test('A2 文件夹服务：用户隔离 / UGC 守卫 / 防成环 / 提升后物理删除（D-156；D-312 收口 shared/folder-service.core）', (c) => {
   c.ok(exists(FSVC), 'library-folder.service.ts 缺失')
-  const s = read(FSVC)
+  c.ok(exists(CORE), 'shared/folder-service.core.ts 缺失（D-312 泛型核心）')
+  const thin = read(FSVC)
+  const s = read(CORE).replace(/\r\n/g, '\n')
   // 本库无 RLS，每条链都要带 user_id；用计数兜底防「新增一条查询忘了隔离」
+  // D-312：`script/check-isolation.mjs` 已支持 `.from(this.cfg.table|docsTable)` 仍按 user_id 窗口校验
   const froms = (s.match(/\.from\(/g) || []).length
   const eqUser = (s.match(/\.eq\('user_id', userId\)/g) || []).length
   c.ok(froms > 0 && eqUser >= froms, `每条查询链都要 .eq('user_id', userId)（from=${froms}, eq=${eqUser}）`)
-  c.ok(s.includes('assertAllowed') && s.includes("tag: 'library_folder.create'"), '新建须过 UgcTextGuard')
-  c.ok(s.includes("tag: 'library_folder.rename'"), '改名须过 UgcTextGuard')
+  c.ok(thin.includes('LibraryFolderService extends FolderServiceCore<LibraryFolder>'), '资料库薄入口须继承泛型核心')
+  c.ok(thin.includes("ugcCreateTag: 'library_folder.create'"), '新建须过 UgcTextGuard（tag 由资料库入口注入）')
+  c.ok(thin.includes("ugcRenameTag: 'library_folder.rename'"), '改名须过 UgcTextGuard')
+  c.ok(s.includes('this.ugc.assertAllowed') && s.includes('tag: this.cfg.ugcCreateTag'), 'core 须调 UgcTextGuard 且 tag 取入口注入值')
   c.ok(s.includes('MAX_DEPTH') && s.includes('不能把文件夹放到它自己的子目录下'), '移动须做循环引用检查')
   // D-156：删除即物理删除（直接 delete() + select('id') 拿回删除行）；但前提永远是
   // 「先提升、后删除」——表上 parent_id / folder_id 是 on delete set null，直接删会让子级掉到根目录。
   const removeFn = s.slice(s.indexOf('async remove('), s.indexOf('async moveDoc('))
   const iChildPromote = removeFn.indexOf('.update({ parent_id: parentId })')
   const iDocPromote = removeFn.indexOf('.update({ folder_id: parentId })')
-  const iDelete = removeFn.search(/\.from\(TABLE\)\s*\.delete\(\)/)
+  const iDelete = removeFn.search(/\.from\(this\.cfg\.table\)\s*\.delete\(\)/)
   c.ok(iChildPromote > 0 && iDocPromote > 0 && iDelete > 0, '删除文件夹须先把子文件夹与资料提升到父级')
   c.ok(iChildPromote < iDelete && iDocPromote < iDelete, '提升必须发生在物理删除之前')
   c.ok(removeFn.includes('.select(\'id\')') && s.includes('promoted_docs') && s.includes('promoted_folders'),
     '删除须带 select 拿回删除行并报出被提升的资料/子文件夹数')
-  c.ok(!/\.from\(DOCS\)[\s\S]{0,240}\.delete\(\)/.test(s), '⛔ 资料永不随删文件夹被删（只允许删 folders 表自身一行）')
+  c.ok(!/\.from\(this\.cfg\.docsTable\)[\s\S]{0,240}\.delete\(\)/.test(s), '⛔ 资料永不随删文件夹被删（只允许删 folders 表自身一行）')
 })
 
 m.test('A3 老库 fail-safe：不显式传 folder_id 就不碰新列', (c) => {
@@ -73,8 +80,8 @@ m.test('A3 老库 fail-safe：不显式传 folder_id 就不碰新列', (c) => {
   c.ok(s.includes('...(folderId ? { folder_id: folderId } : {})'), 'create 只在拿到合法 folderId 时才写新列')
   c.ok(s.includes('if (patch.folder_id !== undefined)'), 'update 只在显式传了 folder_id 时才写新列')
   c.ok(s.includes('this.folders.assertFolder'), '写入前须校验目标文件夹归属本人')
-  const f = read(FSVC)
-  c.ok(f.includes("v && v !== 'root' ? v : null"), "'root'/空串必须归一为 NULL，不入库当外键")
+  const f = read(CORE)
+  c.ok(f.includes("v && v !== 'root' ? v : null"), "'root'/空串必须归一为 NULL，不入库当外键（generic core）")
 })
 
 m.test('A4 路由与模块注册（不被 :id 吃掉 / 要求登录）', (c) => {

@@ -77,7 +77,13 @@ function resolveTable(lines, i, consts) {
   const lit = lines[i].match(/\.from\(\s*['"`]([\w.]+)['"`]\s*\)/)
   if (lit) return lit[1]
   const ident = lines[i].match(/\.from\(\s*([A-Za-z_$][\w$]*)\s*\)/)
-  if (!ident) return null
+  if (!ident) {
+    // D-312：泛型服务（FolderServiceCore）以 `this.cfg.table` / `this.cfg.docsTable` 注入表名。
+    // 不能因为「表名是运行时注入」就跳过隔离检查 ⇒ 用占位名继续走 `.eq('user_id', …)` 窗口校验。
+    const cfg = lines[i].match(/\.from\(\s*this\.(?:cfg|opts)\.([A-Za-z_$][\w$]*)\s*\)/)
+    if (cfg) return `(注入表:${cfg[1]})`
+    return null
+  }
   const value = consts.get(ident[1])
   if (value && /^[a-z][a-z0-9_]*$/.test(value)) return value
   return null

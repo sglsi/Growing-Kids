@@ -26,8 +26,12 @@ m.test('A1 服务端：从 docx 只读抽内嵌图片，按 user_id 隔离', (c)
   c.ok(!/from 'child_process'/.test(d) && !/spawn\(|exec\(/.test(d), '禁止起外部进程渲染整页重走生产 soffice 红线')
 
   const s = read(SVC)
+  const shared = read('server/src/library/doc-edit-owner.ts')
   c.ok(/async imagePages\(\s*userId: string,/.test(s), '服务入口必须接 userId')
-  c.ok(/await this\.loadOwner\(userId, source, id\)/.test(s), 'file_key 只能从 getForEdit(user_id) 拿，不信前端')
+  c.ok(/await loadEditOwner\(this\.ownerDeps, userId, source, id\)/.test(s),
+    'file_key 只能从 getForEdit(user_id) 拿，不信前端（D-312 收口 doc-edit-owner）')
+  c.ok(shared.includes('deps.documents.getForEdit(userId, id)') && shared.includes('deps.library.getForEdit(userId, id)')
+    && s.includes("from './doc-edit-owner'"), '归属读取须走共用 loadEditOwner 且按 source 分表（library/docx 共用）')
   c.ok(/extractDocxImageBytes\(buf, 100\)/.test(s), '必须调用同源抽图（P-068 起整篇最多 100 张）')
   c.ok(/sharp\(img\.data\)\.metadata\(\)/.test(s), '用 sharp 读真实尺寸，尺寸读不出就跳过而不是给 0×0')
   c.ok(/if \(!meta\?\.width \|\| !meta\?\.height\) continue/.test(s), '解析不了的图片必须跳过，不许拿相邻图顶替')

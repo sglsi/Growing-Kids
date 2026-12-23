@@ -116,9 +116,12 @@ m.test('A6 文件夹服务/控制器独立前缀、user_id 隔离、软删提升
   c.ok(/@Controller\('document-folders'\)/.test(ctrl), '须独立 /api/document-folders 前缀')
   c.ok(!/@Controller\('library\/folders'\)/.test(ctrl), '不得复用资料库文件夹前缀')
   const svc = read(FOLDER_SVC)
+  const core = read('server/src/shared/folder-service.core.ts')
   c.ok(/const TABLE = 'document_folders'/.test(svc), '服务须指向 document_folders')
-  c.ok(/\.eq\('user_id', userId\)/.test(svc), '查询须带 user_id 隔离')
-  c.ok(/deleted_at/.test(svc) && /promoted_docs/.test(svc), '删除须软删并提升成品，不删文件')
+  c.ok(svc.includes('DocumentFolderService extends FolderServiceCore<DocumentFolder>') && svc.includes('table: TABLE') && svc.includes("docsTable: DOCS"),
+    'D-312：薄入口须把 document_folders / documents 注入泛型核心（两套表仍独立）')
+  c.ok(/\.eq\('user_id', userId\)/.test(core), '查询须带 user_id 隔离（D-312 起在 shared/folder-service.core.ts）')
+  c.ok(/deleted_at/.test(core) && /promoted_docs/.test(core), '删除须提升成品，不删文件（core 保留 D-156 物理删除）')
 })
 
 m.test('A7 回归护栏：判定层/library 未动、不宣称效果', async (c) => {

@@ -37,14 +37,16 @@ const REMOVE_PATHS = [
   { file: 'src/library/library.service.ts', label: '资料库' },
   { file: 'src/documents/documents.service.ts', label: '导出文档' },
   { file: 'src/memory/memory.service.ts', label: '成长记忆' },
-  { file: 'src/library/library-folder.service.ts', label: '资料库文件夹' },
-  { file: 'src/documents/document-folder.service.ts', label: '文档文件夹' },
+  { file: 'src/library/library-folder.service.ts', label: '资料库文件夹', core: 'src/shared/folder-service.core.ts' },
+  { file: 'src/documents/document-folder.service.ts', label: '文档文件夹', core: 'src/shared/folder-service.core.ts' },
 ]
 
 m.test('C1 六个删除入口全部走物理删除，全仓不再写 deleted_at', async (c) => {
-  for (const { file, label } of REMOVE_PATHS) {
+  for (const { file, label, core } of REMOVE_PATHS) {
     c.ok(exists(file), `${label}：找不到 ${file}`)
-    const s = codeOnly(read(file))
+    // D-312：两个文件夹服务收口到泛型核心（薄入口只剩注入），物理删除在 core 内
+    const s = core ? `${codeOnly(read(file))}\n${codeOnly(read(core))}` : codeOnly(read(file))
+    c.ok(core ? exists(core) : true, `${label}：找不到共用实现 ${core}`)
     c.ok(s.includes('.delete()'), `${label}：${file} 里没有 .delete()，删除可能退回软删`)
     c.ok(!/update\(\{[^}]*deleted_at/.test(s), `${label}：${file} 仍在 update deleted_at（软删残留）`)
   }

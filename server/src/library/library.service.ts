@@ -753,6 +753,7 @@ export class LibraryService {
     if (!patch.file_key) throw new BadRequestException('file_key 不能为空')
     if (!Number.isFinite(patch.size_bytes) || patch.size_bytes < 0) throw new BadRequestException('size_bytes 非法')
     const now = new Date().toISOString()
+    // check-isolation-ignore: user_id 过滤在长 update payload 之后（.eq('user_id', userId) 距 .from 超过静态 12 行窗口）
     const { data, error } = await getSupabaseClient()
       .from(TABLE)
       .update({

@@ -457,6 +457,7 @@ export class TimelineService {
         //   这里返回「空页 + 真实总数」：客户端即可正常收尾到「已经到底啦」。
         const msg = String(error.message || '')
         if ((error as { code?: string }).code === 'PGRST103' || /range not satisfiable/i.test(msg)) {
+          // check-isolation-ignore: 隔离在 applyCommon 首句 .eq('user_id', userId)，静态扫描看不出间接链
           let cq: any = applyCommon(client.from(TABLE).select('id', { count: 'exact', head: true }))
           if (gradeFilter && gradeFilter.length) {
             const inClause = `grade.in.(${gradeFilter.join(',')})`
