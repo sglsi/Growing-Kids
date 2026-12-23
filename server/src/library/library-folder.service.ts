@@ -27,7 +27,8 @@ function normalizeId(raw: unknown): string | null {
  *
  * 🔴 本库无 RLS：每条查询链都必须带 `.eq('user_id', userId)`，
  *    由 `server/scripts/check-isolation.mjs` 静态扫描把关。
- * 🔴 删除是软删 + 内容提升到父级，**绝不删除任何资料文件**。
+ * 🔴 删除是物理删除（D-156：只删 folders 表自身一行）＋先把资料与子文件夹提升到父级，
+ *    **绝不删除任何资料文件**。
  * 🔴 文件夹名是用户主动输入的短文本 ⇒ 过 UgcTextGuard（D-059 第六条入库口）。
  */
 @Injectable()

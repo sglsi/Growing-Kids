@@ -71,7 +71,8 @@ m.test('A5 题干文字不重复显示（D-164：恢复原编辑器 + 配图区�
     '题目条目(kind=question)与图片条目(kind=image)两个分支都须受同一折叠状态控制')
   c.ok((code.match(/id="question-box"/g) || []).length >= 4,
     '两个分支的展开/收起态都须保留 question-box 锚点（键盘避让依赖）')
-  c.ok((code.match(/<MathSymbolBar onInsert=\{insertQuestionSymbol\} \/>/g) || []).length >= 2,
+  // D-3xx：MathSymbolBar 增加了 onMoveCaret（光标跟随）等属性，判定只认「带 onInsert」的实例，不锁属性表
+  c.ok((code.match(/<MathSymbolBar\b[^>]*onInsert=\{insertQuestionSymbol\}[^>]*\/>/g) || []).length >= 2,
     '两个分支的题干编辑器都须保留数学符号栏')
 })
 

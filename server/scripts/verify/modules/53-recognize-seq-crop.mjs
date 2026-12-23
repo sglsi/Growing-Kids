@@ -142,12 +142,19 @@ m.test('A12 按题号定位自动 OCR，不得把识别变成用户前置步骤'
   c.ok(fe.includes('segments: r.page_text'), 'runPageOcr 须把段落一并返回')
 })
 
-m.test('A13 题号输入框须显式约束宽度（否则文字压到按钮上）', (c) => {
+m.test('A13 题号输入框须显式约束宽度（D-307 起统一走共享 FramedInput）', (c) => {
   const fe = read(FE)
+  const fi = read('src/components/ui/framed-input.tsx')
   c.ok(!fe.includes('className="flex-1 text-sm"'), '原生 input 不得只靠 flex-1（默认宽度按整行解析）')
-  c.ok(fe.includes("width: '100%', height: 34, minHeight: 34, fontSize: 14, lineHeight: '34px'"), '输入框须显式宽高与行高')
-  c.ok(/minWidth: 0/.test(fe), '外层容器须 minWidth: 0 才能被 flex 收窄')
-  c.ok(fe.includes('overflow: \'hidden\'') || fe.includes("overflow: 'hidden'"), '容器须裁剪溢出')
+  c.ok(/<FramedInput[\s\S]{0,240}id="seq-quick-input"[\s\S]{0,360}height=\{36\}[\s\S]{0,120}fontSize=\{14\}/.test(fe),
+    '题号快选输入须走共享 FramedInput，显式高度 36 与字号 14（D-307：页面不再手写外壳 + 原生 Input）')
+  c.ok(fe.includes("style={{ flex: '1 1 120px', minWidth: 0, width: 'auto' }}"), '外层容器须 minWidth: 0 才能被 flex 收窄')
+  c.ok(fi.includes("width: '100%'") && /\n\s+height,/.test(fi)
+    && fi.includes("overflow: 'hidden'") && fi.includes("boxSizing: 'border-box'"),
+    'FramedInput 外壳须显式宽高并裁剪溢出')
+  const inputBlock = fi.slice(fi.indexOf('<TaroInput'), fi.indexOf('/>', fi.indexOf('<TaroInput')))
+  c.ok(inputBlock.length > 0 && !/height\s*:/.test(inputBlock) && !/lineHeight/.test(inputBlock),
+    '内层原生 Input 不得写死 height/lineHeight（D-307：写了才会文字跑出框外）')
 })
 
 m.test('A14 候选框精度：末题不得框到页底、x 不得恒为整宽（P-031 r2）', (c) => {

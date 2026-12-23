@@ -53,6 +53,7 @@ m.test('🔴 前端：<Text> 不得绑 onClick（交互元素一律 View）', as
 // 2. 🔴 Network.downloadFile 必须显式带 header
 //    只有 Network.request 会自动注入/重放令牌，downloadFile 不会 ⇒
 //    打到需要令牌的 /api/storage/files/* 必然 401 ⇒ 「文档永远打不开」
+//    D-310：api.ts#uploadImage 内 downloadFile 已补 needAuth 判定 + header: authHeaders()
 // ---------------------------------------------------------------
 m.test('🔴 前端：Network.downloadFile 必须显式带 header（否则文档打不开）', async (c) => {
   const bad = []

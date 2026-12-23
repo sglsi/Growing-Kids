@@ -43,7 +43,7 @@ m.test('A1 无限层级 schema 与软删字段齐备', (c) => {
   c.ok(/create index if not exists/.test(s), 'parent_id / folder_id 须建索引')
 })
 
-m.test('A2 文件夹服务：用户隔离 / UGC 守卫 / 防成环 / 软删提升', (c) => {
+m.test('A2 文件夹服务：用户隔离 / UGC 守卫 / 防成环 / 提升后物理删除（D-156）', (c) => {
   c.ok(exists(FSVC), 'library-folder.service.ts 缺失')
   const s = read(FSVC)
   // 本库无 RLS，每条链都要带 user_id；用计数兜底防「新增一条查询忘了隔离」
@@ -53,9 +53,17 @@ m.test('A2 文件夹服务：用户隔离 / UGC 守卫 / 防成环 / 软删提�
   c.ok(s.includes('assertAllowed') && s.includes("tag: 'library_folder.create'"), '新建须过 UgcTextGuard')
   c.ok(s.includes("tag: 'library_folder.rename'"), '改名须过 UgcTextGuard')
   c.ok(s.includes('MAX_DEPTH') && s.includes('不能把文件夹放到它自己的子目录下'), '移动须做循环引用检查')
-  c.ok(s.includes('deleted_at: new Date().toISOString()'), '删除必须是软删')
-  c.ok(s.includes('promoted_docs') && s.includes('promoted_folders'), '软删须把资料与子文件夹提升到父级')
-  c.ok(!/\.delete\(\)/.test(s), '⛔ 不得硬删任何行（资料绝不因删文件夹而丢失）')
+  // D-156：删除即物理删除（直接 delete() + select('id') 拿回删除行）；但前提永远是
+  // 「先提升、后删除」——表上 parent_id / folder_id 是 on delete set null，直接删会让子级掉到根目录。
+  const removeFn = s.slice(s.indexOf('async remove('), s.indexOf('async moveDoc('))
+  const iChildPromote = removeFn.indexOf('.update({ parent_id: parentId })')
+  const iDocPromote = removeFn.indexOf('.update({ folder_id: parentId })')
+  const iDelete = removeFn.search(/\.from\(TABLE\)\s*\.delete\(\)/)
+  c.ok(iChildPromote > 0 && iDocPromote > 0 && iDelete > 0, '删除文件夹须先把子文件夹与资料提升到父级')
+  c.ok(iChildPromote < iDelete && iDocPromote < iDelete, '提升必须发生在物理删除之前')
+  c.ok(removeFn.includes('.select(\'id\')') && s.includes('promoted_docs') && s.includes('promoted_folders'),
+    '删除须带 select 拿回删除行并报出被提升的资料/子文件夹数')
+  c.ok(!/\.from\(DOCS\)[\s\S]{0,240}\.delete\(\)/.test(s), '⛔ 资料永不随删文件夹被删（只允许删 folders 表自身一行）')
 })
 
 m.test('A3 老库 fail-safe：不显式传 folder_id 就不碰新列', (c) => {
@@ -108,12 +116,18 @@ m.test('A6 前端能力探测 + 缓存 key 带目录（旧后端不打挂）', (
   c.ok(s.includes('combineLibraryImages(keys, composeName.trim() || genCombineName(), folderQuery())'), '合成须传当前目录')
 })
 
-m.test('A7 无限层级目录纯函数与移动防成环', (c) => {
+m.test('A7 无限层级目录纯函数与移动防成环（D-274 起纯函数移入共享 lib）', (c) => {
   const s = read(FE)
+  const tree = read('src/lib/folder-tree.ts')
   for (const fn of ['folderPathOf', 'subtreeIds', 'folderTreeRows']) {
-    c.ok(s.includes(`function ${fn}`), `须有纯函数 ${fn}`)
+    c.ok(tree.includes(`export function ${fn}`), `共享纯函数须有 ${fn}（src/lib/folder-tree.ts）`)
   }
-  c.ok(s.includes('folderTreeRows(folders, folderPicker.kind === \'folder\' ? folderPicker.id : null)'), '移动文件夹须排除自身子树')
+  c.ok(s.includes("from '@/lib/folder-tree'"), '资料库页须复用共享目录纯函数，不再页面内重复实现')
+  c.ok(s.includes("excludeId={folderPicker.kind === 'folder' ? folderPicker.id : null}"),
+    '移动文件夹须把自身 id 作为 excludeId 传出（防成环）')
+  const sheet = read('src/components/folder-picker-sheet.tsx')
+  c.ok(sheet.includes('export default function FolderPickerSheet') && sheet.includes('folderTreeRows(folders, excludeId)'),
+    '目录选择器须用 folderTreeRows 并落实 excludeId 排除自身子树')
   c.ok(s.includes("'重命名', '移动到…', '删除文件夹'"), '文件夹须可改名 / 移动 / 删除')
   c.ok(s.includes('删除文件夹') && s.includes('不会删除文件'), '删除确认须说清「资料不丢」')
 })

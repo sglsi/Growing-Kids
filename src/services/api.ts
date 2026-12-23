@@ -437,7 +437,15 @@ export async function uploadImage(
     return { key: '', url: filePathOrUrl }
   }
   // ⚠️ 显式 timeout 30s：微信默认 60s，慢网下干等太久（2026-10-21 真机教训）
-  const dl = await Network.downloadFile({ url: filePathOrUrl, timeout: 30000 })
+  // 🔴 只有打到自家后端才需要身份头：`/api/storage/files/*` 不在 PUBLIC_ROUTES，
+  // 缺 X-Auth-Token 必 401；而对象存储签名直链带自定义头反而可能被拒 ⇒ 按目标判定。
+  const needAuth = /\/api\//.test(filePathOrUrl)
+    || (typeof PROJECT_DOMAIN === 'string' && !!PROJECT_DOMAIN && filePathOrUrl.startsWith(PROJECT_DOMAIN))
+  const dl = await Network.downloadFile({
+    url: filePathOrUrl,
+    ...(needAuth ? { header: authHeaders() } : null),
+    timeout: 30000,
+  })
   const localPath = (dl as any)?.tempFilePath
   if (!localPath) throw new Error('处理结果下载失败，无法保存')
   const up = await uploadFile(localPath, opts)
