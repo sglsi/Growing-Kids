@@ -92,6 +92,15 @@ export default function SubjectPage() {
   /** P-039/P1：列表加载失败且无缓存可显示时的显式错误态（失败≠「复习本还是空的」） */
   const [loadError, setLoadError] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+  /**
+   * D-309（回灌 D-271）：追加页的并发闸门与最新已渲染列表。
+   * 旧实现是裸 `[...prev, ...res.list]`：相邻页重复（id 去重缺失）与越界空页
+   * （total 虚高 ⇒ 反复请求越界页 416）都没收敛；
+   * 追加页必须按 id 去重、空页收敛 total 到已加载条数（与首页同一口径）。
+   */
+  const loadingMoreRef = useRef(false)
+  const itemsRef = useRef<TimelineItem[]>([])
+  useEffect(() => { itemsRef.current = items }, [items])
   const [busy, setBusy] = useState(false)
   /** 复习排程汇总（今日该复习 / 未排程 / 已毕业）—— C4 */
   const [sum, setSum] = useState<ReviewSummary | null>(null)
@@ -237,9 +246,14 @@ export default function SubjectPage() {
   const load = async (opts: { subjectId: string; keyword: string; tag: string; page: number; since?: string; append?: boolean; silent?: boolean; due?: boolean }) => {
     const { subjectId, keyword: kw, tag, page: p, since, append, silent } = opts
     const due = opts.due ?? dueOnly
+    // D-309：追加页并发闸门（上拉重复触底 / 刷新与翻页重叠时不发第二次追加）
+    if (append && loadingMoreRef.current) return
     const seq = ++loadSeqRef.current
-    if (append) setLoadingMore(true)
-    else {
+    if (append) {
+      loadingMoreRef.current = true
+      setLoadingMore(true)
+    } else {
+      loadingMoreRef.current = false
       setLoadingMore(false)
       if (!silent) setLoading(true)
     }
@@ -271,13 +285,29 @@ export default function SubjectPage() {
       })
       // D-268：本次响应已过期（期间切了筛选/搜索/翻页）⇒ 丢弃，别覆盖新结果
       if (seq !== loadSeqRef.current) return
-      setItems((prev) => (append ? [...prev, ...res.list] : res.list))
+      if (append) {
+        // D-309（回灌 D-271）：按 id 去重；空页/全部重复 ⇒ 收敛 total 到已加载条数（底部切「已经到底啦」，不再请求越界页）
+        const prev = itemsRef.current
+        const seen = new Set(prev.map((x) => x.id))
+        const fresh = res.list.filter((x) => !seen.has(x.id))
+        if (!fresh.length) {
+          setTotal(prev.length)
+          return
+        }
+        const next = [...prev, ...fresh]
+        itemsRef.current = next
+        setItems(next)
+        setTotal(res.total)
+        setPage(res.page)
+      } else {
+        itemsRef.current = res.list
+        setItems(res.list)
+        setTotal(res.total)
+        setPage(res.page)
+      }
       if (!append) setLoadError(false)
-      setTotal(res.total)
-      setPage(res.page)
       if (listKey) cacheSet(listKey, res)
       if (!append) {
-        // 当前列表实际用的 since（刷新/翻页沿用）
         activeSinceRef.current = since
         // D-268：锚点连同它的筛选上下文一起记；空结果清掉时间戳（不能让旧锚点继续卡空列表）
         const ts = res.list[0] ? (res.list[0].added_to_review_at || res.list[0].created_at) || undefined : undefined
@@ -293,6 +323,7 @@ export default function SubjectPage() {
       // D-268：过期请求不许复位加载态/滚动锚（新请求自己会收尾）
       if (seq === loadSeqRef.current) {
         if (!silent) setLoading(false)
+        loadingMoreRef.current = false
         setLoadingMore(false)
         // 列表已渲染出来（loading 结束）→ 按 id 锚回原题（双帧 + 先偏移再归位强制 Taro 触发滚动）
         const rid = pendingRestoreIdRef.current
