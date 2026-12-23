@@ -21,9 +21,9 @@ import { setLeaveGuard } from '@/lib/leave-guard'
 // D-144：正常退出（左上角返回/确认离开）不恢复草稿；只有误滑与进程被杀才恢复
 import { useEdgeSwipeGuard } from '@/lib/edge-swipe'
 import { bottomBarPadding } from '@/lib/safe-area'
-import { logImageEntry } from '@/lib/image-entry-log'
-// P-079 / D-202：入口取原图后一次性归一到 1600，全流程共用这一份副本
-import { normalizeEntryImage, ENTRY_MAX_SIDE } from '@/lib/image-entry'
+// D-310：选图（闸门/口径/取证/1600 归一）收口到 @/lib/image-pick；替换规则收口到 @/lib/replace-image
+import { pickImages } from '@/lib/image-pick'
+import { resolveCropResult } from '@/lib/replace-image'
 // 🔴 D-229：webp 尺寸测量唯一实现（getImageInfo 读不出 webp）
 import { measureImageSize } from '@/lib/image-measure'
 // D-278：整卷识别「图片随文字入库」——另存 Word 图片去重 + 合并题图片 key 去重（纯函数）
@@ -646,53 +646,40 @@ export default function RecognizePage() {
   }
 
   const chooseImage = async (slot: 'paper' | 'question' | 'answer' | 'auto') => {
-    // 先过隐私闸门：未授权时 chooseMedia 会被基础库挂起（既不成功也不失败），
-    // 表现为「点了没反应」。闸门会把这种情况变成明确提示。
-    // GK-23-24：监护人同意（业务）→ 平台授权（基础库），两道闸门都要过
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
-    try {
-      // 🔴 P-079 / D-202（思傅 2026-12-02 拍板方案 B）：**取原图**，再在本页一次性压到 1600。
-      // 旧写法不传 sizeType ⇒ 微信给默认压缩档（真机整页 ≈828×1061，A4 ≈100dpi），
-      // 而几何纠偏只重采样不放大 ⇒ 摆正后仍是 828 宽，屏上拉伸发虚（D-201 取证）。
-      // 现在预览 / 几何动作 / OCR / 保存**共用这一份 1600** 的副本，零坐标分裂风险。
-      const multi = slot === 'auto'
-      const res = await Taro.chooseMedia({
-        // D-283 / P-124（多图/多页）：自动分题页可一次选多张（最多 9 页）；其它入口仍单张
-        count: multi ? MAX_AUTO_PAGES : 1,
-        mediaType: ['image'],
-        sourceType: ['camera', 'album'],
-        sizeType: ['original'],
-      })
-      const pickedList = (res.tempFiles || []).map((f) => f?.tempFilePath || '').filter(Boolean)
-      const picked = pickedList[0] || ''
-      if (!picked) throw new Error('empty tempFilePath')
-      const entry = await normalizeEntryImage(picked, ENTRY_MAX_SIDE, `recognize:${slot}`)
-      // B-1 取证：这里记的是**归一后**的最终路径与尺寸（P-079 之后这就是全流程的源）
-      void logImageEntry(
-        'recognize',
-        `slot=${slot}`,
-        [{ tempFilePath: entry.path, size: res.tempFiles?.[0]?.size }],
-        `original→${ENTRY_MAX_SIDE}`,
-      )
-      if (!multi || pickedList.length === 1) {
-        setEditor({ slot, src: entry.path })
-        return
-      }
-      // D-283：一次选了多张 → 不再逐张过单图编辑器，逐张归一到 1600 后直接多页自动分题
-      const entries: string[] = [entry.path]
-      for (let i = 1; i < pickedList.length; i++) {
-        const e = await normalizeEntryImage(pickedList[i], ENTRY_MAX_SIDE, 'recognize:auto')
-        entries.push(e.path)
-      }
-      setAutoPages(entries.map((src) => ({ src, sourceKey: '', sourceUrl: '' })))
-      setAutoActivePage(0)
-      setAutoGroupIdx(null)
-      autoCropCacheRef.current.clear()
-      void runAutoSplit(entries)
-    } catch (e) {
-      reportChooseFail(e, '选择图片')
+    // D-310 / P0-4：两道闸门（监护人同意 → 平台授权）+ 选图 + 取证统一在 @/lib/image-pick。
+    // 🔴 P-079 / D-202（思傅 2026-12-02 拍板方案 B）：**取原图**并在入口一次性压到 1600
+    // （normalize: 'entry1600'）——旧写法不传 sizeType 给的是默认压缩档（≈828，摆正后发虚）。
+    // 预览 / 几何动作 / OCR / 保存共用这一份 1600 的副本，零坐标分裂风险。
+    const multi = slot === 'auto'
+    const picked = await pickImages({
+      action: '选择图片',
+      // D-283 / P-124（多图/多页）：自动分题页可一次选多张（最多 9 页）；其它入口仍单张
+      count: multi ? MAX_AUTO_PAGES : 1,
+      sizeType: ['original'],
+      sourceType: ['camera', 'album'],
+      normalize: 'entry1600',
+      normalizeTag: `recognize:${slot}`,
+      track: 'recognize',
+      logTag: `slot=${slot}`,
+    })
+    if (!picked) return
+    const entries = picked.files.map((f) => f.path).filter(Boolean)
+    const entry = picked.files[0]
+    if (!entry || !entries.length) {
+      reportChooseFail(new Error('empty tempFilePath'), '选择图片')
+      return
     }
+    if (!multi || picked.files.length === 1) {
+      // 编辑器拿到的必须是归一后的 entry.path（⛔ 原始 tempFilePath）
+      setEditor({ slot, src: entry.path })
+      return
+    }
+    // D-283：一次选了多张 → 不再逐张过单图编辑器，全部归一到 1600 后直接多页自动分题
+    setAutoPages(entries.map((src) => ({ src, sourceKey: '', sourceUrl: '' })))
+    setAutoActivePage(0)
+    setAutoGroupIdx(null)
+    autoCropCacheRef.current.clear()
+    void runAutoSplit(entries)
   }
 
   const openEditorWithAction = (slot: 'paper' | 'question' | 'answer', action: ImageAction) => {
@@ -1811,17 +1798,18 @@ export default function RecognizePage() {
       Taro.showToast({ title: `拍照/相册最多 ${MAX_BOARD_PAGES} 页，Word/PDF 可从资料库继续导入`, icon: 'none' })
       return
     }
-    let files: { tempFilePath: string }[] = []
-    // GK-23-24：监护人同意（业务）→ 平台授权（基础库），两道闸门都要过
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
-    try {
-      const res = await Taro.chooseMedia({ count: room, mediaType: ['image'], sourceType: ['camera', 'album'] })
-      files = res.tempFiles || []
-    } catch (e) {
-      reportChooseFail(e, '选择图片')
-      return
-    }
+    // D-310 / P0-4：闸门/选图/取证统一走 @/lib/image-pick。
+    // 分传作业页只作 OCR 源、不打印 ⇒ 显式沿用压缩档（sizeType: ['compressed']）。
+    const picked = await pickImages({
+      action: '选择图片',
+      count: room,
+      sizeType: ['compressed'],
+      sourceType: ['camera', 'album'],
+      track: 'recognize',
+      logTag: 'recognize/board',
+    })
+    if (!picked) return
+    const files = picked.files
     if (!files.length) return
     setBoardBusy(true)
     // ⚠️ 必须有可见反馈（2026-10-29 分模块测试发现并修复，缺陷 P1-G）：
@@ -1831,7 +1819,7 @@ export default function RecognizePage() {
     const added: BoardPage[] = []
     try {
       for (const f of files) {
-        const up = await uploadImage(f.tempFilePath)
+        const up = await uploadImage(f.path)
         added.push({ id: ++boardIdRef.current, url: up.url, w: 0, h: 0, segments: [], ocr: 'idle', sourceKey: up.key })
       }
     } catch (e) {
@@ -2511,10 +2499,8 @@ export default function RecognizePage() {
     if (!t || !result) return
     setBoardBusy(true)
     try {
-      // P-073 / S1b：同上，已入库成品复用 key；老路径本地文件才 attach 上传
-      const up = typeof result === 'string'
-        ? await uploadImage(result, { purpose: 'attach' })
-        : { key: result.key, url: result.url }
+      // P-073 / S1b + D-310：归一规则收口到 @/lib/replace-image（已入库成品复用 key；仅本地路径才 attach 上传）
+      const up = await resolveCropResult(result, 'attach')
       let w = 0
       let h = 0
       try {
@@ -2554,18 +2540,6 @@ export default function RecognizePage() {
     } finally {
       setBoardBusy(false)
     }
-  }
-
-  /**
-   * P-032：裁剪结果归一。老路径传本地 path（要 uploadImage），
-   * 后端高分直裁传已入库的 CropUploaded（直接用，不二次上传）。
-   */
-  const resolveCropResult = async (
-    input: string | CropUploaded,
-  ): Promise<{ key: string; url: string; thumb_key?: string; thumb_url?: string }> => {
-    if (typeof input !== 'string') return input
-    const up = await uploadImage(input, { purpose: 'attach' })
-    return { key: up.key, url: up.url, thumb_key: up.thumb_key, thumb_url: up.thumb_url }
   }
 
   /**

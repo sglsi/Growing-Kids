@@ -129,7 +129,11 @@ m.test('A 入口必须取原图，并把归一后的路径交给编辑器', (c) 
   c.ok(pick.length > 0, '识别页须能找到 chooseImage（选图入口）')
 
   c.ok(/sizeType:\s*\[\s*'original'\s*\]/.test(pick), "入口 chooseMedia 必须显式 sizeType: ['original']")
-  c.ok(/normalizeEntryImage\(/.test(pick), '入口必须过 normalizeEntryImage（取原图后一次性压到 1600）')
+  // D-310：归一执行下沉到共享选图模块（lib/image-pick）；识别页只声明 normalize:'entry1600'
+  const picker = read('src/lib/image-pick.ts')
+  c.ok(/normalize:\s*'entry1600'/.test(pick), '入口必须声明 normalize: entry1600（取原图后一次性压到 1600）')
+  c.ok(/normalizeEntryImage\(f\.tempFilePath, ENTRY_MAX_SIDE/.test(picker) && /path: entry\.path/.test(picker),
+    '共享选图模块须调用 normalizeEntryImage 归一并把归一后的 path 交给业务')
   c.ok(/setEditor\(\{\s*slot,\s*src:\s*entry\.path\s*\}\)/.test(pick), '编辑器拿到的必须是归一后的 entry.path')
 
   const bare = stripComments(pick)

@@ -54,7 +54,9 @@ m.test('C3 图片压缩不再以扩展名为前置条件（iOS 临时路径常�
   c.ok(fn.length > 0, 'compressForUpload 须存在')
   c.ok(!/if \(!\/\\\.\(jpe\?g\|png\|webp\|bmp\|heic\|heif\)\$\/i\.test\(filePath\)\) return filePath/.test(fn),
     '🔴 不得再用扩展名白名单直接 return 原图（这正是 iOS 413 的根因）')
-  c.ok(fn.includes('Taro.getImageInfo'), '须用 getImageInfo 能否读出尺寸来判定是不是图片')
+  // D-229：`getImageInfo` 读不出 WebP ⇒ 测尺寸改走唯一测量模块（仍在模块内首选 getImageInfo）
+  c.ok(fn.includes('tryMeasureImageSize') && /if \(!w \|\| !h\) return filePath/.test(fn),
+    '须用能解码 WebP 的测量模块读出宽高来判定是不是图片（读不出才原样返回）')
   c.ok(fn.includes('UPLOAD_SOFT_BYTES'), '体积超软阈值也要压，不能只看长边')
   c.ok(fn.includes('for (const quality of [UPLOAD_COMPRESS_QUALITY, 60])'), '压不动时须降质量再试一轮')
 })
@@ -74,7 +76,8 @@ m.test('C4 本地体积守卫 + 413 中文归因，错误体不能变成 SyntaxE
 m.test('C5 记忆页选时就拦超限，失败原因要完整可读', (c) => {
   const s = read('src/pages/memory/edit.tsx')
   c.ok(/const MEDIA_MAX_BYTES = 19 \* 1024 \* 1024/.test(s), '须有与后端 20MB 对齐的上限常量')
-  const pickImg = slice(s, 'const ok = res.tempFiles.filter((f) => Number(f.size) <= MEDIA_MAX_BYTES)', 'const arr = ok.map')
+  // D-310：选图统一走 pickImages（src/lib/image-pick.ts，files 为归一后结果），超限跳过逻辑不变
+  const pickImg = slice(s, 'const ok = picked.files.filter', 'const arr = ok.map')
   c.ok(pickImg.includes('已跳过'), '超限图片须提示已跳过，不能静默丢弃')
   const pickVideo = slice(s, 'const f = res.tempFiles[0]', 'setMedia((prev) => [...prev, {')
   c.ok(/Number\(f\.size\) > MEDIA_MAX_BYTES/.test(pickVideo), '视频选完即拦，别等保存才 413')
@@ -89,13 +92,15 @@ m.test('C5 记忆页选时就拦超限，失败原因要完整可读', (c) => {
   c.ok(!/firstErr\.slice\(0, 12\)/.test(save), '⛔ 不得再把原因截成 12 字')
 })
 
-m.test('C6 归档标题跟着用途走，别让「练习卷」变成「复习资料-日期」', (c) => {
+m.test('C6 归档标题跟着用途走，别让「练习卷」变成「复习资料-日期」（D-166 口径）', (c) => {
   const summary = read('src/pages/summary/index.tsx')
-  const titleExpr = /`\$\{withAnswers \? '答疑解惑' : '练习卷'\} · \$\{new Date\(\)\.toLocaleDateString\('zh-CN'\)\}`/
-  // D-142：手工模式改走 combineToPdf(..., title)，因此标题提到公共变量；两种路径都必须带上它
-  c.ok(titleExpr.test(summary) && /combineToPdf\(manualIds, format, withAnswers, title\)/.test(summary)
-    && /title,\s*\n\s*\}\)/.test(summary),
-  '汇总页两条导出路径都须显式传 title（练习卷 / 答疑解惑 + 日期）')
+  // D-166：标题统一为 buildDocumentTitle（科目 · N题 · 日期）；D-142：手工模式走 combineToPdf(..., title)
+  // ⇒ 标题提到公共变量，两种导出路径都必须把它显式传下去（不得依赖后端默认名）
+  c.ok(/import \{ buildDocumentTitle \} from '@\/utils\/document-title'/.test(summary)
+    && /const title = buildDocumentTitle\(questions, subjects, activeSubject\)/.test(summary)
+    && /combineToPdf\(manualIds, format, withAnswers, title\)/.test(summary)
+    && /exportDocument\(\{[\s\S]{0,400}\btitle,\s*\n\s*\}\)/.test(summary),
+  '汇总页两条导出路径都须显式传 title（buildDocumentTitle：科目 · N题 · 日期）')
 
   const ctrl = read('server/src/document/document.controller.ts')
   c.ok(/this\.pdfService\.combine\(userId, ids, 'pdf', withAnswers, body\.title\)/.test(ctrl),

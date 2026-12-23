@@ -14,7 +14,6 @@ import {
 } from '@/services/api'
 import { cacheGet, cacheSet } from '@/services/cache'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
-import { logImageEntry } from '@/lib/image-entry-log'
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
@@ -33,7 +32,9 @@ import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
 import { getSubjectColor, formatTime, truncate, type SimilarItem, type ReviewPlan, type QuestionInlineFigure } from '@/types'
 import { openStorageFile } from '@/services/net'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
-import { guardPrivacy } from '@/utils/privacy'
+import { pickImages } from '@/lib/image-pick'
+// D-310：CropUploaded 复用 / 本地路径才上传 / 成对换 key 三条规则收口到共享模块
+import { resolveCropResult, replaceImageKeyByUrl, timelineImagePatch } from '@/lib/replace-image'
 import { useFontScaleClass } from '@/services/font-scale'
 
 /**
@@ -486,27 +487,21 @@ export default function DetailPage() {
     if (!item || !editorImg) { setEditorImg(''); return }
     setEditorBusy(true)
     try {
-      const up = typeof result === 'string'
-        ? await uploadImage(result, { purpose: 'attach' })
-        : { key: result.key, thumb_key: result.thumb_key }
+      // D-310：归一规则收口到 @/lib/replace-image（CropUploaded 复用 key；仅本地路径才 attach 上传）
+      const up = await resolveCropResult(result, 'attach')
       if (!up.key) throw new Error('编辑结果上传失败，请重试')
       if (item.kind === 'image') {
         // ⚠️ thumb_key 必须同步换：列表卡片渲染 thumb_url || url，而 thumb_url 来自
         //    另一列 thumb_key。只换 file_key 会让列表/点开仍显示旧图（思傅 2026-10-21 反馈）。
-        await updateTimeline(item.id, { file_key: up.key, thumb_key: up.thumb_key || null })
+        await updateTimeline(item.id, timelineImagePatch(up))
       } else if (editorTarget === 'answer') {
-        const urls = item.answer_image_urls || []
-        const keys = item.content?.answer_images || []
-        const idx = urls.indexOf(editorImg)
-        if (idx < 0 || idx >= keys.length) throw new Error('未找到要替换的解答图')
-        const nextKeys = keys.map((k, i) => (i === idx ? up.key : k))
+        // 按 URL 反查下标后原位替换（URL 与 key 数组同序）
+        const nextKeys = replaceImageKeyByUrl(item.answer_image_urls, item.content?.answer_images, editorImg, up.key)
+        if (!nextKeys) throw new Error('未找到要替换的解答图')
         await updateQuestion(item.id, { answer_images: nextKeys })
       } else {
-        const urls = item.question_image_urls || []
-        const keys = item.content?.question_images || []
-        const idx = urls.indexOf(editorImg)
-        if (idx < 0 || idx >= keys.length) throw new Error('未找到要替换的题面图')
-        const nextKeys = keys.map((k, i) => (i === idx ? up.key : k))
+        const nextKeys = replaceImageKeyByUrl(item.question_image_urls, item.content?.question_images, editorImg, up.key)
+        if (!nextKeys) throw new Error('未找到要替换的题面图')
         await updateQuestion(item.id, { question_images: nextKeys })
       }
       setEditorImg('')
@@ -687,27 +682,19 @@ export default function DetailPage() {
    * 选图先过隐私闸门（与识别页 chooseImage 同口径）。
    */
   const handleAddFigureFromCamera = async () => {
-    const { guardPolicy } = await import('@/services/policy-gate')
-    // 两道闸门串行（recognize 同款）：监护人同意（业务）→ 平台授权（基础库）。
-    // 未授权时 chooseMedia 会被基础库挂起，表现为「点了没反应」⇒ 必须前置。
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
-    try {
-      // P0-1：错题图会被打印/二次裁剪 ⇒ 必须向微信要**原图**。
-      // 不传 sizeType 时微信默认给压缩图（长边常在 1280 上下），后面的 2400 上限就无从谈起。
-      const res = await Taro.chooseMedia({
-        count: 1,
-        mediaType: ['image'],
-        sourceType: ['camera', 'album'],
-        sizeType: ['original'],
-      })
-      // B-1：打印轨入口尺寸取证——验证 original 在真机上真的给到 2400 档，不是被 iOS 再压一次
-      void logImageEntry('print', 'detail/内嵌图', res.tempFiles || [], 'original')
-      const path = res.tempFiles?.[0]?.tempFilePath
-      if (path) { setReframeSlot(null); setFigEditorSrc(path) }
-    } catch (e) {
-      console.error('选图失败', e)
-    }
+    // D-310 / P0-4：闸门/选图/取证统一走 @/lib/image-pick（两道闸门串行，未授权不再「点了没反应」）
+    // P0-1：错题图会被打印/二次裁剪 ⇒ 显式要原图（打印轨原样直传，不做入口 1600 归一）
+    const picked = await pickImages({
+      action: '选择图片',
+      count: 1,
+      sizeType: ['original'],
+      sourceType: ['camera', 'album'],
+      track: 'print',
+      logTag: 'detail/内嵌图',
+    })
+    if (!picked) return
+    const path = picked.files[0]?.path
+    if (path) { setReframeSlot(null); setFigEditorSrc(path) }
   }
 
   /**

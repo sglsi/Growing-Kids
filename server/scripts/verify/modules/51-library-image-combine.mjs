@@ -73,7 +73,8 @@ m.test('A4 前端临时上传 + 合成端点接线', (c) => {
 
 m.test('A5 自动排序 + 手动调序 + 序号可见', (c) => {
   const s = read(FE)
-  c.ok(s.includes('Taro.chooseMedia'), '必须支持一次选多张')
+  // D-310：选图收口到 src/lib/image-pick.ts（pickImages），资料库合成仍显式 original
+  c.ok(s.includes('pickImages({') && /sizeType: \['original'\]/.test(s), '必须支持一次选多张且显式 original（D-310 收口共享选图）')
   c.ok(s.includes('naturalCompare'), '须有自然数字序（1、2、10）')
   c.ok(s.includes('autoSortPicked'), '须有自动排序入口')
   c.ok(s.includes('选择顺序'), '须写明「以选择顺序为主」的口径')

@@ -162,21 +162,28 @@ m.test('B3 四个调用页都补了 onConfirmUploaded', (c) => {
 })
 
 m.test('B4 🔴 调用页收到 CropUploaded 时不得再 uploadImage（防二次上传）', (c) => {
-  const guard = /typeof result === 'string'\s*\?\s*await uploadImage\(result/
-  // 详情页/识别页保留各自内联变体（P1-2：状态副作用不同，不硬并）
+  // D-310：三条规则（CropUploaded 复用 / 仅本地路径 uploadImage / 成对换 key）收口到 lib/replace-image
+  const rules = read('src/lib/replace-image.ts')
+  const guard = /typeof result === 'string'[\s\S]{0,120}await uploadImage\(result/
+  c.ok(/string \| CropUploaded/.test(rules) && guard.test(rules),
+    '共享替换模块：只有本地路径那一支才允许 uploadImage(result)')
+  c.ok(/thumb_key: result\.thumb_key/.test(rules) && /function resolveCropResult/.test(rules),
+    'CropUploaded 须原样复用 key（⛔ 二次上传）')
+  // 详情页/识别页保留各自内联变体（P1-2：状态副作用不同），但归一都走共享模块
   for (const [f, label] of [[DETAIL, '详情页'], [RECOGNIZE, '识别页']]) {
     const s = read(f)
     c.ok(/string \| CropUploaded/.test(s), `${label} 确认回调须接受 string | CropUploaded`)
-    c.ok(guard.test(s), `${label} 只有本地路径那一支才允许 uploadImage(result)`)
+    c.ok(/from '@\/lib\/replace-image'/.test(s) && /resolveCropResult\(result/.test(s),
+      `${label} 归一须走共享 resolveCropResult`)
+    c.ok(!/await uploadImage\(result\b/.test(s), `${label} 不得再内联 uploadImage(result)`)
   }
-  // D-309：首页/复习本共用 useTimelineImageEditor，归一与替换规则收口到共享 hook
+  // D-309/D-310：首页/复习本共用 useTimelineImageEditor，归一与替换规则收口到共享 hook + replace-image
   const hook = read('src/lib/use-timeline-image-editor.ts')
-  c.ok(/string \| CropUploaded/.test(hook) && guard.test(hook),
-    '共享编辑器 hook：只有本地路径那一支才允许 uploadImage(result)')
-  c.ok(/const asUpload = async \(purpose: 'attach' \| 'save'[^)]*\)/.test(hook),
-    '共享编辑器 hook 须有统一归一器 asUpload')
-  c.ok(/await asUpload\('attach'\)/.test(hook) && /await asUpload\('save'[^)]*\)/.test(hook),
-    '两个上传分支都要走归一器')
+  c.ok(/string \| CropUploaded/.test(hook) && /from '@\/lib\/replace-image'/.test(hook),
+    '共享编辑器 hook 须复用 replace-image')
+  c.ok(/resolveCropResult\(result, 'attach'\)/.test(hook)
+    && /resolveCropResult\(result, 'save', \{ archiveTo: 'source' \}\)/.test(hook),
+    '两个上传分支都要走归一器（attach / save+archiveTo:source）')
   c.ok(/replaceTimelineImageByKey\(/.test(hook), '共享编辑器 hook 原位替换须有 key 版本')
   for (const [f, label] of [[INDEX, '首页'], [SUBJECT, '复习本']]) {
     const s = read(f)
@@ -215,21 +222,25 @@ m.test('B7 B-1 入口尺寸取证：四条链路都打点，且日志不得阻�
   c.ok(/catch \{/.test(helper), '取证失败不得抛错、不得阻断选图')
   c.ok(/console\.log\(/.test(helper) && !/showToast|showModal/.test(helper),
     '只写 debug，不面客')
-  // 🔴 P-079 / D-202：识别轨已改「取原图 → 归一到 1600」（方案 B），
-  // 取证标签随之从 `default(压缩)` 变成 `original→1600`（模板里带 ENTRY_MAX_SIDE 常量，
-  // 这里锚的是「声明了 original 且写出归一后的上限」，不写死 1600 以免与常量漂移）。
+  // 🔴 P-079 / D-202 + D-310：取证下沉到共享选图模块（lib/image-pick）；
+  // 各入口通过显式配置声明分轨 / 取证件名 / 口径（⛔ 把某页口径做成默认值）。
+  const picker = read('src/lib/image-pick.ts')
+  c.ok(/logImageEntry\(/.test(picker) && /original→\$\{ENTRY_MAX_SIDE\}/.test(picker),
+    '共享选图模块须打 B-1 尺寸取证，并为归一轨标 original→ENTRY_MAX_SIDE')
   const sites = [
-    [RECOGNIZE, 'recognize', /`original→\$\{ENTRY_MAX_SIDE\}`/, 'original→1600'],
-    [DETAIL, 'print', /'original'/, 'original'],
-    [LIBRARY, 'print', /'original'/, 'original'],
-    ['src/pages/doc-editor/index.tsx', 'print', /'original'/, 'original'],
+    [RECOGNIZE, 'recognize', /logTag: `slot=\$\{slot\}`/],
+    [DETAIL, 'print', /logTag: 'detail\/内嵌图'/],
+    [LIBRARY, 'print', /logTag: 'library\/合成选图'/],
+    ['src/pages/doc-editor/index.tsx', 'print', /logTag: 'doc-editor\/(docx|page-manager)'/],
   ]
-  for (const [f, track, stRe, stLabel] of sites) {
+  for (const [f, track, tagRe] of sites) {
     const s = read(f)
-    c.ok(/logImageEntry\(/.test(s), `${f} 须在 chooseMedia 回调里打点`)
-    c.ok(s.includes(`'${track}'`), `${f} 须标 ${track} 轨`)
-    c.ok(stRe.test(s), `${f} 须标 sizeType=${stLabel}`)
+    c.ok(/pickImages\(\{/.test(s), `${f} 须走共享 pickImages（闸门/选图/取证统一）`)
+    c.ok(s.includes(`track: '${track}'`), `${f} 须标 ${track} 轨`)
+    c.ok(tagRe.test(s), `${f} 须带取证件名（logTag）`)
+    c.ok(/sizeType: \['original'\]/.test(s), `${f} 须显式 sizeType:['original']`)
   }
+  c.ok(/normalize: 'entry1600'/.test(read(RECOGNIZE)), 'recognize 须声明入口 1600 归一（取证标 original→1600）')
 })
 
 export default m

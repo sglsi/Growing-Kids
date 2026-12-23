@@ -14,6 +14,8 @@ import { useSymbolInsert, useCaretNudge } from '@/lib/use-symbol-insert'
 import { Label } from '@/components/ui/label'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 import { hideLoadingSafe } from '@/lib/loading'
+// D-310：选图入口（闸门/口径/取证）收口到 @/lib/image-pick
+import { pickImages } from '@/lib/image-pick'
 import { formatDateTimeLocal, localDateTimeToIso } from '@/lib/datetime'
 import {
   fetchMemoryDetail, createMemory, updateMemory,
@@ -322,62 +324,61 @@ export default function MemoryEditPage() {
 
   // ---------- 添加媒体：图片 ----------
   const onPickImages = useCallback(async () => {
-    // GK-23-24：监护人同意（业务）→ 平台授权（基础库），两道闸门都要过
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
-    try {
-      const env = Taro.getEnv()
-      if (env === Taro.ENV_TYPE.WEB) {
-        // H5：手动构造 file input
-        const input = document.createElement('input')
-        input.type = 'file'
-        input.accept = 'image/*'
-        input.multiple = true
-        input.onchange = () => {
-          const files = input.files
-          if (!files || !files.length) return
-          const arr = Array.from(files).map((f) => ({
-            localKey: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            tempPath: URL.createObjectURL(f),
-            kind: 'image' as MemoryKind,
-            status: 'pending' as const,
-            mimeType: f.type || 'image/jpeg',
-            sizeBytes: f.size,
-          }))
-          setMedia((prev) => [...prev, ...arr])
-        }
-        input.click()
-        return
+    const env = Taro.getEnv()
+    if (env === Taro.ENV_TYPE.WEB) {
+      // H5：手动构造 file input（闸门仍须先过）
+      if (!(await guardPolicy('选择图片'))) return
+      if (!(await guardPrivacy('选择图片'))) return
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'image/*'
+      input.multiple = true
+      input.onchange = () => {
+        const files = input.files
+        if (!files || !files.length) return
+        const arr = Array.from(files).map((f) => ({
+          localKey: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          tempPath: URL.createObjectURL(f),
+          kind: 'image' as MemoryKind,
+          status: 'pending' as const,
+          mimeType: f.type || 'image/jpeg',
+          sizeBytes: f.size,
+        }))
+        setMedia((prev) => [...prev, ...arr])
       }
-      const res = await Taro.chooseMedia({
-        count: 9 - media.filter((m) => m.kind === 'image').length,
-        mediaType: ['image'],
-        sourceType: ['album', 'camera'],
-        // D-138：iOS 不选 compressed 时可能直接给 HEIC/原图；服务端魔数表没有
-        // HEIC 专用签名（会被当成 video/mp4），sharp 也可能不支持 ⇒ 上传失败。
-        // 记忆页又不经 ImageEditor 重编码，只能在选图这里要求压缩图。
-        sizeType: ['compressed'],
-      })
-      const ok = res.tempFiles.filter((f) => Number(f.size) <= MEDIA_MAX_BYTES)
-      const tooBig = res.tempFiles.length - ok.length
-      if (tooBig > 0) {
-        Taro.showToast({ title: `${tooBig} 张图片超过 20MB，已跳过`, icon: 'none', duration: 3000 })
-      }
-      if (!ok.length) return
-      const arr = ok.map((f) => ({
-        localKey: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        tempPath: f.tempFilePath,
-        kind: 'image' as MemoryKind,
-        status: 'pending' as const,
-        mimeType: 'image/jpeg',
-        sizeBytes: f.size,
-        width: f.width,
-        height: f.height,
-      }))
-      setMedia((prev) => [...prev, ...arr])
-    } catch (e) {
-      reportChooseFail(e, '选择图片')
+      input.click()
+      return
     }
+    // D-310 / P0-4：闸门/选图/取证统一在 @/lib/image-pick。
+    // D-138：iOS 不选 compressed 时可能直接给 HEIC/原图；服务端魔数表没有 HEIC 专用签名
+    // （会被当成 video/mp4），sharp 也可能不支持 ⇒ 上传失败。
+    // 记忆页又不经 ImageEditor 重编码，只能在选图这里显式要求压缩图。
+    const picked = await pickImages({
+      action: '选择图片',
+      count: 9 - media.filter((m) => m.kind === 'image').length,
+      sizeType: ['compressed'],
+      sourceType: ['album', 'camera'],
+      track: 'other',
+      logTag: 'memory/edit',
+    })
+    if (!picked) return
+    const ok = picked.files.filter((f) => Number(f.size) <= MEDIA_MAX_BYTES)
+    const tooBig = picked.files.length - ok.length
+    if (tooBig > 0) {
+      Taro.showToast({ title: `${tooBig} 张图片超过 20MB，已跳过`, icon: 'none', duration: 3000 })
+    }
+    if (!ok.length) return
+    const arr = ok.map((f) => ({
+      localKey: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      tempPath: f.path,
+      kind: 'image' as MemoryKind,
+      status: 'pending' as const,
+      mimeType: 'image/jpeg',
+      sizeBytes: f.size,
+      width: f.width,
+      height: f.height,
+    }))
+    setMedia((prev) => [...prev, ...arr])
   }, [media])
 
   // ---------- 添加媒体：视频 ----------

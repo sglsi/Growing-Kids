@@ -152,12 +152,20 @@ m.test('A3 共享编辑器 hook：两页共用 useTimelineImageEditor，归一�
   }
   c.ok(/handleEditorConfirm: \(result: string \| CropUploaded\) => Promise<void>/.test(s),
     'handleEditorConfirm 入参须保留 string | CropUploaded 双形态')
-  c.ok(/const asUpload = async \(purpose: 'attach' \| 'save'/.test(s) && /typeof result === 'string'[\s\S]{0,160}await uploadImage\(result, \{ purpose/.test(s),
-    'asUpload 仅本地路径才 uploadImage；CropUploaded 直接复用 key')
+  // D-310：归一规则下沉到 @/lib/replace-image（CropUploaded 复用 / 仅本地路径 uploadImage）
+  const repl = stripComments(read('src/lib/replace-image.ts'))
+  c.ok(/export async function resolveCropResult\([\s\S]{0,160}string \| CropUploaded/.test(repl), 'replace-image 须导出 resolveCropResult')
+  c.ok(/typeof result === 'string'[\s\S]{0,160}await uploadImage\(result, \{ purpose, \.\.\.\(uploadOpts \|\| \{\}\) \}\)/.test(repl),
+    'resolveCropResult 仅本地路径才 uploadImage；CropUploaded 直接复用 key')
+  c.ok(/from '@\/lib\/replace-image'/.test(s), '共享编辑器 hook 须复用 replace-image')
+  c.ok(/resolveCropResult\(result, 'attach'\)/.test(s)
+    && /resolveCropResult\(result, 'save', \{ archiveTo: 'source' \}\)/.test(s)
+    && /replaceImageKeyAt\(/.test(s),
+    '题目题面图 / 另存母卷两分支须走归一器与外置替换函数')
   c.ok(/if \(target === 'questionImage'\)[\s\S]{0,300}updateQuestion\(item\.id, \{ question_images: nextKeys \}\)/.test(s),
     '题面图分支须 updateQuestion 原位替换')
   c.ok(/editorAction === 'enhance' \|\| editorAction === 'auto'/.test(s), '须保留 enhance|auto 另存分支')
-  c.ok(/asUpload\('save', \{ archiveTo: 'source' \}\)/.test(s) && /createLibrarySource\(/.test(s),
+  c.ok(/resolveCropResult\(result, 'save', \{ archiveTo: 'source' \}\)/.test(s) && /createLibrarySource\(/.test(s),
     'enhance|auto 须另存母卷（archiveTo: source + createLibrarySource，D-286）')
   c.ok(/replaceTimelineImage\(\{ id: item\.id, subject_id: item\.subject_id \}, result\)/.test(s)
     && /replaceTimelineImageByKey\(\{ id: item\.id, subject_id: item\.subject_id \}, result\)/.test(s),

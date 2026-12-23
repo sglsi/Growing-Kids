@@ -127,9 +127,13 @@ m.test('A4 打印轨三个入口都向微信要原图；识别轨要原图后归
   // 归一细节（只缩不放 / 失败回退 / 三道闸对齐）由 M152 锁，这里只锚入口契约。
   const rec = read('src/pages/recognize/index.tsx')
   c.ok(/sizeType:\s*\[\s*'original'\s*\]/.test(rec),
-    'recognize（识别轨）必须带 sizeType:[\'original\']——否则微信给默认压缩档（≈828），摆正后必糊')
-  c.ok(/normalizeEntryImage\(/.test(rec),
-    'recognize 取到原图后必须过 normalizeEntryImage 归一到 ENTRY_MAX_SIDE（单一副本，P-079）')
+    'recognize（识别轨）必须显式带 sizeType:[\'original\']——否则微信给默认压缩档（≈828），摆正后必糊')
+  // D-310：归一下沉到共享选图模块（lib/image-pick）；识别页只声明 normalize:'entry1600'
+  const picker = read('src/lib/image-pick.ts')
+  c.ok(/normalizeEntryImage\(/.test(picker) && /ENTRY_MAX_SIDE/.test(picker),
+    '共享选图模块须保留入口 1600 归一（normalizeEntryImage / ENTRY_MAX_SIDE）')
+  c.ok(/normalize:\s*'entry1600'/.test(rec),
+    'recognize 必须在入口声明 normalize:entry1600（取原图后一次性压到 1600，P-079）')
 })
 
 m.test('A5 打印轨的编辑器都显式传了 maxSide', (c) => {

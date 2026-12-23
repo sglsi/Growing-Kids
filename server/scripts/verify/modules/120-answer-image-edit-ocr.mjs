@@ -41,15 +41,21 @@ m.test('A1 解答区每张图都有「编辑 / 识别」入口，且显式传 an
 })
 
 m.test('A2 编辑确认按 editorTarget 分流，answer 只替换答案图', (c) => {
-  const body = fnBody('const handleEditorConfirm = async (tempPath: string) => {')
+  const body = fnBody('const handleEditorConfirm = async (result: string | CropUploaded) => {')
+  c.ok(body.length > 0, '须有 handleEditorConfirm（string | CropUploaded）')
   c.ok(/editorTarget === 'answer'/.test(body), '须按 editorTarget 显式分流')
-  c.ok(/item\.answer_image_urls \|\| \[\]/.test(body) && /item\.content\?\.answer_images \|\| \[\]/.test(body),
-    'answer 分支读 answer_image_urls / answer_images')
+  // D-310：按 URL 反查下标 + 原位替换收口到 src/lib/replace-image.ts（规则纯函数），分流域名不变
+  c.ok(/replaceImageKeyByUrl\(item\.answer_image_urls, item\.content\?\.answer_images, editorImg, up\.key\)/.test(body),
+    'answer 分支须按 answer_image_urls / answer_images 反查下标替换')
+  c.ok(/replaceImageKeyByUrl\(item\.question_image_urls, item\.content\?\.question_images, editorImg, up\.key\)/.test(body),
+    'question 分支按 question_image_urls / question_images 替换（原功能不回退）')
   c.ok(/updateQuestion\(item\.id, \{ answer_images: nextKeys \}\)/.test(body),
     '只写 answer_images，不碰 question_images')
   c.ok(/updateQuestion\(item\.id, \{ question_images: nextKeys \}\)/.test(body),
-    'question 分支照旧写 question_images（原功能不回退）')
-  c.ok(/setEditorTarget\(target\)/.test(fnBody('const handleEditImage = (url: string')),
+    'question 分支照旧写 question_images')
+  c.ok(/item\.kind === 'image'[\s\S]{0,160}timelineImagePatch\(up\)/.test(body),
+    '图片条目原位换图须同时换 file_key 与 thumb_key')
+  c.ok(/setEditorTarget\(target\)/.test(code) && /handleEditImage = \(url: string/.test(code),
     '点编辑时须记住来源区')
 })
 

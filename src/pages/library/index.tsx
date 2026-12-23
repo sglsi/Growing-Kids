@@ -3,7 +3,8 @@ import Taro, { useDidShow } from '@tarojs/taro'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileText, Trash2, Upload, Ellipsis, RotateCcw, RotateCw, Crop, Maximize2, FolderInput, Pencil, Wand } from 'lucide-react-taro'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
-import { logImageEntry } from '@/lib/image-entry-log'
+// D-310：选图入口（闸门/口径/取证）收口到 @/lib/image-pick
+import { pickImages } from '@/lib/image-pick'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyCard, BottomActionBar, ActionBtn } from '@/components/filter-header'
@@ -571,17 +572,22 @@ export default function LibraryPage() {
   }
 
   const handleChooseImage = async () => {
-    // GK-23-24：监护人同意（业务）→ 平台授权（基础库），两道闸门都要过
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
-    try {
-      const res = await Taro.chooseImage({ count: 1, sourceType: ['album', 'camera'] })
-      const f = res.tempFiles[0]
-      // chooseImage 不返回原始文件名（只给临时路径）⇒ 生成时间戳名
-      await doUpload(f.path, genImageName())
-    } catch (e) {
-      reportChooseFail(e, '选择图片', '选择图片失败')
-    }
+    // D-310 / P0-4：闸门/选图/取证统一在 @/lib/image-pick。
+    // 单图归档沿用 chooseImage（api: 'image'）与压缩档（显式 sizeType: ['compressed']）。
+    const picked = await pickImages({
+      action: '选择图片',
+      api: 'image',
+      count: 1,
+      sizeType: ['compressed'],
+      sourceType: ['album', 'camera'],
+      track: 'other',
+      logTag: 'library/single',
+      failHint: '选择图片失败',
+    })
+    const f = picked?.files[0]
+    if (!f) return
+    // chooseImage 不返回原始文件名（只给临时路径）⇒ 生成时间戳名
+    await doUpload(f.path, genImageName())
   }
 
   /**
@@ -590,45 +596,40 @@ export default function LibraryPage() {
    */
   const handleChooseImages = async (append = false) => {
     if (composeBusy || (append && confirmed)) return
-    // GK-23-24：监护人同意（业务）→ 平台授权（基础库），两道闸门都要过
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
     const room = MAX_COMBINE_IMAGES - (append ? composeItems.length : 0)
     if (room <= 0) {
       Taro.showToast({ title: `最多 ${MAX_COMBINE_IMAGES} 张`, icon: 'none' })
       return
     }
-    try {
-      // P0-1：资料库图片主要用途是合成 PDF 打印 ⇒ 要原图，不要微信的压缩档。
-      const res = await Taro.chooseMedia({
-        count: room,
-        mediaType: ['image'],
-        sourceType: ['album', 'camera'],
-        sizeType: ['original'],
-      })
-      const files = res.tempFiles || []
-      if (!files.length) return
-      // B-1：打印轨入口尺寸取证（合成 PDF 的图片，验证 sizeType=original 实际到手多大）
-      void logImageEntry('print', 'library/合成选图', files, 'original')
-      const picked: PickedImage[] = files.map((f) => ({
-        id: ++composeSeq.current,
-        path: f.tempFilePath,
-        // chooseMedia 标准返回里没有文件名；个别机型/基础库会带，用于数字序兜底
-        name: String((f as unknown as Record<string, unknown>).name || '').trim(),
-      }))
-      if (append) {
-        setComposeItems((prev) => [...prev, ...autoSortPicked(picked)])
-      } else {
-        setComposeItems(autoSortPicked(picked))
-        setComposeName(genCombineName())
-        setRemovedItems([])
-        setConfirmed(false)
-        setPreviewIndex(null)
-        clearDrag()
-        setComposeVisible(true)
-      }
-    } catch (e) {
-      reportChooseFail(e, '选择图片', '选择图片失败')
+    // D-310 / P0-4：闸门/选图/取证统一在 @/lib/image-pick。
+    // P0-1：资料库图片主要用途是合成 PDF 打印 ⇒ 显式要原图，不要微信的压缩档（打印轨原样直传）。
+    const result = await pickImages({
+      action: '选择图片',
+      count: room,
+      sizeType: ['original'],
+      sourceType: ['album', 'camera'],
+      track: 'print',
+      logTag: 'library/合成选图',
+      failHint: '选择图片失败',
+    })
+    const files = result?.files || []
+    if (!files.length) return
+    const picked: PickedImage[] = files.map((f) => ({
+      id: ++composeSeq.current,
+      path: f.path,
+      // chooseMedia 标准返回里没有文件名；个别机型/基础库会带，用于数字序兜底
+      name: String(f.name || '').trim(),
+    }))
+    if (append) {
+      setComposeItems((prev) => [...prev, ...autoSortPicked(picked)])
+    } else {
+      setComposeItems(autoSortPicked(picked))
+      setComposeName(genCombineName())
+      setRemovedItems([])
+      setConfirmed(false)
+      setPreviewIndex(null)
+      clearDrag()
+      setComposeVisible(true)
     }
   }
 

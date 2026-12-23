@@ -86,7 +86,11 @@ m.test('A3 详情页：图文一次事务 + 两种来源 + 编辑态不碰光标
 
   // 两种来源
   c.ok(/handleAddFigureFromCamera/.test(s) && /sourceType: \['camera', 'album'\]/.test(s), '来源①相册/拍照')
-  c.ok(/guardPolicy\('选择图片'\)/.test(s) && /guardPrivacy\('选择图片'\)/.test(s), '相册来源须过双闸门（政策同意 + 平台授权）')
+  // D-310：闸门下沉到共享 pickImages（串行 guardPolicy→guardPrivacy），详情页只注入 action/口径
+  const picker = read('src/lib/image-pick.ts')
+  c.ok(picker.includes("guardPolicy(action)") && picker.includes('guardPrivacy(action)'),
+    '共享选图模块须串行过双闸门（政策同意 + 平台授权）')
+  c.ok(/pickImages\(\{[\s\S]{0,260}action: '选择图片'/.test(s), '详情页相册来源须走共享 pickImages（action=选择图片）')
   c.ok(/handleAddFigureFromQuestionImage/.test(s) && /showActionSheet/.test(s), '来源②题面图裁图（多张时点选）')
   c.ok(/purpose: 'attach'/.test(s), '内嵌图 attach 上传（不建独立 timeline 条目）')
   c.ok((s.match(/cropOnly/g) || []).length >= 2, '两个分支都须挂 cropOnly 裁剪器（图片条目/题目条目）')

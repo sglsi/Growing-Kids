@@ -11,10 +11,12 @@
 import { useState } from 'react'
 import Taro from '@tarojs/taro'
 import {
-  uploadImage, updateQuestion, replaceTimelineImage, replaceTimelineImageByKey, createLibrarySource,
+  updateQuestion, replaceTimelineImage, replaceTimelineImageByKey, createLibrarySource,
   type TimelineItem, type ImageAction, type CropUploaded,
 } from '@/services/api'
 import { hideLoadingSafe } from '@/lib/loading'
+// D-310：CropUploaded 复用 / 本地路径才上传 / 成对换 key 三条规则收口到共享模块
+import { resolveCropResult, replaceImageKeyAt } from '@/lib/replace-image'
 
 export interface TimelineImageEditorOptions {
   /** 保存成功后的列表刷新（页面注入各自策略：首页 pages、复习本 since） */
@@ -106,18 +108,12 @@ export function useTimelineImageEditor(opts: TimelineImageEditorOptions): Timeli
     if (!item) return
     setSavingEdit(true)
     Taro.showLoading({ title: '保存中…', mask: true })
-    // 归一：老路径上传；key 路径原样用。三个分支共用，避免漏掉哪一处又二次上传。
-    const asUpload = async (purpose: 'attach' | 'save', uploadOpts?: { archiveTo: 'source' }) => (
-      typeof result === 'string'
-        ? await uploadImage(result, { purpose, ...(uploadOpts || {}) })
-        : { key: result.key, url: result.url, thumb_key: result.thumb_key, timeline_id: undefined }
-    )
     try {
       if (target === 'questionImage') {
         // 题目题面图：attach 上传（不建条目）→ 原位替换 question_images[index]
-        const up = await asUpload('attach')
-        const keys = item.content?.question_images || []
-        const nextKeys = keys.map((k, i) => (i === index ? up.key : k))
+        // 归一规则（CropUploaded 复用 / 本地路径才上传）在 @/lib/replace-image
+        const up = await resolveCropResult(result, 'attach')
+        const nextKeys = replaceImageKeyAt(item.content?.question_images, index, up.key)
         await updateQuestion(item.id, { question_images: nextKeys })
         hideLoadingSafe()
         Taro.showToast({ title: '图片已更新', icon: 'success' })
@@ -126,7 +122,7 @@ export function useTimelineImageEditor(opts: TimelineImageEditorOptions): Timeli
         // 设计红线「始终保留原图可回退」（自动调正与智能高清重构方案 §3.4）：
         // 处理可能把图改得不适合阅读，覆盖后用户就再也回不到原图。
         // 🔴 D-286（Option A）：整图另存为「母卷/来源图」（资料库条目）⛔ 不建普通题目条目
-        const up = await asUpload('save', { archiveTo: 'source' })
+        const up = await resolveCropResult(result, 'save', { archiveTo: 'source' })
         if (!up?.key) throw new Error('保存未生效，请重试')
         if (typeof result !== 'string') {
           const doc = await createLibrarySource({

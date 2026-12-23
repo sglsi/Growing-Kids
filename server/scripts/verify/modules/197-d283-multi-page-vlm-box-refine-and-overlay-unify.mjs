@@ -344,10 +344,12 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
   // 多图选择与多页状态
   c.ok(/const MAX_AUTO_PAGES = 9/.test(r), '自动分题多图上限须为 9 张')
   c.ok(/const multi = slot === 'auto'/.test(r) && /count: multi \? MAX_AUTO_PAGES : 1/.test(r), '仅自动分题页可选多张')
-  c.ok(/if \(!multi \|\| pickedList\.length === 1\) \{[\s\S]{0,120}setEditor\(\{ slot, src: entry\.path \}\)/.test(r),
+  // D-310：多图统一由 src/lib/image-pick.ts 的 pickImages 归一（path 已是 1600 副本）；单张仍走单图编辑器
+  c.ok(/if \(!multi \|\| picked\.files\.length === 1\) \{[\s\S]{0,160}setEditor\(\{ slot, src: entry\.path \}\)/.test(r),
     '单张仍进单图编辑器（原流程不变）')
-  c.ok(/for \(let i = 1; i < pickedList\.length; i\+\+\)[\s\S]{0,300}setAutoPages\(entries\.map\(\(src\) => \(\{ src, sourceKey: '', sourceUrl: '' \}\)\)\)/.test(r),
-    '多张须逐张归一后直接多页分题')
+  c.ok(/const entries = picked\.files\.map\(\(f\) => f\.path\)/.test(r)
+    && /setAutoPages\(entries\.map\(\(src\) => \(\{ src, sourceKey: '', sourceUrl: '' \}\)\)\)/.test(r),
+    '多张须归一后直接多页分题（entries 取各自 path）')
   c.ok(/void runAutoSplit\(entries\)/.test(r), '多张选图后须直接自动分题')
   c.ok(/const runAutoSplit = async \(pathOrPaths\?: string \| string\[\]\) =>/.test(r)
     && /recognizeAutoSplit\(list\.length === 1 \? list\[0\] : list, sid\)/.test(r),

@@ -14,7 +14,10 @@ import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { useCaret } from '@/utils/use-caret'
 import { guardPrivacy, reportChooseFail } from '@/utils/privacy'
 import { guardPolicy } from '@/services/policy-gate'
-import { uploadImage, uploadFile, fetchDocPages, ocrPage, warmupQuiet, searchAnswer, saveAnswer, updateQuestion } from '@/services/api'
+// D-310：选图入口与编辑器结果归一收口到共享模块
+import { pickImages } from '@/lib/image-pick'
+import { resolveCropResult } from '@/lib/replace-image'
+import { uploadFile, fetchDocPages, ocrPage, warmupQuiet, searchAnswer, saveAnswer, updateQuestion } from '@/services/api'
 import { locateQuestions, type Rect01 } from '@/lib/question-locate'
 // D-240：符号模板光标标记解析与符号栏共用一份（⛔ 别再各写单字符替换逻辑）
 import { parseSymbolSnippet } from '@/lib/use-symbol-insert'
@@ -381,26 +384,26 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
 
   // ---------- 图片：拍照/相册 → 裁剪 → 上传 ----------
   const pickImage = async () => {
-    // GK-23-24：监护人同意（业务）→ 平台授权（基础库），两道闸门都要过
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
-    try {
-      const res = await Taro.chooseMedia({ count: 1, mediaType: ['image'], sourceType: ['camera', 'album'] })
-      const p = res.tempFiles?.[0]?.tempFilePath
-      if (p) openCrop(p)
-    } catch (e) {
-      reportChooseFail(e, '选择图片')
-    }
+    // D-310 / P0-4：闸门/选图/取证统一在 @/lib/image-pick；
+    // 答案图不打印 ⇒ 显式沿用压缩档（原 chooseMedia 不传 sizeType 的实际结果，D-202 实测）
+    const picked = await pickImages({
+      action: '选择图片',
+      count: 1,
+      sizeType: ['compressed'],
+      sourceType: ['camera', 'album'],
+      track: 'other',
+      logTag: 'answer-editor/pick',
+    })
+    const p = picked?.files[0]?.path
+    if (p) openCrop(p)
   }
 
   const handleCropConfirm = async (tempPath: string | CropUploaded) => {
     setCropSrc('')
     Taro.showLoading({ title: '上传中' })
     try {
-      // P-032：后端高分直裁已入库 ⇒ 直接用；老路径本地图 ⇒ uploadImage。
-      const up = typeof tempPath === 'string'
-        ? await uploadImage(tempPath, { purpose: 'attach' })
-        : tempPath
+      // P-032 / D-310：归一规则收口到 @/lib/replace-image（CropUploaded 复用 key；仅本地路径才 attach 上传）
+      const up = await resolveCropResult(tempPath, 'attach')
       await addAttachment({
         id: newId(),
         type: 'image',

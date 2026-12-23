@@ -15,8 +15,6 @@ import {
 } from '@/lib/doc-pages'
 import { useCaret, type Caret } from '@/utils/use-caret'
 import { BRAND_TEXT, DANGER, INK } from '@/lib/theme'
-import { guardPolicy } from '@/services/policy-gate'
-import { guardPrivacy } from '@/utils/privacy'
 import {
   uploadFile,
   editPdfFile,
@@ -28,7 +26,8 @@ import {
   type DocEditOpPayload,
 } from '@/services/api'
 import { copyToClipboard, peekClipboard, takeClipboard } from '@/lib/doc-clipboard'
-import { logImageEntry } from '@/lib/image-entry-log'
+// D-310：选图入口（闸门/口径/取证）收口到 @/lib/image-pick
+import { pickImages } from '@/lib/image-pick'
 import { hideLoadingSafe } from '@/lib/loading'
 import { useFontScaleClass } from '@/services/font-scale'
 
@@ -129,23 +128,26 @@ export default function DocEditorPage() {
   /** Word：选图 → purpose=temp 上传 → 加入待追加图片列表（PDF 统一走页面管理的 pickPageImages） */
   const chooseImages = async () => {
     if (busy) return
-    if (!(await guardPolicy('选择图片'))) return
-    if (!(await guardPrivacy('选择图片'))) return
     try {
-      // P0-1：这些图会进 Word 打印 ⇒ 取原图（微信默认给压缩图，打印会发虚）。
-      const res = await Taro.chooseMedia({
+      // D-310 / P0-4：闸门/选图/取证统一在 @/lib/image-pick；
+      // P0-1：这些图会进 Word 打印 ⇒ 显式取原图（打印轨原样直传，不做 1600 归一）。
+      const picked = await pickImages({
+        action: '选择图片',
         count: 9,
-        mediaType: ['image'],
-        sourceType: ['album', 'camera'],
         sizeType: ['original'],
+        sourceType: ['album', 'camera'],
+        accept: (f) => f.fileType === 'image',
+        track: 'print',
+        logTag: 'doc-editor/docx',
+        failHint: '选图或上传失败',
       })
-      const files = (res.tempFiles || []).filter((f) => f.fileType === 'image')
-      // B-1：打印轨入口尺寸取证（Word 加图，验证 sizeType=original 实际到手多大）
-      void logImageEntry('print', 'doc-editor/docx', files, 'original')
+      if (!picked) return
+      const files = picked.files
+      if (!files.length) return
       for (const f of files) {
-        const up = await uploadFile(f.tempFilePath, { purpose: 'temp' })
+        const up = await uploadFile(f.path, { purpose: 'temp' })
         // Word：作为新图片块追加（ops 在保存时统一提交）
-        setAddedImages((prev) => [...prev, { key: up.key, path: up.url || f.tempFilePath }])
+        setAddedImages((prev) => [...prev, { key: up.key, path: up.url || f.path }])
       }
       flash(`已添加 ${files.length} 张图片`)
     } catch (e) {
@@ -159,27 +161,29 @@ export default function DocEditorPage() {
    */
   const pickPageImages = async (maxCount: number): Promise<ManagedPage[]> => {
     if (busy || maxCount <= 0) return []
-    if (!(await guardPolicy('选择图片'))) return []
-    if (!(await guardPrivacy('选择图片'))) return []
     try {
-      const res = await Taro.chooseMedia({
+      // D-310 / P0-4：闸门/选图/取证统一在 @/lib/image-pick（打印轨显式原图，不归一）
+      const picked = await pickImages({
+        action: '选择图片',
         count: Math.min(9, maxCount),
-        mediaType: ['image'],
-        sourceType: ['album', 'camera'],
         sizeType: ['original'],
+        sourceType: ['album', 'camera'],
+        accept: (f) => f.fileType === 'image',
+        track: 'print',
+        logTag: 'doc-editor/page-manager',
+        failHint: '选图或上传失败',
       })
-      const files = (res.tempFiles || []).filter((f) => f.fileType === 'image')
+      const files = picked?.files || []
       if (!files.length) return []
-      void logImageEntry('print', 'doc-editor/page-manager', files, 'original')
       Taro.showLoading({ title: '正在上传…', mask: true })
       const added: ManagedPage[] = []
       for (const f of files) {
-        const up = await uploadFile(f.tempFilePath, { purpose: 'temp' })
+        const up = await uploadFile(f.path, { purpose: 'temp' })
         if (!up?.key) throw new Error('上传返回缺少 key')
         added.push({
           id: `img-${++pageSeq.current}`,
           kind: 'image',
-          path: up.url || f.tempFilePath,
+          path: up.url || f.path,
           key: up.key,
         })
       }
