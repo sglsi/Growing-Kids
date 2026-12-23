@@ -28,7 +28,8 @@ import { HelpEntry } from '@/components/help-entry'
 import { markOnboardingDone } from '@/lib/onboarding-store'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 // D-144：贴底固定条要让开 iOS 安全区（Home Indicator / 圆角），安卓上恒为 0
-import { bottomBarPadding, getSafeAreaInsets } from '@/lib/safe-area'
+import { bottomBarPadding } from '@/lib/safe-area'
+import BottomSheet from '@/components/ui/bottom-sheet'
 import { getSubjectColor, formatTime, truncate, type SimilarItem, type ReviewPlan, type QuestionInlineFigure } from '@/types'
 import { openStorageFile } from '@/services/net'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
@@ -608,23 +609,15 @@ export default function DetailPage() {
    */
   const renderOcrSheet = () =>
     ocrOpen ? (
-      // ⚠️ z-index 200 压过底部「保存修改」悬浮条（zIndex:100），否则面板被盖住只能点关闭
-      <View
-        style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }}
-        onClick={() => { setOcrSegments([]); setOcrError('') }}
+      // D-314：壳改共享 BottomSheet（zIndex 200 压过底部「保存修改」悬浮条 zIndex:100；
+      // 纯黑遮罩 rgba(0,0,0,0.4) 保留；安全区由壳统一 16 + safe.bottom 负责，D-144 的全选/已选
+      // 操作条不再落进 iPhone Home Indicator 区）。面板 68vh 高度与纵向 flex 布局原样保留。
+      <BottomSheet
+        onClose={() => { setOcrSegments([]); setOcrError('') }}
+        zIndex={200}
+        overlayColor="rgba(0,0,0,0.4)"
+        style={{ height: '68vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
-        <View
-          className="bg-background rounded-t-2xl"
-          style={{
-            position: 'absolute', left: 0, right: 0, bottom: 0, height: '68vh',
-            display: 'flex', flexDirection: 'column', overflow: 'hidden',
-            // D-144：面板主体贴到屏幕底边，操作条（全选/已选）会落进 iPhone 的
-            // Home Indicator 区，左下角还被屏幕圆角切掉半个字 ⇒ 预留安全区。
-            // 安卓 safeArea.bottom === windowHeight，这里恒为 0，布局逐像素不变。
-            paddingBottom: getSafeAreaInsets().bottom,
-          }}
-          onClick={(e) => e.stopPropagation?.()}
-        >
           <View className="flex flex-row items-center justify-between px-4 pt-3 pb-1">
             <Text className="block text-base font-semibold text-foreground">
               {ocrTarget === 'answer' ? '识别文字（解答图）' : '识别文字（本题）'}
@@ -645,8 +638,7 @@ export default function DetailPage() {
               onReplaceToEntry={(t) => applyOcrText(t, 'replace')}
             />
           </View>
-        </View>
-      </View>
+      </BottomSheet>
     ) : null
 
   // ---------- P-034：题干内嵌图（图文混排） ----------

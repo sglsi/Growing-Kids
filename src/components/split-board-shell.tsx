@@ -147,15 +147,21 @@ export interface BoardTabItem {
   onTap: () => void
 }
 
-/** 横向滚动页签 / 序号条（自动分题序号条、题答分传页签条与题号条共用） */
+/**
+ * 横向滚动页签 / 序号条（自动分题序号条、题答分传页签条与题号条共用）。
+ * D-314：文字字号由调用方以 `labelClass` 显式传入（默认正文 `text-sm`）；识别页自动分题多页页签条
+ * 原为较小字号（C 类呈现差异），由页面传自己的 labelClass 保留，不合并成默认值。
+ */
 export function BoardTabs({
   items,
   className = 'w-full mt-2',
   paddingY = 4,
+  labelClass = 'block text-sm whitespace-nowrap',
 }: {
   items: BoardTabItem[]
   className?: string
   paddingY?: number
+  labelClass?: string
 }) {
   if (!items.length) return null
   return (
@@ -182,7 +188,7 @@ export function BoardTabs({
             }}
           >
             <Text
-              className="block text-sm whitespace-nowrap"
+              className={labelClass}
               style={{ color: it.active ? BRAND_FOREGROUND : BRAND_TEXT, fontWeight: it.active ? 600 : 400 }}
             >
               {it.label}

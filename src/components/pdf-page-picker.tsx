@@ -1,6 +1,7 @@
 import { View, Text, ScrollView, Image as TaroImage } from '@tarojs/components'
 import { Crop, X } from 'lucide-react-taro'
 import { INK, BRAND, BRAND_FOREGROUND, BRAND_TEXT } from '@/lib/theme'
+import BottomSheet from '@/components/ui/bottom-sheet'
 
 /**
  * 资料库 PDF 页缩略图选择器（D-085）。
@@ -68,17 +69,14 @@ export default function PdfPagePicker({
   const bodyH = Math.min(2, Math.max(1, rows)) * 176
 
   return (
-    <View className="fixed inset-0" style={{ zIndex: 250 }}>
-      <View
-        className="absolute inset-0"
-        style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}
-        onClick={onClose}
-      />
-
-      <View
-        className="absolute left-0 right-0 bottom-0 rounded-t-2xl"
-        style={{ backgroundColor: '#FFFFFF' }}
-      >
+    // D-314：壳改共享 BottomSheet；保留 zIndex 250（高于普通弹层 200）、纯黑遮罩 rgba(0,0,0,0.45)
+    // 与纯白面板 #FFFFFF（差异保留，不跟随 bg-background 暖白）；安全区由壳统一负责。
+    <BottomSheet
+      onClose={onClose}
+      zIndex={250}
+      overlayColor="rgba(0,0,0,0.45)"
+      style={{ backgroundColor: '#FFFFFF' }}
+    >
         {/* 标题行 */}
         <View className="flex flex-row items-center justify-between px-4 pt-4 pb-2">
           <View className="flex-1 min-w-0">
@@ -217,7 +215,6 @@ export default function PdfPagePicker({
         >
           <Text className="block text-xs" style={{ color: '#8A7F72' }}>关闭</Text>
         </View>
-      </View>
-    </View>
+    </BottomSheet>
   )
 }

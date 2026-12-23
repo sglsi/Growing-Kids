@@ -4,6 +4,7 @@ import { FileText } from 'lucide-react-taro'
 import { fetchLibrary, fetchLibraryFolders, fetchSubjects, type LibraryDoc, type LibraryFolder } from '@/services/api'
 import { formatTime } from '@/lib/use-selection'
 import { INK, BRAND, BRAND_FOREGROUND, BRAND_TEXT } from '@/lib/theme'
+import BottomSheet from '@/components/ui/bottom-sheet'
 
 interface Props {
   visible: boolean
@@ -156,19 +157,9 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
         : '资料库暂无内容\n先导入 PDF / Word / TXT，系统会自动归档到这里'
 
   return (
-    <View
-      className="fixed inset-0 flex items-end justify-center"
-      // ⚠️ z-index 必须高于详情页底部「保存修改」悬浮条（inline zIndex: 100），
-      // 否则弹窗被它压住，只能点到遮罩关不掉（思傅 2026-10-23 反馈）。
-      // 用 inline style 而非 tailwind z-50：小程序里两种混用时以 inline 为准更稳妥。
-      style={{ zIndex: 200, backgroundColor: 'rgba(40,36,30,0.45)' }}
-      onClick={onClose}
-    >
-      <View
-        className="w-full rounded-t-2xl bg-background"
-        style={{ maxHeight: '70%' }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    // D-314：壳改共享 BottomSheet（zIndex 200 压过详情页底部「保存修改」悬浮条 inline zIndex:100；
+    // 安全区由壳统一负责，maxHeight 70% 与全部内容/交互原样保留）。
+    <BottomSheet onClose={onClose} maxHeight="70%">
         <View className="flex flex-row items-center justify-between px-4 py-3 border-b border-border">
           <Text className="block text-sm font-semibold text-foreground">{title || '从资料库选择'}</Text>
           <View className="block text-sm text-muted-foreground" onClick={onClose}>关闭</View>
@@ -311,7 +302,6 @@ export default function MaterialPicker({ visible, onClose, onSelect, title, subj
             </View>
           )}
         </ScrollView>
-      </View>
-    </View>
+    </BottomSheet>
   )
 }

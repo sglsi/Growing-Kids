@@ -368,8 +368,11 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
   // 页切换与全局序号
   c.ok(/const handleSwitchAutoPage = \(i: number\) => \{[\s\S]{0,200}setAutoActivePage\(i\)[\s\S]{0,80}setAutoGroupIdx\(null\)/.test(r),
     '须有 handleSwitchAutoPage（切页清选中态）')
-  c.ok(/autoPages\.map\(\(_, i\) => \{[\s\S]{0,520}onClick=\{\(\) => handleSwitchAutoPage\(i\)\}/.test(r)
-    && /第 \{i \+ 1\} 页/.test(r), '多页时须渲染页切换条')
+  // D-314：页切换胶囊条收口到共享 BoardTabs（原手写块与 BoardTabs 逐属性同构；text-xs 由 labelClass 保留）
+  c.ok(/autoPages\.length > 1[\s\S]{0,240}<BoardTabs[\s\S]{0,420}onTap: \(\) => handleSwitchAutoPage\(i\)/.test(r)
+    && /label: `第 \$\{i \+ 1\} 页`/.test(r), '多页时须渲染页切换条（D-314 走共享 BoardTabs）')
+  c.ok(/labelClass="block text-xs whitespace-nowrap"/.test(r), '页切换条须保留 text-xs 字号差异（labelClass 显式传）')
+  c.ok(!/key=\{`auto-page-\$\{i\}`\}/.test(r), '识别页不得再手写页切换 chip 循环（D-314 收口 BoardTabs）')
   c.ok(/const autoAllGroups = buildDraftBoxGroups\(drafts\)/.test(r)
     && /const autoPageGroups = buildDraftBoxGroups\(drafts, autoActivePage\)/.test(r)
     && /const autoGroupNumbers = autoPageGroups\.map\(\(g\) => autoAllGroups\.findIndex\(\(ag\) => ag\.root === g\.root\) \+ 1\)/.test(r),

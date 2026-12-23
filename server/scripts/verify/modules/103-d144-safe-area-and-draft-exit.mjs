@@ -37,9 +37,14 @@ m.test('C1 安全区工具：单一代码路径，无信息时归零（安卓不
 m.test('C2 贴底元素台账：每处都接安全区，旧写法不得残留', (c) => {
   const detail = read('src/pages/detail/index.tsx')
   const detailSheet = detail.slice(detail.indexOf('const renderOcrSheet'), detail.indexOf('// ---------- P-034'))
-  c.ok(detailSheet.includes('paddingBottom: getSafeAreaInsets().bottom'),
-    '🔴 详情页「识别文字（本题）」弹层必须留底部安全区（全选就在这条操作条上）')
-  c.ok(detailSheet.includes("height: '68vh'"), '面板高度口径不变，只加内边距')
+  // D-314：详情页 OCR 面板迁到共享 BottomSheet 壳，底部安全区由壳（16 + safe.bottom）统一负责；
+  // 原内联 paddingBottom 公式随之移除（语义不降级：全选/已选操作条不再落进 Home Indicator 区）。
+  c.ok(/<BottomSheet[\s\S]{0,200}zIndex=\{200\}/.test(detailSheet)
+    && detailSheet.includes('overlayColor="rgba(0,0,0,0.4)"'),
+    '🔴 详情页「识别文字（本题）」弹层须走共享 BottomSheet（zIndex 200 压过底部悬浮条，纯黑遮罩保留）')
+  c.ok(detailSheet.includes("height: '68vh'"), '面板高度口径不变（68vh）')
+  c.ok(!detailSheet.includes('paddingBottom: getSafeAreaInsets().bottom'),
+    '页面不再自己写安全区公式（D-314 收口到 BottomSheet 壳）')
   c.ok(count(detail, '`${bottomBarPadding()}px`') === 2, '详情页两条贴底按钮（image 分支 + 题目分支）都要接安全区')
 
   const recog = read('src/pages/recognize/index.tsx')
@@ -65,6 +70,8 @@ m.test('C2 贴底元素台账：每处都接安全区，旧写法不得残留', 
   }
   const bottomSheet = read('src/components/ui/bottom-sheet.tsx')
   c.ok(bottomSheet.includes('16 + getSafeAreaInsets().bottom'), '共享 BottomSheet 须统一让开 iOS 安全区')
+  c.ok(bottomSheet.includes('overlayColor') && bottomSheet.includes("'rgba(40,36,30,0.45)'"),
+    'D-314：BottomSheet 须支持 overlayColor（默认暖棕遮罩，纯黑遮罩由调用方显式传值保留差异）')
   c.ok(read('src/components/folder-picker-sheet.tsx').includes("from '@/components/ui/bottom-sheet'"),
     '共享目录选择抽屉须基于 BottomSheet（安全区由壳负责）')
   c.ok(read('src/components/action-sheet.tsx').includes("from '@/components/ui/bottom-sheet'"),

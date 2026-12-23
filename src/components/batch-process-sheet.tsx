@@ -2,8 +2,8 @@ import { View, Text, ScrollView, Image as TaroImage } from '@tarojs/components'
 import { useState } from 'react'
 import { Check } from 'lucide-react-taro'
 import { Input } from '@/components/ui/input'
+import BottomSheet from '@/components/ui/bottom-sheet'
 import { BRAND_TEXT, BRAND_FOREGROUND } from '@/lib/theme'
-import { getSafeAreaInsets } from '@/lib/safe-area'
 import { fetchBatchImagesPreview, uploadFile } from '@/services/api'
 import PagePreviewViewer from '@/components/page-preview-viewer'
 
@@ -53,8 +53,8 @@ interface Props {
  * → 不满意可「回退」到上一步（客户端快照栈，不写库）→「完成并替换原图」才提交异步任务，
  * 生成整份 PDF 并替换所选原图（1B）。
  *
- * 与 SubjectPickerSheet 同模式：页内自定义底部弹层（遮罩 + rounded-t-2xl + z 200 +
- * stopPropagation），不用原生 actionSheet 链（真机二级会被吞）。
+ * D-314：底部弹层壳收口到共享 `BottomSheet`（遮罩 + 底部抽屉 + 安全区 + stopPropagation），
+ * 不用原生 actionSheet 链（真机二级会被吞）；88vh 上限与忙碌时点遮罩不关闭的守卫保留。
  * 预览请求只读（`POST /api/library/batch-preview`，只处理后 5 页/渲染前 5 页），
  * 不改原图不删原图；取消/关闭不会产生任何副作用。
  *
@@ -180,16 +180,9 @@ export default function BatchProcessSheet({
   const warningText = `开始时只生成前 5 页合成预览，不改动原图；点「完成并替换原图」后会生成一份新 PDF，并替换所选的 ${count} 张图片——原图不再保留。`
 
   return (
-    <View
-      className="fixed inset-0 flex items-end justify-center"
-      style={{ zIndex: 200, backgroundColor: 'rgba(40,36,30,0.45)' }}
-      onClick={() => { if (!busy) onCancel() }}
-    >
-      <View
-        className="w-full rounded-t-2xl bg-background"
-        style={{ maxHeight: '88vh', paddingBottom: getSafeAreaInsets().bottom }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    // D-314：壳改共享 BottomSheet（忙碌时点遮罩不关闭的守卫保留；88vh 上限保留；
+    // 底部安全区由壳统一 16 + safe.bottom 负责，原仅 safe.bottom）。
+    <BottomSheet onClose={() => { if (!busy) onCancel() }} maxHeight="88vh">
         <View className="flex flex-row items-center justify-between px-4 py-3 border-b border-border">
           <Text className="block text-sm font-semibold text-foreground">
             {current ? '合成预览与批量编辑' : '处理并合成 PDF'}
@@ -372,7 +365,6 @@ export default function BatchProcessSheet({
             />
           </View>
         )}
-      </View>
-    </View>
+    </BottomSheet>
   )
 }

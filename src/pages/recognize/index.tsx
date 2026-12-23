@@ -46,6 +46,7 @@ import {
 import { CheckDot } from '@/components/selection-bar'
 import AutoSplitBoard, { type AutoGroupAction } from '@/components/auto-split-board'
 import SplitRegionBoard from '@/components/split-region-board'
+import { BoardTabs } from '@/components/split-board-shell'
 import WrongqBoxEditor, { type BoxEditorItem, type PageBox } from '@/components/wrongq-box-editor'
 import WrongqTextPanel, { type TextPanelDraft } from '@/components/wrongq-text-panel'
 import {
@@ -3669,41 +3670,17 @@ export default function RecognizePage() {
           <>
             {/* D-283 / P-124（多图/多页）：多页时显示页切换条（每页一个缩略图块，点选切到该页的框） */}
             {autoPages.length > 1 ? (
-              <ScrollView scrollX className="w-full mb-2" style={{ whiteSpace: 'nowrap' }}>
-                <View style={{ display: 'inline-flex', flexDirection: 'row', paddingTop: 4, paddingBottom: 4 }}>
-                  {autoPages.map((_, i) => {
-                    const isAct = i === autoActivePage
-                    return (
-                      <View
-                        key={`auto-page-${i}`}
-                        onClick={() => handleSwitchAutoPage(i)}
-                        style={{
-                          marginRight: 8,
-                          paddingLeft: 12,
-                          paddingRight: 12,
-                          height: 32,
-                          borderRadius: 10,
-                          display: 'flex',
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          backgroundColor: isAct ? BRAND : '#fff',
-                          borderWidth: 1,
-                          borderStyle: 'solid',
-                          borderColor: isAct ? BRAND : '#ece8e0',
-                        }}
-                      >
-                        <Text
-                          className="block text-xs whitespace-nowrap"
-                          style={{ color: isAct ? BRAND_FOREGROUND : BRAND_TEXT, fontWeight: isAct ? 600 : 400 }}
-                        >
-                          第 {i + 1} 页
-                        </Text>
-                      </View>
-                    )
-                  })}
-                </View>
-              </ScrollView>
+              /* D-314：页切换胶囊条收口到共享 BoardTabs（与原手写块逐属性同构，text-xs 由 labelClass 保留） */
+              <BoardTabs
+                className="w-full mb-2"
+                labelClass="block text-xs whitespace-nowrap"
+                items={autoPages.map((_, i) => ({
+                  key: `auto-page-${i}`,
+                  label: `第 ${i + 1} 页`,
+                  active: i === autoActivePage,
+                  onTap: () => handleSwitchAutoPage(i),
+                }))}
+              />
             ) : null}
             <AutoSplitBoard
               imageSrc={autoImage}
