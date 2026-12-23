@@ -114,6 +114,7 @@ m.test('A3 isImageTimeoutError：只认真常量，不模糊匹配「超时」�
 
 // ── B 组：api.ts 源码锁 ─────────────────────────────────────────────────────
 
+// D-313 / P-152：processImage 已改走 callApi 请求工厂；timeout: requestTimeout 仍须在调用里显式出现
 m.test('B1 processImage：底层与 JS 层共用同一个 55s，且显式传给 Taro.request', (c) => {
   const api = read(API)
   const body = api.slice(api.indexOf('export async function processImage'),

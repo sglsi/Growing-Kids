@@ -43,7 +43,10 @@ m.test('小程序端 diagnoseOcr 仍带令牌（收口后可用）', (c) => {
   const iFn = api.indexOf('export async function diagnoseOcr')
   c.ok(iFn > -1, '找不到 diagnoseOcr')
   const block = api.slice(iFn, iFn + 500)
-  c.ok(/authHeaders\(\)/.test(block), 'diagnoseOcr 必须带 authHeaders()，否则收口后小程序诊断失效')
+  // D-313 / P-152：诊断请求走统一工厂 callApi；鉴权头由工厂单点注入（语义不变：仍必须带 authHeaders）
+  c.ok(/callApi<Record<string, unknown>>\(\{\s*url: '\/api\/image\/ocr-diagnose',\s*method: 'GET',?\s*\}\)/.test(block), 'diagnoseOcr 必须走 callApi 调 GET /api/image/ocr-diagnose')
+  const factory = api.slice(api.indexOf('function callApi'), api.indexOf('function callApi') + 1200)
+  c.ok(/header: authHeaders\(\)/.test(factory), 'diagnoseOcr 必须带 authHeaders()（由 callApi 工厂统一注入），否则收口后小程序诊断失效')
 })
 
 m.test('M09 匿名诊断用例已改带令牌（避免门禁自相矛盾）', (c) => {

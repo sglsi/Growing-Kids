@@ -80,7 +80,8 @@ async function unwrap<T>(p: Promise<ReqResult>): Promise<T> {
 /**
  * 写操作收口：请求**成功**后才按域失效本地缓存（SWR 方案的一环）。
  *
- * 用法：return invalidateAfter(unwrap<T>(Network.request({...})), 'tl')
+ * 用法（旧）：return invalidateAfter(unwrap<T>(Network.request({...})), 'tl')
+ * 新调用统一走 `callApi<T>({...}, { invalidate: ['tl'] })`（见下）
  *   - 'tl'   timeline 域（列表/详情/概览）——题目任何写操作
  *   - 'subj' 学科域；'lib' 资料库域；'doc' 文档域
  *   - 多域可传多个：invalidateAfter(p, 'subj', 'tl')
@@ -115,6 +116,45 @@ async function unwrapResponse<T>(p: Promise<ReqResult>): Promise<T> {
     throw new Error(body.msg || '识别失败，请重试')
   }
   return body.data as T
+}
+
+// ============================================================
+// 请求工厂（P1-6 / D-313 / P-152）
+// ============================================================
+type ApiMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+interface ApiRequestOptions {
+  method: ApiMethod
+  url: string
+  data?: unknown
+  timeout?: number
+}
+
+/**
+ * 统一「构造 + unwrap + invalidate」模板：
+ *  - **构造**：统一带 `header: authHeaders()`（身份头只在工厂里拼一次）；
+ *    `data` / `timeout` 仅在显式传入时进入请求对象——**不设默认超时、不重试**；
+ *  - **unwrap**：默认走 `unwrap`；识别轨传 `{ unwrap: 'recognize' }`（413 文案/
+ *    错误口径与 `unwrapResponse` 一致）；
+ *  - **invalidate**：传 `{ invalidate: ['lib', 'doc'] }` 时，成功后才失效对应缓存域。
+ *
+ * 每个接口的 method/url/data/timeout、错误文案与缓存域仍逐函数显式声明（不合并）。
+ * 上传/下载（`Network.uploadFile` / `Network.downloadFile`）不在本工厂范围。
+ */
+function callApi<T>(
+  options: ApiRequestOptions,
+  opts: { unwrap?: 'default' | 'recognize'; invalidate?: string[] } = {},
+): Promise<T> {
+  const { method, url, data, timeout } = options
+  const raw = Network.request({
+    method,
+    url,
+    header: authHeaders(),
+    ...(data !== undefined ? { data } : {}),
+    ...(timeout !== undefined ? { timeout } : {}),
+  })
+  const p = opts.unwrap === 'recognize' ? unwrapResponse<T>(raw) : unwrap<T>(raw)
+  return opts.invalidate?.length ? invalidateAfter(p, ...opts.invalidate) : p
 }
 
 /**
@@ -456,7 +496,7 @@ export async function uploadImage(
 // 学科
 // ============================================================
 export function fetchSubjects() {
-  return unwrap<Subject[]>(Network.request({ url: '/api/subjects', method: 'GET', header: authHeaders() }))
+  return callApi<Subject[]>({ url: '/api/subjects', method: 'GET' })
 }
 
 /**
@@ -468,30 +508,19 @@ export function fetchSubjects() {
  * 🔴 请求走 `authHeaders()` ⇒ 带 `X-Auth-Token`；端点**刻意不在 PUBLIC_ROUTES**。
  */
 export function fetchCurriculumTopics() {
-  return unwrap<CurriculumTopicsPayload>(
-    Network.request({ url: '/api/curriculum/topics', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<CurriculumTopicsPayload>({ url: '/api/curriculum/topics', method: 'GET' })
 }
 
 export function createSubject(payload: { name: string; color?: string; sort_order?: number }) {
-  return invalidateAfter(
-    unwrap<Subject>(Network.request({ url: '/api/subjects', method: 'POST', data: payload, header: authHeaders() })),
-    'subj', 'tl',
-  )
+  return callApi<Subject>({ url: '/api/subjects', method: 'POST', data: payload }, { invalidate: ['subj', 'tl'] })
 }
 
 export function updateSubject(id: string, payload: { name?: string; color?: string; sort_order?: number }) {
-  return invalidateAfter(
-    unwrap<Subject>(Network.request({ url: `/api/subjects/${id}`, method: 'PUT', data: payload, header: authHeaders() })),
-    'subj', 'tl',
-  )
+  return callApi<Subject>({ url: `/api/subjects/${id}`, method: 'PUT', data: payload }, { invalidate: ['subj', 'tl'] })
 }
 
 export function deleteSubject(id: string) {
-  return invalidateAfter(
-    unwrap<{ id: string }>(Network.request({ url: `/api/subjects/${id}`, method: 'DELETE', header: authHeaders() })),
-    'subj', 'tl',
-  )
+  return callApi<{ id: string }>({ url: `/api/subjects/${id}`, method: 'DELETE' }, { invalidate: ['subj', 'tl'] })
 }
 
 /**
@@ -570,22 +599,16 @@ export function fetchTimeline(q: TimelineQuery = {}) {
   if (q.grade) data.grade = q.grade
   if (q.page !== undefined) data.page = q.page
   if (q.pageSize !== undefined) data.page_size = q.pageSize
-  return unwrap<Paged<TimelineItem>>(
-    Network.request({ url: '/api/timeline', method: 'GET', data, header: authHeaders() }),
-  )
+  return callApi<Paged<TimelineItem>>({ url: '/api/timeline', method: 'GET', data })
 }
 
 /** 复习排程汇总：今日该复习 / 未排程 / 已毕业 */
 export function fetchReviewSummary() {
-  return unwrap<ReviewSummary>(
-    Network.request({ url: '/api/timeline/review/summary', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<ReviewSummary>({ url: '/api/timeline/review/summary', method: 'GET' })
 }
 
 export function fetchTimelineDetail(id: string) {
-  return unwrap<TimelineItem>(
-    Network.request({ url: `/api/timeline/${id}`, method: 'GET', header: authHeaders() }),
-  )
+  return callApi<TimelineItem>({ url: `/api/timeline/${id}`, method: 'GET' })
 }
 
 /**
@@ -594,9 +617,7 @@ export function fetchTimelineDetail(id: string) {
  * 常规列表/详情不返回 ocr_text（后端 withUrls 剥离）。
  */
 export async function fetchQuestionOcrText(id: string): Promise<string> {
-  const data = await unwrap<{ text?: string }>(
-    Network.request({ url: `/api/timeline/${id}/ocr-text`, method: 'GET', header: authHeaders() }),
-  )
+  const data = await callApi<{ text?: string }>({ url: `/api/timeline/${id}/ocr-text`, method: 'GET' })
   return typeof data?.text === 'string' ? data.text : ''
 }
 
@@ -659,22 +680,12 @@ export interface CreateTimelinePayload {
 }
 
 export function createTimeline(payload: CreateTimelinePayload) {
-  return invalidateAfter(
-    unwrap<TimelineItem>(
-      Network.request({ url: '/api/timeline', method: 'POST', data: payload, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<TimelineItem>({ url: '/api/timeline', method: 'POST', data: payload }, { invalidate: ['tl'] })
 }
 
 /** 批量创建多条 timeline 条目（一次提取多道题时替代循环单条，一次落库） */
 export function createTimelineBatch(payloads: CreateTimelinePayload[]) {
-  return invalidateAfter(
-    unwrap<{ list: TimelineItem[] }>(
-      Network.request({ url: '/api/timeline/batch', method: 'POST', data: { items: payloads }, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ list: TimelineItem[] }>({ url: '/api/timeline/batch', method: 'POST', data: { items: payloads } }, { invalidate: ['tl'] })
 }
 
 export function updateTimeline(
@@ -695,12 +706,7 @@ export function updateTimeline(
     thumb_key?: string | null
   },
 ) {
-  return invalidateAfter(
-    unwrap<TimelineItem>(
-      Network.request({ url: `/api/timeline/${id}`, method: 'PUT', data: payload, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<TimelineItem>({ url: `/api/timeline/${id}`, method: 'PUT', data: payload }, { invalidate: ['tl'] })
 }
 
 /** 兼容旧签名：updateQuestion → 更新题目内容 */
@@ -779,22 +785,12 @@ export function updateQuestion(
 }
 
 export function deleteTimeline(id: string) {
-  return invalidateAfter(
-    unwrap<{ id: string }>(
-      Network.request({ url: `/api/timeline/${id}`, method: 'DELETE', header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ id: string }>({ url: `/api/timeline/${id}`, method: 'DELETE' }, { invalidate: ['tl'] })
 }
 
 /** 批量软删 */
 export function batchDeleteTimeline(ids: string[]) {
-  return invalidateAfter(
-    unwrap<{ removed: number }>(
-      Network.request({ url: '/api/timeline/batch-delete', method: 'POST', data: { ids }, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ removed: number }>({ url: '/api/timeline/batch-delete', method: 'POST', data: { ids } }, { invalidate: ['tl'] })
 }
 
 /**
@@ -858,9 +854,7 @@ export async function fetchImageCapabilities(): Promise<{
   networkError?: boolean
 }> {
   try {
-    const data = await unwrap<{ version: number; pipeline_mode: string }>(
-      Network.request({ url: '/api/image/capabilities', method: 'GET', header: authHeaders() }),
-    )
+    const data = await callApi<{ version: number; pipeline_mode: string }>({ url: '/api/image/capabilities', method: 'GET' })
     return { supported: true, version: data?.version, pipeline_mode: data?.pipeline_mode }
   } catch (e) {
     // 区分两类失败（修复「未包含所需的处理模块」误报）：
@@ -882,80 +876,47 @@ export async function fetchImageCapabilities(): Promise<{
  *  用于定位「本页未检测到文本」这类静默空结果的根因。
  *  失败（如 404 旧版后端无此路由）时 rejected，调用方提示「请先更新后端」。 */
 export async function diagnoseOcr(): Promise<Record<string, unknown>> {
-  return unwrap<Record<string, unknown>>(
-    Network.request({ url: '/api/image/ocr-diagnose', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<Record<string, unknown>>({ url: '/api/image/ocr-diagnose', method: 'GET' })
 }
 
 /** 加入复习本 */
 export function addToReviewBook(ids: string[]) {
-  return invalidateAfter(
-    unwrap<{ updated: number }>(
-      Network.request({ url: '/api/timeline/review-book', method: 'POST', data: { ids }, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ updated: number }>({ url: '/api/timeline/review-book', method: 'POST', data: { ids } }, { invalidate: ['tl'] })
 }
 
 /** 移出复习本 */
 export function removeFromReviewBook(ids: string[]) {
-  return invalidateAfter(
-    unwrap<{ updated: number }>(
-      Network.request({ url: '/api/timeline/review-book', method: 'DELETE', data: { ids }, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ updated: number }>({ url: '/api/timeline/review-book', method: 'DELETE', data: { ids } }, { invalidate: ['tl'] })
 }
 
 /** P-034 §3.1：暂停（临时移出复习本，保留排程、可恢复） */
 export function pauseFromReviewBook(ids: string[]) {
-  return invalidateAfter(
-    unwrap<{ updated: number }>(
-      Network.request({ url: '/api/timeline/review/paused', method: 'POST', data: { ids }, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ updated: number }>({ url: '/api/timeline/review/paused', method: 'POST', data: { ids } }, { invalidate: ['tl'] })
 }
 
 /** P-034 §3.1：恢复暂停的题（原排程继续） */
 export function restorePaused(ids: string[]) {
-  return invalidateAfter(
-    unwrap<{ updated: number; rescheduled: number }>(
-      Network.request({ url: '/api/timeline/review/paused', method: 'DELETE', data: { ids }, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ updated: number; rescheduled: number }>({ url: '/api/timeline/review/paused', method: 'DELETE', data: { ids } }, { invalidate: ['tl'] })
 }
 
 /** P-034 §3.1：列出暂停的题 */
 export function fetchPaused() {
-  return unwrap<TimelineItem[]>(
-    Network.request({ url: '/api/timeline/review/paused', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<TimelineItem[]>({ url: '/api/timeline/review/paused', method: 'GET' })
 }
 
 /** P-034 §3.2：读毕业档数（2 快节奏 / 5 标准） */
 export function fetchGraduateStages() {
-  return unwrap<{ stages: 2 | 5 }>(
-    Network.request({ url: '/api/timeline/review/stages', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<{ stages: 2 | 5 }>({ url: '/api/timeline/review/stages', method: 'GET' })
 }
 
 /** P-034 §3.2：设毕业档数 */
 export function setGraduateStages(stages: 2 | 5) {
-  return invalidateAfter(
-    unwrap<{ stages: 2 | 5 }>(
-      Network.request({ url: '/api/timeline/review/stages', method: 'PUT', data: { stages }, header: authHeaders() }),
-    ),
-    'tl',
-  )
+  return callApi<{ stages: 2 | 5 }>({ url: '/api/timeline/review/stages', method: 'PUT', data: { stages } }, { invalidate: ['tl'] })
 }
 
 /** P2-17 相似题推荐：基于用户自建错题历史（文本+标签相似） */
 export function fetchSimilar(id: string, limit = 5) {
-  return unwrap<SimilarItem[]>(
-    Network.request({ url: `/api/timeline/${id}/similar`, method: 'POST', data: { limit }, header: authHeaders() }),
-  )
+  return callApi<SimilarItem[]>({ url: `/api/timeline/${id}/similar`, method: 'POST', data: { limit } })
 }
 
 /**
@@ -967,23 +928,17 @@ export function fetchSimilar(id: string, limit = 5) {
  *   做错归零并次日再来，做对推进一档，走完所选档数毕业（默认 2 快节奏，可切 5 标准）。
  */
 export function markReviewed(id: string, result: 'correct' | 'wrong' = 'correct') {
-  return invalidateAfter(
-    unwrap<{
+  return callApi<{
       review_count: number
       review_lapses: number
       last_reviewed_at: string
       next_review_at: string | null
       plan: ReviewPlan
-    }>(
-      Network.request({
-        url: `/api/timeline/${id}/review`,
-        method: 'POST',
-        data: { result },
-        header: authHeaders(),
-      }),
-    ),
-    'tl',
-  )
+    }>({
+    url: `/api/timeline/${id}/review`,
+    method: 'POST',
+    data: { result },
+  }, { invalidate: ['tl'] })
 }
 
 /**
@@ -1052,9 +1007,7 @@ export function fetchLibrary(q: LibraryQuery = {}) {
   if (q.folderId) data.folder_id = q.folderId
   data.page = q.page ?? 1
   data.page_size = q.pageSize ?? 20
-  return unwrap<Paged<LibraryDoc>>(
-    Network.request({ url: '/api/library', method: 'GET', data, header: authHeaders() }),
-  )
+  return callApi<Paged<LibraryDoc>>({ url: '/api/library', method: 'GET', data })
 }
 
 export function createLibraryDoc(payload: {
@@ -1066,12 +1019,7 @@ export function createLibraryDoc(payload: {
   source?: string
   tags?: string[]
 }) {
-  return invalidateAfter(
-    unwrap<LibraryDoc>(
-      Network.request({ url: '/api/library', method: 'POST', data: payload, header: authHeaders() }),
-    ),
-    'lib',
-  )
+  return callApi<LibraryDoc>({ url: '/api/library', method: 'POST', data: payload }, { invalidate: ['lib'] })
 }
 
 /**
@@ -1090,12 +1038,7 @@ export function createLibrarySource(payload: {
   name?: string
   folder_id?: string | null
 }) {
-  return invalidateAfter(
-    unwrap<LibraryDoc>(
-      Network.request({ url: '/api/library/source', method: 'POST', data: payload, header: authHeaders() }),
-    ),
-    'lib',
-  )
+  return callApi<LibraryDoc>({ url: '/api/library/source', method: 'POST', data: payload }, { invalidate: ['lib'] })
 }
 
 /**
@@ -1104,17 +1047,11 @@ export function createLibrarySource(payload: {
  * 成功后失效 `lib` 缓存域，页面 `load({silent:true})` 才能拉到新条目。
  */
 export function combineLibraryImages(keys: string[], name: string, folderId?: string) {
-  return invalidateAfter(
-    unwrap<LibraryDoc & { pages: number; images: number }>(
-      Network.request({
-        url: '/api/library/combine-images',
-        method: 'POST',
-        data: { keys, name, ...(folderId ? { folder_id: folderId } : {}) },
-        header: authHeaders(),
-      }),
-    ),
-    'lib',
-  )
+  return callApi<LibraryDoc & { pages: number; images: number }>({
+    url: '/api/library/combine-images',
+    method: 'POST',
+    data: { keys, name, ...(folderId ? { folder_id: folderId } : {}) },
+  }, { invalidate: ['lib'] })
 }
 
 // ============================================================
@@ -1139,12 +1076,7 @@ export function editPdfFile(payload: {
   /** D-301：页面管理——成品页顺序；原页 {page:0基}，新加图片 {key} */
   pages?: Array<{ page?: number; key?: string }>
 }) {
-  return invalidateAfter(
-    unwrap<{ id: string; before: number; after: number }>(
-      Network.request({ url: '/api/library/edit-pdf', method: 'POST', data: payload, header: authHeaders() }),
-    ),
-    'lib', 'doc',
-  )
+  return callApi<{ id: string; before: number; after: number }>({ url: '/api/library/edit-pdf', method: 'POST', data: payload }, { invalidate: ['lib', 'doc'] })
 }
 
 /**
@@ -1159,15 +1091,12 @@ export function fetchPdfPageThumbs(payload: {
   max_pages?: number
   preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
 }) {
-  return unwrap<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }>(
-    Network.request({
-      url: '/api/library/pdf-page-thumbs',
-      method: 'POST',
-      data: payload,
-      header: authHeaders(),
-      timeout: 55000,
-    }),
-  )
+  return callApi<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }>({
+    url: '/api/library/pdf-page-thumbs',
+    method: 'POST',
+    data: payload,
+    timeout: 55000,
+  })
 }
 
 /**
@@ -1178,15 +1107,12 @@ export function fetchBatchImagesPreview(payload: {
   doc_ids: string[]
   preset?: 'brighten' | 'enhance' | 'gray' | 'bw'
 }) {
-  return unwrap<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }>(
-    Network.request({
-      url: '/api/library/batch-preview',
-      method: 'POST',
-      data: payload,
-      header: authHeaders(),
-      timeout: 55000,
-    }),
-  )
+  return callApi<{ page_count: number; pages: { page: number; url: string; width: number; height: number }[] }>({
+    url: '/api/library/batch-preview',
+    method: 'POST',
+    data: payload,
+    timeout: 55000,
+  })
 }
 
 export interface DocStructurePayload {
@@ -1195,9 +1121,7 @@ export interface DocStructurePayload {
 }
 
 export function fetchDocxStructure(source: EditSource, docId: string) {
-  return unwrap<DocStructurePayload>(
-    Network.request({ url: '/api/library/docx-structure', method: 'POST', data: { source, doc_id: docId }, header: authHeaders() }),
-  )
+  return callApi<DocStructurePayload>({ url: '/api/library/docx-structure', method: 'POST', data: { source, doc_id: docId } })
 }
 
 /** P-067：Word 内嵌图片作为题答分传来源页（服务端按 user_id 取文件，前端只传 doc_id） */
@@ -1210,14 +1134,11 @@ export interface DocxImagePage {
 }
 
 export function fetchDocxImagePages(docId: string, maxPages = 9, offset = 0) {
-  return unwrap<{ total: number; pages: DocxImagePage[] }>(
-    Network.request({
-      url: '/api/library/docx-image-pages',
-      method: 'POST',
-      data: { source: 'library', doc_id: docId, max_pages: maxPages, offset },
-      header: authHeaders(),
-    }),
-  )
+  return callApi<{ total: number; pages: DocxImagePage[] }>({
+    url: '/api/library/docx-image-pages',
+    method: 'POST',
+    data: { source: 'library', doc_id: docId, max_pages: maxPages, offset },
+  })
 }
 
 export type DocEditOpPayload =
@@ -1227,12 +1148,7 @@ export type DocEditOpPayload =
   | { op: 'add_image'; key: string }
 
 export function editDocxFile(payload: { source: EditSource; doc_id: string; ops: DocEditOpPayload[] }) {
-  return invalidateAfter(
-    unwrap<{ id: string; applied: number; paragraphs: number; images: number }>(
-      Network.request({ url: '/api/library/edit-docx', method: 'POST', data: payload, header: authHeaders() }),
-    ),
-    'lib', 'doc',
-  )
+  return callApi<{ id: string; applied: number; paragraphs: number; images: number }>({ url: '/api/library/edit-docx', method: 'POST', data: payload }, { invalidate: ['lib', 'doc'] })
 }
 
 // ============================================================
@@ -1243,17 +1159,11 @@ export function editDocxFile(payload: { source: EditSource; doc_id: string; ops:
  * 只传用户确认后的文本；机器 OCR 文本没有接口能写出或读回前端。
  */
 export function markLibraryOcrReviewed(id: string, text: string) {
-  return invalidateAfter(
-    unwrap<{ id: string }>(
-      Network.request({
-        url: `/api/library/${encodeURIComponent(id)}/ocr-reviewed`,
-        method: 'POST',
-        data: { text },
-        header: authHeaders(),
-      }),
-    ),
-    'lib',
-  )
+  return callApi<{ id: string }>({
+    url: `/api/library/${encodeURIComponent(id)}/ocr-reviewed`,
+    method: 'POST',
+    data: { text },
+  }, { invalidate: ['lib'] })
 }
 
 /**
@@ -1266,99 +1176,64 @@ export type LibraryIndexStatus =
   | 'already' | 'ok' | 'queued' | 'none' | 'skipped' | 'too_big' | 'pending'
 
 export function reindexLibraryDoc(id: string) {
-  return invalidateAfter(
-    unwrap<{ status: LibraryIndexStatus; ocr_queued: boolean; window: string }>(
-      Network.request({
-        url: `/api/library/${encodeURIComponent(id)}/index-text`,
-        method: 'POST',
-        header: authHeaders(),
-      }),
-    ),
-    'lib',
-  )
+  return callApi<{ status: LibraryIndexStatus; ocr_queued: boolean; window: string }>({
+    url: `/api/library/${encodeURIComponent(id)}/index-text`,
+    method: 'POST',
+  }, { invalidate: ['lib'] })
 }
 
 export function fetchLibraryFolders() {
-  return unwrap<LibraryFolder[]>(
-    Network.request({ url: '/api/library/folders', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<LibraryFolder[]>({ url: '/api/library/folders', method: 'GET' })
 }
 
 export function createLibraryFolder(name: string, parentId?: string | null) {
-  return unwrap<LibraryFolder>(
-    Network.request({
-      url: '/api/library/folders', method: 'POST',
-      data: { name, parent_id: parentId ?? null }, header: authHeaders(),
-    }),
-  )
+  return callApi<LibraryFolder>({
+    url: '/api/library/folders',
+    method: 'POST',
+    data: { name, parent_id: parentId ?? null },
+  })
 }
 
 export function renameLibraryFolder(id: string, name: string) {
-  return unwrap<LibraryFolder>(
-    Network.request({
-      url: `/api/library/folders/${id}`, method: 'PATCH',
-      data: { name }, header: authHeaders(),
-    }),
-  )
+  return callApi<LibraryFolder>({
+    url: `/api/library/folders/${id}`,
+    method: 'PATCH',
+    data: { name },
+  })
 }
 
 export function moveLibraryFolder(id: string, parentId: string | null) {
-  return unwrap<LibraryFolder>(
-    Network.request({
-      url: `/api/library/folders/${id}`, method: 'PATCH',
-      data: { parent_id: parentId }, header: authHeaders(),
-    }),
-  )
+  return callApi<LibraryFolder>({
+    url: `/api/library/folders/${id}`,
+    method: 'PATCH',
+    data: { parent_id: parentId },
+  })
 }
 
 export function deleteLibraryFolder(id: string) {
-  return invalidateAfter(
-    unwrap<{ id: string; promoted_docs: number; promoted_folders: number }>(
-      Network.request({ url: `/api/library/folders/${id}`, method: 'DELETE', header: authHeaders() }),
-    ),
-    'lib',
-  )
+  return callApi<{ id: string; promoted_docs: number; promoted_folders: number }>({ url: `/api/library/folders/${id}`, method: 'DELETE' }, { invalidate: ['lib'] })
 }
 
 /** 把资料移入文件夹；null / 'root' = 移回根目录（未归类） */
 export function moveLibraryDocToFolder(id: string, folderId: string | null) {
-  return invalidateAfter(
-    unwrap<{ id: string; folder_id: string | null }>(
-      Network.request({
-        url: `/api/library/${id}`, method: 'PATCH',
-        data: { folder_id: folderId }, header: authHeaders(),
-      }),
-    ),
-    'lib',
-  )
+  return callApi<{ id: string; folder_id: string | null }>({
+    url: `/api/library/${id}`,
+    method: 'PATCH',
+    data: { folder_id: folderId },
+  }, { invalidate: ['lib'] })
 }
 
 export function deleteLibraryDoc(id: string) {
-  return invalidateAfter(
-    unwrap<{ id: string }>(
-      Network.request({ url: `/api/library/${id}`, method: 'DELETE', header: authHeaders() }),
-    ),
-    'lib',
-  )
+  return callApi<{ id: string }>({ url: `/api/library/${id}`, method: 'DELETE' }, { invalidate: ['lib'] })
 }
 
 export function batchDeleteLibrary(ids: string[]) {
-  return invalidateAfter(
-    unwrap<{ removed: number }>(
-      Network.request({ url: '/api/library/batch-delete', method: 'POST', data: { ids }, header: authHeaders() }),
-    ),
-    'lib',
-  )
+  return callApi<{ removed: number }>({ url: '/api/library/batch-delete', method: 'POST', data: { ids } }, { invalidate: ['lib'] })
 }
 
 /** 重命名资料库条目（思傅 2026-10-24） */
 export function renameLibraryDoc(id: string, name: string) {
-  return invalidateAfter(
-    unwrap<{ id: string; name: string }>(
-      Network.request({ url: `/api/library/${id}`, method: 'PATCH', data: { name }, header: authHeaders() }),
-    ),
-    'lib',
-  )
+  return callApi<{ id: string; name: string }>({ url: `/api/library/${id}`, method: 'PATCH', data: { name } }, { invalidate: ['lib'] })
 }
 
 /**
@@ -1366,21 +1241,14 @@ export function renameLibraryDoc(id: string, name: string) {
  * subject_id 传 null = 未分类；只传需要改的字段即可。
  */
 export function updateLibraryDoc(id: string, patch: { name?: string; subject_id?: string | null }) {
-  return invalidateAfter(
-    unwrap<{ id: string; name: string; subject_id: string | null }>(
-      Network.request({ url: `/api/library/${id}`, method: 'PATCH', data: patch, header: authHeaders() }),
-    ),
-    'lib',
-  )
+  return callApi<{ id: string; name: string; subject_id: string | null }>({ url: `/api/library/${id}`, method: 'PATCH', data: patch }, { invalidate: ['lib'] })
 }
 
 // ============================================================
 // 首页概览
 // ============================================================
 export function fetchOverview() {
-  return unwrap<Overview>(
-    Network.request({ url: '/api/timeline/overview', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<Overview>({ url: '/api/timeline/overview', method: 'GET' })
 }
 
 // ============================================================
@@ -1399,9 +1267,7 @@ export interface StorageUsage {
 /** 当前存储用量与档位；失败返回 null（前端降级为不展示，不阻断页面） */
 export async function fetchStorageUsage(): Promise<StorageUsage | null> {
   try {
-    return await unwrap<StorageUsage>(
-      Network.request({ url: '/api/quota/usage', method: 'GET', header: authHeaders() }),
-    )
+    return await callApi<StorageUsage>({ url: '/api/quota/usage', method: 'GET' })
   } catch {
     return null
   }
@@ -1491,14 +1357,11 @@ function normalizeItem(raw: RecognizeResult): RecognizeResult {
 // 整卷识别：上传图片，返回结构化题目
 export async function recognizePaper(filePath: string, subjectId: string) {
   const { key } = await uploadFile(filePath)
-  const data = await unwrapResponse<{ items: RecognizeResult[] }>(
-    Network.request({
-      url: '/api/ocr/recognize-exam',
-      method: 'POST',
-      data: { subject_id: subjectId, image_keys: [key] },
-      header: authHeaders(),
-    }),
-  )
+  const data = await callApi<{ items: RecognizeResult[] }>({
+    url: '/api/ocr/recognize-exam',
+    method: 'POST',
+    data: { subject_id: subjectId, image_keys: [key] },
+  }, { unwrap: 'recognize' })
   const items = (data?.items || []).map(normalizeItem)
   if (items.length === 0) {
     throw new Error('未识别到题目，请确认图片清晰、内容为题目，或裁剪后重试')
@@ -1548,19 +1411,16 @@ export async function recognizeAutoSplit(fileOrFiles: string | string[], subject
   }
   const keys = ups.map((u) => u.key)
   const urls = ups.map((u) => u.url)
-  const data = await unwrapResponse<{
+  const data = await callApi<{
     items: RecognizeResult[]
     page?: { w: number; h: number }
     pages?: Array<{ w: number; h: number }>
     regions?: unknown
-  }>(
-    Network.request({
-      url: '/api/ocr/recognize-exam',
-      method: 'POST',
-      data: { subject_id: subjectId, image_keys: keys },
-      header: authHeaders(),
-    }),
-  )
+  }>({
+    url: '/api/ocr/recognize-exam',
+    method: 'POST',
+    data: { subject_id: subjectId, image_keys: keys },
+  }, { unwrap: 'recognize' })
   const items = (data?.items || []).map(normalizeItem)
   if (items.length === 0) {
     throw new Error('未识别到题目，请确认图片清晰、内容为题目，或裁剪后重试')
@@ -1614,7 +1474,7 @@ export async function recognizeAutoSplit(fileOrFiles: string | string[], subject
 // P2：响应另带 blocks（全部系统题块，供叠加视图）/page（页尺寸）/question_url（改框重切源）。
 export async function recognizeSeparate(questionFile: string, answerFile: string) {
   const [q, a] = await Promise.all([uploadFile(questionFile), uploadFile(answerFile)])
-  const data = await unwrapResponse<{
+  const data = await callApi<{
     items: RecognizeResult[]
     answer_image_keys?: string[]
     unmatched_questions?: string[]
@@ -1622,14 +1482,11 @@ export async function recognizeSeparate(questionFile: string, answerFile: string
     page?: { w: number; h: number }
     question_url?: string
     page_text?: PageTextSegment[]
-  }>(
-    Network.request({
-      url: '/api/image/extract-wrong',
-      method: 'POST',
-      data: { image_url: q.url, answer_image_keys: [a.key] },
-      header: authHeaders(),
-    }),
-  )
+  }>({
+    url: '/api/image/extract-wrong',
+    method: 'POST',
+    data: { image_url: q.url, answer_image_keys: [a.key] },
+  }, { unwrap: 'recognize' })
   const items = (data?.items || []).map(normalizeItem)
   if (!items.length || !items.some((it) => it.question_content)) {
     throw new Error('未能从图片中切出错题区域，请确认图片清晰、有红笔批改痕迹')
@@ -1691,18 +1548,15 @@ export async function recropWrongBlock(params: {
   answer_content?: string
   answer_image_keys?: string[]
 }) {
-  const data = await unwrapResponse<{
+  const data = await callApi<{
     item: RecognizeResult
     box: { x0: number; y0: number; x1: number; y1: number }
     feedback?: { iou: number; area_delta_pct: number; offset: { dx: number; dy: number } }
-  }>(
-    Network.request({
-      url: '/api/image/extract-wrong-recrop',
-      method: 'POST',
-      data: params,
-      header: authHeaders(),
-    }),
-  )
+  }>({
+    url: '/api/image/extract-wrong-recrop',
+    method: 'POST',
+    data: params,
+  }, { unwrap: 'recognize' })
   return {
     item: normalizeItem(data.item),
     box: data.box,
@@ -1741,14 +1595,11 @@ export async function cropBoxHighRes(params: {
   /** D-282（R8）：true = 临时对象（未保存 24h 回收），保存题目时后端自动转正；缺省沿用正式入库 */
   temp?: boolean
 }): Promise<CropUploaded & { width: number; height: number }> {
-  const data = await unwrapResponse<CropUploaded & { width: number; height: number }>(
-    Network.request({
-      url: '/api/image/crop-box',
-      method: 'POST',
-      data: params,
-      header: authHeaders(),
-    }),
-  )
+  const data = await callApi<CropUploaded & { width: number; height: number }>({
+    url: '/api/image/crop-box',
+    method: 'POST',
+    data: params,
+  }, { unwrap: 'recognize' })
   return data
 }
 
@@ -1785,14 +1636,11 @@ export async function recognizeDocument(
 
 // 直接用对象存储 URL 走整卷识别（供资料图片复用）
 export async function recognizePaperByUrl(url: string, subjectId: string) {
-  const data = await unwrapResponse<{ items: RecognizeResult[] }>(
-    Network.request({
-      url: '/api/ocr/recognize-exam-url',
-      method: 'POST',
-      data: { subject_id: subjectId, urls: [url] },
-      header: authHeaders(),
-    }),
-  )
+  const data = await callApi<{ items: RecognizeResult[] }>({
+    url: '/api/ocr/recognize-exam-url',
+    method: 'POST',
+    data: { subject_id: subjectId, urls: [url] },
+  }, { unwrap: 'recognize' })
   const items = (data?.items || []).map(normalizeItem)
   if (items.length === 0) throw new Error('未识别到题目，请确认素材内容清晰')
   return items
@@ -1826,14 +1674,11 @@ export async function exportRecognizedDocx(
   items: Array<RecognizeResult & { images?: string[] }>,
   title?: string,
 ) {
-  const data = await unwrapResponse<{ url: string; file_key: string; title: string }>(
-    Network.request({
-      url: '/api/ocr/export-docx',
-      method: 'POST',
-      data: { items, title: title || '' },
-      header: authHeaders(),
-    }),
-  )
+  const data = await callApi<{ url: string; file_key: string; title: string }>({
+    url: '/api/ocr/export-docx',
+    method: 'POST',
+    data: { items, title: title || '' },
+  }, { unwrap: 'recognize' })
   return data
 }
 
@@ -1851,18 +1696,15 @@ export async function exportRecognizedDocx(
  * Word/TXT 没有页概念（零 LO 提取），后端直接 400 并提示改用 PDF 或图片。
  */
 export async function fetchDocPages(fileUrl: string, maxPages = 10, startPage = 0) {
-  const res = await unwrap<{
+  const res = await callApi<{
     page_count: number
     pages: { index: number; url: string; width: number; height: number }[]
-  }>(
-    Network.request({
-      url: '/api/ocr/doc-pages',
-      method: 'POST',
-      // startPage 是 0 基源文件页号；后端据此只渲染增量页（D-087）
-      data: { file_url: fileUrl, max_pages: maxPages, start_page: startPage },
-      header: authHeaders(),
-    }),
-  )
+  }>({
+    url: '/api/ocr/doc-pages',
+    method: 'POST',
+    // startPage 是 0 基源文件页号；后端据此只渲染增量页（D-087）
+    data: { file_url: fileUrl, max_pages: maxPages, start_page: startPage },
+  })
   /**
    * 🔴 页码基准收口（思傅 2026-11-18，D-086）：后端 `ocr-engine/pdf_tool.py:84`
    *   返回的 `index` 是 **0 基**（`{"index": i}`，i 从 0 起），而界面一律按
@@ -1926,7 +1768,7 @@ export async function ocrPage(
         ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
         ...(opts?.shouldAbort ? { shouldAbort: opts.shouldAbort } : {}),
       })
-    : await unwrapResponse<{
+    : await callApi<{
         page: { w: number; h: number }
         page_text: PageTextSegment[]
         page_figures?: PageFigure[]
@@ -1934,17 +1776,14 @@ export async function ocrPage(
         orient_suspect?: boolean
         rectify_failed?: boolean
         notice?: OcrPageNotice
-      }>(
-        Network.request({
-          url: '/api/image/ocr-page',
-          method: 'POST',
-          data: params,
-          header: authHeaders(),
-          // 快速模式 1~3s/页；上限写 55s —— 必须 **小于 60s**，
-          // 写再大也不会生效（微信的默认是 60s，最大值也是 60s）
-          timeout: 55000,
-        }),
-      )
+      }>({
+      url: '/api/image/ocr-page',
+      method: 'POST',
+      data: params,
+      // 快速模式 1~3s/页；上限写 55s —— 必须 **小于 60s**，
+      // 写再大也不会生效（微信的默认是 60s，最大值也是 60s）
+      timeout: 55000,
+    }, { unwrap: 'recognize' })
 
   return {
     page: data?.page || { w: 0, h: 0 },
@@ -1988,16 +1827,13 @@ let ocrWarmAt = 0
 export function warmupOcr(): Promise<{ ready: boolean; disabled: boolean; sleeping: boolean; elapsedMs: number }> {
   if (ocrWarmPromise && Date.now() - ocrWarmAt < OCR_WARM_TTL_MS) return ocrWarmPromise
   ocrWarmAt = Date.now()
-  ocrWarmPromise = unwrapResponse<{ ready: boolean; disabled: boolean; sleeping: boolean; elapsedMs: number }>(
-    Network.request({
-      url: '/api/image/ocr-warmup',
-      method: 'POST',
-      data: {},
-      header: authHeaders(),
-      // 服务端预热上限 45s；这里留到 55s（必须 < 60s，微信 request 硬上限）
-      timeout: 55000,
-    }),
-  ).catch((e) => {
+  ocrWarmPromise = callApi<{ ready: boolean; disabled: boolean; sleeping: boolean; elapsedMs: number }>({
+    url: '/api/image/ocr-warmup',
+    method: 'POST',
+    data: {},
+    // 服务端预热上限 45s；这里留到 55s（必须 < 60s，微信 request 硬上限）
+    timeout: 55000,
+  }, { unwrap: 'recognize' }).catch((e) => {
     // 失败不缓存：下次仍要能重试（否则一次网络抖动就永久放弃预热）
     ocrWarmPromise = null
     ocrWarmAt = 0
@@ -2023,14 +1859,11 @@ export async function warmupQuiet(): Promise<void> {
  * items 带 images 时服务端把裁剪图嵌入 docx（题干之后，宽度自适应）。
  */
 export async function exportBoardDocx(items: BoardExportItem[], title?: string) {
-  const data = await unwrapResponse<{ url: string; file_key: string; title: string }>(
-    Network.request({
-      url: '/api/ocr/export-docx',
-      method: 'POST',
-      data: { items, title: title || '' },
-      header: authHeaders(),
-    }),
-  )
+  const data = await callApi<{ url: string; file_key: string; title: string }>({
+    url: '/api/ocr/export-docx',
+    method: 'POST',
+    data: { items, title: title || '' },
+  }, { unwrap: 'recognize' })
   return data
 }
 
@@ -2260,12 +2093,7 @@ export interface ExportParams {
 }
 
 export function exportDocument(params: ExportParams) {
-  return invalidateAfter(
-    unwrap<{ url: string; file_key: string; title: string }>(
-      Network.request({ url: '/api/document/export', method: 'POST', data: params, header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<{ url: string; file_key: string; title: string }>({ url: '/api/document/export', method: 'POST', data: params }, { invalidate: ['doc'] })
 }
 
 export function fetchDocuments(opts: {
@@ -2283,37 +2111,20 @@ export function fetchDocuments(opts: {
   if (folderId) data.folder_id = folderId
   data.page = page
   data.page_size = pageSize
-  return unwrap<{ total: number; list: DocItem[] }>(
-    Network.request({ url: '/api/documents', method: 'GET', data, header: authHeaders() }),
-  )
+  return callApi<{ total: number; list: DocItem[] }>({ url: '/api/documents', method: 'GET', data })
 }
 
 export function batchDeleteDocuments(ids: string[]) {
-  return invalidateAfter(
-    unwrap<{ removed: number }>(
-      Network.request({ url: '/api/documents/batch-delete', method: 'POST', data: { ids }, header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<{ removed: number }>({ url: '/api/documents/batch-delete', method: 'POST', data: { ids } }, { invalidate: ['doc'] })
 }
 
 export function deleteDocument(id: string) {
-  return invalidateAfter(
-    unwrap<{ id: string }>(
-      Network.request({ url: `/api/documents/${id}`, method: 'DELETE', header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<{ id: string }>({ url: `/api/documents/${id}`, method: 'DELETE' }, { invalidate: ['doc'] })
 }
 
 /** 重命名导出文档（思傅 2026-10-24） */
 export function renameDocument(id: string, title: string) {
-  return invalidateAfter(
-    unwrap<{ id: string; title: string }>(
-      Network.request({ url: `/api/documents/${id}`, method: 'PATCH', data: { title }, header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<{ id: string; title: string }>({ url: `/api/documents/${id}`, method: 'PATCH', data: { title } }, { invalidate: ['doc'] })
 }
 
 // ============================================================
@@ -2322,55 +2133,28 @@ export function renameDocument(id: string, title: string) {
 
 /** 列出我的文档文件夹（扁平，前端按 parent_id 组树） */
 export function fetchDocumentFolders() {
-  return unwrap<DocumentFolder[]>(
-    Network.request({ url: '/api/document-folders', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<DocumentFolder[]>({ url: '/api/document-folders', method: 'GET' })
 }
 
 export function createDocumentFolder(name: string, parentId?: string | null) {
-  return invalidateAfter(
-    unwrap<DocumentFolder>(
-      Network.request({ url: '/api/document-folders', method: 'POST', data: { name, parent_id: parentId ?? null }, header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<DocumentFolder>({ url: '/api/document-folders', method: 'POST', data: { name, parent_id: parentId ?? null } }, { invalidate: ['doc'] })
 }
 
 export function renameDocumentFolder(id: string, name: string) {
-  return invalidateAfter(
-    unwrap<DocumentFolder>(
-      Network.request({ url: `/api/document-folders/${id}`, method: 'PATCH', data: { name }, header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<DocumentFolder>({ url: `/api/document-folders/${id}`, method: 'PATCH', data: { name } }, { invalidate: ['doc'] })
 }
 
 export function moveDocumentFolder(id: string, parentId: string | null) {
-  return invalidateAfter(
-    unwrap<DocumentFolder>(
-      Network.request({ url: `/api/document-folders/${id}`, method: 'PATCH', data: { parent_id: parentId }, header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<DocumentFolder>({ url: `/api/document-folders/${id}`, method: 'PATCH', data: { parent_id: parentId } }, { invalidate: ['doc'] })
 }
 
 export function deleteDocumentFolder(id: string) {
-  return invalidateAfter(
-    unwrap<{ id: string; promoted_docs: number; promoted_folders: number }>(
-      Network.request({ url: `/api/document-folders/${id}`, method: 'DELETE', header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<{ id: string; promoted_docs: number; promoted_folders: number }>({ url: `/api/document-folders/${id}`, method: 'DELETE' }, { invalidate: ['doc'] })
 }
 
 /** 把成品移入/移出文件夹 */
 export function moveDocumentToFolder(docId: string, folderId: string | null) {
-  return invalidateAfter(
-    unwrap<{ id: string; folder_id: string | null }>(
-      Network.request({ url: `/api/document-folders/docs/${docId}`, method: 'PATCH', data: { folder_id: folderId }, header: authHeaders() }),
-    ),
-    'doc',
-  )
+  return callApi<{ id: string; folder_id: string | null }>({ url: `/api/document-folders/docs/${docId}`, method: 'PATCH', data: { folder_id: folderId } }, { invalidate: ['doc'] })
 }
 
 // ============================================================
@@ -2398,17 +2182,11 @@ export function combineToPdf(
   /** D-166：归档名＝科目 · N题 · 日期；练习卷/答疑解惑只是用途，不再进文件名 */
   title?: string,
 ) {
-  return invalidateAfter(
-    unwrap<CombineResult>(
-      Network.request({
-        url: '/api/pdf/combine',
-        method: 'POST',
-        data: { ids, format, include_answers: !!includeAnswers, ...(title ? { title } : {}) },
-        header: authHeaders(),
-      }),
-    ),
-    'doc',
-  )
+  return callApi<CombineResult>({
+    url: '/api/pdf/combine',
+    method: 'POST',
+    data: { ids, format, include_answers: !!includeAnswers, ...(title ? { title } : {}) },
+  }, { invalidate: ['doc'] })
 }
 
 // ============================================================
@@ -2618,17 +2396,14 @@ export async function processImage(action: ImageAction, filePathOrUrl: string, o
   // P-075 / D-198：底层 socket 与 JS 保险丝共用同一个值，杜绝「60s / 90s / 180s」三口径。
   const requestTimeout = resolveImageRequestTimeout(opts.timeout)
   return withTimeout(
-    unwrapResponse<ImageProcessResult>(
-      Network.request({
-        url: '/api/image/process',
-        method: 'POST',
-        data: buildProcessImageBody(action, image_url, opts),
-        header: authHeaders(),
-        // 🔴 必须显式传：`network.ts` 把 option 原样透传 `Taro.request`，不会自动补。
-        //    不传 = 微信在 60s 无声掐断 socket，JS 层再等也等不到结果。
-        timeout: requestTimeout,
-      }),
-    ),
+    callApi<ImageProcessResult>({
+      url: '/api/image/process',
+      method: 'POST',
+      data: buildProcessImageBody(action, image_url, opts),
+      // 🔴 必须显式传：`network.ts` 把 option 原样透传 `Taro.request`，不会自动补。
+      //    不传 = 微信在 60s 无声掐断 socket，JS 层再等也等不到结果。
+      timeout: requestTimeout,
+    }, { unwrap: 'recognize' }),
     requestTimeout,
     IMAGE_TIMEOUT_MESSAGE,
   )
@@ -2756,9 +2531,7 @@ export interface UserSettings {
 
 /** 读取用户设置 */
 export function getSettings() {
-  return unwrap<UserSettings>(
-    Network.request({ url: '/api/settings', method: 'GET', header: authHeaders() }),
-  )
+  return callApi<UserSettings>({ url: '/api/settings', method: 'GET' })
 }
 
 /**
@@ -2770,14 +2543,11 @@ export function getSettings() {
  *    年级不参与任何服务端拦截，只在下次新建条目时被读取做快照。
  */
 export function setGrade(grade: number | null) {
-  return unwrap<{ grade: number | null; grade_label: string; confirmed_year: number | null }>(
-    Network.request({
-      url: '/api/settings/grade',
-      method: 'PUT',
-      data: { grade },
-      header: authHeaders(),
-    }),
-  )
+  return callApi<{ grade: number | null; grade_label: string; confirmed_year: number | null }>({
+    url: '/api/settings/grade',
+    method: 'PUT',
+    data: { grade },
+  })
 }
 
 /**
@@ -2786,22 +2556,16 @@ export function setGrade(grade: number | null) {
  * 不是只靠前端藏按钮——前端藏按钮只是体验。
  */
 export function setAiEnabled(enabled: boolean) {
-  return unwrap<{ ai_enabled: boolean }>(
-    Network.request({
-      url: '/api/settings/ai',
-      method: 'PUT',
-      data: { enabled },
-      header: authHeaders(),
-    }),
-  )
+  return callApi<{ ai_enabled: boolean }>({
+    url: '/api/settings/ai',
+    method: 'PUT',
+    data: { enabled },
+  })
 }
 
 export function purgeAccount(dryRun = false) {
-  return unwrap<PurgeResult>(
-    Network.request({
-      url: `/api/account${dryRun ? '?dry_run=1' : ''}`,
-      method: 'DELETE',
-      header: authHeaders(),
-    }),
-  )
+  return callApi<PurgeResult>({
+    url: `/api/account${dryRun ? '?dry_run=1' : ''}`,
+    method: 'DELETE',
+  })
 }

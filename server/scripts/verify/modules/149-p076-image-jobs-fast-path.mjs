@@ -184,9 +184,9 @@ m.test('C1 类型 / TTL / 阶段文案三张表齐全（漏一张就是 undefine
 m.test('C2 白名单与 dispatch 同步（不同步就是「提交了没人执行」）', (c) => {
   const ctl = read(BE_CONTROLLER)
   const svc = read(BE_SERVICE)
-  c.ok(/TABLE_OF_TYPE = new Set<JobType>\(\['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance'\]\)/.test(ctl),
-    '白名单必须含且只多 image-enhance 一个')
-  c.ok(/JOB_TYPES: ReadonlyArray<JobType> = \['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance'\]/.test(svc),
+  c.ok(/TABLE_OF_TYPE = new Set<JobType>\(\['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance', 'library-process'\]\)/.test(ctl),
+    '白名单必须含 image-enhance 与 D-261 的 library-process（其余不得扩）')
+  c.ok(/JOB_TYPES: ReadonlyArray<JobType> = \['ocr-page', 'doc-recognize', 'answer-search', 'search-solve', 'image-enhance', 'library-process'\]/.test(svc),
     'submit 里的 JOB_TYPES 必须同步（漏了会被自身拦 400）')
   c.ok(/if \(type === 'image-enhance'\) \{[\s\S]{0,160}?executeImageEnhance\(userId, params, forwardHeaders\)/.test(svc),
     'execute() 必须有 image 分支并委派')
@@ -234,7 +234,7 @@ m.test('C5 白名单只多一个（不许顺手扩到 erase / erase_v2）', (c) 
   const s = read(BE_CONTROLLER)
   const line = (s.match(/const TABLE_OF_TYPE = new Set<JobType>\(\[[^\]]*\]\)/) || [''])[0]
   c.ok(!!line, '找不到白名单定义')
-  c.eq((line.match(/'/g) || []).length / 2, 5, '白名单恰好 5 类（新增类型必须显式复核，不许批量放行）')
+  c.eq((line.match(/'/g) || []).length / 2, 6, '白名单恰好 6 类（5 类既有 + D-261 library-process；新增类型必须显式复核，不许批量放行）')
   c.ok(!/erase/.test(line), '去手写不得进任务白名单')
 })
 

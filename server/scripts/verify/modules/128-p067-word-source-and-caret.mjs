@@ -65,8 +65,11 @@ m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) 
   const api = read(API)
   c.ok(/export function fetchDocxImagePages\(docId: string, maxPages = 9, offset = 0\)/.test(api), '前端接口只传 doc_id/分页参数（不传 file_key）')
   c.ok(/url: '\/api\/library\/docx-image-pages'/.test(api), '路径与后端路由一致')
-  c.ok(/header: authHeaders\(\)/.test(api.slice(api.indexOf('export function fetchDocxImagePages'), api.indexOf('export function fetchDocxImagePages') + 500)), '写接口必带鉴权头')
-  c.ok(/return unwrap</.test(api.slice(api.indexOf('export function fetchDocxImagePages'), api.indexOf('export function fetchDocxImagePages') + 300)), 'service 自己 unwrap，禁止调用方 .data.data')
+  // D-313 / P-152：请求改走统一工厂 callApi；鉴权头由工厂单点注入（仍强制写接口带鉴权头）
+  const docxImgBlock = api.slice(api.indexOf('export function fetchDocxImagePages'), api.indexOf('export function fetchDocxImagePages') + 500)
+  c.ok(/return callApi<\{ total: number; pages: DocxImagePage\[\] \}>/.test(docxImgBlock), 'service 走 callApi 自己 unwrap 返业务数据，禁止调用方 .data.data')
+  const factory = api.slice(api.indexOf('function callApi'), api.indexOf('function callApi') + 1200)
+  c.ok(/header: authHeaders\(\)/.test(factory), '写接口必带鉴权头（callApi 工厂统一注入 header: authHeaders()）')
 })
 
 m.test('A4 题号输入框：共享 FramedInput 框内渲染（D-307）+ 条件 focus + 光标纪律不回退', (c) => {

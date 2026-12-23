@@ -30,6 +30,7 @@
  * 输出 `QuestionUnit[]` 供阶段 B（wrongq-evidence）把红墨锚点映射到题目单元、取满框。
  */
 import { type LayoutContext, colsAtY, sectionIndexAtY, effectiveColsAtY } from './wrongq-layout'
+import { rb, colOfX } from './wrongq-geometry'
 import type { LocalOcrTextRegion } from '../ocr/ocr.types'
 import type { ParsedNumber } from '../ocr/ocr-hierarchy'
 
@@ -254,26 +255,6 @@ export function findQuestionTokens(text: string): QToken[] {
     if (i <= _i0) i = _i0 + 1 // 兜底：绝不许 i 原地踏步
   }
   return toks
-}
-
-/** 取区域轴对齐包围盒 */
-function rb(r: LocalOcrTextRegion) {
-  const b = (r.box as number[]) || [0, 0, 0, 0]
-  const xs = [b[0], b[2]].map((v) => (v == null ? 0 : v))
-  const ys = [b[1], b[3]].map((v) => (v == null ? 0 : v))
-  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }
-}
-
-/** x 中心落在哪一栏；越界取最近的一栏 */
-function colOfX(cx: number, cols: Array<[number, number]>): number {
-  for (let i = 0; i < cols.length; i++) if (cx >= cols[i][0] && cx < cols[i][1]) return i
-  let best = 0
-  let bestD = Infinity
-  for (let i = 0; i < cols.length; i++) {
-    const d = Math.min(Math.abs(cx - cols[i][0]), Math.abs(cx - cols[i][1]))
-    if (d < bestD) { bestD = d; best = i }
-  }
-  return best
 }
 
 // ----------------------------------------------------------------------
