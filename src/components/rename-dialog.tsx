@@ -1,6 +1,8 @@
-import { View, Text, Input } from '@tarojs/components'
+import { View, Text } from '@tarojs/components'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
+import ModalDialog from '@/components/ui/modal-dialog'
+import { FramedInput } from '@/components/ui/framed-input'
 
 /**
  * 重命名弹层（思傅 2026-10-24：资料库 / 导出文档改名）
@@ -38,31 +40,21 @@ export default function RenameDialog({
   }
 
   return (
-    <View
-      style={{
-        position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 200,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        backgroundColor: 'rgba(0,0,0,0.45)', padding: '0 32px',
-      }}
-      onClick={onCancel}
-    >
-      <View
-        className="bg-card rounded-2xl p-5 w-full"
-        onClick={(e) => { e.stopPropagation?.() }}
-      >
+    <ModalDialog visible onClose={onCancel} className="p-5">
         <Text className="block text-base font-semibold text-foreground mb-3">{title}</Text>
-        <View className="rounded-xl border border-border bg-background px-3 h-11 justify-center mb-1">
-          <Input
-            className="w-full text-sm text-foreground"
-            value={value}
-            focus
-            maxlength={maxLength}
-            placeholder="输入新名称"
-            placeholderClass="text-muted-foreground"
-            onInput={(e) => setValue(e.detail.value)}
-            onConfirm={() => { if (canSave) handleConfirm() }}
-          />
-        </View>
+        {/* D-308：输入框改走共享 FramedInput（外壳负责边框/高度/裁剪，内层不自定高度） */}
+        <FramedInput
+          className="mb-1"
+          height={44}
+          fontSize={14}
+          value={value}
+          focus
+          maxlength={maxLength}
+          placeholder="输入新名称"
+          placeholderClass="text-muted-foreground"
+          onInput={(e) => setValue(e.detail.value)}
+          onConfirm={() => { if (canSave) handleConfirm() }}
+        />
         <Text className="block text-xs text-muted-foreground mb-4">最多 {maxLength} 个字符</Text>
         <View className="flex flex-row gap-3">
           <View className="flex-1">
@@ -76,7 +68,6 @@ export default function RenameDialog({
             </Button>
           </View>
         </View>
-      </View>
-    </View>
+    </ModalDialog>
   )
 }

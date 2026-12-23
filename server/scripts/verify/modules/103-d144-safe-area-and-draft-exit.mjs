@@ -52,15 +52,23 @@ m.test('C2 贴底元素台账：每处都接安全区，旧写法不得残留', 
   c.ok(read('src/components/answer-sheet.tsx').includes('16 + getSafeAreaInsets().bottom'),
     '答案面板贴屏幕底边，最后一个输入框不能压进 Home Indicator 区')
 
+  // D-308：首页/复习本的「分类/更多」抽屉改走共享 ActionSheet / SubjectPickerSheet，
+  // 底部安全区统一由 BottomSheet 壳负责（不再要求页面内联写死公式；但不得退回手写壳）
   for (const [f, label] of [
     ['src/pages/index/index.tsx', '首页分类/更多抽屉'],
     ['src/pages/subject/index.tsx', '复习本更多/学科抽屉'],
   ]) {
-    c.ok(count(read(f), '16 + getSafeAreaInsets().bottom') >= 1, `${label}末行要避开安全区`)
+    const s = read(f)
+    c.ok(/from '@\/components\/action-sheet'/.test(s), `${label}：更多操作须走共享 ActionSheet`)
+    c.ok(/from '@\/components\/subject-picker-sheet'/.test(s), `${label}：选择分类须走共享 SubjectPickerSheet`)
+    c.ok(!s.includes('bg-background rounded-t-2xl p-4'), `${label}：⛔ 不得再手写底部抽屉壳（D-308 收口到 BottomSheet）`)
   }
-  // D-274 起资料库移动抽屉抽成共享 FolderPickerSheet（我的文档同用），安全区口径落在这个组件上
-  c.ok(read('src/components/folder-picker-sheet.tsx').includes('16 + getSafeAreaInsets().bottom'),
-    '共享目录选择抽屉末行要避开安全区')
+  const bottomSheet = read('src/components/ui/bottom-sheet.tsx')
+  c.ok(bottomSheet.includes('16 + getSafeAreaInsets().bottom'), '共享 BottomSheet 须统一让开 iOS 安全区')
+  c.ok(read('src/components/folder-picker-sheet.tsx').includes("from '@/components/ui/bottom-sheet'"),
+    '共享目录选择抽屉须基于 BottomSheet（安全区由壳负责）')
+  c.ok(read('src/components/action-sheet.tsx').includes("from '@/components/ui/bottom-sheet'"),
+    'ActionSheet 须基于 BottomSheet')
 
   // 反证：贴底条不许再写回 `padding: '12px 16px'`（一次性四边值没法只加底部）
   for (const [f, label] of [['src/pages/recognize/index.tsx', '识别页'], ['src/pages/detail/index.tsx', '详情页']]) {

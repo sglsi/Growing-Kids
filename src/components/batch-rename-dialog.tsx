@@ -1,6 +1,8 @@
-import { View, Text, Input } from '@tarojs/components'
+import { View, Text } from '@tarojs/components'
 import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import ModalDialog from '@/components/ui/modal-dialog'
+import { FramedInput } from '@/components/ui/framed-input'
 import { DANGER } from '@/lib/theme'
 import {
   BATCH_NAME_TOKENS, DEFAULT_BATCH_TEMPLATE, buildBatchNames, hasDuplicateNames, templateKeepsUnique,
@@ -56,35 +58,25 @@ export default function BatchRenameDialog({ items, onCancel, onConfirm }: BatchR
   }
 
   return (
-    <View
-      style={{
-        position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 200,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        backgroundColor: 'rgba(0,0,0,0.45)', padding: '0 32px',
-      }}
-      onClick={onCancel}
-    >
-      <View
-        className="bg-card rounded-2xl p-5 w-full"
-        onClick={(e) => { e.stopPropagation?.() }}
-      >
+    <ModalDialog visible onClose={onCancel} className="p-5">
         <Text className="block text-base font-semibold text-foreground">批量命名</Text>
         <Text className="block text-sm text-muted-foreground mt-1 mb-3">
           已选 {items.length} 份。用一个模板统一改名，扩展名自动保留。
         </Text>
 
-        <View className="rounded-xl border border-border bg-background px-3 h-11 justify-center mb-2">
-          <Input
-            className="w-full text-sm text-foreground"
-            value={template}
-            focus
-            maxlength={80}
-            placeholder="例如 2026-11-28-01"
-            placeholderClass="text-muted-foreground"
-            onInput={(e) => setTemplate(e.detail.value)}
-            onConfirm={() => { if (canSave) void handleConfirm() }}
-          />
-        </View>
+        {/* D-308：输入框改走共享 FramedInput（外壳负责边框/高度/裁剪，内层不自定高度） */}
+        <FramedInput
+          className="mb-2"
+          height={44}
+          fontSize={14}
+          value={template}
+          focus
+          maxlength={80}
+          placeholder="例如 2026-11-28-01"
+          placeholderClass="text-muted-foreground"
+          onInput={(e) => setTemplate(e.detail.value)}
+          onConfirm={() => { if (canSave) void handleConfirm() }}
+        />
 
         <Text className="block text-sm text-muted-foreground mb-2">点一下加进模板</Text>
         <View className="flex flex-row flex-wrap gap-2 mb-3">
@@ -139,7 +131,6 @@ export default function BatchRenameDialog({ items, onCancel, onConfirm }: BatchR
             </Button>
           </View>
         </View>
-      </View>
-    </View>
+    </ModalDialog>
   )
 }

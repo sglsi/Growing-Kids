@@ -155,8 +155,11 @@ m.test('A4 共享：两页同引 folder-tree 与 FolderPickerSheet，不各留�
   const picker = read(PICKER)
   c.ok(/folderTreeRows\(folders, excludeId\)/.test(picker), '共享抽屉须用 folderTreeRows 排除子树')
   c.ok(/根目录（未归类）/.test(picker), '共享抽屉须有根目录行')
-  c.ok(/getSafeAreaInsets\(\)\.bottom/.test(picker), '共享抽屉须让开 iOS 安全区')
-  c.ok(/getSafeAreaInsets\(\)\.bottom/.test(read(SHEET)), '页内菜单须让开 iOS 安全区')
+  // D-308：安全区收口到共享 BottomSheet 壳（FolderPickerSheet 不再是直接写在组件里的公式）
+  c.ok(picker.includes("from '@/components/ui/bottom-sheet'"), '共享抽屉须基于 BottomSheet 壳')
+  c.ok(read('src/components/ui/bottom-sheet.tsx').includes('getSafeAreaInsets().bottom'),
+    '共享 BottomSheet 须让开 iOS 安全区')
+  c.ok(read(SHEET).includes("from '@/components/ui/bottom-sheet'"), '页内菜单须基于 BottomSheet（安全区由壳负责）')
   const tree = read(TREE)
   c.ok(/export function folderPathOf/.test(tree) && /export function subtreeIds/.test(tree)
     && /export function childFolders/.test(tree) && /export function folderTreeRows/.test(tree),
@@ -166,8 +169,10 @@ m.test('A4 共享：两页同引 folder-tree 与 FolderPickerSheet，不各留�
 
 m.test('A5 边界：我的文档不出现资料库专属动作，只用 document* 接口', (c) => {
   const s = stripComments(read(SUBJECT))
+  // D-308：SubjectPickerSheet 已扩为首页/复习本/资料库共用的学科选择组件（badge/check 两形态），
+  // 不再属于资料库专属动作，故从禁用名单移除；其余资料库专属动作仍严格禁止。
   const banned = ['建立索引', '归属学科', '多图合成', '批量处理', '导入文件', '选择图片', '选择文档',
-    'reindexLibraryDoc', 'uploadFile', 'combineLibraryImages', 'BatchProcessSheet', 'SubjectPickerSheet']
+    'reindexLibraryDoc', 'uploadFile', 'combineLibraryImages', 'BatchProcessSheet']
   for (const w of banned) c.ok(!s.includes(w), `我的文档视图不得出现资料库专属动作：${w}`)
   c.ok(!/moveLibraryDocToFolder|moveLibraryFolder|fetchLibraryFolders/.test(s), '我的文档不得调用 library 文件夹接口')
   c.ok(/moveDocumentToFolder/.test(s) && /moveDocumentFolder/.test(s) && /deleteDocumentFolder/.test(s),

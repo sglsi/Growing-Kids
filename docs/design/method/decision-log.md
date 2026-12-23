@@ -11290,3 +11290,12 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **修改**：来源页空态收为单一「添加图片」卡片 + 已有图操作区「看大图→图片优化」（直接 `setPageEditImg` 打开来源页编辑器）、删「资料库」按钮、`添加图片` 统一打开 `ActionSheet`（拍照/相册选择 · 从资料库选择（PDF / Word 提取内嵌图片 / 图片）· 从微信文件选 PDF，分派 `addBoardPages` / `setPickerForBoard(true)+setPicker(true)` / `addBoardPagesFromPdf`）；题号提取删除两个来源按钮与说明；新增 `src/components/ui/framed-input.tsx` `FramedInput`（外壳边框/圆角/高度/内边距/overflow hidden/垂直居中；内层原生 Input 不写 height/lineHeight），题号提取与序号快选统一改用，页面不再直接引入原生 Input；保留 `value` / `flushSync` / 条件 focus / `kb.reveal` / `adjustPosition={false}` / `cursorSpacing={24}`。
 - **门禁**：新增 `M218`（A1 来源入口 / A2 共享输入 / B1 旧门禁同步 / C1 文档）；修订 `M60`（A1/A4）、`M128`（A4）、`M216`（A4/B1）。
 - **边界**：无后端/库表/迁移/判定层/像素引擎改动；自动分题「看大图」保留；⚠️ 未真机、未 push。报告 `docs/reports/D-307-题答分传来源入口收口与通用带框输入框-20261223.md`。
+
+## D-308（2026-12-23）：共享弹层壳 BottomSheet / ModalDialog + 弹层收口与输入框统一（P-147）
+
+- **触发**：按《模块化差距排查分析报告-20261223》整改顺序第 1 项实施，执行中按「基准侧核对」保留差异化特性。
+- **新增**：`src/components/ui/bottom-sheet.tsx`（遮罩 + 底部面板 + `16 + getSafeAreaInsets().bottom` + `stopPropagation` + zIndex 默认 200 / 可 300 + maxHeight/className 可配）；`src/components/ui/modal-dialog.tsx`（居中遮罩 + 卡片 + `stopPropagation`，zIndex 200）。
+- **组件**：`action-sheet` 改基于 BottomSheet（增 icon / onSelect / children / titleClassName / maxHeight；onPick 兼容旧调用）；`subject-picker-sheet` 改基于 BottomSheet 并增 `variant='check' | 'badge'`、title / titleClassName / clearLabel（资料库高亮打勾 与 首页/复习本胶囊行并列保留）；`folder-picker-sheet` 改基于 BottomSheet（保留 zIndex 300 与排除子树）；`rename-dialog` / `batch-rename-dialog` 改 ModalDialog + `FramedInput`；`filter-header` 搜索框改 `FramedInput`（透明壳保留 bg-muted 胶囊 + 清空/onClear）。
+- **页面**：首页/复习本删除两段内联「更多操作 / 选择分类」弹层，首页改 `ActionSheet`（children=图片动作网格、titleClassName=text-sm、保留加入/移出复习本分支）与 `SubjectPickerSheet variant="badge"`；复习本改 `ActionSheet`（maxHeight=80vh、保留「暂停这题（保留排程）」、danger 删除）与 `SubjectPickerSheet variant="badge"`。
+- **门禁**：新增 `M219`（A1 共享壳 / A2 页面差异保留 / A3 输入框 / B1 旧门禁同步 / C1 文档）；修订 `M103 C2`（安全区归 BottomSheet、页面不得回写内联壳）、`M188 A4/A5`（BottomSheet + SubjectPickerSheet 转共享）、`M124 C2`（D-240 注释撑爆 80 字符窗口的既存正则修复，语义不变）。
+- **边界**：无后端/接口/库表/DDL/判定层/像素引擎改动；detail OCR / material / pdf / batch-process / image-editor 的壳迁移不在本轮；未真机、未提交、未 push。报告 `docs/reports/D-308-共享弹层壳与弹层输入框收口-20261223.md`。

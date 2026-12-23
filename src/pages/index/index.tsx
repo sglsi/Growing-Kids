@@ -2,7 +2,6 @@ import { View, Text, ScrollView, Image } from '@tarojs/components'
 import Taro, { useDidShow, useDidHide } from '@tarojs/taro'
 import { useState, useRef, useEffect } from 'react'
 import { Trash2, BookmarkPlus, BookmarkMinus, CircleUser, Crop, Wand, Sparkles, Tag, Camera, CircleAlert } from 'lucide-react-taro'
-import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
@@ -14,6 +13,8 @@ import ReviewItemCard from '@/components/review-item-card'
 import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import AnswerSheet from '@/components/answer-sheet'
 import { ActionBtn, BottomActionBar, EmptyCard } from '@/components/filter-header'
+import ActionSheet from '@/components/action-sheet'
+import SubjectPickerSheet from '@/components/subject-picker-sheet'
 import SubjectBadge from '@/components/subject-badge'
 import SelectionBar from '@/components/selection-bar'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
@@ -34,8 +35,6 @@ import PolicyConsent from '@/components/policy-consent'
 import { BUILD_META } from '@/build-meta'
 import { BRAND_TEXT, BRAND_FOREGROUND, DANGER, INK, INK_FAINT } from '@/lib/theme'
 import { hideLoadingSafe } from '@/lib/loading'
-// D-144：底部抽屉最后一个操作项要让开 iOS 安全区（安卓恒 0）
-import { getSafeAreaInsets } from '@/lib/safe-area'
 import { useFontScaleClass } from '@/services/font-scale'
 
 /** 未选年级提示的关闭状态（本机记住，关掉后不再出现；P-005 决策 8） */
@@ -1428,88 +1427,56 @@ export default function IndexPage() {
         </BottomActionBar>
       )}
 
-      {/* 改分类弹层 */}
-      {pickerItem && (
-        <View className="z-50" style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.4)' }} onClick={closePicker}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '70vh', paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
-            <Text className="block text-sm font-semibold text-foreground mb-3">选择分类</Text>
-            <View className="overflow-y-auto">
-              {subjects.map((s) => (
-                <View key={s.id} className="mb-2">
-                  <SubjectBadge name={s.name} color={s.color} showArrow onClick={() => applySubject(s)} />
+      {/* 改分类弹层（D-308：改走共享 SubjectPickerSheet badge 形态，保留胶囊行 + 底部清除 + 取消） */}
+      <SubjectPickerSheet
+        visible={!!pickerItem}
+        title="选择分类"
+        titleClassName="text-sm"
+        variant="badge"
+        subjects={subjects}
+        onCancel={closePicker}
+        onSelect={(id) => {
+          if (id == null) { void applySubject(null); return }
+          const s = subjects.find((x) => x.id === id)
+          if (s) void applySubject(s)
+        }}
+      />
+
+      {/* 「更多操作」弹层（#3；D-308：改走共享 ActionSheet，保留图片动作网格与各项差异） */}
+      {moreItem && (
+        <ActionSheet
+          title={moreItem.kind === 'image' ? '编辑这张图片' : '更多操作'}
+          titleClassName="text-sm"
+          items={[
+            {
+              label: moreItem.kind === 'image' ? '编辑这张图片' : '编辑题面图',
+              icon: <Crop size={18} color={INK} />,
+              onSelect: handleMoreEdit,
+            },
+            { label: '修改分类', icon: <Tag size={18} color={INK} />, onSelect: handleMoreSubject },
+            moreItem.in_review_book
+              ? { label: '移出复习本', icon: <BookmarkMinus size={18} color={INK} />, onSelect: handleMoreRemoveReview }
+              : { label: '加入复习本', icon: <BookmarkPlus size={18} color={INK} />, onSelect: handleMoreReview },
+            { label: '删除', icon: <Trash2 size={18} color={DANGER} />, onSelect: handleMoreDelete },
+          ]}
+          onCancel={closeMore}
+        >
+          {moreItem.kind === 'image' && (
+            <View className="flex flex-row flex-wrap gap-3 mb-4">
+              {IMAGE_ACTIONS.map(({ action, label, icon: Icon }) => (
+                <View
+                  key={action}
+                  className="flex flex-col items-center justify-center rounded-xl border border-border"
+                  style={{ width: '22%', paddingTop: 10, paddingBottom: 10 }}
+                  onClick={() => openEditor(moreItem, action)}
+                >
+                  <Icon size={20} color={INK} />
+                  <Text className="block text-xs text-foreground mt-1">{label}</Text>
                 </View>
               ))}
-              <View className="flex flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 py-3 mb-2" onClick={() => applySubject(null)}>
-                <Text className="block text-sm text-muted-foreground">未分类 / 清除</Text>
-              </View>
             </View>
-            <View className="mt-2">
-              <Button variant="outline" className="w-full h-11 rounded-xl" onClick={closePicker}>
-                <Text className="block text-sm">取消</Text>
-              </Button>
-            </View>
-          </View>
-        </View>
-      )}
-
-      {/* 「更多操作」弹层（#3） */}
-      {moreItem && (
-        <View className="z-50" style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.4)' }} onClick={closeMore}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
-            <Text className="block text-sm font-semibold text-foreground mb-3">
-              {moreItem.kind === 'image' ? '编辑这张图片' : '更多操作'}
-            </Text>
-
-            {moreItem.kind === 'image' && (
-              <View className="flex flex-row flex-wrap gap-3 mb-4">
-                {IMAGE_ACTIONS.map(({ action, label, icon: Icon }) => (
-                  <View
-                    key={action}
-                    className="flex flex-col items-center justify-center rounded-xl border border-border"
-                    style={{ width: '22%', paddingTop: 10, paddingBottom: 10 }}
-                    onClick={() => openEditor(moreItem, action)}
-                  >
-                    <Icon size={20} color={INK} />
-                    <Text className="block text-xs text-foreground mt-1">{label}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-
-            {/* 「编辑」：打开该条目的图片（可裁剪/旋转/灰度/高清/去手写）。
-                思傅 2026-10-21：此前的编辑入口在重构中丢失，需保留。 */}
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreEdit}>
-              <Crop size={18} color={INK} />
-              <Text className="block text-sm text-foreground">
-                {moreItem.kind === 'image' ? '编辑这张图片' : '编辑题面图'}
-              </Text>
-            </View>
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreSubject}>
-              <Tag size={18} color={INK} />
-              <Text className="block text-sm text-foreground">修改分类</Text>
-            </View>
-            {moreItem.in_review_book ? (
-              <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreRemoveReview}>
-                <BookmarkMinus size={18} color={INK} />
-                <Text className="block text-sm text-foreground">移出复习本</Text>
-              </View>
-            ) : (
-              <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreReview}>
-                <BookmarkPlus size={18} color={INK} />
-                <Text className="block text-sm text-foreground">加入复习本</Text>
-              </View>
-            )}
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreDelete}>
-              <Trash2 size={18} color={DANGER} />
-              <Text className="block text-sm text-foreground">删除</Text>
-            </View>
-            <View className="mt-2">
-              <Button variant="outline" className="w-full h-11 rounded-xl" onClick={closeMore}>
-                <Text className="block text-sm">取消</Text>
-              </Button>
-            </View>
-          </View>
-        </View>
+          )}
+        </ActionSheet>
       )}
 
       {/* 图片编辑器（复用；不显示「保存图片」按钮，点「保存并替换原图」才把结果替换原条目） */}

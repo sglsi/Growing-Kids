@@ -256,7 +256,8 @@ m.test('C2 符号栏：页签按标签定位不跳页，插入后先落字再记
   c.ok(!/PAGES\[page\]/.test(s), '⛔ 不得再按下标取页内容（动态页签会跳页）')
   c.ok(/pages\.find\(\(g\) => g\.label === pageKey\) \|\| pages\[0\]/.test(s), '当前页按标签解析，找不到退回第一页')
   c.ok(/const fav = rankSymbolUsage\(usage\)/.test(s), '「我常用」由频次排序生成')
-  c.ok(/fav\.length[\s\S]{0,80}\{ label: '我常用'/.test(s), '够阈值才插入「我常用」页签（否则完全同旧版）')
+  // D-240 在 fav.length 与「我常用」菜单之间加了一段说明注释，放宽跨注释窗口（语义不变）
+  c.ok(/fav\.length[\s\S]{0,300}\{?\s*label: '我常用'/.test(s), '够阈值才插入「我常用」页签（否则完全同旧版）')
   c.ok(/const handleInsert = \(c: Chip\) => \{\s*onInsert\(c\.insert\)\s*setUsage\(recordSymbolUse\(c\.label, c\.insert\)\)/.test(s),
     '🔴 必须先 onInsert 再记频次：光标庇护所的时序不能被改写')
   c.ok(/readSymbolUsage\(\)/.test(s), '挂载时读本机频次（不联网、不进数据库）')

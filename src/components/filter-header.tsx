@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { View, Text, ScrollView, Input } from '@tarojs/components'
+import { View, Text, ScrollView } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { Card } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/feedback/empty-state'
+import { FramedInput } from '@/components/ui/framed-input'
 import { getSubjectColor } from '@/types'
 import type { Subject } from '@/types'
 import type { HelpTopic } from '@/constants/help-content'
@@ -62,14 +63,17 @@ export default function FilterHeader({
       <View className="px-4 pt-2">
         <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 h-9">
           <View className="block text-xs text-muted-foreground" onClick={() => onSearch?.()}>🔍</View>
-          <Input
-            className="flex-1 text-sm bg-transparent"
+          {/* D-308：搜索输入改走共享 FramedInput，只关掉自带边框/底色/内边距以保留 bg-muted 胶囊外观 */}
+          <FramedInput
+            fontSize={14}
+            height={34}
             value={keyword}
             placeholder={placeholder}
             placeholderClass="text-muted-foreground"
             confirmType="search"
-            onInput={(e) => onKeywordChange(e.detail.value)}
+            onInput={(e: any) => onKeywordChange(e.detail.value)}
             onConfirm={() => onSearch?.()}
+            style={{ flex: '1 1 0%', minWidth: 0, width: 'auto', height: 34, border: 'none', backgroundColor: 'transparent', paddingLeft: 0, paddingRight: 0 }}
           />
           {keyword ? (
             <View

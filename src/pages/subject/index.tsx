@@ -21,6 +21,7 @@ import RenameDialog from '@/components/rename-dialog'
 import BatchRenameDialog from '@/components/batch-rename-dialog'
 import FolderPickerSheet from '@/components/folder-picker-sheet'
 import ActionSheet, { type ActionSheetItem } from '@/components/action-sheet'
+import SubjectPickerSheet from '@/components/subject-picker-sheet'
 import { Input } from '@/components/ui/input'
 // D-274 / GK-SRS-26：与资料库共用同一份目录树纯函数（面包屑 / 子文件夹 / 选择器）
 import { folderPathOf, childFolders } from '@/lib/folder-tree'
@@ -42,8 +43,6 @@ import { DANGER, INK, BRAND, BRAND_TEXT, BRAND_FOREGROUND, INK_FAINT } from '@/l
 import { formatDate, formatTime } from '@/types'
 import { stageLabel } from '@/constants/labels'
 import { hideLoadingSafe } from '@/lib/loading'
-// D-144：底部抽屉最后一个操作项要让开 iOS 安全区（安卓恒 0）
-import { getSafeAreaInsets } from '@/lib/safe-area'
 import { askImportIntent, routeImportIntent } from '@/utils/import-intent'
 import { useFontScaleClass } from '@/services/font-scale'
 
@@ -1880,85 +1879,56 @@ export default function SubjectPage() {
       />
 
       {/* 「更多操作」弹层（思傅 2026-10-23：复习本条目「…」——与首页同一套，
-          移出复习本替代加入；zIndex 200 压过底部悬浮条与固定头） */}
+          移出复习本替代加入；D-308：改走共享 ActionSheet，保留「暂停这题（保留排程）」与 80vh 上限） */}
       {moreItem && (
-        <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }} onClick={closeMore}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '80vh', paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
-            <Text className="block text-base font-semibold text-foreground mb-3">
-              {moreItem.kind === 'image' ? '编辑这张图片' : '更多操作'}
-            </Text>
-
-            {moreItem.kind === 'image' && (
-              <View className="flex flex-row flex-wrap gap-3 mb-4">
-                {IMAGE_ACTIONS.map(({ action, label, icon: Icon }) => (
-                  <View
-                    key={action}
-                    className="flex flex-col items-center justify-center rounded-xl border border-border"
-                    style={{ width: '22%', paddingTop: 10, paddingBottom: 10 }}
-                    onClick={() => { openEditor(moreItem, action); closeMore() }}
-                  >
-                    <Icon size={20} color={INK} />
-                    <Text className="block text-xs text-foreground mt-1">{label}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreEdit}>
-              <Crop size={18} color={INK} />
-              <Text className="block text-sm text-foreground">
-                {moreItem.kind === 'image' ? '编辑这张图片' : '编辑题面图'}
-              </Text>
-            </View>
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreSubject}>
-              <Tag size={18} color={INK} />
-              <Text className="block text-sm text-foreground">修改分类</Text>
-            </View>
-            {/* P-034 §3.1：暂停（排程保留、可恢复）与移出（清排程）是两件事，分开呈现 */}
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMorePause}>
-              <CirclePause size={18} color={INK} />
-              <Text className="block text-sm text-foreground">暂停这题（保留排程）</Text>
-            </View>
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreRemoveReview}>
-              <BookmarkMinus size={18} color={INK} />
-              <Text className="block text-sm text-foreground">移出复习本</Text>
-            </View>
-            <View className="flex flex-row items-center gap-3 rounded-xl border border-border px-3 py-3 mb-2" onClick={handleMoreDelete}>
-              <Trash2 size={18} color={DANGER} />
-              <Text className="block text-sm text-destructive">删除</Text>
-            </View>
-            <View className="mt-2">
-              <Button variant="outline" className="w-full h-11 rounded-xl" onClick={closeMore}>
-                <Text className="block text-sm">取消</Text>
-              </Button>
-            </View>
-          </View>
-        </View>
-      )}
-
-      {/* 学科选择弹层（「…」→ 修改分类） */}
-      {pickerItem && (
-        <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)' }} onClick={closePicker}>
-          <View className="bg-background rounded-t-2xl p-4" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '70vh', paddingBottom: 16 + getSafeAreaInsets().bottom }} onClick={(e) => e.stopPropagation?.()}>
-            <Text className="block text-base font-semibold text-foreground mb-3">选择分类</Text>
-            <View className="overflow-y-auto">
-              {subjects.map((s) => (
-                <View key={s.id} className="mb-2">
-                  <SubjectBadge name={s.name} color={s.color} showArrow onClick={() => applySubject(s)} />
+        <ActionSheet
+          title={moreItem.kind === 'image' ? '编辑这张图片' : '更多操作'}
+          maxHeight="80vh"
+          items={[
+            {
+              label: moreItem.kind === 'image' ? '编辑这张图片' : '编辑题面图',
+              icon: <Crop size={18} color={INK} />,
+              onSelect: handleMoreEdit,
+            },
+            { label: '修改分类', icon: <Tag size={18} color={INK} />, onSelect: handleMoreSubject },
+            /* P-034 §3.1：暂停（排程保留、可恢复）与移出（清排程）是两件事，分开呈现 */
+            { label: '暂停这题（保留排程）', icon: <CirclePause size={18} color={INK} />, onSelect: handleMorePause },
+            { label: '移出复习本', icon: <BookmarkMinus size={18} color={INK} />, onSelect: handleMoreRemoveReview },
+            { label: '删除', danger: true, icon: <Trash2 size={18} color={DANGER} />, onSelect: handleMoreDelete },
+          ]}
+          onCancel={closeMore}
+        >
+          {moreItem.kind === 'image' && (
+            <View className="flex flex-row flex-wrap gap-3 mb-4">
+              {IMAGE_ACTIONS.map(({ action, label, icon: Icon }) => (
+                <View
+                  key={action}
+                  className="flex flex-col items-center justify-center rounded-xl border border-border"
+                  style={{ width: '22%', paddingTop: 10, paddingBottom: 10 }}
+                  onClick={() => { openEditor(moreItem, action); closeMore() }}
+                >
+                  <Icon size={20} color={INK} />
+                  <Text className="block text-xs text-foreground mt-1">{label}</Text>
                 </View>
               ))}
-              <View className="flex flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 py-3 mb-2" onClick={() => applySubject(null)}>
-                <Text className="block text-sm text-muted-foreground">未分类 / 清除</Text>
-              </View>
             </View>
-            <View className="mt-2">
-              <Button variant="outline" className="w-full h-11 rounded-xl" onClick={closePicker}>
-                <Text className="block text-sm">取消</Text>
-              </Button>
-            </View>
-          </View>
-        </View>
+          )}
+        </ActionSheet>
       )}
+
+      {/* 学科选择弹层（「…」→ 修改分类；D-308：改走共享 SubjectPickerSheet badge 形态） */}
+      <SubjectPickerSheet
+        visible={!!pickerItem}
+        title="选择分类"
+        variant="badge"
+        subjects={subjects}
+        onCancel={closePicker}
+        onSelect={(id) => {
+          if (id == null) { void applySubject(null); return }
+          const s = subjects.find((x) => x.id === id)
+          if (s) void applySubject(s)
+        }}
+      />
 
       {savingEdit ? (
         <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 300 }} />
