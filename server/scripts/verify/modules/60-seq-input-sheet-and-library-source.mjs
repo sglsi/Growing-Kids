@@ -31,12 +31,11 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   const cardStart = s.indexOf('D-303：按题号提取 ——')
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
-  c.ok(/<Input[\s\S]{0,900}value=\{seqInput\}/.test(card), '原生输入须在「题号提取」卡片内（唯一打字处）')
+  c.ok(/<FramedInput[\s\S]{0,1200}value=\{seqInput\}/.test(card), 'D-307：题号输入走共享 FramedInput，且在「题号提取」卡片内（唯一打字处）')
   c.ok(/placeholder="输入题号/.test(card), '输入框须自带占位说明')
   c.ok(!/scrollTo\(0\)/.test(card), 'D-130：不再「跳回页顶再输入」，输入框就在本卡')
   c.ok(/id="seq-inline-input"/.test(card), '须有稳定的容器 id 供键盘避让测量（量容器不量原生 input）')
-  c.ok(!/<Input[\s\S]{0,120}alwaysEmbed/.test(card), 'D-305：题号输入不得再用 alwaysEmbed（占位与输入文字会脱离边框）')
-  c.ok(/overflow: 'hidden'/.test(card), 'D-305：输入容器须 overflow:hidden（占位/文字不溢出框外）')
+  c.ok(!/alwaysEmbed/.test(s), 'D-307：页面与共享输入均不得使用 alwaysEmbed（同层渲染文字会脱离边框）')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
     '聚焦时须调 kb.reveal，把输入框滚到键盘上方')
   c.ok(/onClick=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
@@ -46,19 +45,21 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   c.ok(!/defaultValue\s*=/.test(s), '不许下发 defaultValue 属性（会覆盖原生当前文本、光标甩末尾）')
   const pagesAt = s.indexOf('>来源页<')
   c.ok(pagesAt > 0 && cardStart > pagesAt, '「题号提取」卡片须在来源页之后（打字时原图仍在上方可见）')
-  // D-305：来源页空态的两个来源（拍照/相册 与 从资料库选择）须并列、同款式
+  // D-307：来源页只有一个统一入口「添加图片」，点开菜单承接拍照/相册 与 从资料库选择 两条路径
   const emptyStart = s.indexOf('{!curPage ? (')
   const emptyEnd = s.indexOf(') : (', emptyStart)
   c.ok(emptyStart > 0 && emptyEnd > emptyStart, '须能找到来源页空态分支')
   const empty = s.slice(emptyStart, emptyEnd)
-  c.ok((empty.match(/flex-1 h-36 rounded-xl/g) || []).length === 2,
-    'D-305：来源页空态须两块同尺寸并列卡片（拍照/相册 与 从资料库选择）')
-  c.ok(/<Camera size=\{32\}/.test(empty) && /<FileText size=\{32\}/.test(empty),
-    'D-305：两块来源各带同规格图标，视觉权重相同')
+  c.ok((empty.match(/w-full h-36 rounded-xl/g) || []).length === 1,
+    'D-307：来源页空态只保留一个「添加图片」卡片（两条来源收进同一菜单，不再并排两块）')
+  c.ok(/onClick=\{\(\) => setAddSourceSheet\(true\)\}/.test(empty), 'D-307：空态卡片点击打开「添加图片」菜单')
+  c.ok(/添加图片/.test(empty), 'D-307：入口文案统一为「添加图片」')
   c.ok(!/mt-2 rounded-lg border border-border px-3 py-1/.test(empty),
     'D-305：不得再把「从资料库选择文件」做成嵌在拍照框里的小按钮')
-  c.ok(/点击拍照 \/ 相册选择/.test(empty) && /从资料库选择文件/.test(empty),
-    'D-305：两块来源文案各自明确')
+  c.ok(!/从资料库选择文件/.test(empty), 'D-307：旧的并列来源卡片文案须已收口')
+  c.ok(/<ActionSheet[\s\S]{0,500}拍照 \/ 相册选择[\s\S]{0,400}从资料库选择/.test(s),
+    'D-307：添加图片菜单须包含拍照/相册 与 从资料库选择 两条路径')
+  c.ok(/from '@\/components\/action-sheet'/.test(s), 'D-307：复用页内 ActionSheet（不用原生 showActionSheet）')
 })
 
 m.test('A2 输入光标纪律：同步上抛 + flushSync + 丢非字符串回抛', (c) => {
@@ -109,7 +110,9 @@ m.test('A4 错题提取从资料库选文件：PDF 出页图 / 图片直用 / �
   c.ok(/pickerForBoard \? '从资料库选择来源文件' : '从资料库选择文档'/.test(s), '同一弹窗按场景切换标题')
   c.ok(/if \(pickerForBoard\) void addBoardPagesFromLibraryDoc\(d\)/.test(s), '选中后须按场景分派到错题提取')
   const entries = (s.match(/setPickerForBoard\(true\); setPicker\(true\)/g) || []).length
-  c.ok(entries >= 3, `错题提取入口须能从多处打开资料库（实际 ${entries} 处，至少 3 处）`)
+  c.ok(entries >= 1, `D-307：来源页「添加图片」菜单须能打开资料库（实际 ${entries} 处）`)
+  c.ok(!/从资料库选择<\/Text>/.test(s) && !/从 PDF 取页图<\/Text>/.test(s),
+    'D-307：题号提取不再重复放从 PDF 取页图 / 从资料库选择两个来源输入入口')
 })
 
 export default m

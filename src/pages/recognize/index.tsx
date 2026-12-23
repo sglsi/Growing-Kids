@@ -1,17 +1,16 @@
-// 例外说明：「序号快选」那个输入框外面已经套了自绘胶囊容器（h-9 rounded-xl border border-border），
-// 而 ui/input 内建 h-10 + border + px-3，套进去会变成双层边框、高度也对不上。
-// 该处只需要一个无装饰的原生输入体，故保留 Taro 原生 Input。
-// eslint-disable-next-line no-restricted-syntax
-import { View, Text, ScrollView, Input, Image as TaroImage, Picker } from '@tarojs/components'
+// D-307：输入框统一走 @/components/ui/framed-input（外壳 + 原生输入单一实现，⛔ 页面不再手写外壳 + 原生 Input）。
+import { View, Text, ScrollView, Image as TaroImage, Picker } from '@tarojs/components'
 import { flushSync } from '@tarojs/react'
 import Taro from '@tarojs/taro'
 import { useState, useEffect, useRef } from 'react'
-import { Crop, Wand, Sparkles, Camera, FileText } from 'lucide-react-taro'
+import { Crop, Wand, Sparkles, Camera } from 'lucide-react-taro'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { HelpEntry, InlineHelpLink } from '@/components/help-entry'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
+import { FramedInput } from '@/components/ui/framed-input'
+import ActionSheet from '@/components/action-sheet'
 import SegmentedTabs from '@/components/segmented-tabs'
 import ImageEditor from '@/components/image-editor'
 import MaterialPicker from '@/components/material-picker'
@@ -425,6 +424,8 @@ export default function RecognizePage() {
   const [wordBatch, setWordBatch] = useState<{ doc: LibraryDoc; total: number; next: number } | null>(null)
   // 来源页点开大图 → 编辑器（思傅 2026-10-21：来源页同样「点图片 = 打开并编辑」）
   const [pageEditImg, setPageEditImg] = useState<{ pageIdx: number; url: string } | null>(null)
+  /** D-307：来源页「添加图片」统一入口菜单（拍照/相册 · 资料库 · 微信文件选 PDF） */
+  const [addSourceSheet, setAddSourceSheet] = useState(false)
   /** D-125：保存成功后 state 会清空，但「另存 Word」还要用到这批识别结果 */
   const savedDraftsRef = useRef<Draft[] | null>(null)
   const boardIdRef = useRef(0)
@@ -3395,27 +3396,17 @@ export default function RecognizePage() {
               </View>
               {!curPage ? (
                 <>
-                  {/* D-305（思傅 12-22）：拍照/相册 与 从资料库选择 是两个并列来源，同款式并排摆放；
-                      不再把「从资料库选择文件」当小按钮塞进拍照框里（那会让用户以为只有一种方式）。 */}
-                  <View className="flex flex-row gap-3">
-                    <View
-                      className="flex-1 h-36 rounded-xl flex flex-col items-center justify-center"
-                      style={{ backgroundColor: 'var(--brand-soft)', border: '1.5px solid var(--brand-line)' }}
-                      onClick={() => void addBoardPages()}
-                    >
-                      <Camera size={32} color={BRAND_TEXT} />
-                      <Text className="block text-sm font-medium mt-2" style={{ color: BRAND_TEXT }}>点击拍照 / 相册选择</Text>
-                      <Text className="block text-sm text-muted-foreground mt-1">支持一次多选</Text>
-                    </View>
-                    <View
-                      className="flex-1 h-36 rounded-xl flex flex-col items-center justify-center"
-                      style={{ backgroundColor: 'var(--brand-soft)', border: '1.5px solid var(--brand-line)' }}
-                      onClick={() => { setPickerForBoard(true); setPicker(true) }}
-                    >
-                      <FileText size={32} color={BRAND_TEXT} />
-                      <Text className="block text-sm font-medium mt-2" style={{ color: BRAND_TEXT }}>从资料库选择文件</Text>
-                      <Text className="block text-sm text-muted-foreground mt-1">PDF / Word / 图片</Text>
-                    </View>
+                  {/* D-307（思傅 12-23）：来源页只保留一个统一入口「添加图片」，点开菜单承接
+                      拍照/相册 与 从资料库选择（以及微信文件选 PDF）两条并列路径；
+                      ⛔ 不再在来源页外面单列「添加图片 / 资料库」两个按钮，也不在题号提取里再放一遍输入入口。 */}
+                  <View
+                    className="w-full h-36 rounded-xl flex flex-col items-center justify-center"
+                    style={{ backgroundColor: 'var(--brand-soft)', border: '1.5px solid var(--brand-line)' }}
+                    onClick={() => setAddSourceSheet(true)}
+                  >
+                    <Camera size={32} color={BRAND_TEXT} />
+                    <Text className="block text-sm font-medium mt-2" style={{ color: BRAND_TEXT }}>添加图片</Text>
+                    <Text className="block text-sm text-muted-foreground mt-1 text-center px-4">拍照 / 相册 · 从资料库（PDF / Word / 图片）</Text>
                   </View>
                   <Text className="block text-sm text-muted-foreground text-center mt-2">
                     支持一次多选，再从图里逐题框选题目与答案区域
@@ -3491,25 +3482,21 @@ export default function RecognizePage() {
                   <View className="flex flex-row items-center justify-between mt-2">
                     <Text className="block text-sm text-muted-foreground">点图片可编辑 · 共 {boardPages.length} 页</Text>
                     <View className="flex flex-row items-center gap-3">
+                      {/* D-307：原「看大图」改为「图片优化」——打开来源页全功能编辑器（裁剪 / 旋转 / 灰度 / 高清） */}
                       <View
                         className="rounded-lg border border-border px-2 py-1"
-                        onClick={() => Taro.previewImage({ urls: boardPages.map((p) => p.url), current: curPage.url })}
+                        onClick={() => setPageEditImg({ pageIdx: activePage, url: curPage.url })}
                       >
-                        <Text className="block text-sm text-primary">看大图</Text>
+                        <Text className="block text-sm text-primary">图片优化</Text>
                       </View>
                       {curPage.ocr === 'error' ? (
                         <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => void retryPageOcr(activePage)}>
                           重新识别本页
                         </View>
                       ) : null}
-                      <View className="rounded-lg border border-border px-2 py-1" onClick={() => void addBoardPages()}>
+                      {/* D-307：原「添加图片」「资料库」两个按钮合并为一个「添加图片」入口（菜单含两条路径） */}
+                      <View className="rounded-lg border border-border px-2 py-1" onClick={() => setAddSourceSheet(true)}>
                         <Text className="block text-sm text-primary">添加图片</Text>
-                      </View>
-                      <View
-                        className="rounded-lg border border-border px-2 py-1"
-                        onClick={() => { setPickerForBoard(true); setPicker(true) }}
-                      >
-                        <Text className="block text-sm text-primary">资料库</Text>
                       </View>
                     </View>
                   </View>
@@ -3549,49 +3536,29 @@ export default function RecognizePage() {
               <Text className="block text-sm text-muted-foreground mb-2">
                 输入题号后点「定位」，系统会自动识别本页文字并算出每题候选框；定位结果点「存入区域」按题号写入下方区域看板（题目区 + 可选答案区）；定位不到的题可在看板「＋ 手动加题」手工框
               </Text>
-              <View className="flex flex-row items-center gap-2 mb-2">
-                <View className="px-3 py-1 rounded-lg border border-border" onClick={() => void addBoardPagesFromPdf()}>
-                  <Text className="block text-sm text-primary">从 PDF 取页图</Text>
-                </View>
-                <View
-                  className="px-3 py-1 rounded-lg border border-border"
-                  onClick={() => { setPickerForBoard(true); setPicker(true) }}
-                >
-                  <Text className="block text-sm text-primary">从资料库选择</Text>
-                </View>
-              </View>
-              <Text className="block text-sm text-muted-foreground mb-3">
-                资料库里 PDF 生成页图、Word 提取内嵌图片（点上方「＋」续加）、图片直接作来源页；TXT 没有页图
-              </Text>
-              <View
+              {/* D-307：原「从 PDF 取页图 / 从资料库选择」两个按钮已移除——来源输入统一收口到上方「来源页 → 添加图片」，
+                  题号提取只负责按题号定位与存入区域，不再重复要一次资料。 */}
+              {/* D-307：输入框统一走共享组件 FramedInput（外壳 + 原生输入单一实现，内层不写死高度/行高，
+                  文字稳定落在框内）；键盘避让仍由 kb.reveal('#seq-inline-input') 负责（D-132）。 */}
+              <FramedInput
                 id="seq-inline-input"
                 className="mb-3"
-                style={{
-                  width: '100%', height: 44, borderRadius: 12,
-                  border: `1px solid ${BRAND}`, backgroundColor: '#fff',
-                  display: 'flex', flexDirection: 'row', alignItems: 'center',
-                  paddingLeft: 12, paddingRight: 12, boxSizing: 'border-box',
-                  overflow: 'hidden',
-                }}
+                height={44}
+                radius={12}
+                borderColor={BRAND}
+                fontSize={16}
                 onClick={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
-              >
-                {/* D-305（思傅 12-22）：去掉 alwaysEmbed —— 同层渲染下原生输入框的占位文案与正在输入的文字
-                    会脱离边框落到框外（真机复现）。改回与其它输入框一致的原生渲染，显式宽高 + overflow:hidden，
-                    让占位与输入文字稳定落在框内；键盘避让仍由 kb.reveal('#seq-inline-input') 负责（D-132）。 */}
-                <Input
-                  {...(seqTopFocus ? { focus: true } : {})}
-                  adjustPosition={false}
-                  cursorSpacing={24}
-                  style={{ display: 'block', width: '100%', height: 42, minHeight: 42, fontSize: 16, lineHeight: '42px', padding: 0, margin: 0, color: INK, backgroundColor: 'transparent' }}
-                  value={seqInput}
-                  placeholder="输入题号：如 3,5,8-12 或分节 一6,二5"
-                  placeholderClass="text-muted-foreground"
-                  onInput={handleSeqInput}
-                  onFocus={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
-                  onBlur={() => setSeqTopFocus(false)}
-                  onConfirm={() => void handleLocateBySeq()}
-                />
-              </View>
+                {...(seqTopFocus ? { focus: true } : {})}
+                adjustPosition={false}
+                cursorSpacing={24}
+                value={seqInput}
+                placeholder="输入题号：如 3,5,8-12 或分节 一6,二5"
+                placeholderClass="text-muted-foreground"
+                onInput={handleSeqInput}
+                onFocus={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
+                onBlur={() => setSeqTopFocus(false)}
+                onConfirm={() => void handleLocateBySeq()}
+              />
               {seqInput ? (
                 <Text className="block text-sm mb-2" style={{ color: BRAND_TEXT }}>当前题号：{seqInput}</Text>
               ) : null}
@@ -3920,28 +3887,23 @@ export default function RecognizePage() {
 
             {/* #109 序号快选：题号 = 列表显示顺序「第 N 题」，支持 3,5,8-12 */}
             <View className="flex flex-row items-center gap-2 mb-3" style={{ flexWrap: 'wrap' }}>
-              {/* 同「按题号提取」：原生 input 默认宽度按整行解析，必须显式约束，否则文字压到右侧按钮上 */}
+              {/* D-307：同「题号提取」→ 共用 FramedInput，不再页面内手写胶囊外壳 + 原生 Input */}
               {/* D-132：同一类键盘遮挡（这里在 ScrollView 更下方）。原生 adjustPosition
                   只推页面、推不动 ScrollView，统一接 kb.reveal。 */}
-              <View
+              <FramedInput
                 id="seq-quick-input"
-                style={{
-                  flex: '1 1 120px', minWidth: 0, height: 36, borderRadius: 12,
-                  border: '1px solid #ece8e0', backgroundColor: '#fff',
-                  display: 'flex', flexDirection: 'row', alignItems: 'center',
-                  paddingLeft: 12, paddingRight: 12, overflow: 'hidden',
-                }}
-              >
-                <Input
-                  style={{ width: '100%', height: 34, minHeight: 34, fontSize: 14, lineHeight: '34px', padding: 0, margin: 0, color: INK }}
-                  value={seqInput}
-                  placeholder="如 3,5,8-12"
-                  placeholderClass="text-muted-foreground"
-                  onInput={(e) => setSeqInput(e.detail.value)}
-                  onFocus={() => kb.reveal('#seq-quick-input')}
-                  onConfirm={() => applySeqSelection()}
-                />
-              </View>
+                style={{ flex: '1 1 120px', minWidth: 0, width: 'auto' }}
+                height={36}
+                radius={12}
+                borderColor="#ece8e0"
+                fontSize={14}
+                value={seqInput}
+                placeholder="如 3,5,8-12"
+                placeholderClass="text-muted-foreground"
+                onInput={(e) => setSeqInput(e.detail.value)}
+                onFocus={() => kb.reveal('#seq-quick-input')}
+                onConfirm={() => applySeqSelection()}
+              />
               <View className="h-9 px-3 rounded-xl bg-muted flex items-center justify-center" onClick={() => applySeqSelection()}>
                 <Text className="block text-xs font-medium" style={{ color: BRAND_TEXT }}>应用</Text>
               </View>
@@ -4195,6 +4157,25 @@ export default function RecognizePage() {
           else handleSelectDoc(d)
         }}
       />
+
+      {/* D-307：来源页「添加图片」统一入口 —— 拍照/相册 与 从资料库选择 是两条路径，收进同一菜单 */}
+      {addSourceSheet ? (
+        <ActionSheet
+          title="添加图片"
+          items={[
+            { label: '拍照 / 相册选择' },
+            { label: '从资料库选择（PDF / Word 提取内嵌图片 / 图片）' },
+            { label: '从微信文件选 PDF' },
+          ]}
+          onPick={(i) => {
+            setAddSourceSheet(false)
+            if (i === 0) void addBoardPages()
+            else if (i === 1) { setPickerForBoard(true); setPicker(true) }
+            else if (i === 2) void addBoardPagesFromPdf()
+          }}
+          onCancel={() => setAddSourceSheet(false)}
+        />
+      ) : null}
     </ScrollView>
   )
 }

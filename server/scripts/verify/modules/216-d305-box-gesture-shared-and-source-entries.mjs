@@ -176,30 +176,37 @@ m.test('A3 看板接线：两看板复用共享模块 + 实时框由 drag.box �
     'liveActiveBox 须按选中区域 qid/kind/index 匹配')
 })
 
-m.test('A4 recognize：来源页两入口并列同款 + 题号输入框内渲染', (c) => {
+m.test('A4 recognize：来源页入口收口（D-307）+ 题号输入框内渲染', (c) => {
   const r = code(RECOG)
   const raw = read(RECOG)
-  // 来源页空态
+  // 来源页空态：D-307 统一收口为单一「添加图片」入口（两条路径收进 ActionSheet 菜单）
   const emptyStart = raw.indexOf('{!curPage ? (')
   const emptyEnd = raw.indexOf(') : (', emptyStart)
   c.ok(emptyStart > 0 && emptyEnd > emptyStart, '须能找到来源页空态分支')
   const empty = raw.slice(emptyStart, emptyEnd)
-  c.ok((empty.match(/flex-1 h-36 rounded-xl/g) || []).length === 2, '两块来源须同尺寸并列卡片（flex-1 h-36 rounded-xl ×2）')
-  c.ok(/<Camera size=\{32\}/.test(empty) && /<FileText size=\{32\}/.test(empty), '两块来源各带同规格图标')
-  c.ok(/点击拍照 \/ 相册选择/.test(empty) && /从资料库选择文件/.test(empty), '两块入口文案各自明确')
-  c.ok(/onClick=\{\(\) => void addBoardPages\(\)\}/.test(empty), '拍照/相册卡片点击走 addBoardPages')
-  c.ok(/setPickerForBoard\(true\); setPicker\(true\)/.test(empty), '资料库卡片点击走资料库选择器')
-  c.ok(!/mt-2 rounded-lg border border-border px-3 py-1/.test(empty), '⛔ 不得再把资料库做成嵌进拍照框的小按钮')
+  c.ok((empty.match(/w-full h-36 rounded-xl/g) || []).length === 1, 'D-307：来源页空态收为单一「添加图片」入口卡片')
+  c.ok(/onClick=\{\(\) => setAddSourceSheet\(true\)\}/.test(empty), 'D-307：空态卡片点击打开统一添加图片菜单')
+  c.ok(/添加图片/.test(empty), 'D-307：来源页入口统一叫「添加图片」')
+  c.ok(/<ActionSheet[\s\S]{0,500}拍照 \/ 相册选择[\s\S]{0,400}从资料库选择/.test(raw), 'D-307：添加图片菜单须含拍照/相册 与 资料库两条路径')
+  c.ok(!/从资料库选择文件/.test(empty), 'D-307：旧的并列来源卡片须已收口')
   c.ok(!/选择作业图片/.test(empty), '旧文案「选择作业图片」须已替换')
 
-  // 题号输入
+  // 来源页已有图：看大图 → 图片优化；添加图片/资料库 合并为一个「添加图片」
+  const srcStart = raw.indexOf('{!curPage ? (')
+  const srcEnd = raw.indexOf('D-303：按题号提取 ——', srcStart)
+  const src = raw.slice(srcStart, srcEnd)
+  c.ok(/图片优化/.test(src) && !/>看大图</.test(src), 'D-307：来源页「看大图」须替换为「图片优化」')
+  c.ok(/setPageEditImg\(\{ pageIdx: activePage, url: curPage\.url \}\)/.test(src), 'D-307：图片优化打开来源页全功能编辑器')
+  c.ok(!/Taro\.previewImage\(\{ urls: boardPages/.test(raw), 'D-307：来源页不再用 previewImage 看大图')
+  c.ok(!/>资料库</.test(src), 'D-307：来源页不再单列「资料库」按钮（并入添加图片菜单）')
+  c.ok(!/>从 PDF 取页图</.test(raw) && !/>从资料库选择</.test(raw), 'D-307：题号提取不再重复放来源输入按钮')
+
+  // 题号输入：D-307 走共享 FramedInput
   const cardStart = raw.indexOf('D-303：按题号提取 ——')
   const cardEnd = raw.indexOf('D-303：区域看板', cardStart)
   const card = raw.slice(cardStart, cardEnd)
-  c.ok(/id="seq-inline-input"/.test(card), '容器 id 保留')
-  c.ok(/overflow: 'hidden'/.test(card), '容器须 overflow:hidden（占位/文字不溢出）')
-  c.ok(!/<Input[\s\S]{0,120}alwaysEmbed/.test(card), '⛔ 输入框不得再用 alwaysEmbed')
-  c.ok(/display: 'block', width: '100%', height: 42, minHeight: 42/.test(card), 'Input 须显式块级宽高（不再 flex:1）')
+  c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), 'D-307：题号输入走共享 FramedInput 且保留容器 id')
+  c.ok(!/alwaysEmbed/.test(raw), 'D-307：禁止 alwaysEmbed——同层渲染下占位/输入文字会脱离边框')
   c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), '条件 focus 保留（focus={false} 会强制失焦）')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')
   c.ok(/value=\{seqInput\}/.test(card) && !/defaultValue\s*=/.test(card), '受控 value 保留且无 defaultValue')
@@ -208,16 +215,17 @@ m.test('A4 recognize：来源页两入口并列同款 + 题号输入框内渲染
   c.ok(/placeholder="输入题号/.test(card), '占位文案保留')
   c.ok(/flushSync\(\(\) => setSeqInput\(next\)\)/.test(r), '受控上抛 flushSync 保留')
   c.ok(/当前题号：\{seqInput\}/.test(raw), '回显保留')
+  c.ok((raw.match(/<FramedInput\b/g) || []).length === 2, 'D-307：题号提取与序号快选统一用同一个 FramedInput')
 })
 
 m.test('B1 旧门禁同步：M60 / M128 / M196 / M208 / M209 / M210 / M212 / M215', (c) => {
   const mod = (f) => read(`server/scripts/verify/modules/${f}`)
   const m60 = mod('60-seq-input-sheet-and-library-source.mjs')
-  c.ok(m60.includes('D-305') && m60.includes('alwaysEmbed') && m60.includes('flex-1 h-36 rounded-xl'),
-    'M60 须同步 D-305（去 alwaysEmbed + 来源页两块并列卡片）')
+  c.ok(m60.includes('D-307') && m60.includes('FramedInput') && m60.includes('setAddSourceSheet'),
+    'M60 须同步 D-307（共享 FramedInput + 来源页统一添加入口）')
   const m128 = mod('128-p067-word-source-and-caret.mjs')
-  c.ok(m128.includes('D-305') && m128.includes('display: \'block\', width: \'100%\', height: 42, minHeight: 42') && m128.includes("overflow: 'hidden'"),
-    'M128 A4 须同步 D-305（去 alwaysEmbed + 块级宽高 + overflow hidden）')
+  c.ok(m128.includes('D-307') && m128.includes('FramedInput') && m128.includes('framed-input.tsx'),
+    'M128 A4 须同步 D-307（共享 FramedInput 框内渲染）')
   const m196 = mod('196-d282-auto-box-adjust-and-temp-crop.mjs')
   c.ok(m196.includes('BoxDragLayer') && m196.includes('useBoxDrag<') && m196.includes('D-305'),
     'M196 B3 须改盯共享手势模块与实时框')

@@ -11282,3 +11282,11 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **实现（前端删框）**：共享 `BoxDragLayer` 增可选 `onDelete`（框内右上角 24×24 `DANGER` 圆形 ×，`catchMove`+`stopPropagation`，避开手柄热区）；`AutoSplitBoard` 增 `onRemoveSegment(gi, segIndex)` 透传；`recognize` 新增 `handleAutoRemoveSegment`（多段只删该段：重算兼容 box、清旧 `segmentsCropKey` 裁图缓存、`ocrTextForSegments` 重划隐藏文字、`setAutoGroupIdx` + toast；唯一框走 `handleAutoAction('delete', gi)` 确认整题删除），`<AutoSplitBoard onRemoveSegment={handleAutoRemoveSegment}>`。
 - **门禁**：新增 `M217`（A1 题号解析 / A2 真实样张重放 / A3 后端接线 / A4 前端删除 / B1 旧门禁同步 / C1 文档闭环）；修订 `M195`/`M197`/`M198`/`M199`/`M206`（boxes-v7）与 `M207`（仅自动分题处 v7，历史报告断言保留 v6）、`M211`/`M212`（说明书版本头断言 2026-12-23）；夹具 `d306-auto-split-ppsv3.json`。
 - **边界**：无库表/迁移/判定层/像素引擎改动；不改保存/裁图口径；不宣称识别提升；⚠️ 未真机、未上传开发版、未 push。报告 `docs/reports/D-306-自动分题无效选框与手动删除选框-20261223.md`。
+
+## D-307（2026-12-23）：题答分传来源入口收口（看大图→图片优化、添加图片+资料库合并）+ 通用带框输入框 FramedInput（P-146）
+
+- **触发**：思傅 12-23 三点：① 来源页有「看大图、添加图片、资料库」，把「看大图」改为「图片优化」，「添加图片」「资料库」合并为「添加图片」（含两条路径）；② 题号提取还有「从 PDF 取页图 / 从资料库选择」，与来源页入口不一致、为什么再输入一次资料；③ 题号提取输入框打字文字不在框内，输入框应是通用能力、是否未模块化。
+- **原因**：① 来源两条路径（拍照/相册、资料库）在 D-305 被画成两块空态卡片又在已有图操作区单列三个按钮；题号提取又重复放了一套来源按钮（本地 PDF  + 资料库）；② 题号输入由页面手写「外壳 View + 原生 Input」，内层写死 `height:42, lineHeight:42px`（序号快选同样手写 34/34px），原生层不按外壳裁剪 ⇒ 文字/占位偏离边框（与 D-209 同源）。
+- **修改**：来源页空态收为单一「添加图片」卡片 + 已有图操作区「看大图→图片优化」（直接 `setPageEditImg` 打开来源页编辑器）、删「资料库」按钮、`添加图片` 统一打开 `ActionSheet`（拍照/相册选择 · 从资料库选择（PDF / Word 提取内嵌图片 / 图片）· 从微信文件选 PDF，分派 `addBoardPages` / `setPickerForBoard(true)+setPicker(true)` / `addBoardPagesFromPdf`）；题号提取删除两个来源按钮与说明；新增 `src/components/ui/framed-input.tsx` `FramedInput`（外壳边框/圆角/高度/内边距/overflow hidden/垂直居中；内层原生 Input 不写 height/lineHeight），题号提取与序号快选统一改用，页面不再直接引入原生 Input；保留 `value` / `flushSync` / 条件 focus / `kb.reveal` / `adjustPosition={false}` / `cursorSpacing={24}`。
+- **门禁**：新增 `M218`（A1 来源入口 / A2 共享输入 / B1 旧门禁同步 / C1 文档）；修订 `M60`（A1/A4）、`M128`（A4）、`M216`（A4/B1）。
+- **边界**：无后端/库表/迁移/判定层/像素引擎改动；自动分题「看大图」保留；⚠️ 未真机、未 push。报告 `docs/reports/D-307-题答分传来源入口收口与通用带框输入框-20261223.md`。

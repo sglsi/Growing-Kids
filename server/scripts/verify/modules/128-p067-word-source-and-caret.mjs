@@ -65,15 +65,14 @@ m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) 
   c.ok(/return unwrap</.test(api.slice(api.indexOf('export function fetchDocxImagePages'), api.indexOf('export function fetchDocxImagePages') + 300)), 'service 自己 unwrap，禁止调用方 .data.data')
 })
 
-m.test('A4 题号输入框：框内渲染（D-305 去 alwaysEmbed）+ 条件 focus + 光标纪律不回退', (c) => {
+m.test('A4 题号输入框：共享 FramedInput 框内渲染（D-307）+ 条件 focus + 光标纪律不回退', (c) => {
   const s = read(RECOG)
   const cardStart = s.indexOf('D-303：按题号提取 ——')
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
-  c.ok(/id="seq-inline-input"/.test(card), '容器 id 不能被改掉，键盘避让靠它量')
-  c.ok(!/<Input[\s\S]{0,120}alwaysEmbed/.test(card), 'D-305：禁止 alwaysEmbed——同层渲染下占位/输入文字会脱离边框（12-22 真机复现）')
-  c.ok(/display: 'block', width: '100%', height: 42, minHeight: 42/.test(card), 'D-305：输入框须显式块级宽高（不再 flex:1 撑高）')
-  c.ok(/overflow: 'hidden'/.test(card), 'D-305：容器须 overflow:hidden，占位与文字不溢出框外')
+  c.ok(/<FramedInput[\s\S]{0,400}id="seq-inline-input"/.test(card), 'D-307：题号输入须走共享 FramedInput 且保留容器 id')
+  c.ok(!/import \{[^}]*\bInput\b[^}]*\} from '@tarojs\/components'/.test(s), 'D-307：页面不得再直接引入原生 Input')
+  c.ok(!/alwaysEmbed/.test(s), 'D-305/D-307：禁止 alwaysEmbed——同层渲染下占位/输入文字会脱离边框')
   c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), 'focus 只在 true 时下发；微信里 focus={false} 是强制失焦')
   c.ok(!/focus=\{seqTopFocus\}/.test(card), '不许再无条件下发布尔 focus')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), 'D-132 键盘避让不能丢')
@@ -81,6 +80,15 @@ m.test('A4 题号输入框：框内渲染（D-305 去 alwaysEmbed）+ 条件 foc
   c.ok(/flushSync\(\(\) => setSeqInput\(next\)\)/.test(s), '受控上抛必须当场 flushSync，否则光标甩末尾')
   c.ok(/value=\{seqInput\}/.test(card), '受控 value 必传')
   c.ok(!/defaultValue\s*=/.test(card), '不许 defaultValue')
+
+  // D-307：共享输入组件本体的框内渲染契约
+  const framed = read('src/components/ui/framed-input.tsx')
+  c.ok(/export function FramedInput\(/.test(framed), 'D-307：共享输入组件须导出 FramedInput')
+  c.ok(/overflow: 'hidden'/.test(framed) && /alignItems: 'center'/.test(framed), 'D-307：外壳须 overflow:hidden + 垂直居中')
+  c.ok(/<TaroInput[\s\S]{0,700}style=\{\{/.test(framed), 'D-307：内层原生输入由组件统一渲染')
+  const inner = framed.slice(framed.indexOf('<TaroInput'), framed.indexOf('export default'))
+  c.ok(!/lineHeight/.test(inner), 'D-307：内层原生输入不得写死 lineHeight（原生层不按外壳裁剪 ⇒ 文字偏移）')
+  c.ok(!/\bheight:\s*['\d]/.test(inner), 'D-307：内层原生输入不得写死 height（走原生自带宽高，由外壳垂直居中）')
 })
 
 export default m
