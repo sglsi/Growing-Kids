@@ -206,7 +206,8 @@ m.test('A4 recognize：来源页入口收口（D-307）+ 题号输入框内渲�
   const cardEnd = raw.indexOf('D-303：区域看板', cardStart)
   const card = raw.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), 'D-307：题号输入走共享 FramedInput 且保留容器 id')
-  c.ok(!/alwaysEmbed/.test(raw), 'D-307：禁止 alwaysEmbed——同层渲染下占位/输入文字会脱离边框')
+  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-315：alwaysEmbed 须恢复（D-305 去掉后非同层原生输入在 JS 滚动后停在旧坐标；同层渲染下文字脱离边框的真因是手写外壳，已由复用 ui/input 消除）')
   c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), '条件 focus 保留（focus={false} 会强制失焦）')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')
   c.ok(/value=\{seqInput\}/.test(card) && !/defaultValue\s*=/.test(card), '受控 value 保留且无 defaultValue')

@@ -271,12 +271,16 @@ m.test('A3 recognize：看板接线 / 旧裁剪 OCR 面板移除 / 存入区域 
     '图形调整须重裁 temp 并序号防乱序、失败回退并可重试')
   c.ok(/splitQuestions\.length >= MAX_SPLIT_QUESTIONS/.test(r) && /list\.length >= MAX_SPLIT_SEGMENTS/.test(r) && /q\.figures\.length >= MAX_SPLIT_FIGURES/.test(r), '加题/补框/加图形须校验上限')
   c.ok(/Taro\.showModal\(\{[\s\S]{0,300}editable: true/.test(r) && /placeholderText:\s*'如 3 或 一6；留空 = 不设题号'/.test(r), '改题号须弹可编辑输入（留空 = 不设题号）')
-  // 题号提取 → 存入区域
-  c.ok(/const storeSeqRowsToRegions = \(rows: SeqRow\[\]\): \{ added: number; updated: number \} =>[\s\S]{0,1400}upsertSplitRegionSeeds\(\s*splitQuestions/.test(r),
-    '题号定位结果须经 storeSeqRowsToRegions 按题号 upsert 进区域看板')
-  c.ok(/title: `已存入区域：新增 \$\{res\.added\} 题/.test(r), 'handleSeqApply 须提示已存入区域')
-  c.ok(raw.includes('存入区域（{seqRows.some((r) => r.located) ? seqRows.filter((r) => r.located).length : seqRows.length}）') || raw.includes('存入区域'), '题号提取按钮文案须为「存入区域」')
-  c.ok(/上一批 \$\{carriedN\} 题已先存入区域/.test(r), '重新定位时已定位候选须自动先存入区域')
+  // 题号提取 → 定位即标注进区域看板（D-303 两步流程 → D-315 定位即标注）
+  c.ok(/const storeSeqRowsToRegions = \([\s\S]{0,160}\): \{ added: number; updated: number \} =>[\s\S]{0,2200}upsertSplitRegionSeeds\(\s*splitQuestionsRef\.current/.test(r),
+    '题号定位结果须经 storeSeqRowsToRegions 按题号 upsert 进区域看板（D-315 读最新 ref）')
+  c.ok(/storeSeqRowsToRegions\(rows, \{ pageId: page\.id, dim: \{ w: pw, h: ph \}, segments: segs \}\)/.test(r),
+    'D-315：定位成功即写入区域看板（显式传本次页尺寸/段落，避免首跑 OCR 后 state 未刷新）')
+  c.ok(r.includes('已标注 ${storedN} 题到区域看板'), 'D-315：定位提示须说明已标注到区域看板')
+  c.ok(!/const handleSeqApply = /.test(r) && !/存入区域（\{seqRows/.test(r), 'D-315：定位即标注后不得再有「待存入」按钮（旧两步流程下线）')
+  c.ok(r.includes('已标注：题目区') && !r.includes('（待存入）'), 'D-315：列表状态须为已标注，不得再写待存入')
+  c.ok(r.includes("revealRecognitionResult('#split-region-board')") && r.includes('id="split-region-board"'), 'D-315：定位标注后须滚到区域看板让框可见')
+  c.ok(/storeSeqRowsToRegions\(nextRows, \{ pageId: task\.pageId/.test(r), 'D-315：补全图形后同样把新框写回区域看板')
   // runPageOcr / 换图后的缩放与重划
   const ocrAt = r.indexOf('const runPageOcr')
   c.ok(ocrAt >= 0 && /rescaleSplitQuestionPage[\s\S]{0,400}recalcSplitQuestionText/.test(r.slice(ocrAt, ocrAt + 5200)), '本页文字识别后须按页尺寸缩放区域并重划隐藏文字')
@@ -361,23 +365,24 @@ m.test('C1 文档闭环：P-143 六栏 / 台账 D-303 / 报告 / 规则 04 / MEM
   c.ok(read(LOG).includes('D-303'), '当日日志须记 D-303')
   const help = read(HELP)
   const hs = help.slice(help.indexOf("topic: 'split'"), help.indexOf("topic: 'import-doc'"))
-  c.ok(hs.includes('区域看板') && hs.includes('存入区域') && hs.includes('＋ 手动加题') && hs.includes('识别本页文字'),
-    '学习手册 split 主题须改为区域看板流程')
+  c.ok(hs.includes('区域看板') && hs.includes('标到区域看板') && hs.includes('＋ 手动加题') && hs.includes('识别本页文字'),
+    '学习手册 split 主题须改为区域看板流程（D-315：定位后选框直接标到区域看板）')
   c.ok(!/逐题裁剪|勾选需要的段落|加入题干/.test(hs), '学习手册 split 主题不得保留旧逐题裁剪/勾段落入题干文案')
   const srs = read(SRS03)
-  c.ok(/v3\.10/.test(srs) && srs.includes('D-303') && srs.includes('区域看板') && srs.includes('存入收件箱'),
-    'GK-SRS-03 须升版 v3.10 并写明区域看板')
+  c.ok(/v3\.10/.test(srs) && /v3\.11/.test(srs) && srs.includes('D-303') && srs.includes('D-315') && srs.includes('区域看板') && srs.includes('存入收件箱'),
+    'GK-SRS-03 须升版 v3.11（D-315）并写明区域看板')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 HTML', MANUAL_HTML]]) {
     const s = read(f)
     const st = s.indexOf(label.endsWith('md') ? '### 3.3 方式三：题答分传' : '<h3 id="h14">3.3 方式三：题答分传')
     const en = s.indexOf(label.endsWith('md') ? '### 3.4 方式四' : '<h3 id="h15">3.4 方式四')
     const sec = st >= 0 && en > st ? s.slice(st, en) : ''
-    c.ok(sec.includes('按题号存入区域') && sec.includes('区域看板') && sec.includes('＋ 手动加题')
+    c.ok(sec.includes('按题号定位，选框直接标到区域看板') && sec.includes('区域看板') && sec.includes('＋ 手动加题')
       && sec.includes('＋ 加答案框') && sec.includes('删除所选区域') && sec.includes('改题号'),
       `${label} 3.3 须写区域看板新流程`)
     c.ok(!sec.includes('逐题裁剪') && !sec.includes('加入题目') && !sec.includes('裁剪入题'), `${label} 3.3 不得保留旧逐题裁剪文案`)
     c.ok(s.includes('D-303 题答分传改为按题号存储框选区域'), `${label} 版本头须写 D-303`)
-    c.ok(s.includes('题号提取「定位」后「存入区域」'), `${label} 12.1 速查表须更新题答分传行`)
+    c.ok(s.includes('D-315'), `${label} 版本头须写 D-315（定位即标注 + 输入框复用 ui/input）`)
+    c.ok(s.includes('题号提取「定位」后选框直接标到区域看板'), `${label} 12.1 速查表须更新题答分传行（D-315）`)
   }
 })
 

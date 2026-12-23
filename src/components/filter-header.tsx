@@ -63,17 +63,22 @@ export default function FilterHeader({
       <View className="px-4 pt-2">
         <View className="flex flex-row items-center gap-2 rounded-xl bg-muted px-3 h-9">
           <View className="block text-xs text-muted-foreground" onClick={() => onSearch?.()}>🔍</View>
-          {/* D-308：搜索输入改走共享 FramedInput，只关掉自带边框/底色/内边距以保留 bg-muted 胶囊外观 */}
+          {/* D-308：搜索输入改走共享 FramedInput；D-315：外观差异改由壳的参数表达（透明底/无边框/无内边距），
+              style 只留在最外层容器上管布局——外层胶囊已是 bg-muted px-3 h-9 */}
           <FramedInput
             fontSize={14}
             height={34}
+            radius={0}
+            borderColor="transparent"
+            backgroundColor="transparent"
+            paddingX={0}
             value={keyword}
             placeholder={placeholder}
             placeholderClass="text-muted-foreground"
             confirmType="search"
             onInput={(e: any) => onKeywordChange(e.detail.value)}
             onConfirm={() => onSearch?.()}
-            style={{ flex: '1 1 0%', minWidth: 0, width: 'auto', height: 34, border: 'none', backgroundColor: 'transparent', paddingLeft: 0, paddingRight: 0 }}
+            style={{ flex: '1 1 0%', minWidth: 0 }}
           />
           {keyword ? (
             <View

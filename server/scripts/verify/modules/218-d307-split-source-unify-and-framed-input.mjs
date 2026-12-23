@@ -65,15 +65,24 @@ m.test('A1 来源页收口：空态单入口「添加图片」+ 已有图「图�
   c.ok(!/资料库里 PDF 生成页图/.test(card), 'D-307：题号提取不再重复说明资料库来源规则')
 })
 
-m.test('A2 通用带框输入框 FramedInput：单一实现 + 两处输入统一使用 + 受控纪律保留', (c) => {
+m.test('A2 通用带框输入框 FramedInput：成熟 ui/input 的样式适配层 + 两处输入统一使用 + 受控纪律保留（D-307 / D-315）', (c) => {
   const framed = read(FRAMED)
   c.ok(/export function FramedInput\(/.test(framed), 'D-307：framed-input.tsx 须导出 FramedInput')
-  c.ok(/overflow: 'hidden'/.test(framed) && /alignItems: 'center'/.test(framed) && /boxSizing: 'border-box'/.test(framed),
-    '外壳统一负责裁剪/垂直居中/盒模型')
-  const inner = framed.slice(framed.indexOf('<TaroInput'), framed.indexOf('export default'))
-  c.ok(/<TaroInput/.test(inner), '内层原生输入由组件统一渲染')
-  c.ok(!/lineHeight/.test(inner), '内层原生输入不得写死 lineHeight')
-  c.ok(!/\bheight:\s*['"\d]/.test(inner), '内层原生输入不得写死 height')
+  c.ok(/import \{ Input \} from '\.\/input'/.test(framed) && /<Input\b/.test(framed),
+    'D-315：FramedInput 须复用 ui/input 的 Input（不再手写外壳 + 原生 TaroInput）')
+  c.ok(!/<TaroInput/.test(framed), 'D-315：FramedInput 不得再直接渲染原生输入')
+  c.ok(/shellStyle=\{\{[\s\S]{0,400}boxSizing: 'border-box'[\s\S]{0,200}overflow: 'hidden'/.test(framed),
+    '高度/圆角/边框/底色/盒模型/裁剪经 Input 的 shellStyle 交给成熟壳')
+  c.ok(/inputStyle=\{\{ fontSize, color: textColor, \.\.\.inputStyle \}\}/.test(framed),
+    '字号/字色经 inputStyle 传给内层')
+  c.ok(/alwaysEmbed\?: boolean/.test(framed) && /alwaysEmbed \? \{ alwaysEmbed: true \} : \{\}/.test(framed),
+    'D-315：FramedInput 须支持并透传 alwaysEmbed（原生输入同层渲染开关）')
+
+  const uiInput = read('src/components/ui/input.tsx')
+  c.ok(uiInput.includes('shellStyle?: React.CSSProperties') && uiInput.includes('inputStyle?: React.CSSProperties'),
+    'D-315：ui/input 须开放壳/内层样式入口（不传时既有调用不变）')
+  c.ok(uiInput.includes('style={shellStyle}') && uiInput.includes('style={inputStyle}'),
+    'D-315：ui/input 须把壳样式挂到壳 View、内层样式挂到原生输入')
 
   const s = read(RECOG)
   c.ok(/from '@\/components\/ui\/framed-input'/.test(s), '页面须引入共享 FramedInput')
@@ -83,12 +92,13 @@ m.test('A2 通用带框输入框 FramedInput：单一实现 + 两处输入统一
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), '题号输入保留容器 id')
-  c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), '条件 focus 保留')
+  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card), 'D-315：题号输入须 alwaysEmbed')
+  c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), '条件 focus 保留')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')
   c.ok(/value=\{seqInput\}/.test(card) && /flushSync\(\(\) => setSeqInput\(next\)\)/.test(s), '受控 value + flushSync 保留')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), '聚焦 reveal 保留')
   c.ok(/onBlur=\{\(\) => setSeqTopFocus\(false\)\}/.test(card), '失焦复位保留')
-  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"/.test(s), '序号快选同样走共享组件并保留 id')
+  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"[\s\S]{0,400}\balwaysEmbed\b/.test(s), '序号快选同样走共享组件、保留 id 且 alwaysEmbed')
 })
 
 m.test('B1 旧门禁同步：M60 / M128 / M216 已按 D-307 口径修订', (c) => {

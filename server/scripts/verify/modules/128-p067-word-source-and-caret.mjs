@@ -72,15 +72,16 @@ m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) 
   c.ok(/header: authHeaders\(\)/.test(factory), '写接口必带鉴权头（callApi 工厂统一注入 header: authHeaders()）')
 })
 
-m.test('A4 题号输入框：共享 FramedInput 框内渲染（D-307）+ 条件 focus + 光标纪律不回退', (c) => {
+m.test('A4 题号输入框：FramedInput 复用成熟 ui/input + alwaysEmbed 同层（D-315）+ 条件 focus + 光标纪律不回退', (c) => {
   const s = read(RECOG)
   const cardStart = s.indexOf('D-303：按题号提取 ——')
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,400}id="seq-inline-input"/.test(card), 'D-307：题号输入须走共享 FramedInput 且保留容器 id')
   c.ok(!/import \{[^}]*\bInput\b[^}]*\} from '@tarojs\/components'/.test(s), 'D-307：页面不得再直接引入原生 Input')
-  c.ok(!/alwaysEmbed/.test(s), 'D-305/D-307：禁止 alwaysEmbed——同层渲染下占位/输入文字会脱离边框')
-  c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), 'focus 只在 true 时下发；微信里 focus={false} 是强制失焦')
+  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-315：D-305 去掉的 alwaysEmbed 须恢复——非同层原生输入在 JS 滚 ScrollView 后停在旧坐标（D-175 真机实证）')
+  c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), 'focus 只在 true 时下发；微信里 focus={false} 是强制失焦')
   c.ok(!/focus=\{seqTopFocus\}/.test(card), '不许再无条件下发布尔 focus')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), 'D-132 键盘避让不能丢')
   c.ok(/onBlur=\{\(\) => setSeqTopFocus\(false\)\}/.test(card), '失焦仍复位状态（属性本身不再下发 false）')
@@ -88,14 +89,20 @@ m.test('A4 题号输入框：共享 FramedInput 框内渲染（D-307）+ 条件 
   c.ok(/value=\{seqInput\}/.test(card), '受控 value 必传')
   c.ok(!/defaultValue\s*=/.test(card), '不许 defaultValue')
 
-  // D-307：共享输入组件本体的框内渲染契约
+  // D-315：FramedInput 不再自绘原生输入，改为成熟 ui/input 的样式适配层
   const framed = read('src/components/ui/framed-input.tsx')
   c.ok(/export function FramedInput\(/.test(framed), 'D-307：共享输入组件须导出 FramedInput')
-  c.ok(/overflow: 'hidden'/.test(framed) && /alignItems: 'center'/.test(framed), 'D-307：外壳须 overflow:hidden + 垂直居中')
-  c.ok(/<TaroInput[\s\S]{0,700}style=\{\{/.test(framed), 'D-307：内层原生输入由组件统一渲染')
-  const inner = framed.slice(framed.indexOf('<TaroInput'), framed.indexOf('export default'))
-  c.ok(!/lineHeight/.test(inner), 'D-307：内层原生输入不得写死 lineHeight（原生层不按外壳裁剪 ⇒ 文字偏移）')
-  c.ok(!/\bheight:\s*['\d]/.test(inner), 'D-307：内层原生输入不得写死 height（走原生自带宽高，由外壳垂直居中）')
+  c.ok(/import \{ Input \} from '\.\/input'/.test(framed) && /<Input\b/.test(framed),
+    'D-315：FramedInput 必须复用成熟组件 ui/input 的 Input（思傅第 2 次就要求复用成熟输入框，不是再自写一份）')
+  c.ok(!/<TaroInput/.test(framed), 'D-315：FramedInput 不得再直接渲染原生 TaroInput')
+  c.ok(/shellStyle=\{\{/.test(framed) && /inputStyle=\{\{ fontSize, color: textColor/.test(framed),
+    'D-315：高度/圆角/边框/底色经 shellStyle 交给成熟壳，字号/字色经 inputStyle 给内层')
+  c.ok(!/lineHeight/.test(framed.slice(framed.indexOf('<Input'))), 'D-315：不得再给内层写死 lineHeight')
+  const uiInput = read('src/components/ui/input.tsx')
+  c.ok(/shellStyle\?: React\.CSSProperties/.test(uiInput) && /inputStyle\?: React\.CSSProperties/.test(uiInput),
+    'D-315：ui/input 须开放壳/内层样式入口（不传时既有调用逐字节不变）')
+  c.ok(/const INPUT_SHELL_CLASS =/.test(uiInput) && /h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm/.test(uiInput),
+    'ui/input 默认壳样式须保持原值（资料库搜索/记忆标题等成熟用法不受影响）')
 })
 
 export default m

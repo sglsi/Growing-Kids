@@ -35,7 +35,10 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   c.ok(/placeholder="输入题号/.test(card), '输入框须自带占位说明')
   c.ok(!/scrollTo\(0\)/.test(card), 'D-130：不再「跳回页顶再输入」，输入框就在本卡')
   c.ok(/id="seq-inline-input"/.test(card), '须有稳定的容器 id 供键盘避让测量（量容器不量原生 input）')
-  c.ok(!/alwaysEmbed/.test(s), 'D-307：页面与共享输入均不得使用 alwaysEmbed（同层渲染文字会脱离边框）')
+  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-315：题号输入须 alwaysEmbed（强制同层渲染——键盘避让 JS 滚 ScrollView 后非同层原生输入层停在旧坐标，文字/占位压到来源页图上）')
+  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"[\s\S]{0,400}\balwaysEmbed\b/.test(s),
+    'D-315：序号快选同在 ScrollView 内，也须 alwaysEmbed')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
     '聚焦时须调 kb.reveal，把输入框滚到键盘上方')
   c.ok(/onClick=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
@@ -77,18 +80,17 @@ m.test('A2 输入光标纪律：同步上抛 + flushSync + 丢非字符串回抛
   c.ok(!/setTimeout[\s\S]{0,80}setSeqInput/.test(s), '不许延迟上抛（实测会把文本改回上一拍）')
 })
 
-m.test('A3 存入区域：只在按题号提取区最下方出现一次', (c) => {
+m.test('A3 定位即标注：旧「存入区域」两步按钮下线（D-315）', (c) => {
   const s = read(REC)
-  const applyCount = (s.match(/handleSeqApply\(\)/g) || []).length
-  c.ok(applyCount === 1, `存入区域按钮须只有一处（实际 ${applyCount} 处）`)
+  c.ok(!/handleSeqApply/.test(s), 'D-315：旧「存入区域」两步按钮与处理函数须已下线（定位成功即按题号写入区域看板）')
+  c.ok(!/存入区域（\{seqRows/.test(s), 'D-315：不得保留「存入区域（N）」按钮')
   const cardStart = s.indexOf('D-303：按题号提取 ——')
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
-  const applyAt = card.indexOf('handleSeqApply()')
-  const rowsAt = card.lastIndexOf('seqRows.map(')
-  c.ok(applyAt > rowsAt, '存入区域须放在逐题列表之后（区域最下方）')
-  c.ok(/存入区域（\{seqRows/.test(card), '按钮须显示已定位题数')
-  c.ok(/w-full h-11/.test(card.slice(applyAt - 400, applyAt)), '按钮须占整行')
+  c.ok(card.includes('已标注：题目区'), 'D-315：逐题状态须显示已标注（不再写待存入）')
+  c.ok(!card.includes('待存入'), 'D-315：题号提取卡片不得再出现「待存入」')
+  c.ok(s.includes('<View id="split-region-board">') && s.includes("revealRecognitionResult('#split-region-board')"),
+    'D-315：看板须有稳定锚点 id 并在定位标注后滚到看板（选框标上就看得见）')
 })
 
 m.test('A4 错题提取从资料库选文件：PDF 出页图 / 图片直用 / 其它格式不静默跳过', (c) => {

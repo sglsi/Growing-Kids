@@ -437,6 +437,9 @@ export default function RecognizePage() {
   /** D-303：异步 OCR / 换图回来时读取最新来源页列表（避免闭包拿到旧值） */
   const boardPagesRef = useRef<BoardPage[]>([])
   boardPagesRef.current = boardPages
+  /** D-315：定位后立即写区域看板时读最新区域列表（刚做完 OCR 的同一拍 state 还没重渲染） */
+  const splitQuestionsRef = useRef<SplitQuestion[]>([])
+  splitQuestionsRef.current = splitQuestions
 
   // #150 诊断：OCR 自检弹层（定位「未检测到文本」根因）
   const [diagLoading, setDiagLoading] = useState(false)
@@ -2193,12 +2196,14 @@ export default function RecognizePage() {
         const fromDim: PageDim | null = oldPage.w > 0 && oldPage.h > 0 ? { w: oldPage.w, h: oldPage.h } : null
         const toDim: PageDim = { w: r.page.w, h: r.page.h }
         const regions = boardPageRegions(nextPages)
-        setSplitQuestions((prev) =>
-          prev.map((q) => {
-            const scaled = fromDim ? rescaleSplitQuestionPage(q, pageIdx, fromDim, toDim) : q
-            return recalcSplitQuestionText(scaled, regions)
-          }),
-        )
+        // D-315：同步更新 ref —— 同一次定位流程紧接着要把新题号写进区域看板，
+        // 那一拍 state 还没重渲染，仅靠 setSplitQuestions 的更新函数会读到旧列表。
+        const nextQs = splitQuestionsRef.current.map((q) => {
+          const scaled = fromDim ? rescaleSplitQuestionPage(q, pageIdx, fromDim, toDim) : q
+          return recalcSplitQuestionText(scaled, regions)
+        })
+        splitQuestionsRef.current = nextQs
+        setSplitQuestions(nextQs)
       }
       // D-086：precise 有 mask loading，先关再提示（否则提示被抢关且报 toast can't be found）
       if (precise) hideLoadingSafe()
@@ -2250,10 +2255,10 @@ export default function RecognizePage() {
     centerPageThumb(i)
   }
 
-  /** D-303：各页像素尺寸表（区域/图形框坐标基准；未识别但已量的页也可框选） */
+  /** D-303：各页像素尺寸表（区域/图形框坐标基准；未识别但已量的页也可框选）；D-315 读最新 ref */
   const splitPageDims = (): Record<number, PageDim | undefined> => {
     const out: Record<number, PageDim | undefined> = {}
-    boardPages.forEach((p, i) => {
+    boardPagesRef.current.forEach((p, i) => {
       out[i] = p.w > 0 && p.h > 0 ? { w: p.w, h: p.h } : undefined
     })
     return out
@@ -2967,27 +2972,40 @@ export default function RecognizePage() {
     // 否则文字框会跟着变，等于偷偷换了另一套结果）
     lastLocateRef.current = { pageId: page.id, seqs, refs: sectioned, segs, pw, ph, figs }
     setSeqDetected(detectedLabels(segs, seqs))
-    // D-303：换页/换题号重新定位时，先把上一批已定位但还没点「存入区域」的题号按题号存入区域看板，
-    // 否则 setSeqRows 直接覆盖，上一批定位成果就白算了（存入区域按同题号合并，不重复建题）。
-    const carried = seqRows.some((r) => r.located) ? storeSeqRowsToRegions(seqRows) : { added: 0, updated: 0 }
-    setSeqRows(
-      got.map((g, i) => ({
-        label: g.label,
-        section: sectioned ? sectioned[i]?.section ?? null : null,
-        located: g.located,
-        stemRect: g.stemRect,
-        answerRect: g.answerRect,
-      })),
-    )
+    const rows: SeqRow[] = got.map((g, i) => ({
+      label: g.label,
+      section: sectioned ? sectioned[i]?.section ?? null : null,
+      located: g.located,
+      stemRect: g.stemRect,
+      answerRect: g.answerRect,
+    }))
+    setSeqRows(rows)
+    /**
+     * 🔴 D-315：定位成功即按题号写入区域看板 ⇒ 每题候选选框**立刻标在下方看板图上**。
+     *
+     * 之前（D-303）只把候选写在「待存入」列表里、图上没有任何框，用户点了定位看到的
+     * 还是原图 —— 思傅 12-23 晚报「题号输入后，已识别出的题目未标示选框区域」。
+     * 现在定位 = 标注：按题号 upsert 进看板（同题号更新题目/答案区域、保留图形），
+     * 并直接滚到看板让框可见。
+     * 本次定位刚拿到的页尺寸/段落显式传入：首次定位内部刚跑完 OCR，state 还没重渲染。
+     */
+    const locatedN = rows.filter((r) => r.located).length
+    const stored = locatedN
+      ? storeSeqRowsToRegions(rows, { pageId: page.id, dim: { w: pw, h: ph }, segments: segs })
+      : { added: 0, updated: 0 }
+    const storedN = stored.added + stored.updated
     const miss = got.filter((g) => !g.located).map((g) => g.label)
-    const carriedN = carried.added + carried.updated
-    const prefix = carriedN ? `上一批 ${carriedN} 题已先存入区域；` : ''
+    if (storedN) revealRecognitionResult('#split-region-board')
     Taro.showToast({
-      title: miss.length
-        ? `${prefix}第 ${miss.join('、')} 题未定位，可在区域看板「＋ 手动加题」手工框`
-        : `${prefix}已定位 ${got.length} 题，点下方「存入区域」`,
+      title: locatedN === 0
+        ? `第 ${miss.join('、')} 题未定位，可在区域看板「＋ 手动加题」手工框`
+        : !storedN
+          ? `已定位 ${locatedN} 题，但页尺寸未就绪，请稍后重试或看板手工框`
+          : miss.length
+            ? `已标注 ${storedN} 题到区域看板；第 ${miss.join('、')} 题未定位，可手工框`
+            : `已标注 ${storedN} 题到区域看板，可点图调整框`,
       icon: 'none',
-      duration: carriedN || miss.length ? 2500 : 1500,
+      duration: 2500,
     })
   }
 
@@ -3038,25 +3056,25 @@ export default function RecognizePage() {
         ? locateSectionedQuestions(task.segs, task.pw, task.ph, task.refs, figs)
         : locateQuestions(task.segs, task.pw, task.ph, task.seqs, figs)
       lastLocateRef.current = { ...task, figs }
-      setSeqRows((prev) => {
-        if (!prev.length) {
-          return got.map((g, i) => ({
+      // ⚠️ 按 index 而非 label 合并：方案 A 下同号不同节（（一）6 /（二）6）是两行，
+      //    用 label 建 Map 会互相覆盖。got 与 prev 都来自同一份输入，顺序严格一致。
+      const nextRows: SeqRow[] = seqRows.length
+        ? seqRows.map((row, i) => {
+            const g = got[i]
+            // 只更新候选框，保留用户已经裁好的图（补图不该抹掉人工成果）
+            return g ? { ...row, located: g.located, stemRect: g.stemRect, answerRect: g.answerRect } : row
+          })
+        : got.map((g, i) => ({
             label: g.label,
             section: task.refs ? task.refs[i]?.section ?? null : null,
             located: g.located,
             stemRect: g.stemRect,
             answerRect: g.answerRect,
           }))
-        }
-        // ⚠️ 按 index 而非 label 合并：方案 A 下同号不同节（（一）6 /（二）6）是两行，
-        //    用 label 建 Map 会互相覆盖。got 与 prev 都来自同一份输入，顺序严格一致。
-        return prev.map((row, i) => {
-          const g = got[i]
-          // 只更新候选框，保留用户已经裁好的图（补图不该抹掉人工成果）
-          return g ? { ...row, located: g.located, stemRect: g.stemRect, answerRect: g.answerRect } : row
-        })
-      })
-      Taro.showToast({ title: `已把 ${figs.length} 处图形并入候选框，点下方「存入区域」`, icon: 'none', duration: 2500 })
+      setSeqRows(nextRows)
+      // D-315：补全图形后的候选框同样立即写回区域看板（框随图形外扩，图上跟着变）
+      storeSeqRowsToRegions(nextRows, { pageId: task.pageId, dim: { w: task.pw, h: task.ph }, segments: task.segs })
+      Taro.showToast({ title: `已把 ${figs.length} 处图形并入选框，区域看板已更新`, icon: 'none', duration: 2500 })
     } catch (e) {
       if (isJobAborted(e)) return
       console.error('补全图形失败', e)
@@ -3068,11 +3086,35 @@ export default function RecognizePage() {
     }
   }
 
-  /** D-303：把题号提取的候选框按题号存入区域看板（同题号更新题目/答案区域，保留图形） */
-  const storeSeqRowsToRegions = (rows: SeqRow[]): { added: number; updated: number } => {
-    const page = boardPages[activePage]
-    if (!page || !(page.w > 0) || !(page.h > 0)) return { added: 0, updated: 0 }
-    const pageDim: PageDim = { w: page.w, h: page.h }
+  /**
+   * D-303：把题号提取的候选框按题号存入区域看板（同题号更新题目/答案区域，保留图形）。
+   * D-315：定位成即调它（图上立刻有框），`fresh` 传本次定位刚拿到的页尺寸/段落 ——
+   * 首次定位内部刚跑完 OCR 时 state 还没重渲染，读闭包/ref 里的 boardPages 会拿到旧值
+   * （页尺寸 0×0 或旧尺寸 ⇒ 框写不进去或坐标错位）。
+   */
+  const storeSeqRowsToRegions = (
+    rows: SeqRow[],
+    fresh?: { pageId: number; dim: PageDim; segments?: PageTextSegment[] },
+  ): { added: number; updated: number } => {
+    const pagesBase = boardPagesRef.current
+    const pageNow = pagesBase[activePage]
+    if (!pageNow) return { added: 0, updated: 0 }
+    const freshDim = fresh && fresh.pageId === pageNow.id && fresh.dim.w > 0 && fresh.dim.h > 0 ? fresh.dim : null
+    const pageDim: PageDim | null = freshDim || (pageNow.w > 0 && pageNow.h > 0 ? { w: pageNow.w, h: pageNow.h } : null)
+    if (!pageDim) return { added: 0, updated: 0 }
+    // 本页尺寸/段落以本次定位拿到的为准（避免刚 OCR 完读旧值）；其余页沿用当前列表
+    const useFresh = !!(freshDim || fresh?.segments)
+    const pages = useFresh
+      ? pagesBase.map((p) =>
+          p.id === pageNow.id
+            ? {
+                ...p,
+                ...(freshDim ? { w: freshDim.w, h: freshDim.h } : null),
+                ...(fresh?.segments ? { segments: fresh.segments } : null),
+              }
+            : p,
+        )
+      : pagesBase
     const seeds: SplitRegionSeed[] = []
     for (const r of rows) {
       if (!r.located) continue
@@ -3087,34 +3129,21 @@ export default function RecognizePage() {
       })
     }
     if (!seeds.length) return { added: 0, updated: 0 }
+    const dims: Record<number, PageDim | undefined> = {}
+    pages.forEach((p, i) => {
+      dims[i] = p.w > 0 && p.h > 0 ? { w: p.w, h: p.h } : undefined
+    })
     const res = upsertSplitRegionSeeds(
-      splitQuestions,
+      splitQuestionsRef.current,
       seeds,
       () => ++splitQIdRef.current,
-      splitPageDims(),
-      boardPageRegions(boardPages),
+      dims,
+      boardPageRegions(pages),
     )
+    // 同步 ref：同一拍里后续写入/定位读到的就是这份最新列表
+    splitQuestionsRef.current = res.list
     setSplitQuestions(res.list)
     return { added: res.added, updated: res.updated }
-  }
-
-  /** D-303：把已定位的题号候选框存入区域看板（文字按区域框重划后隐藏随题保存） */
-  const handleSeqApply = () => {
-    if (!seqRows.some((r) => r.located)) {
-      Taro.showToast({ title: '请先输入题号点「定位」，或在看板「＋ 手动加题」手工框', icon: 'none' })
-      return
-    }
-    const res = storeSeqRowsToRegions(seqRows)
-    if (!res.added && !res.updated) {
-      Taro.showToast({ title: '本页还没识别到文字或页尺寸未就绪，可先识别本页或手动框选', icon: 'none' })
-      return
-    }
-    setSeqRows([])
-    Taro.showToast({
-      title: `已存入区域：新增 ${res.added} 题${res.updated ? `，更新 ${res.updated} 题` : ''}`,
-      icon: 'success',
-      duration: 2000,
-    })
   }
 
   /**
@@ -3506,15 +3535,16 @@ export default function RecognizePage() {
             <Card className="rounded-2xl border-border p-4 mb-4">
               <View className="flex flex-row items-center justify-between mb-2">
                 <Text className="block text-sm font-semibold text-foreground">题号提取</Text>
-                <Text className="block text-sm text-muted-foreground">定位后按题号存入区域，文字隐藏随题保存</Text>
+                <Text className="block text-sm text-muted-foreground">定位后即在图上标出选框，文字隐藏随题保存</Text>
               </View>
               <Text className="block text-sm text-muted-foreground mb-2">
-                输入题号后点「定位」，系统会自动识别本页文字并算出每题候选框；定位结果点「存入区域」按题号写入下方区域看板（题目区 + 可选答案区）；定位不到的题可在看板「＋ 手动加题」手工框
+                输入题号后点「定位」，系统会自动识别本页文字并算出每题候选框，直接标到下方区域看板图上（题目区 + 可选答案区，可拖动调整）；定位不到的题可在看板「＋ 手动加题」手工框
               </Text>
               {/* D-307：原「从 PDF 取页图 / 从资料库选择」两个按钮已移除——来源输入统一收口到上方「来源页 → 添加图片」，
-                  题号提取只负责按题号定位与存入区域，不再重复要一次资料。 */}
-              {/* D-307：输入框统一走共享组件 FramedInput（外壳 + 原生输入单一实现，内层不写死高度/行高，
-                  文字稳定落在框内）；键盘避让仍由 kb.reveal('#seq-inline-input') 负责（D-132）。 */}
+                  题号提取只负责按题号定位，不再重复要一次资料。 */}
+              {/* D-315：输入框复用成熟组件 ui/input（FramedInput 只是其样式适配层，不再自绘原生 Input）；
+                  必须 alwaysEmbed 强制同层渲染 —— 键盘避让用 JS 滚 ScrollView 后非同层原生层会停在旧坐标（D-175 实证）。
+                  键盘避让仍由 kb.reveal('#seq-inline-input') 负责（D-132）。 */}
               <FramedInput
                 id="seq-inline-input"
                 className="mb-3"
@@ -3522,6 +3552,7 @@ export default function RecognizePage() {
                 radius={12}
                 borderColor={BRAND}
                 fontSize={16}
+                alwaysEmbed
                 onClick={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
                 {...(seqTopFocus ? { focus: true } : {})}
                 adjustPosition={false}
@@ -3577,39 +3608,31 @@ export default function RecognizePage() {
                       {r.section ? `（${r.section}）第 ${r.label} 题` : `第 ${r.label} 题`}
                     </Text>
                     <Text className="block text-sm" style={{ color: r.located ? BRAND_TEXT : '#B08D84' }}>
-                      {r.located ? (r.answerRect ? '题目区 + 答案区候选（待存入）' : '仅题目区候选（待存入）') : '未定位，请在区域看板手工框'}
+                      {r.located ? (r.answerRect ? '已标注：题目区 + 答案区' : '已标注：题目区') : '未定位，请在区域看板手工框'}
                     </Text>
                   </View>
                 </View>
               ))}
-              {seqRows.length > 0 ? (
-                <View
-                  className="w-full h-11 rounded-xl flex items-center justify-center mt-1"
-                  style={{ backgroundColor: BRAND, opacity: seqBusy || boardBusy ? 0.6 : 1 }}
-                  onClick={() => { if (!seqBusy && !boardBusy) handleSeqApply() }}
-                >
-                  <Text className="block text-sm font-medium" style={{ color: BRAND_FOREGROUND }}>
-                    存入区域（{seqRows.filter((r) => r.located).length}）
-                  </Text>
-                </View>
-              ) : null}
             </Card>
 
             {/* D-303：区域看板 —— 按题号存储框选区域（题目区 / 答案区 / 图形 + 隐藏文字） */}
-            <SplitRegionBoard
-              pages={boardPages.map((p) => ({ id: p.id, url: p.url, w: p.w, h: p.h }))}
-              activePage={activePage}
-              busy={boardBusy || saving}
-              questions={splitQuestions}
-              onSwitchPage={switchPage}
-              onAdjustRegion={handleSplitAdjustRegion}
-              onAddQuestion={handleSplitAddQuestion}
-              onAddRegion={handleSplitAddRegion}
-              onAddFigure={(qid, box) => { void handleSplitAddFigure(qid, box) }}
-              onDeleteRegion={handleSplitDeleteRegion}
-              onDeleteQuestion={handleSplitDeleteQuestion}
-              onRenameQuestion={handleSplitRenameQuestion}
-            />
+            {/* D-315：外层 id 供定位后滚动到看板 —— 框一标上就看得见 */}
+            <View id="split-region-board">
+              <SplitRegionBoard
+                pages={boardPages.map((p) => ({ id: p.id, url: p.url, w: p.w, h: p.h }))}
+                activePage={activePage}
+                busy={boardBusy || saving}
+                questions={splitQuestions}
+                onSwitchPage={switchPage}
+                onAdjustRegion={handleSplitAdjustRegion}
+                onAddQuestion={handleSplitAddQuestion}
+                onAddRegion={handleSplitAddRegion}
+                onAddFigure={(qid, box) => { void handleSplitAddFigure(qid, box) }}
+                onDeleteRegion={handleSplitDeleteRegion}
+                onDeleteQuestion={handleSplitDeleteQuestion}
+                onRenameQuestion={handleSplitRenameQuestion}
+              />
+            </View>
 
             {/* D-303：本页文字识别（文字不展示、按区域框重划后隐藏随题保存） */}
             {curPage ? (
@@ -3848,6 +3871,7 @@ export default function RecognizePage() {
                 radius={12}
                 borderColor="#ece8e0"
                 fontSize={14}
+                alwaysEmbed
                 value={seqInput}
                 placeholder="如 3,5,8-12"
                 placeholderClass="text-muted-foreground"

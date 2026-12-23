@@ -24,17 +24,19 @@ m.test('A1 区域框选：手动加题 / 拖动调框 / 删除区域（D-303）'
   c.ok(/const handleSplitDeleteRegion =/.test(s), '须支持删除所选区域')
 })
 
-m.test('A2 按题号提取：换页重新定位前先把上一批已定位题号存入区域', (c) => {
+m.test('A2 按题号提取：定位即标注进区域看板（D-303 → D-315），旧两步存入下线', (c) => {
   const s = read(REC)
   const start = s.indexOf('const handleLocateBySeq =')
   const end = s.indexOf('const handleFillFigures =', start)
   const fn = s.slice(start, end)
-  c.ok(/seqRows\.some\(\(r\) => r\.located\) \? storeSeqRowsToRegions\(seqRows\)/.test(fn), '重新定位前须把上一批已定位题号存入区域')
-  c.ok(/const carried =/.test(fn), '须记录收编条数用于提示')
-  c.ok(/prefix = carriedN \?/.test(fn), '提示须说明上一批题已先存入区域，不能静默')
-  c.ok(/setSeqRows\(\s*got\.map/.test(fn), '收编后仍用本页新定位结果替换候选行')
-  c.ok(/const handleSeqApply = \(\) => \{/.test(s), '保留手动「存入区域」入口')
-  c.ok(/upsertSplitRegionSeeds\(/.test(s), '存入区域走按题号合并纯函数（同题号更新，不重复建题）')
+  c.ok(/storeSeqRowsToRegions\(rows, \{ pageId: page\.id, dim: \{ w: pw, h: ph \}, segments: segs \}\)/.test(fn),
+    'D-315：定位成功即按题号写入区域看板，框直接标到图上（不再等用户再点「存入区域」）')
+  c.ok(/setSeqRows\(rows\)/.test(fn), '候选行仍用本页新定位结果替换（未定位题给说明）')
+  c.ok(/revealRecognitionResult\('#split-region-board'\)/.test(fn), 'D-315：标注后滚到区域看板让选框可见')
+  c.ok(!/const handleSeqApply = \(\) => \{/.test(s), 'D-315：旧「存入区域」两步入口须已下线（定位即标注）')
+  c.ok(!/（待存入）/.test(s), 'D-315：不得再把已定位的题写成「待存入」')
+  c.ok(/upsertSplitRegionSeeds\(/.test(s), '写入区域走按题号合并纯函数（同题号更新，不重复建题）')
+  c.ok(/storeSeqRowsToRegions\(nextRows, \{ pageId: task\.pageId/.test(s), 'D-315：补全图形后同步把新框写回区域看板')
 })
 
 m.test('A3 答案区域与题目图形随题保存', (c) => {
