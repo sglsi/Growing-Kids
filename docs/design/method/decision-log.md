@@ -11343,3 +11343,13 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **隔离扫描**：`server/scripts/check-isolation.mjs#resolveTable` 增识别 `.from(this.cfg.<prop>)`（占位表名，继续走 `.eq('user_id')` 窗口）；扫描 191 处 0 违规；顺带给既有 2 处误报（`library.service.ts#replaceProcessedFile`、`timeline.service.ts` 416 分支）补 `check-isolation-ignore` 注释（HEAD 已存在，非本轮引入）。
 - **门禁**：新增 `M223`（A1 core 契约 / A2 两薄入口差异 / A3 doc-edit-owner 与两编辑服务 / B1 旧门禁与隔离扫描 / C1 文档闭环）；修订 `M52 A2·A3`、`M79 A6`、`M116 C1`、`M128 A1`、`M176 B1`（语义不降级）。
 - **边界**：无迁移/DDL/路由/控制器/模块/前端/判定层/像素引擎改动；其它 `OBJECT_KEY_RE` 副本（image-combine）未动；未真机（服务端不涉及）、未部署生产、未 push。报告 `docs/reports/D-312-服务端文件夹服务与编辑归属收口-20261223.md`。
+
+## D-313（2026-12-23）：错题几何工具下沉与 api.ts 请求工厂（wrongq-geometry + callApi）（P-152）
+
+- **触发**：按《模块化差距排查分析报告-20261223》整改顺序第 6 项实施：P1-5 `wrongq-segment.ts` / `wrongq-structure.ts` 各自复制 `rb()` / `colOfX()`（逐字相同，10 行滑窗 13 组重复）；P1-6 `src/services/api.ts` 77 处业务请求手写 `header: authHeaders()` + `unwrap(Network.request({...}))` + `invalidateAfter(..., domains)` 模板。
+- **基准侧核对**：P1-5 两份逐字相同、无优劣差 ⇒ 行为零变更下沉；P1-6 按 §4.3 P1-6「只统一构造 + unwrap + invalidate」——method/url/data/timeout 逐函数显式、不设默认超时、不加重试、不改错误口径与缓存域，上传/下载不入工厂。
+- **新增 `server/src/image/wrongq-geometry.ts`**：导出 `BoxRect` / `rb(r)`（`box` 缺失按 0、x/y 各自 min/max）/ `colOfX(cx, cols)`（命中栏、越界最近栏、严格 `<` 破平）；`wrongq-segment.ts` 与 `wrongq-structure.ts` 删本地副本改 import（其余逻辑零改动）。
+- **新增 `src/services/api.ts` 请求工厂**：`ApiMethod` / `ApiRequestOptions` / `callApi<T>(options, { unwrap?, invalidate? })`：统一 `header: authHeaders()`；`data`/`timeout` 仅显式传入时下发；默认 `unwrap`、识别轨 `{ unwrap: 'recognize' }` 走 `unwrapResponse`；`{ invalidate: [...] }` 成功后才失效。迁移 77 处请求（11 处 recognize、37 处失效域）；全文件仅工厂 1 处 `Network.request(`；`processImage` 55s 双保险 / `ocrPage` 快路径 55s / 缩略图与批量预览 55s / `warmupOcr` 55s+失败不缓存 / `fetchDocxImagePages` 参数 / 降级与页码 +1 基准 / `uploadFile`·`uploadImage` 上传下载全部保留。
+- **门禁**：新增 `M224`（A1 几何共享真跑 / A2 工厂契约与计数 / A3 逐接口保留 / B1 旧门禁同步 / C1 文档闭环）；修订 `M128 A1`、`M173`（指向 `callApi` + 工厂统一鉴权头）、`M148 B1`（标注 D-313，`timeout: requestTimeout` 断言原样有效）。
+- **顺带修复**：既有门禁漂移 `M149 C2/C5`（`D-261 df3a2b5` 加入 `library-process` 后白名单应 6 类，原断言仍写 5 类）→ 更新为 6 类并保留 `!/erase/`，`M149` 18/18。
+- **边界**：无迁移/DDL/接口/页面行为变化；未改 `services/jobs.ts`/`auth.ts`/`memory.ts` 等其它 `Network.request` 调用方；未真机、未部署生产、未 push。报告 `docs/reports/D-313-错题几何工具下沉与api请求工厂-20261223.md`。
