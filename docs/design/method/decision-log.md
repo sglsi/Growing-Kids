@@ -11353,3 +11353,11 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M224`（A1 几何共享真跑 / A2 工厂契约与计数 / A3 逐接口保留 / B1 旧门禁同步 / C1 文档闭环）；修订 `M128 A1`、`M173`（指向 `callApi` + 工厂统一鉴权头）、`M148 B1`（标注 D-313，`timeout: requestTimeout` 断言原样有效）。
 - **顺带修复**：既有门禁漂移 `M149 C2/C5`（`D-261 df3a2b5` 加入 `library-process` 后白名单应 6 类，原断言仍写 5 类）→ 更新为 6 类并保留 `!/erase/`，`M149` 18/18。
 - **边界**：无迁移/DDL/接口/页面行为变化；未改 `services/jobs.ts`/`auth.ts`/`memory.ts` 等其它 `Network.request` 调用方；未真机、未部署生产、未 push。报告 `docs/reports/D-313-错题几何工具下沉与api请求工厂-20261223.md`。
+
+## D-314（2026-12-23）：弹层壳与页切换条剩余收口（BottomSheet 收尾 + BoardTabs labelClass）（P-153）
+
+- **触发**：模块化差距排查整改顺序 0–6 项（D-307~D-313）全部落地后复查遗留：P0-5 后段四处弹层仍手写壳（`material-picker` / `batch-process-sheet` / `pdf-page-picker` / `detail` OCR 面板）；P1-3 后段识别页 auto 多页页签条仍手写 chip 循环。
+- **基准侧核对**：以 D-308 `BottomSheet` 为基准，保留四处 A/C 差异（material 70% / batch 88vh+忙碌守卫 / pdf zIndex 250+纯黑 0.45+纯白 #FFFFFF / detail zIndex 200+纯黑 0.4+68vh+纵向 flex）；`image-editor` 主界面底部操作条与无蒙板「智能高清」抽屉（思傅 2026-10-19 拍板无遮罩）是合法例外，不硬套壳；`policy-consent`/`filter-header` 非底部抽屉。页签条：两套胶囊已由 D-311 统一，识别页 auto 分支并入 `BoardTabs` 并以 `labelClass` 保留 `text-xs`；thumbs `#boardPageStrip` 唯一实现且承载识别页业务，不强行抽 `PageStrip`。
+- **改动**：`BottomSheet` 增 `overlayColor?`（默认 `rgba(40,36,30,0.45)`）；`BoardTabs` 增 `labelClass?`（默认 `block text-sm whitespace-nowrap`）；四处弹层迁 `BottomSheet` 并删本地壳/`getSafeAreaInsets`（detail 同步移除该 import，`bottomBarPadding` 不变）；`recognize` auto 页签条 → `BoardTabs`（`autoPages.length > 1` 条件与 `handleSwitchAutoPage(i)` 不变）；更新 `batch-process-sheet` / `BottomSheet` 注释与 D-314 说明。
+- **门禁**：新增 `M225`（A1 壳差异参数 / A2 四处迁移与差异 / A3 合法例外 / A4 页签条收口 / B1 旧门禁同步 / C1 文档闭环）；修订 `M103 C2`（detail 安全区归 BottomSheet + 68vh + overlayColor）、`M197 B5`（页签条走 BoardTabs + labelClass 保留 text-xs）。
+- **边界**：无迁移/DDL/接口/页面行为变化；未改判定层/像素引擎/后端；未真机、未部署生产、未 push。报告 `docs/reports/D-314-弹层壳与页切换条剩余收口-20261223.md`。
