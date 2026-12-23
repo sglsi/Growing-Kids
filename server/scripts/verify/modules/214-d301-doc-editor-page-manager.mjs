@@ -176,11 +176,15 @@ m.test('A3 前端页面管理组件与编辑页接线：缩略图/查看/调序/
   const mgr = code(MANAGER)
   c.ok(/className="page-sort-cell"/.test(mgr) && /width: '30\.66%', marginRight: idx % 3 === 2 \? 0 : '4%'/.test(mgr),
     '页面管理须 3 列缩略图网格（与多图合成同口径）')
-  c.ok(/const measureCells = \(\) => \{[\s\S]{0,180}selectAll\('\.page-sort-cell'\)/.test(mgr),
-    '须量格子矩形（长按拖拽落点依赖 selectAll）')
+  // D-311：量格 / 触摸判定 / 起拖落位抽到共享 useGridDragSort（与资料库多图合成共用）
+  const sortHook = code('src/lib/use-grid-drag-sort.ts')
+  c.ok(/const measureCells = \(\) => \{[\s\S]{0,180}selectAll\(cfgRef\.current\.selector\)/.test(sortHook)
+    && /selector: '\.page-sort-cell'/.test(mgr),
+    '须量格子矩形（D-311：共享 useGridDragSort 按 selector=.page-sort-cell 量格）')
   c.ok(/onLongPress=\{\(\) => beginDrag\(idx\)\}/.test(mgr) && /scrollY=\{!dragging\}/.test(mgr)
-    && /const updateDragTarget = \(e: unknown\) =>/.test(mgr) && /movePageItem\(prev, dragFrom, dragTo\)/.test(mgr),
-    '须支持长按拖动调序并拖拽期间锁滚动')
+    && /const updateDragTarget = \(e: unknown\) =>/.test(sortHook)
+    && /onMove: \(from, to\) => setPages\(\(prev\) => movePageItem\(prev, from, to\)\)/.test(mgr),
+    '须支持长按拖动调序并拖拽期间锁滚动（D-311：onMove 走 movePageItem）')
   c.ok(/Taro\.previewImage\(\{ current: target\.path, urls \}\)/.test(mgr), '点缩略图须可全屏查看（previewImage）')
   c.ok(/已选第 \{dragFrom \+ 1\} 页/.test(mgr) && /↑ 上移/.test(mgr) && /↓ 下移/.test(mgr),
     '选中态须提供 ↑ 上移 / ↓ 下移 兜底')

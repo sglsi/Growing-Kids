@@ -281,10 +281,14 @@ m.test('B1 question-box-groups 纯函数：按相同 box 归组、归一化裁�
 m.test('B2 AutoSplitBoard：照片叠加框 + 序号条 + 单题操作（手动纠框已按 D-282 接入，见 M196）', (c) => {
   c.ok(fs.existsSync(path.join(ROOT, BOARD)), `缺少 ${BOARD}`)
   const b = code(BOARD)
-  c.ok(/measureImageSize\(imageSrc\)/.test(b), '展示盒尺寸须用 measureImageSize（D-229，不用 getImageInfo）')
+  // D-311：展示盒几何抽到 split-board-shell（useBoardStage 内走 measureImageSize）
+  const shell = code('src/components/split-board-shell.tsx')
+  c.ok(/measureImageSize\(imageSrc\)/.test(shell) && !/getImageInfo/.test(shell)
+    && /useBoardStage\(imageSrc, page\)/.test(b),
+    '展示盒尺寸须用 measureImageSize（D-229，不用 getImageInfo；D-311 收口到 useBoardStage）')
   c.ok(!/getImageInfo/.test(b), '不得裸调 getImageInfo')
   c.ok(/onClick=\{\(e\) => \{[\s\S]{0,260}onSelectGroup\(gi\)/.test(b), '分题框须可点击选中（D-282：选中框手势层会先拦补发 click）')
-  c.ok(/onClick=\{\(\) => onSelectGroup\(gi\)\}/.test(b), '序号条须可点击选中')
+  c.ok(/onTap: \(\) => onSelectGroup\(gi\)/.test(b), '序号条须可点击选中（D-311：序号条走 BoardTabs）')
   c.ok(/circledNumber\(groupNo\(gi\)\)/.test(b), '框与序号条须用同一序号（D-283：全局序号经 groupNumbers）')
   for (const label of ['编辑文字', '看大图', '调整题图', '删除本题']) {
     c.ok(new RegExp(`label="${label}"`).test(b), `操作条缺「${label}」`)

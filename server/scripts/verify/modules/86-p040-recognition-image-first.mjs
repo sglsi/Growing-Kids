@@ -33,10 +33,15 @@ m.test('C2 split：区域看板图优先（图像区 + 分层框 + 隐藏文字�
   const s = read('src/pages/recognize/index.tsx')
   const b = read('src/components/split-region-board.tsx')
   c.ok(s.includes('<SplitRegionBoard'), 'split 页须渲染区域看板')
-  c.ok(/style=\{\{ width: dispW, height: dispH, position: 'relative' \}\}/.test(b), '看板图像区占满卡片宽度（图优先）')
+  // D-311：看板壳（展示盒几何 / 页签条 / chip）抽到 split-board-shell
+  const shell = read('src/components/split-board-shell.tsx')
+  c.ok(/style=\{\{ width: dispW, height: dispH, position: 'relative' \}\}/.test(shell)
+    && /<BoardStage id="split-region-stage"/.test(b),
+    '看板图像区占满卡片宽度（图优先；D-311 展示盒走共享 BoardStage）')
   c.ok(/borderStyle: \(kind === 'answer' \|\| kind === 'figure'\) \? 'dashed' : 'solid'/.test(b),
     '题目框实线 / 答案与图形虚线（不靠颜色单通道）')
-  c.ok(/backgroundColor: isAct \? BRAND : '#fff'/.test(b), '题号条选中态品牌色（题号核心保留）')
+  c.ok(/backgroundColor: it\.active \? BRAND : '#fff'/.test(shell) && /<BoardTabs/.test(b),
+    '题号条选中态品牌色（题号核心保留；D-311 页签条走共享 BoardTabs）')
   c.ok(!/Textarea/.test(b), '看板不展示文字输入框（文字隐藏随题保存）')
 })
 

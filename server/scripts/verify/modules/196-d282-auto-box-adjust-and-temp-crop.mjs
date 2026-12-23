@@ -191,7 +191,10 @@ m.test('B3 AutoSplitBoard：仅选中框挂手势层（移动 + 四角改大小�
     '共享拖动层 / 手柄各自绑定 onTouchStart')
   c.ok((b.match(/catchMove/g) || []).length === 2, 'D-305：看板内 catchMove 2 处（图形框 + 手绘层；题目手势层在共享 BoxDragLayer 内）')
   c.ok(/拖动框可移位置|拖动框移动/.test(b) && /四角/.test(b), '须有选中后可拖动/四角提示')
-  c.ok(/measureImageSize\(imageSrc\)/.test(b) && !/getImageInfo/.test(b), '展盒测量仍走 measureImageSize（D-229 不回退）')
+  // D-311：展示盒几何抽到 split-board-shell（useBoardStage 内走 measureImageSize）
+  c.ok(/measureImageSize\(imageSrc\)/.test(code('src/components/split-board-shell.tsx'))
+    && /useBoardStage\(imageSrc, page\)/.test(b) && !/getImageInfo/.test(b),
+    '展盒测量仍走 measureImageSize（D-229 不回退；D-311 收口到 useBoardStage）')
 })
 
 m.test('B4 recognize 页：handleAutoAdjustBox 写回同组同坐标、页内校验、重合拒绝、清缓存、不重跑识别', (c) => {

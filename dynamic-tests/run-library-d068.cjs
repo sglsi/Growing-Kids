@@ -30,32 +30,37 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 console.log('D-068 资料库直接拖动 / 预览编辑 / 无限层级文件夹 实证')
 
-// ---- ① 执行源码里的纯函数 ----
+// ---- ① 执行源码里的纯函数（D-274 起在 lib/folder-tree.ts；D-311 起落点命中在 lib/grid-drag.ts）----
 const src = fs.readFileSync(FE, 'utf8')
-const start = src.indexOf('function folderPathOf')
-const end = src.indexOf('function PreviewTool')
-if (start < 0 || end < 0 || end <= start) {
-  ok(false, '能从源码抽出纯函数区块（folderPathOf → hitCellIndex）')
-} else {
-  const block = src.slice(start, end)
-  ok(true, '能从源码抽出纯函数区块（folderPathOf → hitCellIndex）')
-  let js = ''
+const TREE = path.join(ROOT, 'src', 'lib', 'folder-tree.ts')
+const GRID = path.join(ROOT, 'src', 'lib', 'grid-drag.ts')
+const tsMod = require(path.join(ROOT, 'node_modules', 'typescript'))
+/** 把零依赖的 .ts 纯函数文件转成 CommonJS 后直接执行，导出真实函数 */
+function loadLib(file, tag) {
+  const text = fs.readFileSync(file, 'utf8')
+  const js = tsMod.transpileModule(text, {
+    compilerOptions: { module: tsMod.ModuleKind.CommonJS, target: tsMod.ScriptTarget.ES2020, isolatedModules: true },
+  }).outputText
+  const mod = { exports: {} }
+  // eslint-disable-next-line no-new-func
+  new Function('module', 'exports', 'require', js)(mod, mod.exports, (id) => {
+    throw new Error(`纯函数模块不应有依赖：${tag} requires ${id}`)
+  })
+  return mod.exports
+}
+{
+  let fns = null
+  let treeMod = null
+  let gridMod = null
   try {
-    const ts = require(path.join(ROOT, 'node_modules', 'typescript'))
-    js = ts.transpileModule(block, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText
+    ok(fs.existsSync(TREE) && fs.existsSync(GRID), '能从源码抽出纯函数区块（folder-tree + grid-drag）')
+    treeMod = loadLib(TREE, 'folder-tree')
+    gridMod = loadLib(GRID, 'grid-drag')
+    fns = { ...treeMod, ...gridMod }
     ok(true, 'TypeScript 编译函数区块成功')
+    ok(typeof fns.folderPathOf === 'function' && typeof fns.hitCellIndex === 'function', '纯函数可调用')
   } catch (e) {
     ok(false, `TypeScript 编译函数区块成功 (${e.message})`)
-  }
-  let fns = null
-  if (js) {
-    try {
-      // eslint-disable-next-line no-new-func
-      fns = new Function(`${js}; return { folderPathOf, subtreeIds, folderTreeRows, hitCellIndex };`)()
-      ok(typeof fns.folderPathOf === 'function' && typeof fns.hitCellIndex === 'function', '纯函数可调用')
-    } catch (e) {
-      ok(false, `纯函数可调用 (${e.message})`)
-    }
   }
 
   if (fns) {
@@ -112,7 +117,7 @@ ok(/const deg = dir === 1 \? 90 : 270/.test(rot), '合成页左转 = 顺时针 2
 ok(/\(rotation \+ dir \* 90 \+ 360\) % 360/.test(ed), '通用编辑器用 (rotation + dir*90 + 360)%360')
 ok(((0 - 90 + 360) % 360) === 270 && ((0 + 90 + 360) % 360) === 90, '两处角度数学等价（左转确实是 270°）')
 ok(/destWidth: outW/.test(rot) && /waitCanvasCss/.test(rot), '旋转烘焙沿用 CSS/缓冲 1:1 + 全区域导出')
-ok(src.includes('放大仅查看；旋转 / 裁剪会写入合成结果'), '放大不写回、旋转/裁剪写回的口径明示')
+ok(src.includes('放大仅查看；旋转 / 裁剪 / 调整会写入合成结果'), '放大不写回、旋转/裁剪/调整写回的口径明示')
 ok(/setComposeImage\(idx, out\)/.test(src) && /setComposeImage\(idx, path\)/.test(src), '旋转与裁剪结果都写回 composeItems[i].path（参与合成）')
 
 // ---- ③ 编译产物特征串 ----

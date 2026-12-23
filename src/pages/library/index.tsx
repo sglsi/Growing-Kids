@@ -18,7 +18,10 @@ import SubjectPickerSheet from '@/components/subject-picker-sheet'
 import BatchProcessSheet, { type ProcessPreset } from '@/components/batch-process-sheet'
 // D-274 / GK-SRS-26：目录树纯函数与目录选择抽屉抽成共享，我的文档同用
 import FolderPickerSheet from '@/components/folder-picker-sheet'
+// D-268/D-311：目录纯函数 / 列表移动 / 网格拖拽排序均走共享 lib
 import { folderPathOf, childFolders } from '@/lib/folder-tree'
+import { movePageItem } from '@/lib/doc-pages'
+import { useGridDragSort } from '@/lib/use-grid-drag-sort'
 import { openStorageFile, isPdfFile } from '@/services/net'
 import { runJob } from '@/services/jobs'
 import {
@@ -97,27 +100,8 @@ interface RemovedImage extends PickedImage {
   fromIndex: number
 }
 
-interface CellRect { left: number; top: number; right: number; bottom: number }
-
-/** D-068：Taro 触摸事件在不同基础库里可能只给 client 或只给 page 坐标，两者都收 */
-interface TouchLike {
-  clientX?: number
-  clientY?: number
-  pageX?: number
-  pageY?: number
-}
-
 /** 预览层 Swiper 在小程序里必须有确定高度；取一次视口高度即可（数字值 = 真实 px） */
 const SCREEN_H = getWindowSize().height
-
-/** 拖到哪个格子就占哪个格子；纯函数，便于守卫与实证断言 */
-function moveItem<T>(list: T[], from: number, to: number): T[] {
-  if (from < 0 || to < 0 || from >= list.length || to >= list.length || from === to) return list
-  const next = [...list]
-  const [it] = next.splice(from, 1)
-  next.splice(to, 0, it)
-  return next
-}
 
 function genCombineName(): string {
   const d = new Date()
@@ -166,31 +150,6 @@ function autoSortPicked(items: PickedImage[]): PickedImage[] {
     .map((x) => x.it)
 }
 
-
-/**
- * D-068：把手指坐标映射到落点格子下标。命中矩形优先；落在格子间隙时按最近中心兜底；
- * 离所有格子太远（> 1.6 格宽）返回 -1，避免拖到页面空白处乱落位。
- * 纯函数，供离线实证直接执行（真机手势仍必须实机回归，静态证据不等于手势可用）。
- */
-function hitCellIndex(rects: CellRect[], x: number, y: number): number {
-  if (!rects.length) return -1
-  for (let i = 0; i < rects.length; i++) {
-    const r = rects[i]
-    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i
-  }
-  let best = Number.POSITIVE_INFINITY
-  let hit = -1
-  for (let i = 0; i < rects.length; i++) {
-    const r = rects[i]
-    const dx = x - (r.left + r.right) / 2
-    const dy = y - (r.top + r.bottom) / 2
-    const d = dx * dx + dy * dy
-    if (d < best) { best = d; hit = i }
-  }
-  const r0 = rects[0]
-  const span = Math.max(r0.right - r0.left, r0.bottom - r0.top, 1)
-  return best <= (span * 1.6) ** 2 ? hit : -1
-}
 
 /** D-068 预览工具条按钮：黑底白字，禁用时只降透明度不吞点击反馈 */
 function PreviewTool({ icon, label, disabled, onClick }: {
@@ -255,23 +214,32 @@ export default function LibraryPage() {
   const [removedItems, setRemovedItems] = useState<RemovedImage[]>([])
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const [confirmed, setConfirmed] = useState(false)
-  /** 长按拖拽：dragFrom 为起点（也表示「待落点」态），dragTo 为当前命中格子 */
-  const [dragFrom, setDragFrom] = useState<number | null>(null)
-  const [dragTo, setDragTo] = useState<number | null>(null)
-  /** 手指按住期间锁住 ScrollView 滚动，避免拖拽与页面滚动打架 */
-  const [dragging, setDragging] = useState(false)
-  const cellRects = useRef<CellRect[]>([])
-  const longPressedRef = useRef(false)
+  /** 顺序调整：拖到哪个格子就占哪个格子；nudgeCompose 是精确 ±1 的兜底（D-311：移动复用 doc-pages 的 movePageItem） */
+  const moveCompose = (from: number, to: number) => setComposeItems((prev) => movePageItem(prev, from, to))
+  const nudgeCompose = (index: number, delta: number) => moveCompose(index, index + delta)
   /**
-   * D-068 拖拽修复：真机上「长按已激活但拖不动」。根因是旧实现只在 ScrollView 上
-   * 收 touchmove，且矩形只在长按回调里异步量一次 —— 手势起点在格子（子节点）上，
-   * scrollY 一翻转发手势序列就断了；矩形还没回来手指已经移动，落点永远算不出。
-   * 现在：① touchstart 就提前量矩形；② 事件收到稳定的根 View／网格 View 上；
-   * ③ 用 ref 记活跃态，避免多个祖先重复 onTouchEnd 造成重复落位；④ 拖动时跟手显示浮层。
+   * D-311：长按拖拽（量格 / 触摸判定 / 起拖落位 / 跟手点）统一走 useGridDragSort，
+   * 与 PDF 页面管理共用；合成页专属的「复核态禁用拖拽」由 enabled 传参保留。
    */
-  const dragActiveRef = useRef(false)
-  const longPressAtRef = useRef(0)
-  const [dragPoint, setDragPoint] = useState<{ x: number; y: number } | null>(null)
+  const {
+    dragFrom,
+    dragTo,
+    dragging,
+    dragPoint,
+    measureCells,
+    clearDrag,
+    beginDrag,
+    updateDragTarget,
+    endDrag,
+    handleCellClick: handleSortClick,
+    onCellTouchStart,
+  } = useGridDragSort({
+    selector: '.compose-cell',
+    count: composeItems.length,
+    enabled: !confirmed,
+    onMove: (from, to) => moveCompose(from, to),
+    logTag: '[compose]',
+  })
 
   /** D-068：预览页放大 / 左右转 90° / 裁剪（旋转与裁剪写回合成，放大仅查看不写回） */
   const [canvasSize, setCanvasSize] = useState({ w: 1, h: 1 })
@@ -633,29 +601,7 @@ export default function LibraryPage() {
     }
   }
 
-  /** 顺序调整：拖到哪个格子就占哪个格子；nudgeCompose 是精确 ±1 的兜底 */
-  const moveCompose = (from: number, to: number) => setComposeItems((prev) => moveItem(prev, from, to))
-  const nudgeCompose = (index: number, delta: number) => moveCompose(index, index + delta)
-  /** 量一次所有格子的视口矩形；touchstart 提前量、长按再量、首帧补量，三层兜底 */
-  const measureCells = () => {
-    const q = Taro.createSelectorQuery()
-    q.selectAll('.compose-cell').boundingClientRect()
-    q.exec((res: unknown) => {
-      const first = Array.isArray(res) ? res[0] : null
-      cellRects.current = Array.isArray(first) ? (first as CellRect[]) : []
-    })
-  }
-  const clearDrag = () => {
-    dragActiveRef.current = false
-    setDragFrom(null)
-    setDragTo(null)
-    setDragging(false)
-    setDragPoint(null)
-    longPressedRef.current = false
-  }
-
-  /**
-   * D-064：删除 = 移入页面下部临时框（不真删），记下原位，点 ＋ 就能加回。
+  /** D-064：删除 = 移入页面下部临时框（不真删），记下原位，点 ＋ 就能加回。
    * ⚠️ 不在 setComposeItems 的 updater 里改另一个 state：updater 必须保持纯函数，
    *    否则 React 严格模式下重复执行会把同一张图塞进暂存区两次。
    */
@@ -684,73 +630,9 @@ export default function LibraryPage() {
     })
   }
 
-  /** 长按激活拖拽；矩形早已在 touchstart 量过，这里再量一次防滚动导致位置变化 */
-  const beginDrag = (index: number) => {
-    longPressedRef.current = true
-    longPressAtRef.current = Date.now()
-    // 触觉反馈不可用时不影响排序本身
-    void Taro.vibrateShort().catch((e) => console.warn('[compose] 震动不可用', e))
-    // 状态必须同步生效：查询矩形是异步的，若等回调再设，用户在回调前松手就会漏掉整次拖拽
-    dragActiveRef.current = true
-    setDragFrom(index)
-    setDragTo(index)
-    setDragging(true)
-    measureCells()
-  }
-
-  /**
-   * D-068 拖拽修复：落点命中。
-   *  ① 兼容 clientX/clientY 与 pageX/pageY 两种字段口径（不同基础库不一致）；
-   *  ② rects 缺失或数量不符就现场补量，不让首次拖动因异步查询没回来而空转；
-   *  ③ 落在格子间隙时按「最近格子」兜底，拖到边缘也有反馈，不再像拖不动。
-   * 事件类型在 Taro 里是 BaseEventOrig，touches 需自行窄化。
-   */
-  const updateDragTarget = (e: unknown) => {
-    if (dragFrom === null || !dragActiveRef.current) return
-    const ev = e as {
-      touches?: Array<TouchLike>
-      changedTouches?: Array<TouchLike>
-    }
-    const t = ev.touches?.[0] || ev.changedTouches?.[0]
-    if (!t) return
-    const x = typeof t.clientX === 'number' ? t.clientX : t.pageX
-    const y = typeof t.clientY === 'number' ? t.clientY : t.pageY
-    if (typeof x !== 'number' || typeof y !== 'number') return
-    setDragPoint({ x, y })
-    const rects = cellRects.current
-    if (!rects.length || rects.length !== composeItems.length) { measureCells(); return }
-    const hit = hitCellIndex(rects, x, y)
-    if (hit >= 0 && hit !== dragTo) setDragTo(hit)
-  }
-
-  const endDrag = () => {
-    // 无条件解锁滚动：即使闭包里 dragFrom 还是旧值（快按快放），也不能把页面卡在不可滚动态
-    setDragging(false)
-    if (!dragActiveRef.current) return
-    // ref 先落闸：根 View 与 ScrollView 都会收到 touchend，防止重复落位把顺序移两次
-    dragActiveRef.current = false
-    setDragPoint(null)
-    if (dragFrom === null) return
-    // 手指真的拖到别的格子 → 松手即落位；只是长按没动 → 保持「待落点」，点目标格子也能完成
-    if (dragTo !== null && dragTo !== dragFrom) {
-      moveCompose(dragFrom, dragTo)
-      clearDrag()
-    }
-  }
-
+  /** 格子点击：先交给共享拖拽 hook 处理调序 / 吞长按补发 tap；未消费才是普通点击 → 预览 */
   const handleCellClick = (index: number) => {
-    // 只吞掉「长按同一次手势」紧跟着派发的 tap；超过 400ms 的另一次点击必须正常响应，
-    // 否则「长按没拖动 → 点目标格子完成调序」的兜底要连点两次才生效。
-    if (longPressedRef.current && Date.now() - longPressAtRef.current < 400) {
-      longPressedRef.current = false
-      return
-    }
-    longPressedRef.current = false
-    if (dragFrom !== null) {
-      if (index !== dragFrom) moveCompose(dragFrom, index)
-      clearDrag()
-      return
-    }
+    if (handleSortClick(index)) return
     setPreviewIndex(index)
   }
 
@@ -1613,7 +1495,7 @@ export default function LibraryPage() {
                       width: '30.66%', marginRight: idx % 3 === 2 ? 0 : '4%', marginBottom: 12,
                       opacity: isFrom ? 0.45 : 1,
                     }}
-                    onTouchStart={() => { longPressedRef.current = false }}
+                    onTouchStart={onCellTouchStart}
                     onLongPress={() => { if (!confirmed) beginDrag(idx) }}
                     onClick={() => handleCellClick(idx)}
                   >

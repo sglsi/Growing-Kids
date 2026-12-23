@@ -19,6 +19,7 @@
 //      runPageOcr / handlePageImgEdited 缩放与重划
 //   B1 旧门禁同步：M36 / M53 / M59 / M60 / M61 / M62 / M64 / M72 / M78 / M80 / M86 / M89 /
 //      M95 / M101 / M128 / M145 / M197 / M201
+//   （D-311 起看板壳 / chip / 页签条迁到 split-board-shell，A2 改断言共享壳 + 传参差异）
 //   C1 文档闭环：P-143 六栏 / 台账 D-303 / 报告 / 规则 04 / MEMORY / 日志 / help-content /
 //      手册 v3.10 / 说明书 md+html（3.3 与 12.1 速查）
 
@@ -192,7 +193,9 @@ m.test('A2 看板：三色区域框 / 拖动与四边手柄 / 手绘默认框 / 
   const raw = read(BOARD)
   c.ok(/export interface SplitRegionBoardProps \{[\s\S]*onSwitchPage: \(i: number\) => void[\s\S]*onAdjustRegion: \(qid: number, kind: SplitRegionKind, index: number, box: BoxRect\) => void[\s\S]*onAddQuestion: \(box: BoxRect\) => void[\s\S]*onAddRegion: \(qid: number, kind: 'stem' \| 'answer', box: BoxRect\) => void[\s\S]*onAddFigure: \(qid: number, box: BoxRect\) => void[\s\S]*onDeleteRegion: \(qid: number, kind: SplitRegionKind, index: number\) => void[\s\S]*onDeleteQuestion: \(qid: number\) => void[\s\S]*onRenameQuestion: \(qid: number\) => void/.test(b),
     '看板须提供完整 props（切页/调整/加题/加区域/加图形/删除/改题号）')
-  c.ok(/区域看板（\{questions\.length\} 题）/.test(raw), '看板标题须为「区域看板（N 题）」')
+  c.ok(/区域看板（\$\{questions\.length\} 题）/.test(raw), '看板标题须为「区域看板（N 题）」')
+  c.ok(raw.includes("from '@/components/split-board-shell'") && /useBoardStage\(imageSrc, curPage\)/.test(b),
+    'D-311：展示盒几何 / 卡片 / 页签条须走共享 split-board-shell（useBoardStage(imageSrc, curPage)）')
   c.ok(/const ANSWER_COLOR = '#C2410C'/.test(b) && /const FIGURE_COLOR = '#2563EB'/.test(b), '答案橙 / 图形蓝配色')
   c.ok(/borderStyle: \(kind === 'answer' \|\| kind === 'figure'\) \? 'dashed' : 'solid'/.test(b), '题目实线、答案与图形虚线')
   const hand = code(HAND_GESTURE)

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import Taro from '@tarojs/taro'
 import { View, Text, ScrollView, Image } from '@tarojs/components'
 import {
@@ -8,6 +8,8 @@ import {
   type ManagedPage,
   type RemovedManagedPage,
 } from '@/lib/doc-pages'
+// D-311：量格 / 触摸判定 / 起拖落位 / 跟手点走共享 useGridDragSort（与资料库多图合成共用）
+import { useGridDragSort } from '@/lib/use-grid-drag-sort'
 
 /**
  * D-301：PDF 页面管理全屏层（编辑内容页）——把原「添加图片到末尾」+「删除页」合并为
@@ -22,9 +24,6 @@ import {
  * 组件只维护本次打开的草稿：点「取消」关闭不改动；点「确定」通过 onConfirm 回传最终列表。
  */
 
-interface CellRect { left: number; top: number; right: number; bottom: number }
-interface TouchLike { clientX?: number; clientY?: number; pageX?: number; pageY?: number }
-
 interface Props {
   initialPages: ManagedPage[]
   initialRemoved: RemovedManagedPage[]
@@ -34,24 +33,6 @@ interface Props {
   onAddImages: (maxCount: number) => Promise<ManagedPage[]>
   onConfirm: (pages: ManagedPage[], removed: RemovedManagedPage[]) => void
   onCancel: () => void
-}
-
-function hitCellIndex(rects: CellRect[], x: number, y: number): number {
-  for (let i = 0; i < rects.length; i++) {
-    const r = rects[i]
-    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i
-  }
-  // 落在格子间隙时按最近格子中心兜底（拖到缝隙也有反馈）
-  let best = -1
-  let bestD = Infinity
-  for (let i = 0; i < rects.length; i++) {
-    const r = rects[i]
-    const dx = x - (r.left + r.right) / 2
-    const dy = y - (r.top + r.bottom) / 2
-    const d = dx * dx + dy * dy
-    if (d < bestD) { bestD = d; best = i }
-  }
-  return bestD < 120 * 120 ? best : -1
 }
 
 export default function PageSortManager({
@@ -65,70 +46,25 @@ export default function PageSortManager({
 }: Props) {
   const [pages, setPages] = useState<ManagedPage[]>(() => initialPages)
   const [removed, setRemoved] = useState<RemovedManagedPage[]>(() => initialRemoved)
-  const [dragFrom, setDragFrom] = useState<number | null>(null)
-  const [dragTo, setDragTo] = useState<number | null>(null)
-  const [dragging, setDragging] = useState(false)
-  const [dragPoint, setDragPoint] = useState<{ x: number; y: number } | null>(null)
   const [adding, setAdding] = useState(false)
-  const cellRects = useRef<CellRect[]>([])
-  const dragActiveRef = useRef(false)
-  const longPressedRef = useRef(false)
-  const longPressAtRef = useRef(0)
-
-  const measureCells = () => {
-    const q = Taro.createSelectorQuery()
-    q.selectAll('.page-sort-cell').boundingClientRect()
-    q.exec((res: unknown) => {
-      const first = Array.isArray(res) ? res[0] : null
-      cellRects.current = Array.isArray(first) ? (first as CellRect[]) : []
-    })
-  }
-  const clearDrag = () => {
-    dragActiveRef.current = false
-    setDragFrom(null)
-    setDragTo(null)
-    setDragging(false)
-    setDragPoint(null)
-    longPressedRef.current = false
-  }
-
-  const beginDrag = (index: number) => {
-    longPressedRef.current = true
-    longPressAtRef.current = Date.now()
-    void Taro.vibrateShort().catch((e) => console.warn('[page-sort] 震动不可用', e))
-    dragActiveRef.current = true
-    setDragFrom(index)
-    setDragTo(index)
-    setDragging(true)
-    measureCells()
-  }
-
-  const updateDragTarget = (e: unknown) => {
-    if (dragFrom === null || !dragActiveRef.current) return
-    const ev = e as { touches?: TouchLike[]; changedTouches?: TouchLike[] }
-    const t = ev.touches?.[0] || ev.changedTouches?.[0]
-    if (!t) return
-    const x = typeof t.clientX === 'number' ? t.clientX : t.pageX
-    const y = typeof t.clientY === 'number' ? t.clientY : t.pageY
-    if (typeof x !== 'number' || typeof y !== 'number') return
-    setDragPoint({ x, y })
-    const rects = cellRects.current
-    if (!rects.length || rects.length !== pages.length) { measureCells(); return }
-    const hit = hitCellIndex(rects, x, y)
-    if (hit >= 0 && hit !== dragTo) setDragTo(hit)
-  }
-
-  const endDrag = () => {
-    setDragging(false)
-    if (!dragActiveRef.current) return
-    dragActiveRef.current = false
-    setDragPoint(null)
-    if (dragFrom === null) return
-    if (dragTo !== null && dragTo !== dragFrom) {
-      setPages((prev) => movePageItem(prev, dragFrom, dragTo))
-      clearDrag()
-    }
-  }
+  const {
+    dragFrom,
+    dragTo,
+    dragging,
+    dragPoint,
+    measureCells,
+    clearDrag,
+    beginDrag,
+    updateDragTarget,
+    endDrag,
+    handleCellClick: handleSortClick,
+    onCellTouchStart,
+  } = useGridDragSort({
+    selector: '.page-sort-cell',
+    count: pages.length,
+    onMove: (from, to) => setPages((prev) => movePageItem(prev, from, to)),
+    logTag: '[page-sort]',
+  })
 
   const removePage = (id: string) => {
     if (adding) return
@@ -165,16 +101,7 @@ export default function PageSortManager({
   }
 
   const handleCellClick = (index: number) => {
-    if (longPressedRef.current && Date.now() - longPressAtRef.current < 400) {
-      longPressedRef.current = false
-      return
-    }
-    longPressedRef.current = false
-    if (dragFrom !== null) {
-      if (index !== dragFrom) setPages((prev) => movePageItem(prev, dragFrom, index))
-      clearDrag()
-      return
-    }
+    if (handleSortClick(index)) return
     const target = pages[index]
     if (!target || !target.path) return
     const urls = pages.map((p) => p.path).filter(Boolean)
@@ -298,7 +225,7 @@ export default function PageSortManager({
                   width: '30.66%', marginRight: idx % 3 === 2 ? 0 : '4%', marginBottom: 12,
                   opacity: isFrom ? 0.45 : 1,
                 }}
-                onTouchStart={() => { longPressedRef.current = false }}
+                onTouchStart={onCellTouchStart}
                 onLongPress={() => beginDrag(idx)}
                 onClick={() => handleCellClick(idx)}
               >

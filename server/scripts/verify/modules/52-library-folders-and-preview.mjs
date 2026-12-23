@@ -132,17 +132,21 @@ m.test('A7 无限层级目录纯函数与移动防成环（D-274 起纯函数移
   c.ok(s.includes('删除文件夹') && s.includes('不会删除文件'), '删除确认须说清「资料不丢」')
 })
 
-m.test('A8 直接拖动修复：提前量矩形 / 多祖先收事件 / 去重复 / 跟手反馈', (c) => {
+m.test('A8 直接拖动修复：提前量矩形 / 多祖先收事件 / 去重复 / 跟手反馈（D-311 收口 useGridDragSort）', (c) => {
   const s = read(FE)
-  c.ok(s.includes('measureCells'), '须有独立的矩形测量函数')
+  const sort = read('src/lib/use-grid-drag-sort.ts')
+  c.ok(s.includes('measureCells') && s.includes("from '@/lib/use-grid-drag-sort'"), '须有独立的矩形测量函数（D-311 走共享 useGridDragSort）')
   c.ok(s.includes('onTouchStart={() => { measureCells() }}'), 'touchstart 就提前量矩形（旧实现只在长按回调里量）')
-  c.ok(s.includes('dragActiveRef'), '须用 ref 记活跃态，防多祖先重复 touchend 造成重复落位')
-  c.ok(s.includes('clientX') && s.includes('pageX'), '须兼容两种坐标字段口径')
-  c.ok(s.includes('function hitCellIndex'), '落点命中须是可离线执行的纯函数')
-  c.ok(s.includes('span * 1.6'), '须有「最近格子」兜底（拖到格子间隙也有落点）')
+  c.ok(/selector: '\.compose-cell'/.test(s), '合成网格须把 .compose-cell 传给共享拖拽 hook')
+  c.ok(sort.includes('dragActiveRef'), '须用 ref 记活跃态，防多祖先重复 touchend 造成重复落位')
+  c.ok(sort.includes('clientX') && sort.includes('pageX'), '须兼容两种坐标字段口径')
+  const pure = read('src/lib/grid-drag.ts')
+  c.ok(/export function hitCellIndex/.test(pure), '落点命中须是可离线执行的纯函数（共享 lib/grid-drag.ts）')
+  c.ok(pure.includes('span * 1.6'), '须有「最近格子」兜底（拖到格子间隙也有落点）')
   c.ok(s.includes('dragging && dragPoint'), '拖动须有跟手浮层（可见反馈）')
   c.ok(s.includes('scrollY={!dragging}'), '拖拽期间仍须锁住页面滚动（M51 A9 不回退）')
-  c.ok(s.includes('longPressAtRef'), '长按后的 tap 吞掉须有时间窗，不能把下一次点击也吞掉')
+  c.ok(sort.includes('longPressAtRef'), '长按后的 tap 吞掉须有时间窗，不能把下一次点击也吞掉')
+  c.ok(/enabled: !confirmed/.test(s), 'D-311：合成复核态禁用拖拽须经 enabled 传参保留')
 })
 
 m.test('A9 预览编辑：放大只看 / 左右转写回 / 裁剪写回 / 左转两处都加', (c) => {

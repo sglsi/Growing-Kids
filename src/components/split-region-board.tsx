@@ -10,16 +10,15 @@
  *  - 「＋ 手动加题」在照片上手绘新题目框（直接点一下在点击处生成默认选框）；
  *  - 🚫 不显示文字输入：OCR 文字只按当前框重划后隐藏随题保存（由页面重算 ocr_text）。
  */
-import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
+import { View, Text, Image as TaroImage } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Card } from '@/components/ui/card'
-import { getWindowSize } from '@/lib/device-info'
-import { measureImageSize } from '@/lib/image-measure'
-import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
+import { BRAND, BRAND_TEXT, DANGER } from '@/lib/theme'
 import { circledNumber, defaultBoxAtPoint, type BoxRect } from '@/lib/question-box-groups'
 import { BOX_MIN_PAGE_PX, type BoxDragMode } from '@/lib/box-drag'
 import { BoxDragLayer, useBoxDrag, useBoxHandDraw } from '@/components/box-gesture'
+// D-311：看板壳（几何 / 页签 / chip / 卡片）抽到 split-board-shell，与自动分题共用
+import { ActionChip, BoardCard, BoardStage, BoardTabs, boxRectStyle, useBoardStage } from '@/components/split-board-shell'
 import type { SplitQuestion, SplitRegionKind } from '@/lib/split-regions'
 
 export interface SplitBoardPageInfo {
@@ -63,45 +62,6 @@ interface ActiveRegion {
   index: number
 }
 
-function RegionChip({
-  label,
-  onTap,
-  danger = false,
-  disabled = false,
-}: {
-  label: string
-  onTap: () => void
-  danger?: boolean
-  disabled?: boolean
-}) {
-  return (
-    <View
-      onClick={() => {
-        if (!disabled) onTap()
-      }}
-      style={{
-        height: 34,
-        paddingLeft: 12,
-        paddingRight: 12,
-        borderRadius: 10,
-        display: 'flex',
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: danger ? 'rgba(168, 50, 31, 0.06)' : 'var(--brand-soft)',
-        borderWidth: 1,
-        borderStyle: 'solid',
-        borderColor: danger ? 'rgba(168, 50, 31, 0.25)' : 'var(--brand-line)',
-        opacity: disabled ? 0.45 : 1,
-      }}
-    >
-      <Text className="block text-sm" style={{ color: danger ? DANGER : BRAND_TEXT }}>
-        {label}
-      </Text>
-    </View>
-  )
-}
-
 export default function SplitRegionBoard(props: SplitRegionBoardProps) {
   const {
     pages,
@@ -118,29 +78,10 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
     onRenameQuestion,
   } = props
   const curPage = pages[activePage]
-  const [nat, setNat] = useState({ w: 0, h: 0 })
   const [activeQid, setActiveQid] = useState<number | null>(null)
   const [activeReg, setActiveReg] = useState<ActiveRegion | null>(null)
   const [addingMode, setAddingMode] = useState<AddMode | null>(null)
   const imageSrc = curPage?.url || ''
-
-  useEffect(() => {
-    if (!imageSrc) {
-      setNat({ w: 0, h: 0 })
-      return
-    }
-    let alive = true
-    measureImageSize(imageSrc)
-      .then((info) => {
-        if (alive) setNat({ w: info.width || 0, h: info.height || 0 })
-      })
-      .catch(() => {
-        if (alive) setNat({ w: 0, h: 0 })
-      })
-    return () => {
-      alive = false
-    }
-  }, [imageSrc])
 
   // 数据变化后校正选中项（题被删除/区域被删空时清掉悬空引用）
   useEffect(() => {
@@ -163,19 +104,8 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
     if (activeReg.index >= len) setActiveReg(null)
   }, [questions, activeQid, activeReg])
 
-  const cardInnerW = Math.max(240, getWindowSize().width - 64)
-  const dispW = cardInnerW
-  const aspectH = nat.w > 0 && nat.h > 0
-    ? nat.h / nat.w
-    : curPage && curPage.w > 0 && curPage.h > 0
-      ? curPage.h / curPage.w
-      : 0.75
-  const dispH = Math.round(dispW * aspectH)
-  const pw = curPage && curPage.w > 0 ? curPage.w : nat.w
-  const ph = curPage && curPage.h > 0 ? curPage.h : nat.h
-  const sx = pw > 0 ? dispW / pw : 0
-  const sy = ph > 0 ? dispH / ph : 0
-  const canPlace = !!imageSrc && pw > 0 && ph > 0
+  // D-311：展示盒几何统一走 split-board-shell（measureImageSize 量自然尺寸 + 宽高/比例换算）
+  const { dispW, dispH, pw, ph, sx, sy, canPlace } = useBoardStage(imageSrc, curPage)
   const canEdit = canPlace && !busy
 
   const activeQuestion = activeQid !== null ? questions.find((q) => q.id === activeQid) : undefined
@@ -308,10 +238,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
       : kind === 'figure'
         ? (isRegActive ? 'rgba(37, 99, 235, 0.14)' : 'rgba(37, 99, 235, 0.05)')
         : (isQActive ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.05)')
-    const left = Math.round(box.x0 * sx)
-    const top = Math.round(box.y0 * sy)
-    const w = Math.max(10, Math.round((box.x1 - box.x0) * sx))
-    const h = Math.max(10, Math.round((box.y1 - box.y0) * sy))
+    const rect = boxRectStyle(box, sx, sy)
     return (
       <View
         key={`split-box-${q.id}-${kind}-${index}`}
@@ -323,10 +250,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
         }}
         style={{
           position: 'absolute',
-          left,
-          top,
-          width: w,
-          height: h,
+          ...rect,
           borderWidth: isRegActive ? 2.5 : 1.5,
           borderStyle: (kind === 'answer' || kind === 'figure') ? 'dashed' : 'solid',
           borderColor: color,
@@ -382,55 +306,32 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
     : activeBox
 
   return (
-    <Card className="rounded-2xl border-border p-4 mb-4">
-      <View className="flex flex-row items-center justify-between mb-3">
-        <Text className="block text-sm font-semibold text-foreground">区域看板（{questions.length} 题）</Text>
-        <Text className="block text-sm text-muted-foreground">按题号存储框选区域 · 文字隐藏随题保存</Text>
-      </View>
-
-      {pages.length > 1 ? (
-        <ScrollView scrollX className="w-full mb-2" style={{ whiteSpace: 'nowrap' }}>
-          <View style={{ display: 'inline-flex', flexDirection: 'row', paddingTop: 2, paddingBottom: 2 }}>
-            {pages.map((p, i) => {
-              const isAct = i === activePage
+    <BoardCard
+      title={`区域看板（${questions.length} 题）`}
+      hint="按题号存储框选区域 · 文字隐藏随题保存"
+      titleClass="block text-sm font-semibold text-foreground"
+    >
+      {/* 页签条（多页才显示；D-311：横向页签条走 BoardTabs，paddingY 保留原 2） */}
+      <BoardTabs
+        className="w-full mb-2"
+        paddingY={2}
+        items={pages.length > 1
+          ? pages.map((p, i) => {
               const cnt = questions.reduce((n, q) => n
                 + q.stemSegments.filter((s) => s.page_index === i).length
                 + q.answerSegments.filter((s) => s.page_index === i).length
                 + q.figures.filter((f) => f.page_index === i).length, 0)
-              return (
-                <View
-                  key={`split-page-${p.id}`}
-                  onClick={() => {
-                    if (i !== activePage) onSwitchPage(i)
-                  }}
-                  style={{
-                    marginRight: 8,
-                    paddingLeft: 12,
-                    paddingRight: 12,
-                    height: 32,
-                    borderRadius: 10,
-                    display: 'flex',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: isAct ? BRAND : '#fff',
-                    borderWidth: 1,
-                    borderStyle: 'solid',
-                    borderColor: isAct ? BRAND : '#ece8e0',
-                  }}
-                >
-                  <Text
-                    className="block text-sm whitespace-nowrap"
-                    style={{ color: isAct ? BRAND_FOREGROUND : BRAND_TEXT, fontWeight: isAct ? 600 : 400 }}
-                  >
-                    第 {i + 1} 页{cnt ? ` · ${cnt} 框` : ''}
-                  </Text>
-                </View>
-              )
-            })}
-          </View>
-        </ScrollView>
-      ) : null}
+              return {
+                key: `split-page-${p.id}`,
+                active: i === activePage,
+                onTap: () => {
+                  if (i !== activePage) onSwitchPage(i)
+                },
+                label: `第 ${i + 1} 页${cnt ? ` · ${cnt} 框` : ''}`,
+              }
+            })
+          : []}
+      />
 
       {!curPage ? (
         <View className="w-full h-32 rounded-xl flex items-center justify-center"
@@ -439,13 +340,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
           <Text className="block text-sm text-muted-foreground">请先在上方「来源页」添加图片</Text>
         </View>
       ) : (
-        <View className="flex flex-row justify-center">
-          <View id="split-region-stage" style={{ width: dispW, height: dispH, position: 'relative' }}>
-            <TaroImage
-              src={imageSrc}
-              mode="aspectFit"
-              style={{ width: dispW, height: dispH, borderRadius: 8 }}
-            />
+        <BoardStage id="split-region-stage" imageSrc={imageSrc} dispW={dispW} dispH={dispH}>
             {canPlace
               ? questions.flatMap((q, qi) => {
                   const out: Array<{ key: string; node: ReactNode }> = []
@@ -516,10 +411,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
                   <View
                     style={{
                       position: 'absolute',
-                      left: Math.round(handDraw.addRect.x0 * sx),
-                      top: Math.round(handDraw.addRect.y0 * sy),
-                      width: Math.max(6, Math.round((handDraw.addRect.x1 - handDraw.addRect.x0) * sx)),
-                      height: Math.max(6, Math.round((handDraw.addRect.y1 - handDraw.addRect.y0) * sy)),
+                      ...boxRectStyle(handDraw.addRect, sx, sy, 6),
                       borderWidth: 2,
                       borderStyle: 'dashed',
                       borderColor: addingMode === 'answer' ? ANSWER_COLOR : BRAND_TEXT,
@@ -531,8 +423,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
                 ) : null}
               </View>
             ) : null}
-          </View>
-        </View>
+        </BoardStage>
       )}
 
       {curPage ? (
@@ -553,46 +444,15 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
         )
       ) : null}
 
-      {/* 题号条：与存储的题号一一对应 */}
-      {questions.length > 0 ? (
-        <ScrollView scrollX className="w-full mt-2" style={{ whiteSpace: 'nowrap' }}>
-          <View style={{ display: 'inline-flex', flexDirection: 'row', paddingTop: 4, paddingBottom: 4 }}>
-            {questions.map((q, i) => {
-              const isAct = q.id === activeQid
-              return (
-                <View
-                  key={`split-chip-${q.id}`}
-                  onClick={() => selectQuestion(q)}
-                  style={{
-                    marginRight: 8,
-                    paddingLeft: 12,
-                    paddingRight: 12,
-                    height: 32,
-                    borderRadius: 10,
-                    display: 'flex',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: isAct ? BRAND : '#fff',
-                    borderWidth: 1,
-                    borderStyle: 'solid',
-                    borderColor: isAct ? BRAND : '#ece8e0',
-                  }}
-                >
-                  <Text
-                    className="block text-sm whitespace-nowrap"
-                    style={{ color: isAct ? BRAND_FOREGROUND : BRAND_TEXT, fontWeight: isAct ? 600 : 400 }}
-                  >
-                    {circledNumber(i + 1)}{q.label ? ` ${q.label}` : ''}
-                    {q.answerSegments.length ? ` ·答${q.answerSegments.length}` : ''}
-                    {q.figures.length ? ` ·图${q.figures.length}` : ''}
-                  </Text>
-                </View>
-              )
-            })}
-          </View>
-        </ScrollView>
-      ) : null}
+      {/* 题号条：与存储的题号一一对应（D-311：横向页签条走 BoardTabs） */}
+      <BoardTabs
+        items={questions.map((q, i) => ({
+          key: `split-chip-${q.id}`,
+          active: q.id === activeQid,
+          onTap: () => selectQuestion(q),
+          label: `${circledNumber(i + 1)}${q.label ? ` ${q.label}` : ''}${q.answerSegments.length ? ` ·答${q.answerSegments.length}` : ''}${q.figures.length ? ` ·图${q.figures.length}` : ''}`,
+        }))}
+      />
 
       {activeQuestion ? (
         <View className="mt-3 rounded-xl border border-border p-3">
@@ -604,23 +464,23 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
             隐藏文字 {activeQuestion.ocrText.length} 字（不显示，保存时按当前框重划并随题保存）
           </Text>
           <View className="flex flex-row flex-wrap gap-2 mt-2">
-            <RegionChip label="改题号" onTap={() => onRenameQuestion(activeQuestion.id)} disabled={busy} />
-            <RegionChip
+            <ActionChip label="改题号" onTap={() => onRenameQuestion(activeQuestion.id)} disabled={busy} />
+            <ActionChip
               label={addingMode === 'stem' ? '取消补框' : '＋ 补题目框'}
               onTap={() => toggleAdding('stem')}
               disabled={busy}
             />
-            <RegionChip
+            <ActionChip
               label={addingMode === 'answer' ? '取消加答案框' : '＋ 加答案框'}
               onTap={() => toggleAdding('answer')}
               disabled={busy}
             />
-            <RegionChip
+            <ActionChip
               label={addingMode === 'figure' ? '取消加图形' : '＋ 加图形'}
               onTap={() => toggleAdding('figure')}
               disabled={busy}
             />
-            <RegionChip
+            <ActionChip
               label="删除所选区域"
               danger
               onTap={() => {
@@ -630,7 +490,7 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
               }}
               disabled={busy || !activeReg}
             />
-            <RegionChip
+            <ActionChip
               label="删除本题"
               danger
               onTap={() => {
@@ -710,12 +570,12 @@ export default function SplitRegionBoard(props: SplitRegionBoardProps) {
       )}
 
       <View className="flex flex-row flex-wrap gap-2 mt-3">
-        <RegionChip
+        <ActionChip
           label={addingMode === 'question' ? '取消手动加题' : '＋ 手动加题'}
           onTap={() => toggleAdding('question')}
           disabled={busy || !canPlace}
         />
       </View>
-    </Card>
+    </BoardCard>
   )
 }

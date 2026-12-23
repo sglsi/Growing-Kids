@@ -25,18 +25,16 @@
  * 坐标：后端 box 是页像素（OCR 输入图坐标系），本组件按 page 尺寸换算到屏上固定展示盒，
  * 与 wrongq-box-editor 同法（measureImageSize 量自然尺寸 → 盒宽高严格按原图比例）。
  */
-import { View, Text, Image as TaroImage, ScrollView } from '@tarojs/components'
+import { View, Text, Image as TaroImage } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { useEffect, useRef, useState } from 'react'
 import { Camera } from 'lucide-react-taro'
-import { Card } from '@/components/ui/card'
-import { getWindowSize } from '@/lib/device-info'
-// 🔴 D-229：库内 webp 的尺寸测量（getImageInfo 读不出）
-import { measureImageSize } from '@/lib/image-measure'
 import { BRAND, BRAND_TEXT, BRAND_FOREGROUND, DANGER } from '@/lib/theme'
 import { circledNumber, defaultBoxAtPoint, type AutoFigure, type BoxRect, type DraftBoxGroup } from '@/lib/question-box-groups'
 import { BOX_MIN_PAGE_PX, type BoxDragMode } from '@/lib/box-drag'
 import { BoxDragLayer, BoxHandles, useBoxDrag, useBoxHandDraw } from '@/components/box-gesture'
+// D-311：看板壳（几何 / 页签 / chip / 卡片）抽到 split-board-shell，自动分题为基准写法
+import { ActionChip, BoardCard, BoardStage, BoardTabs, boxRectStyle, useBoardStage } from '@/components/split-board-shell'
 
 export type AutoGroupAction = 'edit' | 'toggle' | 'preview' | 'delete' | 'refine'
 
@@ -93,45 +91,6 @@ interface AutoSplitBoardProps {
   onRemoveSegment?: (gi: number, segIndex: number) => void
 }
 
-function ActionChip({
-  label,
-  onTap,
-  danger = false,
-  disabled = false,
-}: {
-  label: string
-  onTap: () => void
-  danger?: boolean
-  disabled?: boolean
-}) {
-  return (
-    <View
-      onClick={() => {
-        if (!disabled) onTap()
-      }}
-      style={{
-        height: 34,
-        paddingLeft: 12,
-        paddingRight: 12,
-        borderRadius: 10,
-        display: 'flex',
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: danger ? 'rgba(168, 50, 31, 0.06)' : 'var(--brand-soft)',
-        borderWidth: 1,
-        borderStyle: 'solid',
-        borderColor: danger ? 'rgba(168, 50, 31, 0.25)' : 'var(--brand-line)',
-        opacity: disabled ? 0.5 : 1,
-      }}
-    >
-      <Text className="block text-sm" style={{ color: danger ? DANGER : BRAND_TEXT }}>
-        {label}
-      </Text>
-    </View>
-  )
-}
-
 export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const {
     imageSrc,
@@ -157,31 +116,11 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     onRemoveFigure,
     onRemoveSegment,
   } = props
-  const [nat, setNat] = useState({ w: 0, h: 0 })
   // D-294 手动加题：adding = 正在等用户在照片上手绘新框；D-298 加图形：addingFigure = 正在手绘图形框（与 adding 互斥）
   const [adding, setAdding] = useState(false)
   const [addingFigure, setAddingFigure] = useState(false)
   // D-299：图形框选中态（gi 所属题组、fi 该题 auto_figures 下标）
   const [figSel, setFigSel] = useState<{ gi: number; fi: number } | null>(null)
-
-  useEffect(() => {
-    if (!imageSrc) {
-      setNat({ w: 0, h: 0 })
-      return
-    }
-    let alive = true
-    measureImageSize(imageSrc)
-      .then((info) => {
-        if (!alive) return
-        setNat({ w: info.width || 0, h: info.height || 0 })
-      })
-      .catch(() => {
-        if (alive) setNat({ w: 0, h: 0 })
-      })
-    return () => {
-      alive = false
-    }
-  }, [imageSrc])
 
   useEffect(() => {
     if (!imageSrc) {
@@ -212,18 +151,8 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
     setFigSel(null)
   }, [pageIndex, imageSrc])
 
-  const cardInnerW = Math.max(240, getWindowSize().width - 64)
-  const dispW = cardInnerW
-  /** 展示盒高：优先图片自然比例，量不到时退回 page 比例（两者本应一致） */
-  const aspectH =
-    nat.w > 0 && nat.h > 0 ? nat.h / nat.w : page && page.w > 0 && page.h > 0 ? page.h / page.w : 0.75
-  const dispH = Math.round(dispW * aspectH)
-
-  const pw = page && page.w > 0 ? page.w : nat.w
-  const ph = page && page.h > 0 ? page.h : nat.h
-  const sx = pw > 0 ? dispW / pw : 0
-  const sy = ph > 0 ? dispH / ph : 0
-  const canPlace = !!imageSrc && pw > 0 && ph > 0
+  // D-311：展示盒几何统一走 split-board-shell（measureImageSize 量自然尺寸 + 宽高/比例换算）
+  const { dispW, dispH, pw, ph, sx, sy, canPlace } = useBoardStage(imageSrc, page)
   const active = activeGroup !== null ? groups[activeGroup] : undefined
   const canAdjust = !!onAdjustBox && !busy && canPlace
   const canAdjustFigure = !!onAdjustFigure && !busy && canPlace
@@ -348,12 +277,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const onFigDragEnd = figDragApi.onDragEnd
 
   return (
-    <Card className="rounded-2xl border-border p-4 mb-4">
-      <View className="flex flex-row items-center justify-between mb-3">
-        <Text className="block text-sm font-medium text-foreground">拍照自动分题</Text>
-        <Text className="block text-sm text-muted-foreground">拍完自动分题并编号</Text>
-      </View>
-
+    <BoardCard title="拍照自动分题" hint="拍完自动分题并编号">
       {!imageSrc ? (
         <View
           className="w-full h-48 rounded-xl flex flex-col items-center justify-center"
@@ -370,14 +294,8 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
         </View>
       ) : (
         <>
-          {/* 图 + 分题框叠加 */}
-          <View className="flex flex-row justify-center">
-            <View id="auto-split-stage" style={{ width: dispW, height: dispH, position: 'relative' }}>
-              <TaroImage
-                src={imageSrc}
-                mode="aspectFit"
-                style={{ width: dispW, height: dispH, borderRadius: 8 }}
-              />
+          {/* 图 + 分题框叠加（D-311：展示盒壳走 BoardStage） */}
+          <BoardStage id="auto-split-stage" imageSrc={imageSrc} dispW={dispW} dispH={dispH}>
               {canPlace
                 ? groups.flatMap((g, gi) => {
                     const isActive = gi === activeGroup
@@ -395,10 +313,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                       : [{ s: { box: g.box, page_index: pageNo }, idx: 0 }]
                     return shown.map(({ s: seg, idx: segIdx }, si) => {
                       const liveBox = drag && drag.target.gi === gi && drag.target.si === segIdx ? drag.box : seg.box
-                      const left = Math.round(liveBox.x0 * sx)
-                      const top = Math.round(liveBox.y0 * sy)
-                      const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
-                      const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
+                      const rect = boxRectStyle(liveBox, sx, sy)
                       return (
                         <View
                           key={`box-${gi}-${segIdx}`}
@@ -409,10 +324,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                           }}
                           style={{
                             position: 'absolute',
-                            left,
-                            top,
-                            width: w,
-                            height: h,
+                            ...rect,
                             borderWidth: isActive ? 2.5 : 1.5,
                             borderStyle: 'solid',
                             borderColor: isActive ? BRAND_TEXT : BRAND,
@@ -475,10 +387,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                     if (f.page_index !== (pageIndex ?? 0)) return null
                     const isSel = !!selectedFig && selectedFig.gi === entry.gi && selectedFig.fi === entry.fi
                     const liveBox = figDrag && figDrag.target.gi === entry.gi && figDrag.target.fi === entry.fi ? figDrag.box : f.box
-                    const left = Math.round(liveBox.x0 * sx)
-                    const top = Math.round(liveBox.y0 * sy)
-                    const w = Math.max(10, Math.round((liveBox.x1 - liveBox.x0) * sx))
-                    const h = Math.max(10, Math.round((liveBox.y1 - liveBox.y0) * sy))
+                    const rect = boxRectStyle(liveBox, sx, sy)
                     return (
                       <View
                         key={`figure-${entry.gi}-${entry.fi}`}
@@ -492,10 +401,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                         }}
                         style={{
                           position: 'absolute',
-                          left,
-                          top,
-                          width: w,
-                          height: h,
+                          ...rect,
                           zIndex: isSel ? 5 : 4,
                           borderWidth: isSel ? 2 : 1.5,
                           borderStyle: 'dashed',
@@ -596,10 +502,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                     <View
                       style={{
                         position: 'absolute',
-                        left: Math.round(addRect.x0 * sx),
-                        top: Math.round(addRect.y0 * sy),
-                        width: Math.max(6, Math.round((addRect.x1 - addRect.x0) * sx)),
-                        height: Math.max(6, Math.round((addRect.y1 - addRect.y0) * sy)),
+                        ...boxRectStyle(addRect, sx, sy, 6),
                         borderWidth: 2,
                         borderStyle: 'dashed',
                         borderColor: BRAND_TEXT,
@@ -611,8 +514,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
                   ) : null}
                 </View>
               ) : null}
-            </View>
-          </View>
+          </BoardStage>
 
           {addingFigure ? (
             <Text className="block text-sm text-center mt-2" style={{ color: BRAND_TEXT }}>
@@ -638,45 +540,15 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
             </Text>
           )}
 
-          {/* 序号条：与框一一对应 */}
-          {groups.length > 0 ? (
-            <ScrollView scrollX className="w-full mt-2" style={{ whiteSpace: 'nowrap' }}>
-              <View style={{ display: 'inline-flex', flexDirection: 'row', paddingTop: 4, paddingBottom: 4 }}>
-                {groups.map((g, gi) => {
-                  const isActive = gi === activeGroup
-                  return (
-                    <View
-                      key={`chip-${gi}`}
-                      onClick={() => onSelectGroup(gi)}
-                      style={{
-                        marginRight: 8,
-                        paddingLeft: 12,
-                        paddingRight: 12,
-                        height: 32,
-                        borderRadius: 10,
-                        display: 'flex',
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: isActive ? BRAND : '#fff',
-                        borderWidth: 1,
-                        borderStyle: 'solid',
-                        borderColor: isActive ? BRAND : '#ece8e0',
-                      }}
-                    >
-                      <Text
-                        className="block text-sm whitespace-nowrap"
-                        style={{ color: isActive ? BRAND_FOREGROUND : BRAND_TEXT, fontWeight: isActive ? 600 : 400 }}
-                      >
-                        {circledNumber(groupNo(gi))}
-                        {g.members.length > 1 ? `·${g.members.length}小题` : ''}
-                      </Text>
-                    </View>
-                  )
-                })}
-              </View>
-            </ScrollView>
-          ) : null}
+          {/* 序号条：与框一一对应（D-311：横向页签条走 BoardTabs） */}
+          <BoardTabs
+            items={groups.map((g, gi) => ({
+              key: `chip-${gi}`,
+              active: gi === activeGroup,
+              onTap: () => onSelectGroup(gi),
+              label: `${circledNumber(groupNo(gi))}${g.members.length > 1 ? `·${g.members.length}小题` : ''}`,
+            }))}
+          />
 
           {/* 选中本题后的操作条 */}
           {activeGroup !== null && active && !busy ? (
@@ -800,6 +672,6 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
           </View>
         </>
       )}
-    </Card>
+    </BoardCard>
   )
 }
