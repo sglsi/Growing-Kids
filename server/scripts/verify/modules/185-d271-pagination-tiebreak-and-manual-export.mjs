@@ -51,6 +51,7 @@ const m = new Module('M185', 'D-271 最近题目分页越界与并列排序 + �
 const ROOT = path.resolve(process.cwd(), '..')
 const TL = 'server/src/timeline/timeline.service.ts'
 const INDEX = 'src/pages/index/index.tsx'
+const HOOK = 'src/lib/use-inbox-list.ts'
 const SUMMARY = 'src/pages/summary/index.tsx'
 const DECISION = 'docs/design/method/decision-log.md'
 const PROPOSAL = 'docs/design/method/proposals/P-112-最近题目分页越界与汇总手动勾选导出修复-D271.md'
@@ -100,20 +101,24 @@ m.test('A2 后端：range 越界 416/PGRST103 返回空页 + 真实总数，不�
   c.ok(/throw new Error\(msg\)/.test(s), '非 416 错误仍要正常抛出，不能吞错')
 })
 
+// D-309：B1 改查共享 use-inbox-list.ts 的 loadMore（itemsRef 最新列表 / id 去重 / 空页收敛 setTotalState(prev.length) / 序号守卫 / 页号推进），首页仅断言委托调用。
 m.test('B1 首页：loadMoreInbox 本页无新增时收敛 inboxTotal，不再停在 (n/n+1)', (c) => {
   const s = stripComments(read(INDEX))
-  c.ok(/const inboxRef = useRef<TimelineItem\[\]>\(\[\]\)/.test(s), '必须有 inboxRef 记录最新已渲染列表')
-  c.ok(/useEffect\(\(\) => \{ inboxRef\.current = inbox \}, \[inbox\]\)/.test(s), 'inbox 变化要同步进 inboxRef')
+  c.ok(/const inboxRef = inboxList\.itemsRef/.test(s), '必须取共享 hook 的 itemsRef 记录最新已渲染列表')
   const fn = fnBody(s, 'loadMoreInbox')
-  c.ok(!!fn, '缺少 loadMoreInbox')
-  if (!fn) return
-  c.ok(/const prev = inboxRef\.current/.test(fn), '追加前必须取最新已加载列表')
-  c.ok(/const seen = new Set\(prev\.map\(\(x\) => x\.id\)\)/.test(fn) && /const fresh = res\.list\.filter\(\(x\) => !seen\.has\(x\.id\)\)/.test(fn),
+  c.ok(!!fn && /inboxList\.loadMore\(\(page\) => fetchTimeline\(/.test(fn), '首页 loadMoreInbox 须委托 inboxList.loadMore 并注入 scope/filters')
+  const hook = stripComments(read(HOOK))
+  c.ok(/const itemsRef = useRef<T\[\]>\(\[\]\)/.test(hook), '共享 hook 必须有 itemsRef 记录最新已渲染列表')
+  const hm = fnBody(hook, 'loadMore')
+  c.ok(!!hm, '共享 hook 缺少 loadMore')
+  if (!hm) return
+  c.ok(/const prev = itemsRef\.current/.test(hm), '追加前必须取最新已加载列表')
+  c.ok(/const seen = new Set\(prev\.map\(\(x\) => x\.id\)\)/.test(hm) && /const fresh = res\.list\.filter\(\(x\) => !seen\.has\(x\.id\)\)/.test(hm),
     '必须按 id 去重后得到本页新增（M182 同口径）')
-  c.ok(/if \(!fresh\.length\) \{[\s\S]{0,260}setInboxTotal\(prev\.length\)[\s\S]{0,80}return/.test(fn),
-    '🔴 D-271：空页/全部重复时把 inboxTotal 收敛到已加载条数（底部切「已经到底啦」，不再反复请求越界页）')
-  c.ok(/if \(seq !== loadSeqRef\.current\) return/.test(fn), '序号守卫保留')
-  c.ok(/setInboxTotal\(res\.total\)/.test(fn) && /inboxPageRef\.current = nextPage/.test(fn),
+  c.ok(/if \(!fresh\.length\) \{[\s\S]{0,260}setTotalState\(prev\.length\)[\s\S]{0,80}return/.test(hm),
+    '🔴 D-271：空页/全部重复时把 total 收敛到已加载条数（底部切「已经到底啦」，不再反复请求越界页）')
+  c.ok(/if \(seq !== seqRef\.current\) return/.test(hm), '序号守卫保留')
+  c.ok(/pageRef\.current = nextPage/.test(hm) && /setTotalState\(res\.total\)/.test(hm),
     '正常新增页仍要更新 total 与页号')
 })
 

@@ -117,10 +117,12 @@ m.test('B2 编辑器/首页/复习本「另存母卷」保留（D-286 原意，�
   const edSave = ed.slice(ed.indexOf('const handleSave = async () =>'), ed.indexOf('const handleConfirm = async () =>'))
   c.ok(/createLibrarySource\(/.test(edSave) && /archiveTo: 'source'/.test(edSave),
     '图片编辑器独立保存仍存母卷（D-286，保留）')
+  const editorHook = code('src/lib/use-timeline-image-editor.ts')
+  c.ok(/archiveTo: 'source'/.test(editorHook) && /createLibrarySource\(/.test(editorHook) && /已另存为母卷/.test(editorHook),
+    '共享编辑器 hook「高清/调正另存」仍另存母卷且原图保留（D-286，保留；D-309 收口首页/复习本共用实现）')
   for (const [name, f] of [['首页', INDEX], ['复习本', SUBJECT]]) {
     const s = code(f)
-    c.ok(/archiveTo: 'source'/.test(s) && /createLibrarySource\(/.test(s) && /已另存为母卷/.test(s),
-      `${name}「高清/调正另存」仍另存母卷且原图保留（D-286，保留）`)
+    c.ok(/from '@\/lib\/use-timeline-image-editor'/.test(s), `${name} 须接入共享编辑器 hook（另存母卷规则在 hook 内）`)
   }
 })
 

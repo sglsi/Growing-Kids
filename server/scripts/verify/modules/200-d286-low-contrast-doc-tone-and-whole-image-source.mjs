@@ -256,9 +256,12 @@ m.test('C2 前端：快速录入/自动分题/编辑器/首页/学科页改存�
   c.ok(/createLibrarySource\(/.test(edSave) && !/createTimeline\(payload\)/.test(edSave) &&
     /uploadImage\(imgSrc, \{ purpose: 'save', archiveTo: 'source' \}\)/.test(edSave),
     '编辑器保存须改存母卷（createLibrarySource / archiveTo=source），⛔ 不再 createTimeline(kind=image)')
+  const editorHook = stripComments(read('src/lib/use-timeline-image-editor.ts'))
+  c.ok(/archiveTo: 'source'/.test(editorHook) && /createLibrarySource\(/.test(editorHook),
+    '共享编辑器 hook「高清/调正另存」须改存母卷（D-309 收口首页/学科页共用实现）')
   for (const [name, f] of [['首页', INDEX], ['学科页', SUBJECT]]) {
     const s = stripComments(read(f))
-    c.ok(/archiveTo: 'source'/.test(s) && /createLibrarySource\(/.test(s), `${name}「高清/调正另存」须改存母卷`)
+    c.ok(/from '@\/lib\/use-timeline-image-editor'/.test(s), `${name} 须接入共享编辑器 hook（另存母卷规则在 hook 内）`)
     c.ok(!/saveQuestionAsImage\(item/.test(s), `${name} 不得再把另存整图建成普通题条目`)
   }
   c.ok(/source_doc_id\?: string/.test(stripComments(read(API))), 'TimelineContentPayload 须声明 source_doc_id/source_image_key')

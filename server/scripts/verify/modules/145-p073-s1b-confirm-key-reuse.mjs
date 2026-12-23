@@ -163,18 +163,28 @@ m.test('B3 四个调用页都补了 onConfirmUploaded', (c) => {
 
 m.test('B4 🔴 调用页收到 CropUploaded 时不得再 uploadImage（防二次上传）', (c) => {
   const guard = /typeof result === 'string'\s*\?\s*await uploadImage\(result/
-  for (const [f, label] of [[INDEX, '首页'], [SUBJECT, '复习本'], [DETAIL, '详情页'], [RECOGNIZE, '识别页']]) {
+  // 详情页/识别页保留各自内联变体（P1-2：状态副作用不同，不硬并）
+  for (const [f, label] of [[DETAIL, '详情页'], [RECOGNIZE, '识别页']]) {
     const s = read(f)
     c.ok(/string \| CropUploaded/.test(s), `${label} 确认回调须接受 string | CropUploaded`)
     c.ok(guard.test(s), `${label} 只有本地路径那一支才允许 uploadImage(result)`)
   }
-  // 首页/复习本的另存新图分支必须走归一器，不能偷偷再传一次
+  // D-309：首页/复习本共用 useTimelineImageEditor，归一与替换规则收口到共享 hook
+  const hook = read('src/lib/use-timeline-image-editor.ts')
+  c.ok(/string \| CropUploaded/.test(hook) && guard.test(hook),
+    '共享编辑器 hook：只有本地路径那一支才允许 uploadImage(result)')
+  c.ok(/const asUpload = async \(purpose: 'attach' \| 'save'[^)]*\)/.test(hook),
+    '共享编辑器 hook 须有统一归一器 asUpload')
+  c.ok(/await asUpload\('attach'\)/.test(hook) && /await asUpload\('save'[^)]*\)/.test(hook),
+    '两个上传分支都要走归一器')
+  c.ok(/replaceTimelineImageByKey\(/.test(hook), '共享编辑器 hook 原位替换须有 key 版本')
   for (const [f, label] of [[INDEX, '首页'], [SUBJECT, '复习本']]) {
     const s = read(f)
-    c.ok(/const asUpload = async \(purpose: 'attach' \| 'save'[^)]*\)/.test(s), `${label} 须有统一归一器`)
-    c.ok(/await asUpload\('attach'\)/.test(s) && /await asUpload\('save'[^)]*\)/.test(s),
-      `${label} 两个上传分支都要走归一器`)
-    c.ok(/replaceTimelineImageByKey\(/.test(s), `${label} 原位替换须有 key 版本`)
+    c.ok(/from '@\/lib\/use-timeline-image-editor'/.test(s), `${label} 须改用共享 useTimelineImageEditor`)
+    c.ok(/useTimelineImageEditor\(\{/.test(s) && /handleEditorConfirm/.test(s),
+      `${label} 须使用共享 hook 返回的 handleEditorConfirm`)
+    c.ok(!/await uploadImage\(|replaceTimelineImageByKey\(/.test(s),
+      `${label} 不得再保留内联上传/替换分支（防止两份分叉）`)
   }
 })
 

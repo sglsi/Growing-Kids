@@ -33,6 +33,7 @@ const m = new Module('M182', 'D-268 最近题目分页 + 复习本科目筛选/�
 const ROOT = path.resolve(process.cwd(), '..')
 const INDEX = 'src/pages/index/index.tsx'
 const SUBJECT = 'src/pages/subject/index.tsx'
+const HOOK = 'src/lib/use-inbox-list.ts'
 const DECISION = 'docs/design/method/decision-log.md'
 const PROPOSAL = 'docs/design/method/proposals/P-109-最近题目分页与复习本筛选锚点隔离-D268.md'
 const REPORT = 'docs/reports/最近题目分页与复习本筛选修复-D268-20261217.md'
@@ -63,16 +64,19 @@ m.test('A1 首页：每页 20、loadMoreInbox 按 page 取下一页并去重追�
   const fn = fnBody(s, 'loadMoreInbox')
   c.ok(!!fn, '缺少 loadMoreInbox（上拉/点按钮的下一页加载）')
   if (!fn) return
-  c.ok(/page: nextPage/.test(fn) && /pageSize: INBOX_PAGE_SIZE/.test(fn),
-    '🔴 必须把 page: nextPage 传给 fetchTimeline（否则永远重复取第 1 页）')
+  c.ok(/inboxList\.loadMore\(\(page\) => fetchTimeline\(/.test(fn) && /page,/.test(fn) && /pageSize: INBOX_PAGE_SIZE/.test(fn),
+    '🔴 D-309：loadMoreInbox 须把 page 交给 fetchTimeline（否则永远重复取第 1 页）')
   c.ok(/subjectId: subjectFilter \|\| undefined/.test(fn) && /grade: gradeFilter \?\? undefined/.test(fn),
     '加载下一页必须沿用当前学科/年级筛选（否则筛选后下一页串数据）')
-  const seqIdx = fn.indexOf('if (seq !== loadSeqRef.current) return')
-  c.ok(seqIdx > 0, '🔴 加载更多必须带序号守卫：切筛选/重载后迟到的旧页要丢弃')
-  c.ok(/const seen = new Set\(prev\.map\(\(x\) => x\.id\)\)/.test(fn) && /!seen\.has\(x\.id\)/.test(fn),
-    '追加必须按 id 去重（翻页期间有新题插入时相邻页会重叠）')
-  c.ok(/inboxPageRef\.current = nextPage/.test(fn), '成功后要推进页号 ref')
   c.ok(/scope: 'recent'/.test(fn), '最近题目 scope 必须是 recent')
+  const hook = stripComments(read(HOOK))
+  c.ok(/const nextPage = pageRef\.current \+ 1/.test(hook) && /fetchPage\(nextPage\)/.test(hook),
+    '共享 hook 必须按当前页号 +1 请求下一页')
+  c.ok(/if \(seq !== seqRef\.current\) return/.test(hook), '🔴 加载更多必须带序号守卫：切筛选/重载后迟到的旧页要丢弃')
+  c.ok(/const seen = new Set\(prev\.map\(\(x\) => x\.id\)\)/.test(hook) && /!seen\.has\(x\.id\)/.test(hook),
+    '追加必须按 id 去重（翻页期间有新题插入时相邻页会重叠）')
+  c.ok(/pageRef\.current = pages|pageRef\.current = nextPage/.test(hook), '成功后要推进页号 ref')
+  c.ok(/const prev = itemsRef\.current/.test(hook), '追加必须读最新已渲染列表（闭包里的 inbox 可能落后）')
 })
 
 m.test('A2 首页：上拉触底 + 底部可点加载更多（不再只有前 20 条无入口）', (c) => {
@@ -92,12 +96,15 @@ m.test('A3 首页：回到页面/写操作刷新带 pages 保住已翻页数；�
   const s = stripComments(read(INDEX))
   c.ok(/opts: \{ silent\?: boolean; fresh\?: boolean; grade\?: number \| null; pages\?: number \}/.test(s),
     'load 选项必须支持 pages（= 需要保留的页数）')
-  const loadFn = fnBody(s, 'load', 9000)
+  const loadFn = fnBody(s, 'load', 5000)
   c.ok(/const pages = Math\.max\(1, Math\.min\(opts\.pages \?\? 1, 50\)\)/.test(loadFn),
     'load 内必须解析 pages 并限制上限')
-  c.ok(/Promise\.all\(Array\.from\(\{ length: pages \}, \(_, i\) => fetchTimeline\(/.test(loadFn),
+  c.ok(/pages,/.test(loadFn) && /cacheKey: pages === 1 \? listKey : null/.test(loadFn),
+    'load 须把 pages 与第一页缓存 key 策略交给共享 hook')
+  const hook = stripComments(read(HOOK))
+  c.ok(/Promise\.all\(Array\.from\(\{ length: pages \}, \(_, i\) => o\.fetchPage\(i \+ 1\)\)\)/.test(hook),
     'pages>1 时要按页并行取回并合并（否则回页面退回 20 条、锚点题不在列表里）')
-  c.ok(/if \(pages === 1\) cacheSet\(listKey, list\)/.test(loadFn),
+  c.ok(/if \(o\.cacheKey && pages === 1\) cacheSet\(o\.cacheKey, res\)/.test(hook),
     '多页合并结果不能写进只存第一页的 SWR 缓存（键不含页码，会污染首屏）')
   c.ok(/load\(subjectFilter, \{ silent: true, fresh: true, pages: inboxPageRef\.current \}\)/.test(s),
     '🔴 useDidShow 刷新必须带 pages: inboxPageRef.current，否则翻到第 2 页点进详情再返回就丢页')
@@ -111,17 +118,17 @@ m.test('A3 首页：回到页面/写操作刷新带 pages 保住已翻页数；�
 
 m.test('B1 复习本：load 必须有序号守卫（过期响应不得覆盖新结果/加载态）', (c) => {
   const s = stripComments(read(SUBJECT))
-  c.ok(/const loadSeqRef = useRef\(0\)/.test(s), '缺少 loadSeqRef（与首页同规则）')
-  const fn = fnBody(s, 'load', 7000)
-  c.ok(!!fn, '找不到复习本 load 函数')
-  if (!fn) return
-  c.ok(/const seq = \+\+loadSeqRef\.current/.test(fn), 'load 开始处必须取序号')
-  c.ok(/const res = await fetchTimeline\([\s\S]{0,400}?if \(seq !== loadSeqRef\.current\) return/.test(fn),
-    '🔴 D-268：fetchTimeline 返回后必须立即比对序号，过期响应直接丢弃（否则连点科目会显示上一个科目的题）')
-  c.ok(/catch \(e\) \{\n\s*if \(seq !== loadSeqRef\.current\) return/.test(fn),
-    'catch 也要先比对序号（过期请求失败不该改错误态）')
-  c.ok(/finally \{\s*if \(seq === loadSeqRef\.current\) \{/.test(fn),
-    'finally 的 loading/loadingMore/滚动锚恢复只能由最新请求执行')
+  c.ok(/const inboxList = useInboxList<TimelineItem>\(\)/.test(s), '复习本须接入共享 useInboxList')
+  const fn = fnBody(s, 'load', 5000)
+  c.ok(!!fn && /await inboxList\.replace\(\{/.test(fn), '复习本 load 须委托 inboxList.replace（不再自写 seq/加载态）')
+  const hook = stripComments(read(HOOK))
+  c.ok(/const seq = \+\+seqRef\.current/.test(hook), '共享 hook 开始处必须取序号')
+  c.ok(/const pagesRes = pages === 1[\s\S]{0,220}if \(seq !== seqRef\.current\) return/.test(hook),
+    '🔴 D-268：请求返回后必须立即比对序号，过期响应直接丢弃（否则连点科目会显示上一个科目的题）')
+  c.ok((hook.match(/if \(seq !== seqRef\.current\) return/g) || []).length >= 3,
+    '成功/失败与加载更多的过期响应都必须先比对序号')
+  c.ok(/finally \{[\s\S]{0,260}if \(seq === seqRef\.current\) o\.onSettled\?\.\(\)/.test(hook),
+    'finally 的加载态/滚动锚恢复只能由最新请求执行')
 })
 
 m.test('B2 复习本：auto 锚点带筛选上下文，跨科目/关键词/标签/到期一律不复用', (c) => {
@@ -157,14 +164,16 @@ m.test('B3 复习本：resetAndLoad 仅显式点时间段且上下文未变时�
 
 m.test('B4 复习本：同筛选刷新/翻页/重试统一沿用 activeSinceRef；空结果清锚点', (c) => {
   const s = stripComments(read(SUBJECT))
-  const fn = fnBody(s, 'load', 7000)
-  c.ok(/if \(!append\) \{\s*activeSinceRef\.current = since/.test(fn),
+  const fn = fnBody(s, 'load', 5000)
+  c.ok(/onCacheHit: \(\) => \{ activeSinceRef\.current = since \}/.test(fn),
+    '缓存命中时须把实际使用的 since 记入 activeSinceRef')
+  c.ok(/onLoaded: \(res\) => \{[\s\S]{0,160}activeSinceRef\.current = since/.test(fn),
     '第 1 页加载成功后必须把实际使用的 since 记入 activeSinceRef')
   c.ok(/const ts = res\.list\[0\] \? \(res\.list\[0\]\.added_to_review_at \|\| res\.list\[0\]\.created_at\) \|\| undefined : undefined/.test(fn),
     '🔴 空结果必须把锚点时间清成 undefined（旧实现空结果不更新锚点 ⇒ 永久卡空）')
   c.ok(/autoAnchorRef\.current = \{ key: reviewCtxKey\(subjectId, kw, tag, due\), ts \}/.test(fn),
     '锚点必须连同筛选上下文一起写回')
-  c.ok(/load\(\{ subjectId: activeSubject, keyword, tag: activeTag, page: page \+ 1, since: activeSinceRef\.current, append: true \}\)/.test(s),
+  c.ok(/const loadMoreReview = async[\s\S]{0,520}since: activeSinceRef\.current/.test(s) && /void loadMoreReview\(\)/.test(s),
     '🔴 上拉翻页必须沿用当前列表的 activeSinceRef（不能按当前锚点重算，否则与第 1 页过滤条件不一致）')
   const sameFilter = s.match(/since: activeSinceRef\.current, silent: true \}\)/g) || []
   c.ok(sameFilter.length >= 7, `同筛选写操作后的刷新应统一沿用 activeSinceRef（当前匹配 ${sameFilter.length} 处）`)

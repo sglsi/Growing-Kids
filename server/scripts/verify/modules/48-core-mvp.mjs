@@ -119,11 +119,15 @@ m.test('B4 黑白模式需二次确认，且 OCR 校验失败回退原图', (c) 
 })
 
 m.test('B5 高清结果不覆盖原图', (c) => {
+  // D-309：首页/复习本共用 useTimelineImageEditor，增强另存规则收口到共享 hook
+  const hook = read('src/lib/use-timeline-image-editor.ts')
+  c.ok(hook.includes("archiveTo: 'source'") && hook.includes('createLibrarySource'),
+    '共享编辑器 hook：增强结果须另存为母卷/来源图（D-286，不再建普通题目条目）')
+  c.ok(hook.includes("editorAction === 'enhance' || editorAction === 'auto'"), '共享编辑器 hook：仅增强类动作另存')
   for (const [name, f] of [['首页', INDEX], ['复习本', SUBJECT]]) {
     const s = read(f)
-    c.ok(s.includes("archiveTo: 'source'") && s.includes('createLibrarySource'), `${name}：增强结果须另存为母卷/来源图（D-286，不再建普通题目条目）`)
+    c.ok(/from '@\/lib\/use-timeline-image-editor'/.test(s), `${name}：须接入共享编辑器 hook（D-309）`)
     c.ok(s.includes("confirmText=\"另存为新图片\""), `${name}：按钮文案不得再承诺替换原图`)
-    c.ok(s.includes("editorAction === 'enhance' || editorAction === 'auto'"), `${name}：仅增强类动作另存`)
   }
 })
 

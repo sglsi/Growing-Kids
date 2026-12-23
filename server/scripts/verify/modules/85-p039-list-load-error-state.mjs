@@ -18,6 +18,7 @@ const m = new Module('M85', 'D-118 首页/复习本加载失败显式错误态')
 const ROOT = path.resolve(process.cwd(), '..')
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 const exists = (f) => fs.existsSync(path.join(ROOT, f))
+const HOOK = 'src/lib/use-inbox-list.ts'
 
 m.test('C1 反馈组件：EmptyState error 分支 + AsyncBoundary 优先级', async (c) => {
   const es = read('src/components/ui/feedback/empty-state.tsx')
@@ -31,9 +32,12 @@ m.test('C1 反馈组件：EmptyState error 分支 + AsyncBoundary 优先级', as
 
 m.test('C2 首页：loadError 状态机 + 空态前判错', async (c) => {
   const s = read('src/pages/index/index.tsx')
-  c.ok(/const \[loadError, setLoadError\]/.test(s), '首页须有 loadError 状态')
-  c.ok(/setLoadError\(false\)/.test(s), '加载开始/成功须清错误标记')
-  c.ok(/if \(!cachedList\) \{[\s\S]{0,120}if \(!inbox\.length\) setLoadError\(true\)/.test(s),
+  c.ok(/const inboxList = useInboxList<TimelineItem>\(\)/.test(s) && /const loadError = inboxList\.loadError/.test(s),
+    '首页须接入共享 useInboxList 的 loadError 状态（D-309）')
+  const hook = read(HOOK)
+  c.ok(/const \[loadError, setLoadError\] = useState\(false\)/.test(hook), '共享 hook 须有 loadError 状态')
+  c.ok(/setLoadError\(false\)/.test(hook), '加载开始/成功须清错误标记')
+  c.ok(/if \(!hadCache\) \{[\s\S]{0,160}if \(itemsRef\.current\.length === 0\) setLoadError\(true\)/.test(hook),
     '仅「无缓存且无列表数据」才置错（有缓存静默保留）')
   c.ok(/\) : loadError \? \([\s\S]{0,400}title="加载失败"[\s\S]{0,200}actionLabel="重试"[\s\S]{0,160}onAction=\{\(\) => void load\(/.test(s),
     '空态分支前须先渲染错误态卡片（带重试）')
@@ -42,9 +46,9 @@ m.test('C2 首页：loadError 状态机 + 空态前判错', async (c) => {
 
 m.test('C3 复习本：loadError 状态机 + 重试带筛选参数', async (c) => {
   const s = read('src/pages/subject/index.tsx')
-  c.ok(/const \[loadError, setLoadError\]/.test(s), '复习本须有 loadError 状态')
-  c.ok(/if \(!append && !cached && !items\.length\) setLoadError\(true\)/.test(s),
-    '仅「无缓存且无列表数据」才置错')
+  c.ok(/const inboxList = useInboxList<TimelineItem>\(\)/.test(s) && /const loadError = inboxList\.loadError/.test(s),
+    '复习本须接入共享 useInboxList 的 loadError 状态（D-309）')
+  c.ok(/await inboxList\.replace\(\{/.test(s), '复习本 load 须委托共享 hook（错误态由 hook 统一管理）')
   c.ok(/\) : loadError \? \([\s\S]{0,600}title="加载失败"[\s\S]{0,300}subjectId: activeSubject, keyword, tag: activeTag/.test(s),
     '错误态重试须带当前筛选参数（subjectId/keyword/tag）')
   c.ok(/复习本还是空的/.test(s), '真空文案仍保留')

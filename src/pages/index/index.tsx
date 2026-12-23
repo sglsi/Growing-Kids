@@ -18,14 +18,16 @@ import SubjectPickerSheet from '@/components/subject-picker-sheet'
 import SubjectBadge from '@/components/subject-badge'
 import SelectionBar from '@/components/selection-bar'
 import { confirmDelete, useSelection } from '@/lib/use-selection'
+import { useInboxList } from '@/lib/use-inbox-list'
+import { useTimelineImageEditor } from '@/lib/use-timeline-image-editor'
 import {
   planDeleteScroll, targetFromAnchor, decideScrollFix,
   type ScrollItemRect,
 } from '@/lib/list-scroll-fix'
 import {
   fetchOverview, fetchTimeline, batchDeleteTimeline, addToReviewBook, removeFromReviewBook,
-  fetchSubjects, updateTimeline, replaceTimelineImage, replaceTimelineImageByKey, uploadImage, updateQuestion, getSettings, createLibrarySource,
-  type Overview, type TimelineItem, type Subject, type ImageAction, type Paged, type GradeScope, type CropUploaded,
+  fetchSubjects, updateTimeline, getSettings,
+  type Overview, type TimelineItem, type Subject, type ImageAction, type GradeScope,
 } from '@/services/api'
 import { gradeLabel } from '@/constants/grades'
 import { cacheGet, cacheSet, cacheListKey } from '@/services/cache'
@@ -34,7 +36,6 @@ import QrLoginModal from '@/components/qr-login-modal'
 import PolicyConsent from '@/components/policy-consent'
 import { BUILD_META } from '@/build-meta'
 import { BRAND_TEXT, BRAND_FOREGROUND, DANGER, INK, INK_FAINT } from '@/lib/theme'
-import { hideLoadingSafe } from '@/lib/loading'
 import { useFontScaleClass } from '@/services/font-scale'
 
 /** 未选年级提示的关闭状态（本机记住，关掉后不再出现；P-005 决策 8） */
@@ -93,19 +94,25 @@ const INBOX_PAGE_SIZE = 20
 export default function IndexPage() {
   const fontClass = useFontScaleClass()
   const [overview, setOverview] = useState<Overview | null>(null)
-  const [loading, setLoading] = useState(true)
+  /**
+   * D-309（整改第 2 项）：列表分页/去重/序号守卫共用 hook。
+   * 首页保留自己的策略（scope=recent、grade 筛选、pages 多页刷新、SWR 键、概览/学科副作用）；
+   * 机制（seq 守卫、追加去重、空页收敛 total、silent 骨架语义）统一在 useInboxList。
+   */
+  const inboxList = useInboxList<TimelineItem>()
+  const loading = inboxList.loading
   /** P-039/P1：列表加载失败且无缓存可显示时的显式错误态（失败≠「暂无」） */
-  const [loadError, setLoadError] = useState(false)
+  const loadError = inboxList.loadError
   // 最近题目（统一收件箱，图 + 题混排）
-  const [inbox, setInbox] = useState<TimelineItem[]>([])
-  const [inboxTotal, setInboxTotal] = useState(0)
+  const inbox = inboxList.items
+  const inboxTotal = inboxList.total
   /** D-268：「加载更多」在途标记（页数存 ref，避免闭包过期） */
-  const [loadingMore, setLoadingMore] = useState(false)
-  const inboxPageRef = useRef(1)
-  const loadingMoreRef = useRef(false)
-  /** D-271：loadMoreInbox 里判断「这一页有没有新增」要用最新已渲染列表（闭包里的 inbox 可能落后） */
-  const inboxRef = useRef<TimelineItem[]>([])
-  useEffect(() => { inboxRef.current = inbox }, [inbox])
+  const loadingMore = inboxList.loadingMore
+  const inboxPageRef = inboxList.pageRef
+  /** D-271：最新已渲染列表 ref（删除前快照 / 追加判断用） */
+  const inboxRef = inboxList.itemsRef
+  const setInbox = inboxList.setItems
+  const setInboxTotal = inboxList.setTotal
   const [busy, setBusy] = useState(false)
   // 登录态（顶部入口展示）
   const [auth, setAuth] = useState<AuthState | null>(getAuthState())
@@ -160,19 +167,8 @@ export default function IndexPage() {
     setOnboard((prev) => (prev.seenAt ? prev : markOnboardingSeen()))
   }, [onboardBanner, onboard.seenAt])
 
-  // 图片编辑器状态（复用 ImageEditor）
-  const [editorItem, setEditorItem] = useState<TimelineItem | null>(null)
-  const [editorSrc, setEditorSrc] = useState('')
-  const [editorAction, setEditorAction] = useState<ImageAction | null>(null)
-  /**
-   * 编辑器编辑的是哪种图（思傅 2026-10-21）：
-   *  - 'item'          kind=image 条目本身的图（保存 = 原位替换条目的 file_key）
-   *  - 'questionImage' 题目条目的**题面图**（保存 = 原位替换 content.question_images[index]）
-   */
-  const [editorTarget, setEditorTarget] = useState<'item' | 'questionImage'>('item')
   // 答案面板的目标题目（思傅 2026-10-21）
   const [answerItem, setAnswerItem] = useState<TimelineItem | null>(null)
-  const [editorIndex, setEditorIndex] = useState(0)
   // 列表滚动位置（思傅 2026-10-21 / 2026-10-22 增强）：
   // 进详情退出后回到「同一道题」——按 id 锚定（而非像素偏移，列表重排也不再跑偏）；
   // 列表内操作（加入复习本/删除/编辑保存/筛选）一律不触发回滚，停在当前位置。
@@ -229,19 +225,6 @@ export default function IndexPage() {
   }>({ pending: false, seq: 0, target: 0, anchorId: null, anchorOffset: 0, tries: 0, stable: 0, armedAt: 0 })
   /** 删除补偿的过期保险（load 失败/异常时别把旧目标留到下一次列表变化再乱滚） */
   const deleteScrollExpireRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [savingEdit, setSavingEdit] = useState(false)
-  /**
-   * 在途 load 计数（思傅 2026-10-29）：骨架屏由「最后一个请求」解除。
-   * 用布尔会在并发（useDidShow 的 fresh 刷新 + 用户点学科筛选）时先返回的那个
-   * 提前放行，另一个还没回就拿旧数据渲染。
-   */
-  const pendingLoadsRef = useRef(0)
-  /**
-   * 请求序号（GK-23-18）：只有**最新一次** load 有权把结果写回 state。
-   * 不加守卫时，连点两个学科胶囊会并发两次请求，谁先返回谁生效——
-   * 表现就是「点了数学，列表却是语文的」，且计数与列表对不上。
-   */
-  const loadSeqRef = useRef(0)
   const sel = useSelection()
 
   /**
@@ -455,146 +438,71 @@ export default function IndexPage() {
   }, [])
 
   /**
-   * 加载列表。
-   * ⚠️ silent（思傅 2026-10-23 修「加入/移出复习本后跳到第 1 题」）：
-   * 列表内写操作（加入/移出复习本、删除、编辑保存）后缓存已被 api.ts 失效，
-   * 非 silent 的 load 会走 setLoading(true) → 整页骨架屏 → ScrollView 内容塌缩 →
-   * 滚动位置被原生钳到顶部 ⇒ 操作完 visually 跳回第 1 题（已改过两次都没治住，
-   * 前两次只修了「从详情返回」的锚回，没治列表内操作这条路径）。
-   * silent = 不置 loading、不显骨架，旧列表留在屏上，后台拉新数据静默替换。
+   * 加载最近题目列表。
+   * D-309：加载机制（seq 守卫、pages 并行去重、SWR 首屏缓存、silent 骨架语义、
+   * 在途计数）统一在 useInboxList.replace；本页只注入首页策略（scope=recent / grade /
+   * 缓存 key / 概览与学科副作用）。
    *
-   * ⚠️ fresh（思傅 2026-10-29 修「新加题目回首页不刷新」）：
-   * 每次页面显示都**跳过本地缓存**直接取服务端。旧实现先拿缓存铺首帧，若网络
-   * 请求这一轮失败（304/慢网/后端刚醒），列表就停在缓存上，用户看到的就是
-   * 「新加的题没出现」。缓存只用于「首次进页面 0 等待」，不该用于「回到页面」。
-   *
-   * ⚠️ silent 只表示「**开始时**不要主动把骨架屏顶出来」，**不能**连带把
-   * 「结束时解除骨架」也跳过（思傅 2026-10-29 报「首页内容一直不能正常显示」）：
-   * 上一版 finally 写的是 `if (!opts.silent) setLoading(false)`，而 useDidShow
-   * 又固定传 silent:true ⇒ loading 初值 true 永远没人置回 false ⇒ 统计区、学科
-   * 分类、「最近题目」全被 `<View>{loading ? 骨架 : 内容}</View>` 挡住，只剩三块
-   * 灰条，而且请求再成功也不显示。现在：缓存命中即解除；请求结束（成功或失败）
-   * 由**最后一个**在途请求解除——用计数而非布尔，避免并发时先返回的那个提前放行。
+   * ⚠️ 不要把 overview 和列表绑在同一个 Promise.all（思傅 2026-10-29「内容一直不能正常显示」）：
+   * overview 是聚合统计（跨境 5~8s），/api/timeline 常在 1~3s 回；绑一起三块统计、
+   * 学科分类、「最近题目」全要等最慢的那个。现在列表先渲染，统计后到再填。
    */
   const load = async (
     sid = subjectFilter,
     opts: { silent?: boolean; fresh?: boolean; grade?: number | null; pages?: number } = {},
   ) => {
-    const seq = ++loadSeqRef.current
-    pendingLoadsRef.current += 1
-    // D-268：新请求接管本轮列表；上一轮在途的「加载更多」靠序号守卫丢弃，标志位在这里复位
-    loadingMoreRef.current = false
-    setLoadingMore(false)
-    const pages = Math.max(1, Math.min(opts.pages ?? 1, 50))
     setAuth(getAuthState())
-    // 新一轮加载开始：清掉上一轮的失败标记（P-039/P1 错误态）
-    setLoadError(false)
+    const pages = Math.max(1, Math.min(opts.pages ?? 1, 50))
     // 年级：显式传入优先（useDidShow 对齐设置后要立即用新值），否则用当前筛选状态
     const grade = opts.grade === undefined ? gradeFilter : opts.grade
-    // SWR（思傅 2026-10-21：没触发数据库操作时只读缓存）：
-    // 先同步读本地缓存渲染首帧（0 网络等待），再后台刷新、静默回写。
+    // SWR（思傅 2026-10-21）：先同步读本地缓存渲染首帧（0 网络等待），再后台刷新、静默回写。
     // 写操作已在 api.ts 收口失效缓存，这里取到即是最新。
-    // ⚠️ 缓存 key 必须带 grade：否则「换年级」会命中上一个年级的缓存，
-    //    表现为「点了筛选，列表没变」（静默串数据，最难排查的一类）。
+    // ⚠️ 缓存 key 必须带 grade：否则「换年级」会命中上一个年级的缓存（静默串数据）。
     const listKey = cacheListKey('tl', { scope: 'recent', subjectId: sid || '', grade: grade ?? '', pageSize: INBOX_PAGE_SIZE })
     const cachedOv = opts.fresh ? null : cacheGet<Overview>('tl:ov')
-    // D-268：多页刷新（从详情返回时保住已加载的页数）不走只存第一页的 SWR 缓存
-    const cachedList = opts.fresh || pages > 1 ? null : cacheGet<Paged<TimelineItem>>(listKey)
     const cachedSubs = opts.fresh ? null : cacheGet<Subject[]>('subj:list')
-    if (cachedOv || cachedList || cachedSubs) {
-      if (cachedOv) setOverview(cachedOv)
-      if (cachedList) {
-        setInbox(cachedList.list)
-        setInboxTotal(cachedList.total)
-        setGradeScope(cachedList.grade_scope ?? null)
-        inboxPageRef.current = 1
-      }
-      if (cachedSubs) setSubjects(cachedSubs)
-      // 缓存已经把内容铺上屏了，骨架屏没有继续挡着的理由（哪怕这次是 silent 调用）
-      setLoading(false)
-    } else if (!opts.silent) {
-      setLoading(true)
-    }
-    try {
-      // ⚠️ 不要把 overview 和列表放进同一个 Promise.all（思傅 2026-10-29
-      // 「内容一直不能正常显示」的第二个原因）：overview 是聚合统计，
-      // 跨境实测 5~8 秒（app 日志里 5777/8107/6678ms 比比皆是），而
-      // /api/timeline 常在 1~3 秒内回。绑在一起 ⇒ 三块统计、学科分类、
-      // 「最近题目」全要等那个最慢的请求，用户看到的就是「一直空着」。
-      // 现在列表先到先渲染，统计后到再填；statistics 失败不影响列表。
-      const [listPages, subs] = await Promise.all([
-        // 学科与年级筛选都走后端，不是前端过滤——否则只能筛已加载的 20 条
-        // D-268：pages>1 时按页并行取回（用于从详情返回等刷新时保住用户已翻到的页数）
-        pages === 1
-          ? fetchTimeline({
-              scope: 'recent',
-              subjectId: sid || undefined,
-              grade: grade ?? undefined,
-              page: 1,
-              pageSize: INBOX_PAGE_SIZE,
-            }).then((r) => [r])
-          : Promise.all(Array.from({ length: pages }, (_, i) => fetchTimeline({
-              scope: 'recent',
-              subjectId: sid || undefined,
-              grade: grade ?? undefined,
-              page: i + 1,
-              pageSize: INBOX_PAGE_SIZE,
-            }))),
-        fetchSubjects().catch(() => [] as Subject[]),
-      ])
-      // 期间用户又切了筛选 ⇒ 本次结果已过期，丢弃（缓存由新的那次负责回写）
-      if (seq !== loadSeqRef.current) return
-      const seenIds = new Set<string>()
-      const merged: TimelineItem[] = []
-      for (const r of listPages) {
-        for (const it of r.list) {
-          if (seenIds.has(it.id)) continue
-          seenIds.add(it.id)
-          merged.push(it)
-        }
-      }
-      const lastPage = listPages[listPages.length - 1]
-      const list: Paged<TimelineItem> = { ...lastPage, list: merged, page: pages }
-      setLoadError(false)
-      setInbox(list.list)
-      setInboxTotal(list.total)
-      setGradeScope(list.grade_scope ?? null)
-      setSubjects(subs)
-      inboxPageRef.current = pages
-      // 缓存只存第一页查询（与 SWR 首屏读取的 key 对齐）；多页合并结果不入缓存
-      if (pages === 1) cacheSet(listKey, list)
-      if (subs.length) cacheSet('subj:list', subs)
-      // 列表已经能看了，先把骨架屏撤掉（finally 的计数只做兜底）
-      setLoading(false)
-
-      // 统计单独跑，**不 await**：它是聚合查询，跨境 5~8 秒是常态，
-      // 放在 try 里会让 finally 迟迟不执行（计数不归零），也会把整段流程拖住。
-      // 失败就保留旧值/0，不影响列表——用户要看的是题目，不是三个数字。
-      void fetchOverview()
-        .then((ov) => {
-          // 同上：迟到的统计不能盖掉新筛选的结果
-          if (seq !== loadSeqRef.current) return
-          setOverview(ov)
-          cacheSet('tl:ov', ov)
-        })
-        .catch((e) => console.error('加载概览失败', e))
-    } catch (e) {
-      console.error('加载列表失败', e)
-      // 过期请求的失败不该打扰当前筛选结果（列表正在被更新的那次接管）
-      if (seq !== loadSeqRef.current) return
-      // P-039/P1：有缓存则静默保留旧列表（刷新失败不打扰，历史权衡不变）；
-      // 完全无缓存且无列表数据时升级为显式错误态 + 重试，
-      // 绝不落到「收件箱还是空的」——失败伪装成「暂无」是 D-111 那类困惑的同源问题。
-      if (!cachedList) {
-        if (!inbox.length) setLoadError(true)
-        else Taro.showToast({ title: '加载失败，请稍后重试', icon: 'none' })
-      }
-    } finally {
-      // 解除骨架屏：只由最后一个在途请求做，且**与 silent 无关**。
-      // 失败路径同样走这里——宁可显示「暂无内容」也别让用户对着灰条干等。
-      pendingLoadsRef.current = Math.max(0, pendingLoadsRef.current - 1)
-      if (pendingLoadsRef.current === 0) setLoading(false)
-    }
+    if (cachedOv) setOverview(cachedOv)
+    if (cachedSubs) setSubjects(cachedSubs)
+    // 学科列表与列表并行（失败返回 []，不影响列表）；缓存就在上面先铺过
+    const subsTask = fetchSubjects()
+      .then((subs) => {
+        if (subs.length) cacheSet('subj:list', subs)
+        return subs
+      })
+      .catch(() => [] as Subject[])
+    await inboxList.replace({
+      // 学科与年级筛选都走后端，不是前端过滤——否则只能筛已加载的 20 条
+      fetchPage: (page) => fetchTimeline({
+        scope: 'recent',
+        subjectId: sid || undefined,
+        grade: grade ?? undefined,
+        page,
+        pageSize: INBOX_PAGE_SIZE,
+      }),
+      pages,
+      silent: opts.silent,
+      fresh: opts.fresh,
+      // D-268：多页刷新（从详情返回时保住已加载的页数）不走只存第一页的 SWR 缓存
+      cacheKey: pages === 1 ? listKey : null,
+      preloaded: Boolean(cachedOv || cachedSubs),
+      errorToast: '加载失败，请稍后重试',
+      onCacheHit: (cached) => setGradeScope(cached.grade_scope ?? null),
+      onLoaded: (list) => {
+        setGradeScope(list.grade_scope ?? null)
+        // 学科列表在列表成功后落地（与旧 Promise.all 的生效顺序一致）
+        void subsTask.then((subs) => setSubjects(subs))
+        // 统计单独跑，**不 await**：聚合查询跨境 5~8 秒是常态；失败保留旧值，不影响列表
+        const seqAtCall = inboxList.currentSeq()
+        void fetchOverview()
+          .then((ov) => {
+            // 同上：迟到的统计不能盖掉新筛选的结果
+            if (!inboxList.isLatest(seqAtCall)) return
+            setOverview(ov)
+            cacheSet('tl:ov', ov)
+          })
+          .catch((e) => console.error('加载概览失败', e))
+      },
+    })
   }
 
   /** 点学科胶囊：就地筛选下方最近题目（不跳页）；再点一次 / 点「全部」取消 */
@@ -606,48 +514,18 @@ export default function IndexPage() {
   }
 
   /**
-   * D-268：加载下一页最近题目（上拉触底或点底部「加载更多」）。
-   * 与 load 共用序号守卫：期间切了学科/年级或重跑了 load，迟到的旧页直接丢弃。
+   * D-268/D-271：加载下一页最近题目（上拉触底或点底部「加载更多」）。
+   * D-309：并发闸门 / 序号守卫 / 按 id 去重追加 / 空页收敛 total 统一在
+   * useInboxList.loadMore；本页只注入首页查询策略（scope=recent + 当前学科/年级筛选）。
    */
   const loadMoreInbox = async () => {
-    if (loadingMoreRef.current) return
-    if (inbox.length >= inboxTotal) return
-    loadingMoreRef.current = true
-    setLoadingMore(true)
-    const seq = loadSeqRef.current
-    const nextPage = inboxPageRef.current + 1
-    try {
-      const res = await fetchTimeline({
-        scope: 'recent',
-        subjectId: subjectFilter || undefined,
-        grade: gradeFilter ?? undefined,
-        page: nextPage,
-        pageSize: INBOX_PAGE_SIZE,
-      })
-      if (seq !== loadSeqRef.current) return
-      const prev = inboxRef.current
-      const seen = new Set(prev.map((x) => x.id))
-      const fresh = res.list.filter((x) => !seen.has(x.id))
-      if (!fresh.length) {
-        // D-271：空页/全部与已加载重复 ⇒ 已到末页（或翻页期间数据变动让旧 total 虚高）。
-        // 收敛到当前已加载条数，底部切「已经到底啦」；不再停在（n/n+1）反复请求越界页（416）。
-        setInboxTotal(prev.length)
-        return
-      }
-      setInbox([...prev, ...fresh])
-      setInboxTotal(res.total)
-      inboxPageRef.current = nextPage
-    } catch (e) {
-      if (seq === loadSeqRef.current) {
-        console.error('加载更多失败', e)
-        Taro.showToast({ title: '加载更多失败，请重试', icon: 'none' })
-      }
-    } finally {
-      if (seq === loadSeqRef.current) {
-        loadingMoreRef.current = false
-        setLoadingMore(false)
-      }
-    }
+    await inboxList.loadMore((page) => fetchTimeline({
+      scope: 'recent',
+      subjectId: subjectFilter || undefined,
+      grade: gradeFilter ?? undefined,
+      page,
+      pageSize: INBOX_PAGE_SIZE,
+    }))
   }
 
   useDidShow(() => {
@@ -758,10 +636,10 @@ export default function IndexPage() {
       })
       // 三个统计数字按学科聚合，改分类必须重算，否则停在旧值（GK-23-17 后半句）。
       // 迟到结果用序号守卫挡掉：期间用户切了筛选，就不该被这次改分类的结果覆盖。
-      const seqAtCall = loadSeqRef.current
+      const seqAtCall = inboxList.currentSeq()
       void fetchOverview()
         .then((ov) => {
-          if (seqAtCall !== loadSeqRef.current) return
+          if (!inboxList.isLatest(seqAtCall)) return
           setOverview(ov)
           cacheSet('tl:ov', ov)
         })
@@ -790,118 +668,21 @@ export default function IndexPage() {
   }
 
   /**
-   * 打开图片编辑器（思傅 2026-10-21 规则：点图片 = 直接打开该图片并可编辑）。
-   * @param target 'item' = 图片条目本身；'questionImage' = 题目条目的题面图
-   * @param index  题面图下标（target='questionImage' 时有效）
-   * @param srcOverride 由点击处直接传来的图地址（优先使用，避免再次推导错位）
+   * 图片编辑器状态与保存替换（openEditor / handleEditorConfirm / handleMoreEdit）。
+   * D-309：与复习本共用 useTimelineImageEditor（CropUploaded 不重传 / 本地路径才上传 /
+   * file_key 与 thumb_key 成对替换）；本页注入自己的策略——
+   * 打开前关闭「更多操作」弹层（首页原行为）、保存后刷新保住已翻页数（silent + pages）。
    */
-  const openEditor = (
-    item: TimelineItem,
-    action: ImageAction | 'crop',
-    target: 'item' | 'questionImage' = 'item',
-    index = 0,
-    srcOverride?: string,
-  ) => {
-    const src = srcOverride || (target === 'questionImage'
-      ? (item.question_image_urls || [])[index] || ''
-      : (item.url || item.thumb_url || ''))
-    if (!src) {
-      Taro.showToast({ title: '图片地址缺失，请下拉刷新后重试', icon: 'none' })
-      return
-    }
-    setEditorItem(item)
-    setEditorSrc(src)
-    setEditorAction(action === 'crop' ? null : action)
-    setEditorTarget(target)
-    setEditorIndex(index)
-    closeMore()
-  }
-
-  /**
-   * 编辑器返回：把编辑结果保存并替换原图。
-   *
-   * 🔴 P-073 / S1b：入参有两种形态——
-   *  · `string` = 本地临时路径（老路径）⇒ 各分支照旧 `uploadImage`；
-   *  · `CropUploaded` = 编辑器里后端刚产出、**已入库**的成品（含 original 高分）
-   *    ⇒ 直接复用 key，**绝不再上传一次**（重传会用 display 档把高分 original 覆盖掉）。
-   */
-  const handleEditorConfirm = async (result: string | CropUploaded) => {
-    const item = editorItem
-    const target = editorTarget
-    const index = editorIndex
-    setEditorItem(null)
-    setEditorSrc('')
-    if (!item) return
-    setSavingEdit(true)
-    Taro.showLoading({ title: '保存中…', mask: true })
-    // 归一：老路径上传；key 路径原样用。三个分支共用，避免漏掉哪一处又二次上传。
-    const asUpload = async (purpose: 'attach' | 'save', opts?: { archiveTo: 'source' }) => (
-      typeof result === 'string'
-        ? await uploadImage(result, { purpose, ...(opts || {}) })
-        : { key: result.key, url: result.url, thumb_key: result.thumb_key, timeline_id: undefined }
-    )
-    try {
-      if (target === 'questionImage') {
-        // 题目题面图：attach 上传（不建条目）→ 原位替换 question_images[index]
-        const up = await asUpload('attach')
-        const keys = item.content?.question_images || []
-        const nextKeys = keys.map((k, i) => (i === index ? up.key : k))
-        await updateQuestion(item.id, { question_images: nextKeys })
-        hideLoadingSafe()
-        Taro.showToast({ title: '图片已更新', icon: 'success' })
-      } else if (editorAction === 'enhance' || editorAction === 'auto') {
-        // 智能高清 / 自动调正的结果另存为新图片，原图不覆盖。
-        // 设计红线「始终保留原图可回退」（自动调正与智能高清重构方案 §3.4）：
-        // 处理可能把图改得不适合阅读，覆盖后用户就再也回不到原图。
-        // 🔴 D-286（Option A）：整图另存为「母卷/来源图」（资料库条目）⛔ 不建普通题目条目
-        const up = await asUpload('save', { archiveTo: 'source' })
-        if (!up?.key) throw new Error('保存未生效，请重试')
-        if (typeof result !== 'string') {
-          const doc = await createLibrarySource({
-            file_key: up.key,
-            ...(up.thumb_key ? { thumb_key: up.thumb_key } : {}),
-          })
-          if (!doc?.id) throw new Error('保存未生效，请重试')
-        }
-        hideLoadingSafe()
-        Taro.showToast({ title: '已另存为母卷（资料库），原图保留', icon: 'success' })
-      } else if (typeof result === 'string') {
-        await replaceTimelineImage({ id: item.id, subject_id: item.subject_id }, result)
-        hideLoadingSafe()
-        Taro.showToast({ title: '已更新该资料', icon: 'success' })
-      } else {
-        // S1b：编辑器已回传库内对象，直接换 file_key / thumb_key，不重传
-        await replaceTimelineImageByKey({ id: item.id, subject_id: item.subject_id }, result)
-        hideLoadingSafe()
-        Taro.showToast({ title: '已更新该资料', icon: 'success' })
-      }
-      load(subjectFilter, { silent: true, pages: inboxPageRef.current })
-    } catch (e) {
-      hideLoadingSafe()
-      console.error('保存编辑结果失败', e)
-      const msg = e instanceof Error && e.message ? e.message : '保存失败，请重试'
-      Taro.showToast({ title: msg, icon: 'none' })
-    } finally {
-      setSavingEdit(false)
-    }
-  }
+  const {
+    editorItem, editorSrc, editorAction, savingEdit,
+    openEditor, cancelEditor, handleEditorConfirm, handleMoreEdit: editMoreItem,
+  } = useTimelineImageEditor({
+    reload: () => load(subjectFilter, { silent: true, pages: inboxPageRef.current }),
+    onOpen: closeMore,
+  })
 
   /** 「…」里的「编辑」：图片条目编辑自身图；题目条目编辑第一张题面图 */
-  const handleMoreEdit = () => {
-    const item = moreItem
-    if (!item) return
-    const hasQuestionImg = (item.question_image_urls || []).length > 0
-    if (item.kind === 'image') {
-      openEditor(item, 'crop', 'item', 0)
-      return
-    }
-    if (hasQuestionImg) {
-      openEditor(item, 'crop', 'questionImage', 0)
-      return
-    }
-    closeMore()
-    Taro.showToast({ title: '该条目没有图片可编辑', icon: 'none' })
-  }
+  const handleMoreEdit = () => editMoreItem(moreItem, closeMore)
 
   const handleMoreSubject = () => {
     const item = moreItem
@@ -1487,7 +1268,7 @@ export default function IndexPage() {
         autoAction={editorAction}
         enableSaveToInbox={false}
         confirmText="另存为新图片"
-        onCancel={() => { setEditorItem(null); setEditorAction(null); setEditorSrc('') }}
+        onCancel={cancelEditor}
         onConfirm={(p) => void handleEditorConfirm(p)}
         // P-073 / S1b：后端成品已入库 ⇒ 直接用 key 替换，调用页不再二次上传
         onConfirmUploaded={(r) => void handleEditorConfirm(r)}
