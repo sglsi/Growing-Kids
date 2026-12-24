@@ -1,8 +1,10 @@
 # GK-DD-09 后端详细设计
 
-> 编号：GK-DD-09 ｜ 版本：v1.1 ｜ 日期：2026-11-04 ｜ 状态：**正文完成**
+> 编号：GK-DD-09 ｜ 版本：v1.2 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
 > 读者：后端 ｜ 上游：ADD-04、ADD-05、ADD-06、ADD-07 ｜ 下游：QA-16
 > 定位：NestJS 模块的职责与请求生命周期。**含身份、权限与配额**（原 DD-15 并入第 9 章）。缓存细节引用 DD-13，算法管线引用 DD-10，存储生命周期引用 DD-12。
+> 阅读约定：**正文陈述当前后端结构与规范**；版本变更、决策来源与演进沿革一律见**附录 C**，变更记录见文末。各模块关键流程保留在正文。
+> 🔴 **生产拓扑校准（D-248）**：生产＝L3 `42.192.36.120` 同机 PostgreSQL 17.11（库 `gk`，29 表 / 45 迁移入账）→ PostgREST `:3001` → Caddy `:8080` → `gk-api` `:3000`；`SUPABASE_*` 只是历史变量名，**不是 supabase 云**。真健康打 `:3000/api/health`。
 
 ---
 
@@ -52,32 +54,36 @@ curl --noproxy '*' http://127.0.0.1:3001/api/health   # 验时间戳而非只验
 
 ## 2. 模块清单
 
-24 个目录 / 18 个 controller。
+**26 个 controller / 126 个处理器**（`server/src/*/*.controller.ts` 实测；30 个一级目录含 `shared` / `filters` / `interceptors` 等基础设施）。
 
 | 模块 | 职责 | 对外控制器 | 状态 |
 |---|---|---|---|
-| **timeline** | **核心**：统一收件箱（图片/题目），含复习本语义、概览统计 | `/api/timeline` | 活跃 |
+| **timeline** | **核心**：统一收件箱（图片/题目），含复习本语义、概览统计与稳定排序 | `/api/timeline` | 活跃 |
 | subjects | 学科分类维表 | `/api/subjects` | 活跃 |
 | upload | 上传与 purpose 分流、配额预检、条目层查重 | `/api/upload` | 活跃 |
 | library | 资料库（文档/图片）、网盘归档登记 | `/api/library` | 活跃 |
-| documents | **文档记录**（导出物登记：docx/pdf） | `/api/documents` | 活跃 |
+| library-folder / document-folder | 资料库 / 我的文档共享文件夹树（`folder-tree.ts` + `FolderServiceCore`，D-274 / D-312） | `/api/library/folders` 等 | 活跃 |
+| documents | **文档记录**（导出物登记：docx/pdf）与文件内容编辑 | `/api/documents` | 活跃 |
 | document | **导出流程**（生成 docx / 打印） | `/api/document` | 活跃 |
-| pdf | PDF 合成（多图拼页） | `/api/pdf` | 活跃 |
+| pdf | PDF 合成（多图拼页、页面管理 D-301） | `/api/pdf` | 活跃 |
 | ocr | OCR 编排：双引擎、侧车管理、结果缓存 | `/api/ocr` | 活跃 |
 | image | 图像处理管线（纠偏/黑白/超分/去手写/红笔） | `/api/image` | 活跃 |
-| answer-search | 题目答案：三模式（search/ai/kb）+ 持久缓存 | `/api/answer-search` | 活跃 |
+| answer-search | 题目答案：三模式（search/ai/kb）+ 持久缓存 + 判定层 `question-match.ts` | `/api/answer-search` | 活跃 |
 | search | 联网检索封装 | `/api/search` | 活跃 |
 | ai | LLM 供应商封装与降级链 | — | 活跃 |
-| auth | 微信登录、扫码票据、资料更新 | `/api/auth` | 活跃 |
+| auth | 微信登录、扫码票据、资料更新与学科合并 `subject-merge.ts`（D-230） | `/api/auth` | 活跃 |
 | users | 用户身份（找/建/迁移/清理） | — | 活跃 |
 | memory | 成长记忆与媒体 | `/api/memory` | 活跃 |
-| chat | 智能客服（对话 + 知识库） | `/api/chat` | 活跃 |
+| chat | 智能客服（对话 + 知识库）；**前端客服/知识库页已下线**，后端接口受 `requireAiEnabled` 保护 | `/api/chat` | 后端保留 |
 | quota | 存储配额（策略 6） | `/api/quota` | 活跃 |
 | storage | 对象存储双驱动、blob 引用计数、文件代理 | `/api/storage` | 活跃 |
-| maintenance | 定时任务（匿名清理/软删回收/孤儿 GC） | — | 活跃 |
+| jobs | **异步图像/OCR 任务**（`POST /api/jobs`，60s 硬顶 `shouldUseImageJob`，D-198/199） | `/api/jobs` | 活跃 |
+| settings | 全局开关与年级设置（`GET /api/settings`、`PUT /api/settings/grade`） | `/api/settings` | 活跃 |
+| curriculum | 课标/年级数据 | `/api/curriculum` | 活跃 |
+| maintenance | 定时任务（匿名清理/物理删除/孤儿 GC/账号） | `/api/maintenance/account` 等 | 活跃 |
 | app | 根路由服务名片 + `/api/health` | — | 活跃 |
-| shared | 用户上下文中间件、mem-cache、auth-token、查询参数清洗 | — | 基础设施 |
-| filters / interceptors | 全局异常过滤器 / 状态码拦截器 | — | 基础设施 |
+| shared | 用户上下文中间件、mem-cache、auth-token、查询参数清洗、`grade.ts`、`question-match.ts`、`preset-pixels.ts` | — | 基础设施 |
+| filters / interceptors / security / netdisk | 全局异常过滤器 / 状态码拦截器 / 内容安全 / 网盘索引 | — | 基础设施 |
 | **questions** | v3 遗留题目主表 | `/api/questions` | **空转** |
 | **materials** | v3 遗留素材表 | `/api/materials` | **空转** |
 
@@ -234,7 +240,9 @@ curl --noproxy '*' http://127.0.0.1:3001/api/health   # 验时间戳而非只验
 | 匿名 | 无身份头自动创建 / 按 `device_id` 找回 | 1 天，滑动续期 | 每小时清理过期号 |
 | 临时 | 同匿名 | — | — |
 
-**匿名 → 授权的数据处置**：登录时把 `anonymous_id` **以及该 `device_id` 名下所有历史匿名号**的数据整体 `update user_id` 到正式账号（保留原 id、外键不破），随后删除匿名空壳。同名学科会撞 `(user_id, name)` 唯一约束 ⇒ `dedupeSubjects` 保留最早创建的、删重复残留。
+**匿名 → 授权的数据处置**：登录时把 `anonymous_id` **以及该 `device_id` 名下所有历史匿名号**的数据整体 `update user_id` 到正式账号（保留原 id、外键不破），随后删除匿名空壳。
+
+🔴 **唯一实现＝`server/src/auth/subject-merge.ts`（D-230，两入口共用）**：`UNIQUE(user_id, name)` 下的同名默认学科会导致批量 `update user_id` 撞键 ⇒ 永久「微信登录失败」。合并顺序：**先改挂引用再删行，且在其它表之前**；`questions` 走 CASCADE。⛔ 改挂引用加 `user_id` 条件（跨账号脏引用会被 SET NULL 清空）；⛔ 用 `dedupeSubjects` 兜底代替正确合并。M164 门禁锁。
 
 登录链路、扫码票据、失败降级详见 **ADD-07 第 2 章**。
 
@@ -446,10 +454,44 @@ curl --noproxy '*' -H "X-Device-Id: dev_test_1" http://127.0.0.1:3001/api/timeli
 
 ---
 
-## 变更记录
+## 15. 60s 硬顶与异步任务（D-198 / D-199）
+
+小程序 `Network.request` 必显式 `timeout ≤ 55s`；`auto` + `enhance+x2` 等耗时组合走 `POST /api/jobs` 异步任务（前端 `shouldUseImageJob()` 单一判据，见 DD-08 / ADD-06 §5.16）。`jobs` 控制器对非 `kb` 模式过 `requireAiEnabled`，`mode=kb`（资料库搜题）单独放行、`image-enhance` 刻意不过 `requireAiEnabled`。⛔ 全局关 OCR 或拆 x2 守门。
+
+### 15.1 换 dist 六步纪律（生产发货，D-257）
+
+`commit ≠ 发货 ≠ 生产有代码`。换 `dist` 须：① 删 `tsbuildinfo` 全量 build → ② 记 sha256 → ③ 备份旧 → ④ `install -o gk -g gk -m 644` 只覆盖点名文件 → ⑤ 复比零差异 → ⑥ 才重启（漏 `ocr-engine/*.py` 会静默降级）。**成品效果异常先查生产 dist mtime＋特征串**（D-257：`dist/shared/preset-pixels.js` 曾停在 12-01，`grep -c ILLUM_ADAPTIVE`=0 ⇒ 用户「新算法更差」实为旧引擎）；⛔ 拿预览代表成品。
+
+---
+
+## 附录 C · 历史沿革与决策来源索引
+
+> 正文陈述当前后端结构与规范；本附录集中登记版本变更、决策来源与演进沿革。决策全文以 `docs/design/method/decision-log.md` 为准。
+
+### C.1 版本与规模沿革
+
+- **v1.0（2026-10-27）**：正文完成，启动与端口占用踩坑、24 模块/18 controller 清单、请求生命周期八环、用户上下文与 60s 缓存、数据访问四条硬约束、DTO 三条隐式依赖、异常过滤器四个要点、配额模型、定时任务与 dry-run 安全阀、子进程与侧车策略（#117 编码铁律）、配置加载顺序、本地开发命令与排障顺序。
+- **v1.1（2026-11-04）**：新增第 14 章年级语义落点（`P-005` / `D-008`）。
+- **v1.2（2026-12-24，本次）**：按当前实现回写规模至 26 controller / 126 处理器、生产同机 PG 拓扑（D-248）、`subject-merge.ts` 唯一合并实现（D-230）、新增 jobs/settings/curriculum/文件夹等模块、新增 §15 60s 硬顶与换 dist 六步纪律（D-198/199/257）；新增本附录收敛历史沿革。
+
+### C.2 决策来源索引
+
+| 决策 | 与本详细设计相关结论 |
+|---|---|
+| D-198 / D-199 | 60s 硬顶（`Network.request` ≤55s）+ `POST /api/jobs` 异步任务 |
+| D-230 | `auth/subject-merge.ts` 唯一合并实现，先改挂引用再删行，M164 |
+| D-248 | 同机 PG 17.11 + PostgREST + Caddy + gk-api，`SUPABASE_*` 仅历史变量名 |
+| D-257 | 换 dist 六步纪律、成品异常先查生产 dist mtime＋特征串 |
+| D-274 / D-312 | 共享文件夹树 `FolderServiceCore`、资料库/我的文档对齐 |
+| D-301 | 编辑内容页 PDF 页面管理 |
+
+---
+
+## 变更记录（历史沿革）
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
 | v0.0 | 2026-10-24 | 建立提纲（待审） |
 | v1.0 | 2026-10-27 | **正文完成**：启动与端口占用踩坑、24 模块/18 controller 清单与三个易混区分、请求生命周期八环与每环边界、用户上下文与 60s 缓存、数据访问四条硬约束、DTO 三条隐式依赖、异常过滤器四个要点、配额模型四张表与档位、定时任务与 dry-run 安全阀、子进程与侧车策略（含 #117 编码铁律）、配置加载顺序与主要配置项、本地开发命令与排障顺序。同批修复：`main.ts` CORS `exposedHeaders` 补 `X-Auth-Token`（H5 扫码登录页在浏览器环境读不到续签令牌） |
 | v1.1 | 2026-11-04 | **新增第 14 章「年级语义的落点」（`P-005` / `D-008`）**：`shared/grade.ts` 七个导出与"别处不得自己算"的纪律；三处落点（timeline / library 同构三件套、settings）；四条易错判定（扩散只看本年级精确命中、NULL 必须始终可见、`Number('')===0`、计数失败按 0）；快照由服务端写且显式 null 不回退；学年只提示不改数；`qr-login` 补 `adoptGrade()` 让账号迁移带走年级 |
+| v1.2 | 2026-12-24 | 按当前实现回写：头部补生产同机 PG 拓扑（D-248）、§2 规模 26 controller/126 处理器并补 jobs/settings/curriculum/文件夹等模块、§9.1 补 `subject-merge.ts` 唯一合并实现（D-230）、新增 §15 60s 硬顶与换 dist 六步纪律（D-198/199/257）、新增附录 C 收敛历史沿革，正文加阅读约定 |
