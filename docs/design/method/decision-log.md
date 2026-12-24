@@ -11399,3 +11399,11 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - 文档：`GK-SRS-03` v3.13（2026-12-24，追加版本历史行）；说明书 md+html 版本行前置 D-317。
 - **门禁**：新增 `M228`；修订 `M226 A2/A3`、`M227 A2/B1/C1`（v3.13）、`M53 A13`、`M60 A1`、`M128 A4`、`M216 A4`、`M218 A2` 按 D-317 口径。
 - **边界**：无迁移/DDL/接口/库表/判定层/像素引擎/后端改动；`ui/input` 未改；⚠️ 未真机、未部署生产、未 push。报告 `docs/reports/D-317-题号输入框安卓错位根因ScrollView高度-20261224.md`。
+
+## D-318（2026-12-24）：输入框占位改为自绘层 —— 消除 Android 原生 placeholder 重影（P-157）
+
+- **触发**：思傅 13:14 附华为 ALT-AL10 真机截图反馈：题号提取框输入文字已能显示在框内，但聚焦后输入框**下方**仍残留一份相同的占位提示「输入题号：如 3,5,8-12 或分节 一6,二5」，输入文字后也不消失；框内还有另一份正常占位（输入时正常消失）。
+- **归因**：D-317 后 Android 原生 input 主文字层已随根 ScrollView `calc(100% - 1px)` 落到框内；但原生 `placeholder` 是独立系统图层，聚焦触发 `kb.reveal` 写 `scrollTop` 时旧坐标处的占位残影不被清除 ⇒ 同一占位两份；`always-embed` 仅 iOS，Android 无法强制原生层刷新 ⇒ 改由 WebView 层自绘占位、不再把 placeholder 交给原生层。
+- **改动**：`src/components/ui/framed-input.tsx`：引入 `Text`；外层 `style={{ position: 'relative', ...style }}`；`<Input>` 删除 `placeholder` / `placeholderClass` 透传；`!value && placeholder` 时渲染自绘占位层（`absolute pointer-events-none flex flex-row items-center`、`left/right: paddingX + 1`、`top: 1`、`height: innerHeight`、`overflow: hidden`；`Text` 用 `placeholderClass || 'text-muted-foreground'`、`fontSize`、`lineHeight: `${innerHeight}px``、单行省略）；头注释记 D-318 与 ⛔ 再传回原生 Input。调用方文案与 `placeholderClass` 全部保留；`ui/input` 未改。文档：`GK-SRS-03` v3.14（版本历史行）、说明书 md+html 版本行前置 D-318。
+- **门禁**：新增 `M229`；修订 `M227 C1`、`M228 C1` 版本断言为 v3.14 并记 D-318。
+- **边界**：无迁移/DDL/接口/库表/判定层/像素引擎/后端改动；`ui/input` 未改；⚠️ 未真机、未部署生产、未 push。报告 `docs/reports/D-318-输入框占位重影修复自绘占位层-20261224.md`。
