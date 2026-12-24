@@ -134,11 +134,11 @@ m.test('B1 旧门禁同步：M53 / M60 / M128 / M216 / M218 / M226 / M227 已按
   }
   c.ok(mod('226-d315-seq-input-reuse-and-locate-marks-board.mjs').includes('alwaysEmbed ? { alwaysEmbed: true } : {}'),
     'M226 A2 须锁 alwaysEmbed 条件展开')
-  c.ok(mod('227-d316-rename-and-seq-input-explicit-geometry.mjs').includes('/版本：v3\\.13/'),
-    'M227 C1 须改断 GK-SRS-03 v3.13')
+  c.ok(mod('227-d316-rename-and-seq-input-explicit-geometry.mjs').includes('/版本：v3\\.14/'),
+    'M227 C1 须同步改断 GK-SRS-03 v3.14（D-318）')
 })
 
-m.test('C1 文档闭环：P-156 六栏 / 台账 D-317 / 报告 / 规则 04 / MEMORY / 日志 / SRS-03 v3.13 / 说明书 md+html', (c) => {
+m.test('C1 文档闭环：P-156 六栏 / 台账 D-317 / 报告 / 规则 04 / MEMORY / 日志 / SRS-03 v3.14（D-318） / 说明书 md+html', (c) => {
   c.ok(fs.existsSync(path.join(ROOT, PROPOSAL)), `缺少提案 ${PROPOSAL}`)
   const p = read(PROPOSAL)
   c.ok(/提案号：\s*P-156/.test(p) && /状态：\s*已实施/.test(p) && /关联决策：\s*D-317/.test(p), 'P-156 须标已实施并关联 D-317')
@@ -167,7 +167,7 @@ m.test('C1 文档闭环：P-156 六栏 / 台账 D-317 / 报告 / 规则 04 / MEM
   c.ok(log.includes('D-317') && log.includes('calc(100% - 1px)') && log.includes('alwaysEmbed'), '当日日志须记 D-317')
 
   const srs = read(SRS03)
-  c.ok(/版本：v3\.13/.test(srs) && srs.includes('D-317'), 'GK-SRS-03 须为 v3.13 并含 D-317')
+  c.ok(/版本：v3\.14/.test(srs) && srs.includes('D-317'), 'GK-SRS-03 须为 v3.14 并含 D-317')
   c.ok(/\|\s*v3\.13\s*\|\s*2026-12-24\s*\|/.test(srs), 'GK-SRS-03 版本历史须有 v3.13 行（2026-12-24）')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 html', MANUAL_HTML]]) {
     const s = read(f)

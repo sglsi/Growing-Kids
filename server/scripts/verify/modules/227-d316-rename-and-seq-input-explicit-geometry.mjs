@@ -142,7 +142,7 @@ m.test('B1 旧门禁同步：M53 / M60 / M128 / M191 / M215 / M216 / M218 / M226
   c.ok(mod('218-d307-split-source-unify-and-framed-input.mjs').includes('P-146-题答分传来源入口收口与通用带框输入框-D307.md'), 'M218 历史提案路径须保持旧文件名')
 })
 
-m.test('C1 文档闭环：P-155 六栏 / 台账 D-316 / 报告 / 规则 04 / MEMORY / 日志 / SRS-03 v3.12 / 说明书', (c) => {
+m.test('C1 文档闭环：P-155 六栏 / 台账 D-316 / 报告 / 规则 04 / MEMORY / 日志 / SRS-03 v3.14（D-318） / 说明书', (c) => {
   c.ok(fs.existsSync(path.join(ROOT, PROPOSAL)), `缺少提案 ${PROPOSAL}`)
   const p = read(PROPOSAL)
   c.ok(/提案号：\s*P-155/.test(p) && /状态：\s*已实施/.test(p) && /关联决策：\s*D-316/.test(p), 'P-155 须标已实施并关联 D-316')
@@ -169,7 +169,7 @@ m.test('C1 文档闭环：P-155 六栏 / 台账 D-316 / 报告 / 规则 04 / MEM
   c.ok(log.includes('D-316') && log.includes('题答同传') && log.includes('innerHeight'), '当日日志须记 D-316')
 
   const srs = read(SRS03)
-  c.ok(/版本：v3\.13/.test(srs) && srs.includes('D-316'), 'GK-SRS-03 须为 v3.13 并含 D-316')
+  c.ok(/版本：v3\.14/.test(srs) && srs.includes('D-316'), 'GK-SRS-03 须为 v3.14 并含 D-316')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 html', MANUAL_HTML]]) {
     const s = read(f)
     c.ok(s.includes('D-316') && s.includes('题答同传'), `${label} 须写 D-316 与「题答同传」`)

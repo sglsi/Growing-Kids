@@ -76,8 +76,8 @@ m.test('A2 FramedInput 为 ui/input 的样式适配层：不渲染原生输入�
   c.ok(/import \{ Input \} from '\.\/input'/.test(s), 'FramedInput 须复用 ui/input 的 Input')
   c.ok(/<Input\b/.test(s), '须渲染 <Input>')
   c.ok(!/<TaroInput/.test(s), '不得再直接渲染原生 TaroInput')
-  c.ok(/import \{ View \} from '@tarojs\/components'/.test(s) && !/from '@tarojs\/components'/.test(s.replace("import { View } from '@tarojs/components'", '')),
-    '只允许引入布局 View，不得再引入原生 Input')
+  c.ok(/import \{ Text, View \} from '@tarojs\/components'/.test(s) && !/import \{[^}]*\bInput\b[^}]*\} from '@tarojs\/components'/.test(s),
+    'D-318：只允许引入布局 View 与自绘占位 Text，不得再引入原生 Input')
   c.ok(/shellStyle=\{\{[\s\S]{0,500}height[\s\S]{0,500}borderRadius: radius[\s\S]{0,500}border: `1px solid \$\{borderColor\}`[\s\S]{0,500}boxSizing: 'border-box'[\s\S]{0,200}overflow: 'hidden'/.test(s),
     '高度/圆角/边框/底色/盒模型/裁剪须经 shellStyle 交给成熟壳')
   c.ok(s.includes("display: 'flex'") && s.includes("alignItems: 'center'"), '壳须 flex 居中（D-316）')

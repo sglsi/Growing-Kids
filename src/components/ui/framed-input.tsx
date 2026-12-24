@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { View } from '@tarojs/components'
+import { Text, View } from '@tarojs/components'
 import { Input } from './input'
 
 export interface FramedInputProps {
@@ -59,6 +59,12 @@ export interface FramedInputProps {
  *    负责框内垂直居中，`alwaysEmbed` 作可选项由调用方显式开启（仅 iOS 有效）。
  *  - 内层一律走全站成熟组件 `ui/input` 的 `Input`；外观参数翻译成 `shellStyle` / `inputStyle`。
  *  - 受控纪律（value / onInput / 条件 focus / 键盘避让 id）仍由调用方按既有口径传入。
+ *  - **D-318 定论（占位重影）**：D-317 后输入文字已正常落在框内，但聚焦触发 `kb.reveal` 滚动时
+ *    Android 原生 `<input>` 的 **placeholder 图层**会在旧屏幕坐标残留一份（显示在框下方、打字也不消失），
+ *    框内同时还有正常占位——同一占位出现两份。原生 placeholder 受系统层控制无法清残影，
+ *    ⇒ **不再把 placeholder 交给原生 Input**（`Input` 不传 placeholder / placeholderClass），
+ *    改由本组件在 WebView 层自绘占位层（`!value` 时显示，样式与内层输入同字号、同高行高、同左右内边距），
+ *    随页面正常滚动、输入后随 `value` 立即消失。⛔ 再把 placeholder 传回原生 Input。
  */
 export function FramedInput({
   id,
@@ -91,11 +97,10 @@ export function FramedInput({
   /** 内容区高度 = 外壳高 − 上下边框（1px×2）；原生 input 的 height 与 lineHeight 必须显式等于它（D-316） */
   const innerHeight = Math.max(1, height - 2)
   return (
-    <View id={id} className={className} style={style} onClick={onClick}>
+    <View id={id} className={className} style={{ position: 'relative', ...style }} onClick={onClick}>
       <Input
         value={value}
-        placeholder={placeholder}
-        placeholderClass={placeholderClass}
+        // D-318：不把 placeholder 交给原生 Input（Android 滚动后系统占位层会残留重影）；改由下方自绘占位层
         // ⚠️ focus 只在 true 时下发；微信里 focus={false} 是强制失焦
         {...(focus ? { focus: true } : {})}
         // D-317：仅 iOS 生效，强制 input 聚焦期间保持同层；传 false 时不占位
@@ -141,6 +146,33 @@ export function FramedInput({
         onBlur={onBlur}
         onConfirm={onConfirm}
       />
+      {/* D-318：自绘占位层（WebView 层，随页面滚动；!value 时显示，输入后立即消失）。
+          位置与内层原生输入一致：左右 = 外壳内边距 + 1px 边框，垂直 42px 内容区居中。 */}
+      {!value && placeholder ? (
+        <View
+          className="absolute pointer-events-none flex flex-row items-center"
+          style={{
+            left: paddingX + 1,
+            right: paddingX + 1,
+            top: 1,
+            height: innerHeight,
+            overflow: 'hidden',
+          }}
+        >
+          <Text
+            className={`block w-full ${placeholderClass || 'text-muted-foreground'}`}
+            style={{
+              fontSize,
+              lineHeight: `${innerHeight}px`,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {placeholder}
+          </Text>
+        </View>
+      ) : null}
     </View>
   )
 }
