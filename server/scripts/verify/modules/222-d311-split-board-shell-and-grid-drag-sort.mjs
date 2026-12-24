@@ -154,36 +154,36 @@ m.test('A2 两看板接入并保留差异：auto 基准 / split 5 回调与字�
   c.ok(!/function ActionChip\b/.test(a), '自动分题不得再定义本地 ActionChip')
   c.ok(!/<ScrollView\b/.test(a) && !/<\/Card>/.test(a), '自动分题不得再手写 ScrollView 页签条 / 裸 Card 收尾（须走 BoardTabs / BoardCard）')
   // split：接入壳 + 保留自身
-  c.ok(/from '@\/components\/split-board-shell'/.test(sRaw), '题答分传看板须 import split-board-shell')
+  c.ok(/from '@\/components\/split-board-shell'/.test(sRaw), '题答同传看板须 import split-board-shell')
   c.ok(/const \{ dispW, dispH, pw, ph, sx, sy, canPlace \} = useBoardStage\(imageSrc, curPage\)/.test(s),
-    '题答分传须 useBoardStage(imageSrc, curPage)（多页用 curPage 比例）')
-  c.ok(/区域看板（\$\{questions\.length\} 题）/.test(s), '题答分传 BoardCard 标题须保留「区域看板（N 题）」')
-  c.ok(/hint="按题号存储框选区域 · 文字隐藏随题保存"/.test(s), '题答分传 BoardCard hint 须保留')
+    '题答同传须 useBoardStage(imageSrc, curPage)（多页用 curPage 比例）')
+  c.ok(/区域看板（\$\{questions\.length\} 题）/.test(s), '题答同传 BoardCard 标题须保留「区域看板（N 题）」')
+  c.ok(/hint="按题号存储框选区域 · 文字隐藏随题保存"/.test(s), '题答同传 BoardCard hint 须保留')
   c.ok(/titleClass="block text-sm font-semibold text-foreground"/.test(s),
-    '题答分传标题字重须显式 font-semibold（auto 默认 font-medium 不被覆盖）')
+    '题答同传标题字重须显式 font-semibold（auto 默认 font-medium 不被覆盖）')
   c.ok(/<BoardTabs[\s\S]{0,120}className="w-full mb-2"[\s\S]{0,80}paddingY=\{2\}/.test(s),
-    '题答分传多页页签条须 BoardTabs className=w-full mb-2 paddingY={2}')
+    '题答同传多页页签条须 BoardTabs className=w-full mb-2 paddingY={2}')
   c.ok(/<BoardStage id="split-region-stage" imageSrc=\{imageSrc\} dispW=\{dispW\} dispH=\{dispH\}>/.test(s),
-    '题答分传须走 BoardStage id=split-region-stage')
-  c.ok(/const rect = boxRectStyle\(box, sx, sy\)/.test(s), '题答分传框定位须 boxRectStyle(box, sx, sy)')
-  c.ok(/\.\.\.boxRectStyle\(handDraw\.addRect, sx, sy, 6\)/.test(s), '题答分传手绘预览须最小边 6')
-  c.ok(/<ActionChip/.test(s) && !/RegionChip/.test(sRaw), '题答分传操作条须用 ActionChip（RegionChip 全删）')
-  c.ok(/circledNumber\(i \+ 1\)/.test(s), '题答分传题号条须保留 circledNumber 序号')
+    '题答同传须走 BoardStage id=split-region-stage')
+  c.ok(/const rect = boxRectStyle\(box, sx, sy\)/.test(s), '题答同传框定位须 boxRectStyle(box, sx, sy)')
+  c.ok(/\.\.\.boxRectStyle\(handDraw\.addRect, sx, sy, 6\)/.test(s), '题答同传手绘预览须最小边 6')
+  c.ok(/<ActionChip/.test(s) && !/RegionChip/.test(sRaw), '题答同传操作条须用 ActionChip（RegionChip 全删）')
+  c.ok(/circledNumber\(i \+ 1\)/.test(s), '题答同传题号条须保留 circledNumber 序号')
   c.ok(/q\.answerSegments\.length[\s\S]{0,40}题|答\$\{q\.answerSegments\.length\}/.test(s) && /图\$\{q\.figures\.length\}/.test(s),
-    '题答分传题号条须保留 ·答N ·图N 角标')
+    '题答同传题号条须保留 ·答N ·图N 角标')
   for (const cb of ['onAddQuestion', 'onAddRegion', 'onDeleteQuestion', 'onRenameQuestion', 'onDeleteRegion']) {
-    c.ok(new RegExp(`\\b${cb}\\b`).test(s), `题答分传须保留分题回调 ${cb}（P0-1 5 回调并入）`)
+    c.ok(new RegExp(`\\b${cb}\\b`).test(s), `题答同传须保留分题回调 ${cb}（P0-1 5 回调并入）`)
   }
-  c.ok(/onSwitchPage\(i\)/.test(s), '题答分传多页切换 onSwitchPage 须保留')
-  c.ok(/const liveBoxFor\b|liveBoxFor =/.test(s), '题答分传 liveBoxFor 实时预览框须保留')
+  c.ok(/onSwitchPage\(i\)/.test(s), '题答同传多页切换 onSwitchPage 须保留')
+  c.ok(/const liveBoxFor\b|liveBoxFor =/.test(s), '题答同传 liveBoxFor 实时预览框须保留')
   c.ok(/ANSWER_COLOR = '#C2410C'/.test(s) && /FIGURE_COLOR = '#2563EB'/.test(s),
-    '题答分传解答/图形配色须保留')
+    '题答同传解答/图形配色须保留')
   c.ok(/const renderBox = |renderBox\(/.test(s) && /borderWidth: isRegActive \? 2\.5 : 1\.5/.test(s),
-    '题答分传 renderBox 与选中/未选边宽 2.5/1.5 须保留')
+    '题答同传 renderBox 与选中/未选边宽 2.5/1.5 须保留')
   // split：不得残留本地实现
-  c.ok(!/measureImageSize\(/.test(s) && !/getImageInfo/.test(s), '题答分传不得再量自然尺寸')
-  c.ok(!/function RegionChip\b/.test(s), '题答分传不得再定义本地 RegionChip')
-  c.ok(!/<ScrollView\b/.test(s) && !/<\/Card>/.test(s), '题答分传不得再手写 ScrollView 页签条 / 裸 Card 收尾')
+  c.ok(!/measureImageSize\(/.test(s) && !/getImageInfo/.test(s), '题答同传不得再量自然尺寸')
+  c.ok(!/function RegionChip\b/.test(s), '题答同传不得再定义本地 RegionChip')
+  c.ok(!/<ScrollView\b/.test(s) && !/<\/Card>/.test(s), '题答同传不得再手写 ScrollView 页签条 / 裸 Card 收尾')
 })
 
 m.test('A3 grid-drag.ts 纯函数真跑：命中 / 间隙最近中心 / 远处 -1 / 空 -1', (c) => {

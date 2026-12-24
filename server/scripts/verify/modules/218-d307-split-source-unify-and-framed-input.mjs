@@ -1,7 +1,7 @@
-// 模块 218：D-307 题答分传来源入口收口 + 通用带框输入框（P-146）
+// 模块 218：D-307 题答同传来源入口收口 + 通用带框输入框（P-146）
 //
 // ── 触发（思傅 2026-12-23）───────────────────────────────────────────────────
-//   ① 题答分传来源页有「看大图、添加图片、资料库」：看大图→图片优化；添加图片+资料库合并为添加图片（含两条路径）；
+//   ① 题答同传来源页有「看大图、添加图片、资料库」：看大图→图片优化；添加图片+资料库合并为添加图片（含两条路径）；
 //   ② 题号提取还有「从 PDF 取页图 / 从资料库选择」，与来源页入口不一致、为什么再输入一次资料；
 //   ③ 题号提取输入框打字文字不在框内，输入框应是通用功能、要求模块化。
 //
@@ -17,7 +17,7 @@ import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M218', 'D-307 题答分传来源入口收口与通用带框输入框（P-146）')
+const m = new Module('M218', 'D-307 题答同传来源入口收口与通用带框输入框（P-146）')
 
 const ROOT = path.resolve(process.cwd(), '..')
 const RECOG = 'src/pages/recognize/index.tsx'
@@ -65,7 +65,7 @@ m.test('A1 来源页收口：空态单入口「添加图片」+ 已有图「图�
   c.ok(!/资料库里 PDF 生成页图/.test(card), 'D-307：题号提取不再重复说明资料库来源规则')
 })
 
-m.test('A2 通用带框输入框 FramedInput：成熟 ui/input 的样式适配层 + 两处输入统一使用 + 受控纪律保留（D-307 / D-315）', (c) => {
+m.test('A2 通用带框输入框 FramedInput：成熟 ui/input 的样式适配层 + 内层显式几何 + 受控纪律保留（D-307 / D-315 / D-316）', (c) => {
   const framed = read(FRAMED)
   c.ok(/export function FramedInput\(/.test(framed), 'D-307：framed-input.tsx 须导出 FramedInput')
   c.ok(/import \{ Input \} from '\.\/input'/.test(framed) && /<Input\b/.test(framed),
@@ -73,10 +73,12 @@ m.test('A2 通用带框输入框 FramedInput：成熟 ui/input 的样式适配�
   c.ok(!/<TaroInput/.test(framed), 'D-315：FramedInput 不得再直接渲染原生输入')
   c.ok(/shellStyle=\{\{[\s\S]{0,400}boxSizing: 'border-box'[\s\S]{0,200}overflow: 'hidden'/.test(framed),
     '高度/圆角/边框/底色/盒模型/裁剪经 Input 的 shellStyle 交给成熟壳')
-  c.ok(/inputStyle=\{\{ fontSize, color: textColor, \.\.\.inputStyle \}\}/.test(framed),
+  c.ok(/inputStyle=\{\{/.test(framed) && framed.includes('fontSize') && framed.includes('color: textColor'),
     '字号/字色经 inputStyle 传给内层')
-  c.ok(/alwaysEmbed\?: boolean/.test(framed) && /alwaysEmbed \? \{ alwaysEmbed: true \} : \{\}/.test(framed),
-    'D-315：FramedInput 须支持并透传 alwaysEmbed（原生输入同层渲染开关）')
+  c.ok(framed.includes('const innerHeight = Math.max(1, height - 2)') && framed.includes('height: innerHeight') && framed.includes('lineHeight: `${innerHeight}px`'),
+    'D-316：内层原生输入显式 height/lineHeight = 外壳高 − 2（占位/输入文字稳定落框内）')
+  c.ok(!/alwaysEmbed\?: boolean/.test(framed) && !framed.includes('alwaysEmbed: true'),
+    'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染下文字脱离边框）')
 
   const uiInput = read('src/components/ui/input.tsx')
   c.ok(uiInput.includes('shellStyle?: React.CSSProperties') && uiInput.includes('inputStyle?: React.CSSProperties'),
@@ -92,13 +94,13 @@ m.test('A2 通用带框输入框 FramedInput：成熟 ui/input 的样式适配�
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), '题号输入保留容器 id')
-  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card), 'D-315：题号输入须 alwaysEmbed')
+  c.ok(!/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card), 'D-316：题号输入不下发 alwaysEmbed')
   c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), '条件 focus 保留')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')
   c.ok(/value=\{seqInput\}/.test(card) && /flushSync\(\(\) => setSeqInput\(next\)\)/.test(s), '受控 value + flushSync 保留')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), '聚焦 reveal 保留')
   c.ok(/onBlur=\{\(\) => setSeqTopFocus\(false\)\}/.test(card), '失焦复位保留')
-  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"[\s\S]{0,400}\balwaysEmbed\b/.test(s), '序号快选同样走共享组件、保留 id 且 alwaysEmbed')
+  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"/.test(s) && !/alwaysEmbed\b/.test(s.split('id="seq-quick-input"')[0].slice(-200)) && !/<FramedInput[\s\S]{0,400}id="seq-quick-input"[\s\S]{0,300}\balwaysEmbed\b/.test(s), '序号快选同样走共享组件、保留 id 且不下发 alwaysEmbed')
 })
 
 m.test('B1 旧门禁同步：M60 / M128 / M216 已按 D-307 口径修订', (c) => {

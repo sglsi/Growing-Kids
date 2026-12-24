@@ -403,7 +403,7 @@ m.test('B5 前端：多页自动分题 + 题图精修 ImageEditor + 题号提取
   c.ok(/const stemBox = rect01ToBox\(r\.stemRect, pageDim\)/.test(r) && /segmentsToCropRects\(segments, dims\)/.test(r),
     '题号提取候选框须经 rect01ToBox → segmentsToCropRects/boxToCropRect 夹紧（R9 统一坐标口径）')
   c.ok(/onAdjustRegion=\{handleSplitAdjustRegion\}/.test(r) && /onAddRegion=\{handleSplitAddRegion\}/.test(r),
-    '题答分传区域框统一走看板调整（D-303 取代旧 seqCropInitialRect 裁剪预置框）')
+    '题答同传区域框统一走看板调整（D-303 取代旧 seqCropInitialRect 裁剪预置框）')
 
   // api 与 D-278 图片 key 工具
   c.ok(/export interface AutoSplitResult \{[\s\S]{0,260}pages\?: Array<\{ w: number; h: number \}>[\s\S]{0,240}sourceKey: string[\s\S]{0,80}sourceUrl: string[\s\S]{0,120}sourceKeys: string\[\][\s\S]{0,80}sourceUrls: string\[\]/.test(api),

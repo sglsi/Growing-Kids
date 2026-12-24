@@ -87,7 +87,7 @@ m.test('A2 attachSourceImageKeys：缺题面图补来源图，已有 key 不动�
   c.eq(out.length, 3, '题数不变')
   c.eq(out[0].question_image_keys.join(','), K, '空数组须补来源图 key')
   c.eq(out[1].question_image_keys.join(','), K, '缺字段须补来源图 key')
-  c.eq(out[2].question_image_keys.join(','), 'own/key', '已有题面图 key 不得被覆盖（题答分传/切块流）')
+  c.eq(out[2].question_image_keys.join(','), 'own/key', '已有题面图 key 不得被覆盖（题答同传/切块流）')
   c.eq(out[0].question_content, '题1', '其它字段原样保留')
   c.eq(src[0].question_image_keys.length, 0, '不得就地修改入参')
 

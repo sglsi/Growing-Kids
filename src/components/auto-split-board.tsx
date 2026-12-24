@@ -157,7 +157,7 @@ export default function AutoSplitBoard(props: AutoSplitBoardProps) {
   const canAdjust = !!onAdjustBox && !busy && canPlace
   const canAdjustFigure = !!onAdjustFigure && !busy && canPlace
   const addingMode: 'question' | 'figure' | null = addingFigure ? 'figure' : adding ? 'question' : null
-  /** D-305：题目框拖动（与题答分传共用 box-gesture；抬手提交 onAdjustBox(gi, box, si)） */
+  /** D-305：题目框拖动（与题答同传共用 box-gesture；抬手提交 onAdjustBox(gi, box, si)） */
   const boxDrag = useBoxDrag<{ gi: number; si: number }>({
     enabled: canAdjust,
     pageW: pw,

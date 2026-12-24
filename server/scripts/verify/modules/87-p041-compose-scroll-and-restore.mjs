@@ -53,7 +53,7 @@ m.test('C4 同类隐患：OCR 诊断弹层滚动约束 + 已选图删除角标�
   const s = read('src/pages/recognize/index.tsx')
   c.ok(/<ScrollView scrollY style=\{\{ flex: 1, minHeight: 0, padding: 16/.test(s),
     'OCR 诊断弹层 ScrollView 须补 flex:1 + minHeight:0（长文本可滚不被裁）')
-  // D-303：识别页题答分传缩略图移到区域看板，图形移除角标同样须放大到 28×28
+  // D-303：识别页题答同传缩略图移到区域看板，图形移除角标同样须放大到 28×28
   const board = read('src/components/split-region-board.tsx')
   c.ok(/width: 28,[\s\S]{0,40}height: 28,[\s\S]{0,40}borderRadius: 999/.test(board), '已选图删除角标须放大到 28×28')
 })

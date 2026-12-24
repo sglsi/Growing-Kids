@@ -382,7 +382,7 @@ export async function uploadFile(
   // 原始文件名随表单上传（UTF-8 安全；见 UploadOpts.fileName 注释）
   if (opts.fileName) formData.original_name = encodeURIComponent(opts.fileName)
   // D-135：项目允许「未登录可用」，但业务请求实际靠匿名令牌鉴权。
-  // 冷启动后第一个动作就是上传（题答分传/导入文档）时，本地可能还没有令牌；
+  // 冷启动后第一个动作就是上传（题答同传/导入文档）时，本地可能还没有令牌；
   // 先换好再发，避免几 MB 的文件白传一次再吃 401 重来（微信上传硬超时 60s）。
   await ensureAuthToken()
   const res = await Network.uploadFile({
@@ -1124,7 +1124,7 @@ export function fetchDocxStructure(source: EditSource, docId: string) {
   return callApi<DocStructurePayload>({ url: '/api/library/docx-structure', method: 'POST', data: { source, doc_id: docId } })
 }
 
-/** P-067：Word 内嵌图片作为题答分传来源页（服务端按 user_id 取文件，前端只传 doc_id） */
+/** P-067：Word 内嵌图片作为题答同传来源页（服务端按 user_id 取文件，前端只传 doc_id） */
 export interface DocxImagePage {
   index: number
   url: string

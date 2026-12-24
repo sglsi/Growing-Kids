@@ -36,7 +36,7 @@ import {
   ocrTextForSegments, fitAdjustedBox, boxToCropRect,
   type AutoFigure, type BoxRect, type DraftBoxGroup, type BoxSegment, type OcrTextRegion, type PageDim,
 } from '@/lib/question-box-groups'
-// D-303 / P-143：题答分传按题号存储框选区域（题目/答案/图形 + 隐藏文字纯函数）
+// D-303 / P-143：题答同传按题号存储框选区域（题目/答案/图形 + 隐藏文字纯函数）
 import {
   createSplitQuestion, upsertSplitRegionSeeds, adjustSplitRegion, addSplitRegionSegment, attachSplitFigure,
   removeSplitRegion, rescaleSplitQuestionPage, summarizeSplitQuestions, recalcSplitQuestionText, splitQuestionPageIndexes,
@@ -103,7 +103,7 @@ interface Draft extends RecognizeResult {
   auto_figures?: AutoFigure[]
 }
 
-// ---------- #150 人工辅助（D-303：题答分传改为按题号存储框选区域，见 lib/split-regions） ----------
+// ---------- #150 人工辅助（D-303：题答同传改为按题号存储框选区域，见 lib/split-regions） ----------
 
 /** 一个来源页：上传的页面图（整页识别后 url 换成摆正图，作为展示/裁剪基准） */
 interface BoardPage {
@@ -186,7 +186,7 @@ interface RecogDraft {
   docName: string
   docUrl: string
   boardPages: BoardPage[]
-  /** D-303：题答分传按题号存储的框选区域（题目/答案/图形/隐藏文字） */
+  /** D-303：题答同传按题号存储的框选区域（题目/答案/图形/隐藏文字） */
   splitQuestions: SplitQuestion[]
   activePage: number
   /** D-281：自动分题页的本机照片 / 页尺寸 / 来源图 URL（可选，兼容旧草稿） */
@@ -430,7 +430,7 @@ export default function RecognizePage() {
   /** D-125：保存成功后 state 会清空，但「另存 Word」还要用到这批识别结果 */
   const savedDraftsRef = useRef<Draft[] | null>(null)
   const boardIdRef = useRef(0)
-  /** D-303：题答分传区域题 id 游标 / 图形调整裁图序号与防重入 */
+  /** D-303：题答同传区域题 id 游标 / 图形调整裁图序号与防重入 */
   const splitQIdRef = useRef(0)
   const splitFigureSeqRef = useRef<Record<string, number>>({})
   const splitFigureBusyRef = useRef(false)
@@ -1844,8 +1844,8 @@ export default function RecognizePage() {
   }
 
   /**
-   * D-288 / P-129：把一张本地图（裁剪与调整里的当前成品）上传并作为「题答分传」的来源页。
-   * 供编辑器内切换功能 / 顶部切到题答分传时沿用当前图（⛔ 让用户重新拍照/重选）。
+   * D-288 / P-129：把一张本地图（裁剪与调整里的当前成品）上传并作为「题答同传」的来源页。
+   * 供编辑器内切换功能 / 顶部切到题答同传时沿用当前图（⛔ 让用户重新拍照/重选）。
    * 与 addBoardPages 的区别：不弹选图，图片已定；上传成功后提示语由调用方给。
    */
   const addBoardPageFromPath = async (path: string, toastText?: string) => {
@@ -1877,9 +1877,9 @@ export default function RecognizePage() {
   }
 
   /**
-   * D-288 / P-129：在「裁剪与调整」里直接切换功能（快速录入 / 自动分题 / 题答分传）。
+   * D-288 / P-129：在「裁剪与调整」里直接切换功能（快速录入 / 自动分题 / 题答同传）。
    * 把当前预览成品原样移交给目标功能并立即进入该功能流程（自动分题直接开始分题、
-   * 题答分传上传为来源页、快速录入回到拍照存题卡片），⛔ 退出重选功能/重新拍照。
+   * 题答同传上传为来源页、快速录入回到拍照存题卡片），⛔ 退出重选功能/重新拍照。
    * 语义是「带走」：来源模式的图与未保存的识别结果清掉，同一张图只留在目标功能里。
    */
   const handleFlowModeChange = async (next: FlowMode, path: string) => {
@@ -1914,13 +1914,13 @@ export default function RecognizePage() {
       void runAutoSplit(path)
       return
     }
-    await addBoardPageFromPath(path, '已切到题答分传，沿用当前图片')
+    await addBoardPageFromPath(path, '已切到题答同传，沿用当前图片')
   }
 
   /**
    * D-288 / P-129：顶部分段 Tab 切功能时也把当前这张整图借给还没图的目标功能
    * （判定在 `planModeTabCarry`）：快速录入 → 自动分题（直接开始分题）、
-   * 快速录入/自动分题 → 题答分传（上传为来源页）、自动分题 → 快速录入（沿用当前页图）。
+   * 快速录入/自动分题 → 题答同传（上传为来源页）、自动分题 → 快速录入（沿用当前页图）。
    * 目标功能已有内容不动（⛔ 覆盖已有工作）；来源功能的图保留（切 Tab 是浏览意图，不丢内容）。
    */
   const handleModeTabChange = (v: Mode) => {
@@ -1949,7 +1949,7 @@ export default function RecognizePage() {
       return
     }
     const src = carry.source === 'paper' ? paperImage : autoImage
-    void addBoardPageFromPath(src, '已切到题答分传，沿用当前图片')
+    void addBoardPageFromPath(src, '已切到题答同传，沿用当前图片')
   }
 
   /**
@@ -2013,7 +2013,7 @@ export default function RecognizePage() {
   }
 
   /**
-   * 思傅 2026-11-17：题答分传支持从资料库选文件。
+   * 思傅 2026-11-17：题答同传支持从资料库选文件。
    * PDF → 走同一条 `/api/ocr/doc-pages` 出页图；图片 → 资料库已有云端 URL，
    * 直接作为来源页（不再二次上传）；
    * P-067（2026-11-28）：Word(.docx) → 服务端抽出内嵌图片作为来源页——像
@@ -2886,7 +2886,7 @@ export default function RecognizePage() {
   const subjectName = (id: string) => subjects.find((s) => s.id === id)?.name || '选择学科'
   /** #150 人工整理：当前展示/裁剪的来源页 */
   const curPage = boardPages[activePage]
-  /** D-303：题答分传区域看板汇总（底部操作条文案与保存前校验用） */
+  /** D-303：题答同传区域看板汇总（底部操作条文案与保存前校验用） */
   const splitSummary = summarizeSplitQuestions(splitQuestions)
   /** D-303：未识别的新加入来源页先量原图尺寸（区域框按页像素坐标，没尺寸无法框选/换算） */
   useEffect(() => {
@@ -3147,7 +3147,7 @@ export default function RecognizePage() {
   }
 
   /**
-   * D-303：题答分传存入收件箱 —— 按每题当前框选区域高分裁图（temp）：
+   * D-303：题答同传存入收件箱 —— 按每题当前框选区域高分裁图（temp）：
    * 题目区域分段裁图 + 题目图形 → question_images；答案区域分段裁图 → answer_images；
    * 题干留空、OCR 文字隐藏进 ocr_text（不展示，供检索/详情页「识别」取回）；
    * 来源页母卷 key 按本题涉及页去重写入 source_image_key / source_image_keys（D-300：只存一张母卷随题关联）。
@@ -3227,7 +3227,7 @@ export default function RecognizePage() {
       Taro.showToast({ title: `已存入收件箱 ${payloads.length} 题`, icon: 'success' })
       setTimeout(() => Taro.navigateBack(), 700)
     } catch (e) {
-      console.error('题答分传区域保存失败', e)
+      console.error('题答同传区域保存失败', e)
       Taro.showToast({ title: e instanceof Error ? e.message.slice(0, 40) : '保存失败，请重试', icon: 'none' })
       setSaving(false)
     }
@@ -3277,7 +3277,7 @@ export default function RecognizePage() {
     >
       <View className="px-4 pt-4 pb-40" style={{ paddingBottom: kb.bottomPadding }}>
         {/* P-063 P1：页内问号直达录入帮助；识别失败就地给「只存图 / 重拍」两条路 */}
-        {/* P-114（D-273）：录入页随模式直达 —— 快速录入 input / 题答分传 split / 导入文档 import-doc */}
+        {/* P-114（D-273）：录入页随模式直达 —— 快速录入 input / 题答同传 split / 导入文档 import-doc */}
         {/* D-125：恢复了上次未完成的录入。明说「恢复了什么、什么时候的」，不搞悄悄恢复；
             不想接着做就点「丢弃」——一键清本地快照，不影响任何已入库的数据。 */}
         {restoredAt ? (
@@ -3308,13 +3308,13 @@ export default function RecognizePage() {
               onValueChange={handleModeTabChange}
               options={[
                 // D-127（思傅 2026-11-21 拍板）：术语统一 —— 「错题提取」在系统里并无独立功能，
-                // 它就是这个页面的 split 模式，名字与首页旧入口「题答分传」打架，现统一为**题答分传**；
+                // 它就是这个页面的 split 模式，名字与首页旧入口「题答同传」打架，现统一为**题答同传**；
                 // paper 模式改叫**快速录入**（产品主路径：拍一张就存，不强制识别）。
-                // D-288（思傅 2026-12-20）：自动分题提到题答分传前（与说明书/用户心智一致：
-                // 先「拍完直接分题」再「一图题答分开」），顺序＝快速录入 / 自动分题 / 题答分传 / 导入文档。
+                // D-288（思傅 2026-12-20）：自动分题提到题答同传前（与说明书/用户心智一致：
+                // 先「拍完直接分题」再「一图题答分开」），顺序＝快速录入 / 自动分题 / 题答同传 / 导入文档。
                 { value: 'paper', label: '快速录入' },
                 { value: 'auto', label: '自动分题' },
-                { value: 'split', label: '题答分传' },
+                { value: 'split', label: '题答同传' },
                 { value: 'doc', label: '导入文档' },
               ]}
             />
@@ -3391,7 +3391,7 @@ export default function RecognizePage() {
           </Card>
         ) : mode === 'split' ? (
           <>
-            {/* D-303：题答分传 = 按题号存储框选区域（题目区 / 答案区 / 题目图形 + 隐藏文字），看板在下方。
+            {/* D-303：题答同传 = 按题号存储框选区域（题目区 / 答案区 / 题目图形 + 隐藏文字），看板在下方。
                 来源页负责拍照/选图/资料库/PDF/Word 取页图与识别本页文字；区域与框选全部在看板完成。 */}
             <Card className="rounded-2xl border-border p-4 mb-4">
               <View className="flex flex-row items-center justify-between mb-3">
@@ -3542,8 +3542,9 @@ export default function RecognizePage() {
               </Text>
               {/* D-307：原「从 PDF 取页图 / 从资料库选择」两个按钮已移除——来源输入统一收口到上方「来源页 → 添加图片」，
                   题号提取只负责按题号定位，不再重复要一次资料。 */}
-              {/* D-315：输入框复用成熟组件 ui/input（FramedInput 只是其样式适配层，不再自绘原生 Input）；
-                  必须 alwaysEmbed 强制同层渲染 —— 键盘避让用 JS 滚 ScrollView 后非同层原生层会停在旧坐标（D-175 实证）。
+              {/* D-316：输入框复用成熟组件 ui/input（FramedInput 只是其样式适配层，不再自绘原生 Input）；
+                  ⛔ 不下发 alwaysEmbed（D-305 真机：同层渲染下占位/文字脱离边框）；
+                  框内几何由 FramedInput 内联定死（height/lineHeight = 44-2 = 42px），占位与输入文字稳定落框内。
                   键盘避让仍由 kb.reveal('#seq-inline-input') 负责（D-132）。 */}
               <FramedInput
                 id="seq-inline-input"
@@ -3552,7 +3553,6 @@ export default function RecognizePage() {
                 radius={12}
                 borderColor={BRAND}
                 fontSize={16}
-                alwaysEmbed
                 onClick={() => { setSeqTopFocus(true); kb.reveal('#seq-inline-input') }}
                 {...(seqTopFocus ? { focus: true } : {})}
                 adjustPosition={false}
@@ -3871,7 +3871,6 @@ export default function RecognizePage() {
                 radius={12}
                 borderColor="#ece8e0"
                 fontSize={14}
-                alwaysEmbed
                 value={seqInput}
                 placeholder="如 3,5,8-12"
                 placeholderClass="text-muted-foreground"
@@ -4005,7 +4004,7 @@ export default function RecognizePage() {
         </View>
       )}
 
-      {/* D-303：题答分传底部操作条（有题目区域才出现）：区域汇总 + 存入收件箱 */}
+      {/* D-303：题答同传底部操作条（有题目区域才出现）：区域汇总 + 存入收件箱 */}
       {mode === 'split' && splitQuestions.length > 0 ? (
         <View style={{
           position: 'fixed', bottom: 0, left: 0, right: 0,

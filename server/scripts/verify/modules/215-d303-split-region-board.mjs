@@ -1,7 +1,7 @@
-// 模块 215：D-303 题答分传改为按题号存储框选区域（看板 / 隐藏文字 / 图形 / 手动加题）（P-143）
+// 模块 215：D-303 题答同传改为按题号存储框选区域（看板 / 隐藏文字 / 图形 / 手动加题）（P-143）
 //
 // ── 触发（思傅 2026-12-22）──────────────────────────────────────────────────
-//   「题答分传主要是支持对同一页面、不同页面中题目和答案进行批量输入，可将之前的由文字输入题干的
+//   「题答同传主要是支持对同一页面、不同页面中题目和答案进行批量输入，可将之前的由文字输入题干的
 //     操作流程，调整为自动分题中的存储框选区域的相关流程（按题号存储框选的区域，文字隐藏存储），
 //     同时支持用户对框选区域进行调整、增加题目图形、删除框选区域、用户手动增加题目等操作」
 //
@@ -30,7 +30,7 @@ import { pathToFileURL } from 'url'
 import { Module } from '../lib/harness.mjs'
 
 const require = createRequire(import.meta.url)
-const m = new Module('M215', 'D-303 题答分传按题号存储框选区域（P-143）')
+const m = new Module('M215', 'D-303 题答同传按题号存储框选区域（P-143）')
 
 const ROOT = path.resolve(process.cwd(), '..')
 const SPLIT_LIB = 'src/lib/split-regions.ts'
@@ -231,7 +231,7 @@ m.test('A2 看板：三色区域框 / 拖动与四边手柄 / 手绘默认框 / 
     && /onTouchMove=\{onDragMove\}/.test(hand) && /onTouchEnd=\{onDragEnd\}/.test(hand),
     '共享拖动层须 catchMove 防滚动并接 onTouchMove / onTouchEnd / onTouchCancel')
   c.ok(/Taro\.createSelectorQuery\(\)\s*\n\s*\.select\(`#\$\{cfgRef\.current\.stageId\}`\)/.test(hand) && /clientToPage/.test(hand),
-    '手绘坐标须按展示盒实测换算（stageId 注入，自动分题 / 题答分传共用）')
+    '手绘坐标须按展示盒实测换算（stageId 注入，自动分题 / 题答同传共用）')
   for (const kw of ['改题号', '＋ 补题目框', '＋ 加答案框', '＋ 加图形', '删除所选区域', '删除本题', '＋ 手动加题', '隐藏文字']) {
     c.ok(b.includes(kw), `看板操作条须含「${kw}」`)
   }
@@ -250,9 +250,9 @@ m.test('A3 recognize：看板接线 / 旧裁剪 OCR 面板移除 / 存入区域 
     && /addSplitRegionSegment/.test(r) && /attachSplitFigure/.test(r) && /removeSplitRegion/.test(r)
     && /rescaleSplitQuestionPage/.test(r) && /summarizeSplitQuestions/.test(r) && /splitQuestionPageIndexes/.test(r),
     'recognize 须使用 split-regions 全套纯函数')
-  // 旧题答分传裁剪/OCR 面板移除
+  // 旧题答同传裁剪/OCR 面板移除
   for (const dead of ['const startCrop', 'runEntryOcr', 'appendSegmentsToEntry', 'handleSeqCropConfirm', 'appendSeqRowsToBoard', 'handleBoardExport', 'boardValidItems', 'setBoard(', 'seqCropping']) {
-    c.ok(!r.includes(dead), `旧题答分传实现「${dead}」须已移除`)
+    c.ok(!r.includes(dead), `旧题答同传实现「${dead}」须已移除`)
   }
   // 看板接线
   c.ok(/<SplitRegionBoard[\s\S]{0,600}pages=\{boardPages\.map[\s\S]{0,600}activePage=\{activePage\}[\s\S]{0,300}busy=\{boardBusy \|\| saving\}[\s\S]{0,300}questions=\{splitQuestions\}[\s\S]{0,300}onSwitchPage=\{switchPage\}[\s\S]{0,300}onAdjustRegion=\{handleSplitAdjustRegion\}[\s\S]{0,300}onAddQuestion=\{handleSplitAddQuestion\}[\s\S]{0,300}onAddRegion=\{handleSplitAddRegion\}[\s\S]{0,300}onAddFigure=\{[\s\S]{0,120}handleSplitAddFigure[\s\S]{0,120}\}[\s\S]{0,300}onDeleteRegion=\{handleSplitDeleteRegion\}[\s\S]{0,300}onDeleteQuestion=\{handleSplitDeleteQuestion\}[\s\S]{0,300}onRenameQuestion=\{handleSplitRenameQuestion\}/.test(r),
@@ -313,7 +313,7 @@ m.test('A3 recognize：看板接线 / 旧裁剪 OCR 面板移除 / 存入区域 
   c.ok(/figure_mode\?: 'inline' \| 'whole' \| 'none' \| 'page'/.test(api) && /raw_ocr_text\?: string/.test(api), 'api.ts 须补 figure_mode / raw_ocr_text 类型')
 })
 
-m.test('B1 旧门禁同步：题答分传相关断言按 D-303 口径修订', (c) => {
+m.test('B1 旧门禁同步：题答同传相关断言按 D-303 口径修订', (c) => {
   const modDir = path.join(ROOT, 'server/scripts/verify/modules')
   const names = {
     M36: '36-', M53: '53-', M59: '59-', M60: '60-', M61: '61-', M62: '62-',
@@ -373,16 +373,16 @@ m.test('C1 文档闭环：P-143 六栏 / 台账 D-303 / 报告 / 规则 04 / MEM
     'GK-SRS-03 须升版 v3.11（D-315）并写明区域看板')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 HTML', MANUAL_HTML]]) {
     const s = read(f)
-    const st = s.indexOf(label.endsWith('md') ? '### 3.3 方式三：题答分传' : '<h3 id="h14">3.3 方式三：题答分传')
+    const st = s.indexOf(label.endsWith('md') ? '### 3.3 方式三：题答同传' : '<h3 id="h14">3.3 方式三：题答同传')
     const en = s.indexOf(label.endsWith('md') ? '### 3.4 方式四' : '<h3 id="h15">3.4 方式四')
     const sec = st >= 0 && en > st ? s.slice(st, en) : ''
     c.ok(sec.includes('按题号定位，选框直接标到区域看板') && sec.includes('区域看板') && sec.includes('＋ 手动加题')
       && sec.includes('＋ 加答案框') && sec.includes('删除所选区域') && sec.includes('改题号'),
       `${label} 3.3 须写区域看板新流程`)
     c.ok(!sec.includes('逐题裁剪') && !sec.includes('加入题目') && !sec.includes('裁剪入题'), `${label} 3.3 不得保留旧逐题裁剪文案`)
-    c.ok(s.includes('D-303 题答分传改为按题号存储框选区域'), `${label} 版本头须写 D-303`)
+    c.ok(s.includes('D-303 题答同传改为按题号存储框选区域'), `${label} 版本头须写 D-303`)
     c.ok(s.includes('D-315'), `${label} 版本头须写 D-315（定位即标注 + 输入框复用 ui/input）`)
-    c.ok(s.includes('题号提取「定位」后选框直接标到区域看板'), `${label} 12.1 速查表须更新题答分传行（D-315）`)
+    c.ok(s.includes('题号提取「定位」后选框直接标到区域看板'), `${label} 12.1 速查表须更新题答同传行（D-315）`)
   }
 })
 

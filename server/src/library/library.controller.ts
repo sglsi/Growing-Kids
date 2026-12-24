@@ -174,7 +174,7 @@ export class LibraryController {
   }
 
   /**
-   * P-067：Word(docx) 内嵌图片 → 题答分传的来源页（只读，不改写原文件）。
+   * P-067：Word(docx) 内嵌图片 → 题答同传的来源页（只读，不改写原文件）。
    * 静态路由必须声明在 `:id/index-text` 之前，否则会被参数路由吃掉。
    */
   @Post('docx-image-pages')

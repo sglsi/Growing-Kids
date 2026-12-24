@@ -1,13 +1,13 @@
-// 模块 201：D-288 录入页功能切换沿用当前图 + 自动分题排到题答分传前（P-129）
+// 模块 201：D-288 录入页功能切换沿用当前图 + 自动分题排到题答同传前（P-129）
 //
 // ── 触发（思傅 2026-12-20）──────────────────────────────────────────────────
-//   ① 把「自动分题」放到「题答分传」前；
+//   ① 把「自动分题」放到「题答同传」前；
 //   ② 用户默认在「快速录入」拍照，进入「裁剪与调整」才发现想用「自动分题」，
-//      旧流程要退出编辑器 → 重选功能 → 重新拍照/重选图。要求把 快速录入/自动分题/题答分传
+//      旧流程要退出编辑器 → 重选功能 → 重新拍照/重选图。要求把 快速录入/自动分题/题答同传
 //      三个功能放进「裁剪与调整」页直接切换（当前图跟着走，不用重拍）。
 //
 // ── 锁什么 ──────────────────────────────────────────────────────────────────
-//   A1 模式 Tab 顺序：快速录入 → 自动分题 → 题答分传 → 导入文档；切换走 handleModeTabChange
+//   A1 模式 Tab 顺序：快速录入 → 自动分题 → 题答同传 → 导入文档；切换走 handleModeTabChange
 //   A2 ImageEditor `flowMode` 可选契约：仅传参时出现三档切换条；busy/aiBusy 不切；交 currentSrc
 //   A3 recognize 接线：只 slot∈{paper,auto} 的整图编辑器传 flowMode；切换按「带走」清来源并立即进目标流程
 //   A4 顶部 Tab 借用：仅目标无图时借当前图（不覆盖已有内容、来源保留）
@@ -19,7 +19,7 @@ import path from 'path'
 import { createRequire } from 'module'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M201', 'D-288 录入页功能切换沿用当前图 + 自动分题排到题答分传前（P-129）')
+const m = new Module('M201', 'D-288 录入页功能切换沿用当前图 + 自动分题排到题答同传前（P-129）')
 
 const ROOT = path.resolve(process.cwd(), '..')
 const OUT = path.join(process.cwd(), '.tmp', 'verify-201')
@@ -56,14 +56,14 @@ function loadHandoff() {
   return req(file)
 }
 
-m.test('A1 模式 Tab 顺序：快速录入 → 自动分题 → 题答分传 → 导入文档，切换走带图判定', (c) => {
+m.test('A1 模式 Tab 顺序：快速录入 → 自动分题 → 题答同传 → 导入文档，切换走带图判定', (c) => {
   const r = code(RECOG)
   const iPaper = r.indexOf("{ value: 'paper', label: '快速录入' }")
   const iAuto = r.indexOf("{ value: 'auto', label: '自动分题' }")
-  const iSplit = r.indexOf("{ value: 'split', label: '题答分传' }")
+  const iSplit = r.indexOf("{ value: 'split', label: '题答同传' }")
   const iDoc = r.indexOf("{ value: 'doc', label: '导入文档' }")
   c.ok(iPaper > 0 && iAuto > iPaper && iSplit > iAuto && iDoc > iSplit,
-    '模式 Tab 顺序须为 快速录入 → 自动分题 → 题答分传 → 导入文档（自动分题在题答分传前）')
+    '模式 Tab 顺序须为 快速录入 → 自动分题 → 题答同传 → 导入文档（自动分题在题答同传前）')
   c.ok(/type Mode = 'paper' \| 'split' \| 'doc' \| 'auto'/.test(r), 'Mode 类型保持不变（M195 口径）')
   c.ok(/<SegmentedTabs<Mode>\s*value=\{mode\}\s*onValueChange=\{handleModeTabChange\}/.test(r),
     '顶部模式切换须走 handleModeTabChange（带图判定）')
@@ -76,8 +76,8 @@ m.test('A2 ImageEditor flowMode：仅传参时出现三档切换条，处理中�
   c.ok(/flowMode\?: \{\s*value: 'paper' \| 'auto' \| 'split'\s*onChange: \(next: 'paper' \| 'auto' \| 'split', currentPath: string\) => void\s*\}/.test(e),
     'ImageEditorProps 须有可选 flowMode 契约（三档 value + onChange(next, currentPath)）')
   c.ok(/import SegmentedTabs from '@\/components\/segmented-tabs'/.test(e), '须复用 SegmentedTabs')
-  c.ok(/\{flowMode \? \([\s\S]{0,900}<SegmentedTabs<'paper' \| 'auto' \| 'split'>[\s\S]{0,600}\{ value: 'paper', label: '快速录入' \}[\s\S]{0,120}\{ value: 'auto', label: '自动分题' \}[\s\S]{0,120}\{ value: 'split', label: '题答分传' \}/.test(e),
-    'flowMode 存在时才渲染 快速录入/自动分题/题答分传 三档 SegmentedTabs')
+  c.ok(/\{flowMode \? \([\s\S]{0,900}<SegmentedTabs<'paper' \| 'auto' \| 'split'>[\s\S]{0,600}\{ value: 'paper', label: '快速录入' \}[\s\S]{0,120}\{ value: 'auto', label: '自动分题' \}[\s\S]{0,120}\{ value: 'split', label: '题答同传' \}/.test(e),
+    'flowMode 存在时才渲染 快速录入/自动分题/题答同传 三档 SegmentedTabs')
   c.ok(/切换功能会沿用当前这张图，不用重新拍照/.test(read(EDITOR)), '须有「沿用当前图不用重拍」提示')
   c.ok(/const handleFlowSwitch = \(next: 'paper' \| 'auto' \| 'split'\) => \{[\s\S]{0,220}if \(!flowMode \|\| next === flowMode\.value\) return[\s\S]{0,300}if \(busy \|\| aiBusy\)[\s\S]{0,260}flowMode\.onChange\(next, currentSrc\)/.test(e),
     'handleFlowSwitch：同功能忽略 → busy/aiBusy 提示稍候 → onChange(next, currentSrc)')
@@ -101,7 +101,7 @@ m.test('A3 recognize 接线：仅 paper/auto 整图编辑器传 flowMode；切�
   c.ok(/if \(next === 'paper'\) \{[\s\S]{0,160}setPaperImage\(path\)/.test(fn), '切快速录入：setPaperImage(path) 回到拍照存题卡片')
   c.ok(/if \(next === 'auto'\) \{[\s\S]{0,220}setAutoPages\(\[\{ src: path, sourceKey: '', sourceUrl: '' \}\]\)[\s\S]{0,160}void runAutoSplit\(path\)/.test(fn),
     '切自动分题：沿用当前图并直接 runAutoSplit(path)')
-  c.ok(/await addBoardPageFromPath\(path, '已切到题答分传，沿用当前图片'\)/.test(fn), '切题答分传：上传当前图作来源页')
+  c.ok(/await addBoardPageFromPath\(path, '已切到题答同传，沿用当前图片'\)/.test(fn), '切题答同传：上传当前图作来源页')
 
   const add = r.slice(r.indexOf('const addBoardPageFromPath = async'), r.indexOf('const handleFlowModeChange = async'))
   c.ok(/MAX_BOARD_PAGES - boardPages\.length/.test(add), '来源页上限沿用 MAX_BOARD_PAGES')
@@ -122,8 +122,8 @@ m.test('A4 顶部 Tab 带图（借用）：仅目标无图时借当前图，不�
   c.ok(/if \(carry\.kind === 'auto-from-paper'\)[\s\S]{0,420}setAutoPages\(\[\{ src: paperImage, sourceKey: '', sourceUrl: '' \}\]\)[\s\S]{0,100}void runAutoSplit\(paperImage\)/.test(fn),
     '快速录入→自动分题：借 paperImage 直接分题')
   c.ok(/if \(carry\.kind === 'paper-from-auto'\) \{[\s\S]{0,100}setPaperImage\(autoImage\)/.test(fn), '自动分题→快速录入：借当前页图')
-  c.ok(/const src = carry\.source === 'paper' \? paperImage : autoImage[\s\S]{0,100}void addBoardPageFromPath\(src, '已切到题答分传，沿用当前图片'\)/.test(fn),
-    '切题答分传：借当前图上传为来源页')
+  c.ok(/const src = carry\.source === 'paper' \? paperImage : autoImage[\s\S]{0,100}void addBoardPageFromPath\(src, '已切到题答同传，沿用当前图片'\)/.test(fn),
+    '切题答同传：借当前图上传为来源页')
   c.ok(!/setPaperImage\(''\)/.test(fn) && !/setAutoPages\(\[\]\)/.test(fn), 'Tab 借用是「借用」不是「带走」：来源功能内容保留')
 })
 
@@ -136,29 +136,29 @@ m.test('B1 纯函数真跑：编辑器切换（带走）与 Tab 借用判定真�
   c.eq(JSON.stringify(h.planEditorFlowSwitch('paper', 'auto')), JSON.stringify({ clearPaper: true, clearAuto: false }),
     '快速录入→自动分题：清来源 paper')
   c.eq(JSON.stringify(h.planEditorFlowSwitch('paper', 'split')), JSON.stringify({ clearPaper: true, clearAuto: false }),
-    '快速录入→题答分传：清来源 paper')
+    '快速录入→题答同传：清来源 paper')
   c.eq(JSON.stringify(h.planEditorFlowSwitch('auto', 'paper')), JSON.stringify({ clearPaper: false, clearAuto: true }),
     '自动分题→快速录入：清来源 auto')
   c.eq(JSON.stringify(h.planEditorFlowSwitch('auto', 'split')), JSON.stringify({ clearPaper: false, clearAuto: true }),
-    '自动分题→题答分传：清来源 auto')
+    '自动分题→题答同传：清来源 auto')
 
   const base = { mode: 'paper', next: 'auto', paperImage: 'p.jpg', autoPages: 0, boardPages: 0, autoImage: '' }
   c.eq(h.planModeTabCarry(base)?.kind, 'auto-from-paper', '快速录入有图→自动分题没图：借用并直接分题')
   c.eq(h.planModeTabCarry({ ...base, autoPages: 1 }), null, '目标自动分题已有内容：不借用（不覆盖）')
   c.eq(h.planModeTabCarry({ ...base, paperImage: '' }), null, '快速录入没图：不借用')
-  c.eq(h.planModeTabCarry({ ...base, mode: 'split', boardPages: 1 }), null, '同模式/题答分传切出：不借用')
+  c.eq(h.planModeTabCarry({ ...base, mode: 'split', boardPages: 1 }), null, '同模式/题答同传切出：不借用')
   c.eq(h.planModeTabCarry({ mode: 'paper', next: 'split', paperImage: 'p.jpg', autoPages: 0, boardPages: 0, autoImage: '' })?.kind,
-    'split-from-paper', '快速录入→题答分传没来源页：借用')
+    'split-from-paper', '快速录入→题答同传没来源页：借用')
   c.eq(h.planModeTabCarry({ mode: 'paper', next: 'split', paperImage: 'p.jpg', autoPages: 0, boardPages: 2, autoImage: '' }), null,
-    '题答分传已有来源页：不借用（不覆盖）')
+    '题答同传已有来源页：不借用（不覆盖）')
   c.eq(h.planModeTabCarry({ mode: 'auto', next: 'paper', paperImage: '', autoPages: 1, boardPages: 0, autoImage: 'a.jpg' })?.kind,
     'paper-from-auto', '自动分题→快速录入没图：借用当前页图')
   c.eq(h.planModeTabCarry({ mode: 'auto', next: 'paper', paperImage: 'p.jpg', autoPages: 1, boardPages: 0, autoImage: 'a.jpg' }), null,
     '快速录入已有图：不借用（不覆盖）')
   c.eq(h.planModeTabCarry({ mode: 'auto', next: 'split', paperImage: '', autoPages: 1, boardPages: 0, autoImage: 'a.jpg' })?.kind,
-    'split-from-auto', '自动分题→题答分传：借用当前页图')
+    'split-from-auto', '自动分题→题答同传：借用当前页图')
   c.eq(h.planModeTabCarry({ mode: 'split', next: 'auto', paperImage: 'p.jpg', autoPages: 0, boardPages: 1, autoImage: '' }), null,
-    '题答分传（云端来源页）→其它：不借用')
+    '题答同传（云端来源页）→其它：不借用')
   c.eq(h.planModeTabCarry({ mode: 'doc', next: 'paper', paperImage: 'p.jpg', autoPages: 0, boardPages: 0, autoImage: '' }), null,
     '导入文档切出：不借用')
 })

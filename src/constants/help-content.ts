@@ -123,7 +123,7 @@ export const HELP_TASKS: HelpTask[] = [
     pitfalls: [
       '识别出来是乱码 → 重拍一张更清晰、光线更好的照片，或先只存图。',
       '点「存入」没反应 → 先确认至少勾了一道题，再点一次，不要连续点。',
-      '拍了很多页想一次存 → 到「资料库」导入文件，或到录入页用「题答分传」。',
+      '拍了很多页想一次存 → 到「资料库」导入文件，或到录入页用「题答同传」。',
     ],
     faq: [
       {
@@ -146,9 +146,9 @@ export const HELP_TASKS: HelpTask[] = [
   {
     topic: 'split',
     title: '一张图里有题也有答案',
-    lead: '用「题答分传」按题号框出题目和答案区域，文字隐藏随题保存。',
+    lead: '用「题答同传」按题号框出题目和答案区域，文字隐藏随题保存。',
     steps: [
-      '首页点「拍照 / 相册识别」进入录入页，顶部切到「题答分传」。',
+      '首页点「拍照 / 相册识别」进入录入页，顶部切到「题答同传」。',
       '选来源页点「识别本页文字」；在题号提取输题号点「定位」，每题选框会直接标到区域看板图上（不用再点存入）。',
       '看板里点框选中后拖动或拖四角四条边调整；「＋ 手动加题」可手绘新框。',
       '点「补题目框 / 加答案框 / 加图形」补框；要删点「删除所选区域 / 删除本题」。',
@@ -162,17 +162,17 @@ export const HELP_TASKS: HelpTask[] = [
     ],
     faq: [
       {
-        q: '为什么要单独用「题答分传」？',
+        q: '为什么要单独用「题答同传」？',
         a: '一张图里题目和答案挨着时，按题号分别框选区域，题目进题图、答案进答案图，答案文字不会混进题干。',
       },
       {
         q: '识别出的文字怎么不显示？',
-        a: '题答分传的文字按框隐藏随题保存，不在看板逐字显示；点来源页的识别结果可查看原文。',
+        a: '题答同传的文字按框隐藏随题保存，不在看板逐字显示；点来源页的识别结果可查看原文。',
       },
     ],
-    go: { label: '去题答分传', route: 'pages/recognize/index', tab: false },
+    go: { label: '去题答同传', route: 'pages/recognize/index', tab: false },
     pages: ['pages/recognize/index'],
-    keywords: ['题答分传', '一张图', '题目答案分开', '区域看板', '框选', '手动加题', '图形', '隐藏文字'],
+    keywords: ['题答同传', '一张图', '题目答案分开', '区域看板', '框选', '手动加题', '图形', '隐藏文字'],
   },
   {
     topic: 'import-doc',
@@ -428,7 +428,7 @@ export const HELP_TASKS: HelpTask[] = [
 export const HELP_TOPIC_LABEL: Record<HelpTaskId, string> = {
   start: '第一次用',
   input: '录入题目',
-  split: '题答分传',
+  split: '题答同传',
   'import-doc': '导入文档',
   edit: '编辑与校对',
   organize: '整理与查找',
@@ -443,7 +443,7 @@ export const HELP_TOPIC_LABEL: Record<HelpTaskId, string> = {
 export const HELP_TOPIC_HINT: Record<HelpTaskId, string> = {
   start: '不知道从哪开始：拍一道题、看一眼、导出一次',
   input: '拍照后勾选要存的题；识别不准可以只存图',
-  split: '一张图里既有题又有答案时，用题答分传分开录',
+  split: '一张图里既有题又有答案时，用题答同传分开录',
   'import-doc': 'PDF / Word 先在资料库导入，再到录入页按页框题',
   edit: '题干、答案、配图在同一页；改完记得点「保存修改」',
   organize: '按学科、关键词、标签、时间筛选；勾选后可批量操作',

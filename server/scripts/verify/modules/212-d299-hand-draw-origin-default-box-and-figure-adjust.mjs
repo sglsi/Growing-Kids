@@ -69,7 +69,7 @@ async function loadTs(rel, name) {
 }
 
 m.test('A1 看板手绘：每次起手重测展示盒（起点从按压处开始）+ 未拖动 / 过小落点击处默认选框', (c) => {
-  // D-305：手绘状态机抽到共享 useBoxHandDraw（自动分题 / 题答分传共用），断言改盯共享模块 + 看板接线
+  // D-305：手绘状态机抽到共享 useBoxHandDraw（自动分题 / 题答同传共用），断言改盯共享模块 + 看板接线
   const b = code(BOARD)
   const shared = code('src/components/box-gesture.tsx')
   c.ok(/const handDraw = useBoxHandDraw<'question' \| 'figure'>\(\{[\s\S]{0,220}stageId: 'auto-split-stage'/.test(b),
@@ -77,7 +77,7 @@ m.test('A1 看板手绘：每次起手重测展示盒（起点从按压处开始
   c.ok(/const measureStage = \(\): Promise<\{ left: number; top: number; width: number; height: number \} \| null> =>\s*\n\s*new Promise\(\(resolve\) => \{/.test(shared),
     'D-299：measureStage 须改为 Promise（量到位就 resolve 最新 rect，量不到退回 stageRef）')
   c.ok(/Taro\.createSelectorQuery\(\)\s*\n\s*\.select\(`#\$\{cfgRef\.current\.stageId\}`\)\s*\n\s*\.boundingClientRect\(\)\s*\n\s*\.exec\(\(res: any\) => \{/.test(shared),
-    'measureStage 须按注入的 stageId 量 boundingClientRect（自动分题 / 题答分传共用）')
+    'measureStage 须按注入的 stageId 量 boundingClientRect（自动分题 / 题答同传共用）')
   c.ok(/resolve\(stageRef\.current\)/.test(shared), '量不到时须退回 stageRef（不阻塞起手）')
   c.ok(/const st = \{ clientX: cx, clientY: cy, start: clientToPage\(cx, cy\) \|\| undefined, fresh: false \}/.test(shared),
     'onAddStart 须先用现有量测占位并标记 fresh=false（拖动立刻有反应）')
@@ -289,9 +289,9 @@ m.test('C1 文档闭环：P-140 六栏 / 台账 D-299 / 报告 / 规则 04 / MEM
     'GK-SRS-03 须升版 v3.7 并写明按压处 / 所属分题序号')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 HTML', MANUAL_HTML]]) {
     const s = read(f)
-    // D-306：说明书版本头随最新决策更新为 2026-12-23（原 2026-12-22）
-    c.ok(s.includes('从按压处开始') && s.includes('所属分题序号') && s.includes('2026-12-23'),
-      `${label} 须写从按压处开始 / 所属分题序号 / 2026-12-23（D-306 起）`)
+    // D-316：说明书版本头随最新决策更新为 2026-12-24（原 2026-12-23，D-306 起）
+    c.ok(s.includes('从按压处开始') && s.includes('所属分题序号') && s.includes('2026-12-24'),
+      `${label} 须写从按压处开始 / 所属分题序号 / 2026-12-24（D-316 起）`)
   }
 })
 

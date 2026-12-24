@@ -35,10 +35,12 @@ m.test('A1 题号输入：只有一处原生输入，不再有重复卡片', (c)
   c.ok(/placeholder="输入题号/.test(card), '输入框须自带占位说明')
   c.ok(!/scrollTo\(0\)/.test(card), 'D-130：不再「跳回页顶再输入」，输入框就在本卡')
   c.ok(/id="seq-inline-input"/.test(card), '须有稳定的容器 id 供键盘避让测量（量容器不量原生 input）')
-  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
-    'D-315：题号输入须 alwaysEmbed（强制同层渲染——键盘避让 JS 滚 ScrollView 后非同层原生输入层停在旧坐标，文字/占位压到来源页图上）')
-  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"[\s\S]{0,400}\balwaysEmbed\b/.test(s),
-    'D-315：序号快选同在 ScrollView 内，也须 alwaysEmbed')
+  c.ok(!/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-316：题号输入不下发 alwaysEmbed（D-305 真机：同层渲染下占位/输入文字脱离边框）')
+  c.ok(!/id="seq-quick-input"[\s\S]{0,300}\balwaysEmbed\b/.test(s),
+    'D-316：序号快选同样不下发 alwaysEmbed')
+  c.ok(read('src/components/ui/framed-input.tsx').includes('height: innerHeight') && read('src/components/ui/framed-input.tsx').includes('lineHeight: `${innerHeight}px`'),
+    'D-316：框内几何由 FramedInput 内层显式 height/lineHeight 定死')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),
     '聚焦时须调 kb.reveal，把输入框滚到键盘上方')
   c.ok(/onClick=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card),

@@ -95,7 +95,7 @@ interface ImageEditorProps {
    */
   maxSide?: number
   /**
-   * D-288 / P-129：录入页「裁剪与调整」内的功能切换（快速录入 / 自动分题 / 题答分传）。
+   * D-288 / P-129：录入页「裁剪与调整」内的功能切换（快速录入 / 自动分题 / 题答同传）。
    *
    * 背景：用户在快速录入里点拍照 → 进到本页才发现其实是整页多题、想用自动分题，
    * 旧流程要退出编辑器 → 切功能 → 重新拍照。现在只在本页给一条分段切换：
@@ -2901,7 +2901,7 @@ export default function ImageEditor({
   }
 
   /**
-   * D-288 / P-129：在编辑器里直接切换功能（快速录入 / 自动分题 / 题答分传）。
+   * D-288 / P-129：在编辑器里直接切换功能（快速录入 / 自动分题 / 题答同传）。
    * 处理中（busy/aiBusy）不切换，避免把半成品或旧结果交出去；点当前功能不做事。
    */
   const handleFlowSwitch = (next: 'paper' | 'auto' | 'split') => {
@@ -2939,7 +2939,7 @@ export default function ImageEditor({
         </View>
       </View>
 
-      {/* D-288 / P-129：功能切换（快速录入 / 自动分题 / 题答分传）——进到「裁剪与调整」后
+      {/* D-288 / P-129：功能切换（快速录入 / 自动分题 / 题答同传）——进到「裁剪与调整」后
           发现想换一种录入方式时，直接在这里切，当前图片（含已做的裁剪/旋转/增强）原样带走，
           不用退出重选功能、也不用重新拍照。 */}
       {flowMode ? (
@@ -2950,7 +2950,7 @@ export default function ImageEditor({
             options={[
               { value: 'paper', label: '快速录入' },
               { value: 'auto', label: '自动分题' },
-              { value: 'split', label: '题答分传' },
+              { value: 'split', label: '题答同传' },
             ]}
           />
           <Text className="block text-xs text-muted-foreground mt-1 text-center">切换功能会沿用当前这张图，不用重新拍照</Text>

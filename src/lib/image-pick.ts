@@ -12,7 +12,7 @@
  * 共享边界（§4.3 P0-4）：
  *   - 本模块只统一「流程壳」：两道闸门串行、choose 调用、可选 1600 归一、B-1 取证、失败收口；
  *   - **分辨率策略不进默认值**：`sizeType` 必须由调用方显式传入
- *     （识别/打印轨 `['original']`；记忆页 `['compressed']`；资料库单图/题答分传沿用压缩档）；
+ *     （识别/打印轨 `['original']`；记忆页 `['compressed']`；资料库单图/题答同传沿用压缩档）；
  *   - 上传（purpose / archive_to / folder / 建条目）与业务状态全部留在调用页。
  *
  * ⛔ 不要把某一页的口径做成默认值；⛔ 页面再直接写 guardPolicy + guardPrivacy + chooseMedia 模板。

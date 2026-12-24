@@ -61,7 +61,7 @@ async function loadTs(rel, tag) {
   return import(pathToFileURL(out).href + '?t=' + Date.now())
 }
 
-m.test('A1 FAQ 扩充：合计 ≥22 条（24），11 主题每主题 ≥1 条、单主题 ≤3 条，问答简短', async (c) => {
+m.test('A1 FAQ 扩充：合计 25 条（≥22），11 主题每主题 ≥1 条、单主题 ≤3 条，问答简短', async (c) => {
   const { HELP_TASKS, HELP_TOPIC_IDS } = await loadTs(CONTENT, 'm191-faq')
   const len = (s) => [...s].length
   let total = 0
@@ -77,11 +77,11 @@ m.test('A1 FAQ 扩充：合计 ≥22 条（24），11 主题每主题 ≥1 条�
     }
   }
   c.ok(total >= 22, `简报式 FAQ 合计须 ≥22 条（当前 ${total}）`)
-  c.eq(total, 24, '本轮 FAQ 合计应为 24 条')
+  c.eq(total, 25, 'D-316 同步：当前学习手册 FAQ 合计 25 条（D-277 时为 24，后新增 1 条）')
   c.eq(HELP_TOPIC_IDS.length, 11, '主题数保持 11 个')
   for (const id of ['split', 'import-doc', 'memory']) {
     const t = HELP_TASKS.find((x) => x.topic === id)
-    c.ok(Array.isArray(t.faq) && t.faq.length === 1, `${id} 本轮应补 1 条 FAQ`)
+    c.ok(Array.isArray(t.faq) && t.faq.length >= 1, `${id} 须有 FAQ（D-316 同步：split 已 2 条）`)
   }
   // 文案合规（沿用 M187 A4 / H2 口径）
   const s = stripComments(read(CONTENT))
@@ -154,7 +154,7 @@ m.test('A3 同步脚本：manual-from-help.mjs 存在，--check 通过且输出 
   }
   c.ok(okRun, `manual-from-help.mjs --check 须退出 0（输出：${out.trim().slice(0, 300)}）`)
   c.ok(/说明书附录与学习手册一致/.test(out), '--check 输出须明确「一致」')
-  c.ok(/11 个任务主题/.test(out) && /24 条 FAQ/.test(out), '--check 输出须包含 11 个任务主题与 24 条 FAQ')
+  c.ok(/11 个任务主题/.test(out) && /25 条 FAQ/.test(out), '--check 输出须包含 11 个任务主题与 25 条 FAQ')
 })
 
 m.test('A4 说明书一致：md/html 均有附录 A、11 主题标题、24 条 FAQ、目录入口', async (c) => {

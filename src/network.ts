@@ -164,7 +164,7 @@ export namespace Network {
     /**
      * D-135（2026-11-22，iOS 真机上传失败）：request / upload / download 三路同口径的
      * 401 自愈。旧实现只有 request 会在 401 后换令牌重放，upload/download 直接把
-     * 401 抛给调用方 ⇒ iOS 上「题答分传的图片上传失败」「导入文档失败」，
+     * 401 抛给调用方 ⇒ iOS 上「题答同传的图片上传失败」「导入文档失败」，
      * 而同一页面的其它请求却能自动恢复（它们走 Network.request）。
      *
      * 出手前先 ensureAuthToken()：首次启动/清缓存后**第一个动作就是上传**时，

@@ -75,9 +75,9 @@ m.test('A6 裁剪器支持预置候选框（Q3=B 的落地前提）', (c) => {
   c.ok(s.includes('}, [visible, src, cropKey])'), 'useEffect 依赖须含 cropKey，否则沿用上一题的框')
 })
 
-m.test('A7 页面接入：D-303 题答分传改为区域看板（按题号存储框选区域，文字隐藏）', (c) => {
+m.test('A7 页面接入：D-303 题答同传改为区域看板（按题号存储框选区域，文字隐藏）', (c) => {
   const s = read(FE)
-  c.ok(s.includes('区域看板'), '须有「区域看板」区块（题答分传主流程）')
+  c.ok(s.includes('区域看板'), '须有「区域看板」区块（题答同传主流程）')
   c.ok(s.includes('parseSeqSpec') && s.includes('locateQuestions'), '须接入定位纯函数（题号提取）')
   c.ok(s.includes('<SplitRegionBoard'), '须渲染区域看板组件（框选题目/答案/图形）')
   c.ok(s.includes('onAdjustRegion={handleSplitAdjustRegion}') && s.includes('onAddQuestion={handleSplitAddQuestion}'), '看板须能拖框调整 / 手动加题')
@@ -142,7 +142,7 @@ m.test('A12 按题号定位自动 OCR，不得把识别变成用户前置步骤'
   c.ok(fe.includes('segments: r.page_text'), 'runPageOcr 须把段落一并返回')
 })
 
-m.test('A13 题号输入框：共享 FramedInput（复用成熟 ui/input）+ 显式高度字号（D-307 / D-315）', (c) => {
+m.test('A13 题号输入框：共享 FramedInput（复用成熟 ui/input）+ 内层显式高度/行高（D-307 / D-316）', (c) => {
   const fe = read(FE)
   const fi = read('src/components/ui/framed-input.tsx')
   c.ok(!fe.includes('className="flex-1 text-sm"'), '原生 input 不得只靠 flex-1（默认宽度按整行解析）')
@@ -153,7 +153,9 @@ m.test('A13 题号输入框：共享 FramedInput（复用成熟 ui/input）+ 显
     'D-315：FramedInput 须复用成熟 ui/input（不再自绘原生输入）')
   c.ok(/shellStyle=\{\{[\s\S]{0,400}borderRadius: radius[\s\S]{0,400}overflow: 'hidden'/.test(fi),
     'FramedInput 外壳（高度/圆角/裁剪）经 shellStyle 表达')
-  c.ok(/inputStyle=\{\{ fontSize/.test(fi), '内层字号经 inputStyle 传入（不写死 height/lineHeight）')
+  c.ok(fi.includes('const innerHeight = Math.max(1, height - 2)'), 'D-316：内容区高 = 外壳高 − 2px 边框（原生输入显式高度）')
+  c.ok(fi.includes('height: innerHeight') && fi.includes('lineHeight: `${innerHeight}px`') && fi.includes("width: '100%'"), 'D-316：内层 inputStyle 须定死 height / lineHeight / width')
+  c.ok(!/\balwaysEmbed\b/.test(fi.slice(fi.indexOf('export function FramedInput'))), 'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染占位/文字脱离边框）')
 })
 
 m.test('A14 候选框精度：末题不得框到页底、x 不得恒为整宽（P-031 r2）', (c) => {

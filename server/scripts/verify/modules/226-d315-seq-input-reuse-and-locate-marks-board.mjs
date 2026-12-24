@@ -71,7 +71,7 @@ m.test('A1 成熟输入框 ui/input：开放壳/内层样式入口，不传 = �
   c.ok(phIdx > 0 && propsIdx > phIdx, '调用方 placeholderClass 须能覆盖默认值（props 在默认值之后展开）')
 })
 
-m.test('A2 FramedInput 为 ui/input 的样式适配层：不渲染原生输入、透传 alwaysEmbed、受控纪律保留', (c) => {
+m.test('A2 FramedInput 为 ui/input 的样式适配层：不渲染原生输入、内层显式几何、不下发 alwaysEmbed（D-316）', (c) => {
   const s = read(FRAMED)
   c.ok(/import \{ Input \} from '\.\/input'/.test(s), 'FramedInput 须复用 ui/input 的 Input')
   c.ok(/<Input\b/.test(s), '须渲染 <Input>')
@@ -80,9 +80,12 @@ m.test('A2 FramedInput 为 ui/input 的样式适配层：不渲染原生输入�
     '只允许引入布局 View，不得再引入原生 Input')
   c.ok(/shellStyle=\{\{[\s\S]{0,500}height[\s\S]{0,500}borderRadius: radius[\s\S]{0,500}border: `1px solid \$\{borderColor\}`[\s\S]{0,500}boxSizing: 'border-box'[\s\S]{0,200}overflow: 'hidden'/.test(s),
     '高度/圆角/边框/底色/盒模型/裁剪须经 shellStyle 交给成熟壳')
-  c.ok(/inputStyle=\{\{ fontSize, color: textColor, \.\.\.inputStyle \}\}/.test(s), '字号/字色须经 inputStyle 传给内层')
-  c.ok(s.includes('alwaysEmbed?: boolean'), 'props 须开放 alwaysEmbed')
-  c.ok(s.includes('alwaysEmbed ? { alwaysEmbed: true } : {}'), 'alwaysEmbed 只在 true 时透传（不给 false）')
+  c.ok(s.includes("display: 'flex'") && s.includes("alignItems: 'center'"), '壳须 flex 居中（D-316）')
+  c.ok(s.includes('const innerHeight = Math.max(1, height - 2)'), 'D-316：内容区高 = 外壳高 − 2px 边框')
+  c.ok(s.includes('height: innerHeight') && s.includes('lineHeight: `${innerHeight}px`') && s.includes("width: '100%'") && s.includes("display: 'block'") && s.includes("flex: '1 1 0%'"),
+    'D-316：内层 inputStyle 须显式 display/width/flex/height/lineHeight（原生输入自带行高撑不满内容区）')
+  c.ok(s.includes('fontSize') && s.includes('color: textColor'), '字号/字色须经 inputStyle 传给内层')
+  c.ok(!/alwaysEmbed\?: boolean/.test(s) && !s.includes('alwaysEmbed: true') && !s.includes('alwaysEmbed ?'), 'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染占位/文字脱离边框）')
   c.ok(s.includes('focus ? { focus: true } : {}'), 'focus 仍只在 true 时下发（微信 focus={false} 是强制失焦）')
   c.ok(s.includes('className="focus-within:ring-0 focus-within:ring-offset-0"'),
     '适配层须压掉成熟壳聚焦环，保持原有外观')
@@ -94,7 +97,7 @@ m.test('A2 FramedInput 为 ui/input 的样式适配层：不渲染原生输入�
     'filter-header 调用点须改用壳参数表达去边框/透明底（不再塞进 style）')
 })
 
-m.test('A3 识别页两处输入 alwaysEmbed + 受控 / 键盘避让纪律保留', (c) => {
+m.test('A3 识别页两处输入不下发 alwaysEmbed（D-316）+ 受控 / 键盘避让纪律保留', (c) => {
   const s = read(RECOG)
   c.ok(/from '@\/components\/ui\/framed-input'/.test(s), '页面引入共享 FramedInput')
   c.ok((s.match(/<FramedInput\b/g) || []).length === 2, '题号提取与序号快选两处统一用 FramedInput')
@@ -103,9 +106,8 @@ m.test('A3 识别页两处输入 alwaysEmbed + 受控 / 键盘避让纪律保留
   c.ok(cardStart > 0 && cardEnd > cardStart, '须能找到题号提取卡片段')
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), '题号输入保留容器 id')
-  c.ok(/<FramedInput[\s\S]{0,500}\balwaysEmbed\b[\s\S]{0,500}id="seq-inline-input"/.test(card)
-    || /<FramedInput[\s\S]{0,500}id="seq-inline-input"[\s\S]{0,500}\balwaysEmbed\b/.test(card),
-    '题号输入须 alwaysEmbed')
+  c.ok(!/<FramedInput[\s\S]{0,500}id="seq-inline-input"[\s\S]{0,500}\balwaysEmbed\b/.test(card),
+    'D-316：题号输入不得下发 alwaysEmbed')
   c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), '条件 focus 保留')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')
   c.ok(/value=\{seqInput\}/.test(card) && /onInput=\{handleSeqInput\}/.test(card), '受控 value/onInput 保留')
@@ -113,9 +115,8 @@ m.test('A3 识别页两处输入 alwaysEmbed + 受控 / 键盘避让纪律保留
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), '聚焦 reveal 保留')
   c.ok(/onBlur=\{\(\) => setSeqTopFocus\(false\)\}/.test(card), '失焦复位保留')
   c.ok(/onConfirm=\{\(\) => void handleLocateBySeq\(\)\}/.test(card), '回车定位保留')
-  c.ok(/<FramedInput[\s\S]{0,500}id="seq-quick-input"[\s\S]{0,500}\balwaysEmbed\b/.test(s)
-    || /<FramedInput[\s\S]{0,500}\balwaysEmbed\b[\s\S]{0,500}id="seq-quick-input"/.test(s),
-    '序号快选同样 alwaysEmbed')
+  c.ok(!/<FramedInput[\s\S]{0,500}id="seq-quick-input"[\s\S]{0,400}\balwaysEmbed\b/.test(s),
+    'D-316：序号快选也不得下发 alwaysEmbed')
   c.ok(/placeholder="输入题号：如 3,5,8-12 或分节 一6,二5"/.test(card), '题号占位文案保留')
 })
 

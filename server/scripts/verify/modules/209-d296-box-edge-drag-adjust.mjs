@@ -58,7 +58,7 @@ async function loadTs(rel, name) {
 }
 
 m.test('A1 共享模块：DragMode 增四条边 + 四角/四边手柄 + 拖边走 resizeBoxByEdge + 边手柄居中（看板接线）', (c) => {
-  // D-305：拖拽纯函数与手柄/手势层抽到共享模块（自动分题 / 题答分传共用），断言改盯共享模块 + 看板接线
+  // D-305：拖拽纯函数与手柄/手势层抽到共享模块（自动分题 / 题答同传共用），断言改盯共享模块 + 看板接线
   const d = code('src/lib/box-drag.ts')
   const h = code('src/components/box-gesture.tsx')
   const b = code(BOARD)

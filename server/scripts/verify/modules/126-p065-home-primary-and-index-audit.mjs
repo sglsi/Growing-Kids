@@ -49,7 +49,7 @@ m.test('A2 主操作仍在统计卡上方，且没有回潮出次入口', (c) =>
   c.ok(iMain > -1 && iStats > iMain && iStats - iMain < 2000,
     '主操作区紧邻统计卡上方（思傅：进一步扩大主导，不是移到别处）')
   const block = home.slice(iMain - 160, iMain + 800)
-  c.ok(!/题答分传|goSplit|goImport|资料库/.test(block),
+  c.ok(!/题答同传|goSplit|goImport|资料库/.test(block),
     'D-127 已删的三个次操作键不得回潮：主操作保持一步直达')
   c.ok(/onClick=\{goRecognize\}/.test(block), '主操作仍一步进识别页')
 })

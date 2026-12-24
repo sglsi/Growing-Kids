@@ -210,7 +210,7 @@
 |---|---|---|---|---|
 | POST | `/api/ocr/recognize-exam` | 整卷识别 | `subject_id`、`image_keys[]` | 否 |
 | POST | `/api/ocr/recognize-exam-url` | 整卷识别（URL 版） | `subject_id`、`urls[]` | 否 |
-| POST | `/api/ocr/recognize-pair` | 题答分传识别 | `question_image_keys[]`、`answer_image_keys[]`（答案 keys 原样回传） | 否 |
+| POST | `/api/ocr/recognize-pair` | 题答同传识别 | `question_image_keys[]`、`answer_image_keys[]`（答案 keys 原样回传） | 否 |
 | POST | `/api/ocr/recognize-doc` | 文档识别 | `file_url` | 否 |
 | POST | `/api/ocr/export-docx` | 识别结果导出 Word | `items[]`、`title?`（空 → 400） | 需 |
 

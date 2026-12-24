@@ -44,7 +44,7 @@ export class LibraryDocxEditService {
   }
 
   /**
-   * P-067：把 Word 里嵌的图片变成「题答分传」的来源页。
+   * P-067：把 Word 里嵌的图片变成「题答同传」的来源页。
    * 🔴 只读：不改写原 docx；图片按文档出现序上传为独立对象，file_key 只从
    *    getForEdit(user_id) 拿（不信任前端 key）。WMF/EMF 等 sharp 读不了的跳过，
    *    不拿相邻图顶替（D-020）。

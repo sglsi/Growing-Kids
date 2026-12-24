@@ -1,4 +1,4 @@
-// 模块 128：题答分传 Word 来源页 + 题号输入光标同层（P-067 / D-175）
+// 模块 128：题答同传 Word 来源页 + 题号输入光标同层（P-067 / D-175）
 //
 // 静态契约：真机上「Word 内嵌图是否裁得准、光标是否不再压背景字」由思傅验收。
 // 本模块只锁住接线与不出货就会回退的纪律：用户隔离、只读、格式分流、同层渲染。
@@ -7,7 +7,7 @@ import fs from 'fs'
 import path from 'path'
 import { Module } from '../lib/harness.mjs'
 
-const m = new Module('M128', '题答分传 Word 来源页与题号输入光标（P-067）')
+const m = new Module('M128', '题答同传 Word 来源页与题号输入光标（P-067）')
 const ROOT = path.resolve(process.cwd(), '..')
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
 
@@ -51,7 +51,7 @@ m.test('A2 接口：静态路由在参数路由之前，错误提示说人话', 
   c.ok(/没有可裁剪的图片，请改用「导入文档」/.test(svc), '纯文字 Word 要说明去哪条路，不给空白页')
 })
 
-m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) => {
+m.test('A3 前端：题答同传选中 Word → 图片页；TXT 仍拒绝', (c) => {
   const rec = read(RECOG)
   c.ok(/fetchDocxImagePages,/.test(rec), '必须引入新接口')
   c.ok(rec.includes("const isWord = /\\.docx?$/i.test(d.name"), 'Word 判定在 TXT 拒绝之前')
@@ -72,15 +72,16 @@ m.test('A3 前端：题答分传选中 Word → 图片页；TXT 仍拒绝', (c) 
   c.ok(/header: authHeaders\(\)/.test(factory), '写接口必带鉴权头（callApi 工厂统一注入 header: authHeaders()）')
 })
 
-m.test('A4 题号输入框：FramedInput 复用成熟 ui/input + alwaysEmbed 同层（D-315）+ 条件 focus + 光标纪律不回退', (c) => {
+m.test('A4 题号输入框：FramedInput 复用成熟 ui/input + 内层显式高度行高（D-316）+ 条件 focus + 光标纪律不回退', (c) => {
   const s = read(RECOG)
   const cardStart = s.indexOf('D-303：按题号提取 ——')
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,400}id="seq-inline-input"/.test(card), 'D-307：题号输入须走共享 FramedInput 且保留容器 id')
   c.ok(!/import \{[^}]*\bInput\b[^}]*\} from '@tarojs\/components'/.test(s), 'D-307：页面不得再直接引入原生 Input')
-  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
-    'D-315：D-305 去掉的 alwaysEmbed 须恢复——非同层原生输入在 JS 滚 ScrollView 后停在旧坐标（D-175 真机实证）')
+  c.ok(!/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染下占位/文字脱离边框）')
+  c.ok(!/alwaysEmbed\?: boolean/.test(read('src/components/ui/framed-input.tsx')), 'D-316：FramedInput 不再提供 alwaysEmbed 透传入口')
   c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), 'focus 只在 true 时下发；微信里 focus={false} 是强制失焦')
   c.ok(!/focus=\{seqTopFocus\}/.test(card), '不许再无条件下发布尔 focus')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), 'D-132 键盘避让不能丢')
@@ -95,9 +96,10 @@ m.test('A4 题号输入框：FramedInput 复用成熟 ui/input + alwaysEmbed 同
   c.ok(/import \{ Input \} from '\.\/input'/.test(framed) && /<Input\b/.test(framed),
     'D-315：FramedInput 必须复用成熟组件 ui/input 的 Input（思傅第 2 次就要求复用成熟输入框，不是再自写一份）')
   c.ok(!/<TaroInput/.test(framed), 'D-315：FramedInput 不得再直接渲染原生 TaroInput')
-  c.ok(/shellStyle=\{\{/.test(framed) && /inputStyle=\{\{ fontSize, color: textColor/.test(framed),
+  c.ok(/shellStyle=\{\{/.test(framed) && /inputStyle=\{\{/.test(framed) && framed.includes('fontSize') && framed.includes('color: textColor'),
     'D-315：高度/圆角/边框/底色经 shellStyle 交给成熟壳，字号/字色经 inputStyle 给内层')
-  c.ok(!/lineHeight/.test(framed.slice(framed.indexOf('<Input'))), 'D-315：不得再给内层写死 lineHeight')
+  c.ok(framed.includes('const innerHeight = Math.max(1, height - 2)') && framed.includes('height: innerHeight') && framed.includes('lineHeight: `${innerHeight}px`'),
+    'D-316：内层原生输入显式 height/lineHeight = 外壳高 − 2（否则占位贴框上沿、输入文字不在框内）')
   const uiInput = read('src/components/ui/input.tsx')
   c.ok(/shellStyle\?: React\.CSSProperties/.test(uiInput) && /inputStyle\?: React\.CSSProperties/.test(uiInput),
     'D-315：ui/input 须开放壳/内层样式入口（不传时既有调用逐字节不变）')

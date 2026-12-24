@@ -252,7 +252,7 @@ export class UploadController {
     }
 
     // ⚠️ 分流判据必须是**显式声明** purpose='temp'，不能用「archive 是否为真」代替：
-    //   识别链路（整卷识别 / 题答分传 / 文档识别）上传时不带 purpose ⇒ archive=false，
+    //   识别链路（整卷识别 / 题答同传 / 文档识别）上传时不带 purpose ⇒ archive=false，
     //   但它们的 key 会写进识别结果的 question_image_keys 被题目正式引用。
     //   若按 archive=false 一律当 temp 回收，24 小时后这些图会被删 ⇒ **已保存的题目图片裂掉**。
     //   所以只有调用方明确声明「这是用完即弃的中间态」才走 temp（策略 5② + 策略 7）；

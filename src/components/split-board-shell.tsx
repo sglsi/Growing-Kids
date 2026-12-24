@@ -1,9 +1,9 @@
 /**
- * D-311 / P0-1：框选看板公共壳（自动分题 / 题答分传共用）——
+ * D-311 / P0-1：框选看板公共壳（自动分题 / 题答同传共用）——
  *  - `useBoardStage`：展示盒几何（measureImageSize 量自然尺寸 → dispW/dispH/pw/ph/sx/sy/canPlace）；
  *  - `BoardStage`：居中展示盒（相对定位舞台 + 原比例图），子节点承载各看板的框 / 图形 / 手绘层；
  *  - `BoardCard`：看板外卡片 + 标题行（标题字号按基准保留，两看板各自传 class）；
- *  - `ActionChip`：操作条按钮（自动分题 ActionChip 为基准，题答分传 RegionChip 并入）；
+ *  - `ActionChip`：操作条按钮（自动分题 ActionChip 为基准，题答同传 RegionChip 并入）；
  *  - `BoardTabs`：横向滚动页签 / 序号条（两看板同一套 chip 样式，paddingY 可调）；
  *  - `boxRectStyle`：页像素框 → 展示盒绝对定位（含最小显示边）。
  *
@@ -74,7 +74,7 @@ export function boxRectStyle(box: BoxRect, sx: number, sy: number, minSide = 10)
   }
 }
 
-/** 看板外卡片 + 标题行（自动分题 font-medium / 题答分传 font-semibold 由调用方显式传字面量 class） */
+/** 看板外卡片 + 标题行（自动分题 font-medium / 题答同传 font-semibold 由调用方显式传字面量 class） */
 export function BoardCard({
   title,
   hint,
@@ -148,7 +148,7 @@ export interface BoardTabItem {
 }
 
 /**
- * 横向滚动页签 / 序号条（自动分题序号条、题答分传页签条与题号条共用）。
+ * 横向滚动页签 / 序号条（自动分题序号条、题答同传页签条与题号条共用）。
  * D-314：文字字号由调用方以 `labelClass` 显式传入（默认正文 `text-sm`）；识别页自动分题多页页签条
  * 原为较小字号（C 类呈现差异），由页面传自己的 labelClass 保留，不合并成默认值。
  */

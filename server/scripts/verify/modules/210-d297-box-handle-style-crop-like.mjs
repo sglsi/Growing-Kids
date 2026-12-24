@@ -45,7 +45,7 @@ const stripComments = (src) => src
 const code = (f) => stripComments(read(f))
 
 m.test('A1 共享手柄：外观对齐裁剪框（四角 18×18 白边色底 / 四边 32×3 白细条）+ 透明热区不缩水（看板接线）', (c) => {
-  // D-305：手柄渲染抽到共享 BoxHandles（自动分题 / 题答分传共用），断言改盯共享模块 + 看板接线
+  // D-305：手柄渲染抽到共享 BoxHandles（自动分题 / 题答同传共用），断言改盯共享模块 + 看板接线
   const h = code('src/components/box-gesture.tsx')
   const b = code(BOARD)
   c.ok(/const reach = isEdge \? 12 : 14/.test(h), '外伸：边 12、角 14（热区居中覆盖手柄）')

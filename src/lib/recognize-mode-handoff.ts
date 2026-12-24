@@ -17,7 +17,7 @@
 /** 三个可切换的录入功能（与 recognize 页 paper / auto / split 同值；导入文档不参与"带图"）。 */
 export type FlowMode = 'paper' | 'auto' | 'split'
 
-/** 会打开「裁剪与调整」整图编辑器的两个来源功能（题答分传的选图不走整图编辑器）。 */
+/** 会打开「裁剪与调整」整图编辑器的两个来源功能（题答同传的选图不走整图编辑器）。 */
 export type EditorFlowSlot = 'paper' | 'auto'
 
 /** 编辑器内显式切换：同功能返回 null（点了不做事、不发请求）；否则给出要清哪边的图。 */
@@ -46,7 +46,7 @@ export interface ModeTabCarryState {
   paperImage: string
   /** 自动分题已有来源页数（0 = 没图） */
   autoPages: number
-  /** 题答分传已有来源页数（0 = 没图） */
+  /** 题答同传已有来源页数（0 = 没图） */
   boardPages: number
   /** 自动分题当前页本机图（本地路径；空 = 没图） */
   autoImage: string
@@ -55,10 +55,10 @@ export interface ModeTabCarryState {
 /**
  * 顶部 Tab 切换时是否需要把当前图借给目标功能（严格按「从哪个功能切到哪个功能」判定）：
  *  - 快速录入有图 → 自动分题（且自动分题还没图）：沿用并直接开始分题；
- *  - 快速录入有图 → 题答分传（且题答分传还没有来源页）：上传作为来源页；
+ *  - 快速录入有图 → 题答同传（且题答同传还没有来源页）：上传作为来源页；
  *  - 自动分题有图 → 快速录入（且快速录入还没图）：沿用当前页图；
- *  - 自动分题有图 → 题答分传（且题答分传还没有来源页）：上传当前页图作为来源页。
- * 目标功能已有内容、或来源没图、或其它方向（导入文档、题答分传的云端来源页）⇒ null（只切页面）。
+ *  - 自动分题有图 → 题答同传（且题答同传还没有来源页）：上传当前页图作为来源页。
+ * 目标功能已有内容、或来源没图、或其它方向（导入文档、题答同传的云端来源页）⇒ null（只切页面）。
  */
 export function planModeTabCarry(s: ModeTabCarryState): ModeTabCarry {
   if (s.mode === s.next) return null

@@ -1,15 +1,15 @@
 // 模块 216：D-305 看板手势共享模块 + 来源页并列入口 + 题号输入框框内渲染（P-144）
 //
 // ── 触发（思傅 2026-12-22）───────────────────────────────────────────────────
-//   ① 题答分传来源页「点击拍照/相册」与「从资料库选择文件」应是并列关系、相同样式，
+//   ① 题答同传来源页「点击拍照/相册」与「从资料库选择文件」应是并列关系、相同样式，
 //      不能把资料库做成小按钮塞进拍照虚线框里；
 //   ② 题号输入的占位文案与输入文字跑到输入框外；
-//   ③ 题答分传拖框时调整线不跟手（自动分题正常），要求按模块化设计抽共享模块复用。
+//   ③ 题答同传拖框时调整线不跟手（自动分题正常），要求按模块化设计抽共享模块复用。
 //
 // ── 本模块锁什么 ────────────────────────────────────────────────────────────
 //   A1 纯函数真跑：box-drag（applyBoxDrag 移动/拖四边/拖四角/换算/夹紧/无效输入、sameBox、常量）
 //   A2 共享模块：box-gesture（BoxHandles / BoxDragLayer / useBoxDrag / useBoxHandDraw 契约）
-//   A3 看板接线：自动分题 + 题答分传都复用共享模块，实时框由 drag.box 渲染（split 用 liveBoxFor），
+//   A3 看板接线：自动分题 + 题答同传都复用共享模块，实时框由 drag.box 渲染（split 用 liveBoxFor），
 //      不再各自定义 DragMode/CORNERS/HANDLES/measureStage
 //   A4 recognize：来源页空态两块并列同款卡片；题号输入去 alwaysEmbed + 块级宽高 + overflow hidden
 //   B1 旧门禁同步：M60/M128/M196/M208/M209/M210/M212/M215
@@ -138,10 +138,10 @@ m.test('A2 共享模块：BoxHandles / BoxDragLayer / useBoxDrag / useBoxHandDra
     'resetAdd / resetKey 变化清手绘 / 进入模式预量展示盒')
 })
 
-m.test('A3 看板接线：两看板复用共享模块 + 实时框由 drag.box 渲染（题答分传 liveBoxFor）', (c) => {
+m.test('A3 看板接线：两看板复用共享模块 + 实时框由 drag.box 渲染（题答同传 liveBoxFor）', (c) => {
   const auto = code(AUTO_BOARD)
   const split = code(SPLIT_BOARD)
-  for (const [label, b] of [['自动分题看板', auto], ['题答分传看板', split]]) {
+  for (const [label, b] of [['自动分题看板', auto], ['题答同传看板', split]]) {
     c.ok(/from '@\/components\/box-gesture'/.test(b), `${label}须从共享 box-gesture 引入手势`)
     c.ok(/useBoxDrag</.test(b) && /useBoxHandDraw</.test(b), `${label}须使用 useBoxDrag / useBoxHandDraw`)
     c.ok(/<BoxDragLayer/.test(b), `${label}选中层须用共享 BoxDragLayer`)
@@ -160,18 +160,18 @@ m.test('A3 看板接线：两看板复用共享模块 + 实时框由 drag.box �
   c.ok(/<BoxHandles[\s\S]{0,180}color="rgba\(37, 99, 235, 0\.9\)"/.test(auto), '自动分题图形手柄仍为蓝色')
 
   c.ok(/const drag = useBoxDrag<ActiveRegion>\(\{[\s\S]{0,220}onCommit: \(reg, box\) => onAdjustRegion\(reg\.qid, reg\.kind, reg\.index, box\)/.test(split),
-    '题答分传拖动经 useBoxDrag 提交 onAdjustRegion(qid, kind, index, box)')
+    '题答同传拖动经 useBoxDrag 提交 onAdjustRegion(qid, kind, index, box)')
   c.ok(/const handDraw = useBoxHandDraw<AddMode>\(\{[\s\S]{0,180}stageId: 'split-region-stage'/.test(split),
-    '题答分传手绘层走 useBoxHandDraw（stageId split-region-stage）')
+    '题答同传手绘层走 useBoxHandDraw（stageId split-region-stage）')
   c.ok(/const liveBoxFor = \(qid: number, kind: SplitRegionKind, index: number, box: BoxRect\): BoxRect => \{[\s\S]{0,220}d\.target\.qid === qid && d\.target\.kind === kind && d\.target\.index === index \? d\.box : box/.test(split),
-    '题答分传须有 liveBoxFor 按 qid/kind/index 匹配实时框')
+    '题答同传须有 liveBoxFor 按 qid/kind/index 匹配实时框')
   c.ok(/renderBox\(q, 'stem', idx, liveBoxFor\(q\.id, 'stem', idx, s\.box\), badge\)/.test(split)
     && /renderBox\(q, 'answer', idx, liveBoxFor\(q\.id, 'answer', idx, s\.box\), '答'\)/.test(split)
     && /renderBox\(q, 'figure', idx, liveBoxFor\(q\.id, 'figure', idx, f\.box\), circledNumber\(qi \+ 1\)\)/.test(split),
-    '题答分传题目区 / 答案区 / 图形框三处渲染都必须取 liveBoxFor（否则拖动时框线不动）')
+    '题答同传题目区 / 答案区 / 图形框三处渲染都必须取 liveBoxFor（否则拖动时框线不动）')
   c.ok(!/renderBox\(q, 'answer', idx, s\.box, '答'\)/.test(split), '⛔ 答案框不得再画静态 s.box')
   c.ok(/<BoxDragLayer[\s\S]{0,200}box=\{liveActiveBox\}[\s\S]{0,420}onDragStart=\{\(mode: BoxDragMode, e: any\) => drag\.startDrag\(activeReg, liveActiveBox, mode, e\)\}/.test(split),
-    '题答分传选中层传 liveActiveBox，拖动起手带当前区域')
+    '题答同传选中层传 liveActiveBox，拖动起手带当前区域')
   c.ok(/drag\.drag\.target\.qid === activeReg\.qid && drag\.drag\.target\.kind === activeReg\.kind/.test(split),
     'liveActiveBox 须按选中区域 qid/kind/index 匹配')
 })
@@ -206,8 +206,9 @@ m.test('A4 recognize：来源页入口收口（D-307）+ 题号输入框内渲�
   const cardEnd = raw.indexOf('D-303：区域看板', cardStart)
   const card = raw.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), 'D-307：题号输入走共享 FramedInput 且保留容器 id')
-  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
-    'D-315：alwaysEmbed 须恢复（D-305 去掉后非同层原生输入在 JS 滚动后停在旧坐标；同层渲染下文字脱离边框的真因是手写外壳，已由复用 ui/input 消除）')
+  c.ok(!/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染下占位/文字脱离边框）；改由 FramedInput 内层显式 height/lineHeight 落框内')
+  c.ok(read('src/components/ui/framed-input.tsx').includes('height: innerHeight'), 'D-316：内层原生输入须显式高度')
   c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), '条件 focus 保留（focus={false} 会强制失焦）')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')
   c.ok(/value=\{seqInput\}/.test(card) && !/defaultValue\s*=/.test(card), '受控 value 保留且无 defaultValue')

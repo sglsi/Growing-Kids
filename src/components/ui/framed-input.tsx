@@ -30,14 +30,6 @@ export interface FramedInputProps {
   style?: React.CSSProperties
   /** 内层原生输入附加样式（如字号微调） */
   inputStyle?: React.CSSProperties
-  /**
-   * D-315：强制原生输入「同层渲染」（微信 `input` 的 `always-embed`）。
-   *
-   * 为什么必须能传：键盘避让用 JS 写 `ScrollView.scrollTop` 滚页面时，非同层的原生
-   * `input` 层停在**旧屏幕坐标**（D-175 真机实证：光标/占位压在旧位置、打出来的字也不在框内）。
-   * 同层渲染后原生节点随 WebView 一起滚。默认不传 = 既有调用（弹窗内 / 顶部不滚的搜索框）不变。
-   */
-  alwaysEmbed?: boolean
   onClick?: () => void
   onInput?: (e: any) => void
   onFocus?: (e: any) => void
@@ -48,15 +40,18 @@ export interface FramedInputProps {
 /**
  * D-315：带壳输入框 —— **只是成熟输入框 `@/components/ui/input` 的样式适配层**。
  *
- * 历史（必须记下，防第 4 次重犯）：
- *  - D-305 / D-307 两次在页面或本组件里「手写 外壳 View + 原生 TaroInput」，还先删掉了
- *    真机验证有效的 `always-embed`；思傅 12-22、12-23、12-23 晚三次报「输入文字不在框内、
- *    占位压在框上方/来源页图上」。后者正是非同层原生输入层在 JS 滚动后停在旧坐标。
- *  - 本组件现在**不再自己渲染原生输入**：内层一律走全站成熟组件 `ui/input` 的 `Input`
- *    （资料库搜索、记忆标题、指南搜索、重命名弹窗等同一份实现），只把 FramedInput 的
- *    外观参数（高度/圆角/边框色/底色/字号）翻译成它的 `shellStyle` / `inputStyle`。
- *  - 壳由 `Input` 自己的外壳承担（单一实现），这里最外层 `View` 只挂 `id`（键盘避让测量）
- *    与布局类，不再画第二层边框。
+ * 历史（必须记下，防第 5 次重犯）：
+ *  - D-305（12-22 真机复现）：`always-embed` 同层渲染下，原生输入的占位与输入文字会脱离边框
+ *    落到框外（本组件/页面若只靠 `alwaysEmbed` 解决旧坐标问题，反而把文字画到框上方/来源页图上）。
+ *  - D-307（12-23）：换成 `FramedInput` 时把内层原生输入的显式 `height / lineHeight` 去掉了
+ *    （只留 flex-1 / 类），微信原生 input 的自带行高撑不满 42px 内容区 ⇒ 占位贴框上沿、输入文字
+ *    看起来不在框内（思傅 12-23、12-24 两次反馈「故障依旧」）。
+ *  - D-315：改成复用 `ui/input` 的 `Input` 适配层（单一实现），但重新加了 `alwaysEmbed` ⇒ 复发。
+ *  - **D-316 定论**：⛔ 不下发 `alwaysEmbed`；内层原生输入必须给**显式内联几何**
+ *    `height = lineHeight = 外壳高度 − 2(边框)`、`width:100%`、`flex:1 1 0%`、`display:block`、
+ *    `padding/margin:0`、`boxSizing:border-box`；外壳保持 `flex / align-items:center /
+ *    overflow:hidden`。这是 D-175 之前长期稳定、D-305 真机验证过的口径。
+ *  - 内层一律走全站成熟组件 `ui/input` 的 `Input`；外观参数翻译成 `shellStyle` / `inputStyle`。
  *  - 受控纪律（value / onInput / 条件 focus / 键盘避让 id）仍由调用方按既有口径传入。
  */
 export function FramedInput({
@@ -80,13 +75,14 @@ export function FramedInput({
   className,
   style,
   inputStyle,
-  alwaysEmbed,
   onClick,
   onInput,
   onFocus,
   onBlur,
   onConfirm,
 }: FramedInputProps) {
+  /** 内容区高度 = 外壳高 − 上下边框（1px×2）；原生 input 的 height 与 lineHeight 必须显式等于它（D-316） */
+  const innerHeight = Math.max(1, height - 2)
   return (
     <View id={id} className={className} style={style} onClick={onClick}>
       <Input
@@ -95,7 +91,6 @@ export function FramedInput({
         placeholderClass={placeholderClass}
         // ⚠️ focus 只在 true 时下发；微信里 focus={false} 是强制失焦
         {...(focus ? { focus: true } : {})}
-        {...(alwaysEmbed ? { alwaysEmbed: true } : {})}
         adjustPosition={adjustPosition}
         cursorSpacing={cursorSpacing}
         confirmType={confirmType}
@@ -103,6 +98,9 @@ export function FramedInput({
         disabled={disabled}
         className="focus-within:ring-0 focus-within:ring-offset-0"
         shellStyle={{
+          display: 'flex',
+          flexDirection: 'row',
+          alignItems: 'center',
           height,
           borderRadius: radius,
           border: `1px solid ${borderColor}`,
@@ -114,7 +112,21 @@ export function FramedInput({
           boxSizing: 'border-box',
           overflow: 'hidden',
         }}
-        inputStyle={{ fontSize, color: textColor, ...inputStyle }}
+        inputStyle={{
+          display: 'block',
+          width: '100%',
+          flex: '1 1 0%',
+          minWidth: 0,
+          height: innerHeight,
+          minHeight: innerHeight,
+          lineHeight: `${innerHeight}px`,
+          fontSize,
+          color: textColor,
+          padding: 0,
+          margin: 0,
+          boxSizing: 'border-box',
+          ...inputStyle,
+        }}
         onInput={onInput}
         onFocus={onFocus}
         onBlur={onBlur}

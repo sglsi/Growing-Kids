@@ -74,7 +74,7 @@ m.test('A5 调用方接入（recognize 区域/图形直裁 + answer-editor 高�
   const recog = read(RECOG)
   c.ok((recog.match(/cropBoxHighRes\(/g) || []).length >= 3, 'recognize 区域保存/加图形/自动分题须走 cropBoxHighRes 高分直裁')
   c.ok(/await cropBoxHighRes\(\{ image_url: pageUrls\[rects\[0\]\.page_index\], box: rects\[0\]\.rect, temp: true \}\)/.test(recog),
-    '题答分传保存按当前区域框高分裁图（temp）')
+    '题答同传保存按当前区域框高分裁图（temp）')
   c.ok((recog.match(/onConfirmUploaded=/g) || []).length >= 2, 'recognize 页须接结果出口（题图精修 + 来源页替换）')
   c.ok(/resolveCropResult/.test(recog), 'recognize 须有结果归一 helper（老路径仍 uploadImage）')
   const answer = read(ANSWER)

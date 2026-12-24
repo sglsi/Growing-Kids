@@ -579,8 +579,8 @@ export default function IndexPage() {
     Taro.setStorageSync('recog_mode', 'paper')
     Taro.navigateTo({ url: '/pages/recognize/index' })
   }
-  // D-127（思傅 2026-11-21）：首页旧的「题答分传」/「导入」两个入口函数随三个次操作键一并删除。
-  // 需要「题答分传」就走识别页顶部同名 tab（识别页是唯一入口，术语也已统一）。
+  // D-127（思傅 2026-11-21）：首页旧的「题答同传」/「导入」两个入口函数随三个次操作键一并删除。
+  // 需要「题答同传」就走识别页顶部同名 tab（识别页是唯一入口，术语也已统一）。
   // 需要导入文件就进底部 tab「资料」（那里的「导入」落点是 library_docs，语义唯一）。
   const goReviewBook = () => {
     Taro.setStorageSync('filter_subject_id', '')
@@ -990,11 +990,11 @@ export default function IndexPage() {
               </View>
               <Text className="block text-brand-foreground opacity-70 text-2xl flex-shrink-0">›</Text>
             </View>
-            {/* D-127（思傅 2026-11-21 拍板删）：「题答分传 / 导入 / 资料库」三个次操作键移除。
+            {/* D-127（思傅 2026-11-21 拍板删）：「题答同传 / 导入 / 资料库」三个次操作键移除。
                 · 「导入」与「资料库」都涉及"导入"，落点却不同（识别页→收件箱 vs 资料库→library_docs），
                   用户在点之前无法判断文件会去哪儿，属**入口歧义**；
                 · 「资料库」本身已是底部 tab「资料」，首页再放一个是重复入口；
-                · 「题答分传」进的正是识别页 `mode=split`，与页内同名 tab 重复，入口只保留在识别页。
+                · 「题答同传」进的正是识别页 `mode=split`，与页内同名 tab 重复，入口只保留在识别页。
                 主操作「拍照 / 相册识别」保持一步直达（最高频动作不加步）。 */}
           </Card>
 
