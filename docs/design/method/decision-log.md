@@ -11388,3 +11388,14 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M227`（更名 + 显式几何 + 文档闭环）；修订 `M53 A13`、`M60 A1`、`M128 A4`、`M215`（路径回指旧名提案/报告）、`M216 A4`、`M218 A2`、`M226 A2/A3`、`M191`（FAQ 25 条 / 路径）。
 - **纠正关系**：纠正 D-315 恢复 `alwaysEmbed` 的做法，回到 D-305 真机结论 + D-175 前显式几何口径；D-315 其余（复用 ui/input、定位即标注、同拍修复）保留。
 - **边界**：无迁移/DDL/接口路径/库表/判定层/像素引擎改动；后端仅 `extract-wrong-quota.ts` 2 条错误文案更名（已本地构建，生产待部署）；⚠️ 未真机、未部署生产、未 push。报告 `docs/reports/D-316-题答同传更名与题号输入框显式几何-20261224.md`。
+
+## D-317（2026-12-24）：题号输入框 Android 错位根因更正 —— 根 ScrollView `calc(100% - 1px)` + alwaysEmbed 仅 iOS（P-156）
+
+- **触发**：思傅复测开发版 2026.12.24.2 后反馈「题号提取框占位提示与输入文字都落在框内未修复好」（第 5 次）。
+- **归因更正**：微信官方 input 文档写明 `always-embed` 仅 iOS 生效（「仅在 iOS 下生效」2.10.4+）；思傅真机＝华为 ALT-AL10 / HarmonyOS 系统版本 31（Android 12）/ 微信 8.0.81 / 基础库 3.18.3（1094）⇒ D-315 加回、D-316 删掉 `alwaysEmbed` 都不影响 Android。Android 真因＝原生 input 在**占满整屏高度的 ScrollView** 内滚动（含 `kb.reveal` 写 `scrollTop`）时文字/占位图层坐标错位、飘出框外（社区长期 Bug），稳定变通是根滚动容器高度 `height: calc(100% - 1px)`（⛔ 100% / 100vh / h-full）。D-316 内层显式几何保留负责框内垂直居中；iOS 另用 `alwaysEmbed` 强制同层。
+- **改动**：
+  - `src/components/ui/framed-input.tsx`：恢复 `alwaysEmbed?: boolean`（仅 true 展开 `alwaysEmbed: true`）；保留 D-316 `innerHeight/height/minHeight/lineHeight/display/width/flex/minWidth/padding/margin/boxSizing` 与壳 flex 居中；头注释记 D-317 定论。
+  - `src/pages/recognize/index.tsx`：根 `<ScrollView id="recognize-scroll">` 去 `h-full`（改 `className={`bg-background ${fontClass}`}`）+ `style={{ height: 'calc(100% - 1px)' }}`；两处 `<FramedInput>`（`#seq-inline-input` / `#seq-quick-input`）均下发 `alwaysEmbed`；D-315 定位即标注 / 看板锚点 / 受控避让纪律保留。
+  - 文档：`GK-SRS-03` v3.13（2026-12-24，追加版本历史行）；说明书 md+html 版本行前置 D-317。
+- **门禁**：新增 `M228`；修订 `M226 A2/A3`、`M227 A2/B1/C1`（v3.13）、`M53 A13`、`M60 A1`、`M128 A4`、`M216 A4`、`M218 A2` 按 D-317 口径。
+- **边界**：无迁移/DDL/接口/库表/判定层/像素引擎/后端改动；`ui/input` 未改；⚠️ 未真机、未部署生产、未 push。报告 `docs/reports/D-317-题号输入框安卓错位根因ScrollView高度-20261224.md`。
