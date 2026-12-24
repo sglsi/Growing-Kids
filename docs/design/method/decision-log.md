@@ -11375,3 +11375,16 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **门禁**：新增 `M226`（A1 `ui/input` 样式入口 / A2 `FramedInput` 适配层 + `alwaysEmbed` / A3 两处 `alwaysEmbed` 与受控纪律 / A4 定位即标注与看板锚点 / B1 旧门禁同步 / C1 文档闭环）；修订 `M53 A13`、`M60 A1·A3`、`M62 A2`、`M128 A4`、`M215`（题号提取与文档闭环）、`M216`（恢复 `alwaysEmbed`）、`M218 A2`（适配层契约）。
 - **纠正关系**：D-305 / D-307 误删 `always-embed` 与手写第二套输入框由本条纠正；D-303「定位 → 待存入 → 存入区域」两步由本条改为「定位即标注」；区域看板数据结构与 `upsertSplitRegionSeeds` 不变。
 - **边界**：无迁移/DDL/接口/库表/判定层/像素引擎改动；无后端改动；`auto-split-board` 拖拽/手绘逻辑未动；⛔ 再把 `alwaysEmbed` 删掉或再自绘原生输入框；⚠️ 未真机、未上传开发版、未 push。报告 `docs/reports/D-315-题号输入框复用成熟组件与定位即标注-20261223.md`。
+
+## D-316（2026-12-24）：「题答分传」更名「题答同传」 + 题号提取输入框显式几何（P-155）
+
+- **触发**：思傅 12-24 两条：① 「题答分传修改为题答同传」；② 上传开发版 2026.12.24.1 后「题号提取框打字，文字和占位的故障依旧」（第 4 次反馈）。
+- **归因**：D-315 恢复了 `alwaysEmbed`（D-305 已真机证明同层渲染下原生输入占位/文字脱离边框），且 D-307/D-315 把内层原生输入的显式 `height/lineHeight` 去掉（只靠 flex-1/类名），微信原生输入自带行高撑不满 42px 内容区 ⇒ 占位贴框上沿、文字不在框内。D-175 之前长期稳定口径＝外壳 flex 居中 + 内层 `display:block; width:100%; flex:1 1 0%; height=lineHeight=外壳高−2; padding/margin:0`（无 alwaysEmbed）。
+- **改动**：
+  - `src/components/ui/framed-input.tsx`：删除 `alwaysEmbed` prop/透传；`const innerHeight = Math.max(1, height - 2)`；`shellStyle` 增 `display:'flex'/flexDirection:'row'/alignItems:'center'`；`inputStyle` 增 `display:'block'/width:'100%'/flex:'1 1 0%'/minWidth:0/height:innerHeight/minHeight:innerHeight/lineHeight://`${innerHeight}px`/padding:0/margin:0/boxSizing:'border-box'`；仍复用 `ui/input` 的 `Input`（`ui/input` 不变）。
+  - `src/pages/recognize/index.tsx`：两处 `<FramedInput>`（`#seq-inline-input`、`#seq-quick-input`）删除 `alwaysEmbed`；保留 D-315 定位即标注/看板锚点/`splitQuestionsRef`/fresh 尺寸；注释改记 D-316。
+  - 术语：`src/**`、`server/src/**`、`server/scripts/verify/modules/**`、`GK-ADD-06`、`GK-SRS-03`、`GK-SRS-25`、说明书 md+html、`存储空间优化-实现说明` 全部「题答分传」→「题答同传」；历史 proposals/reports/decision-log 旧条目保留原称不改写。
+  - 文档：`GK-SRS-03` v3.12（2026-12-24，追加 D-316 行）；说明书 md+html 版本行前置 D-316。
+- **门禁**：新增 `M227`（更名 + 显式几何 + 文档闭环）；修订 `M53 A13`、`M60 A1`、`M128 A4`、`M215`（路径回指旧名提案/报告）、`M216 A4`、`M218 A2`、`M226 A2/A3`、`M191`（FAQ 25 条 / 路径）。
+- **纠正关系**：纠正 D-315 恢复 `alwaysEmbed` 的做法，回到 D-305 真机结论 + D-175 前显式几何口径；D-315 其余（复用 ui/input、定位即标注、同拍修复）保留。
+- **边界**：无迁移/DDL/接口路径/库表/判定层/像素引擎改动；后端仅 `extract-wrong-quota.ts` 2 条错误文案更名（已本地构建，生产待部署）；⚠️ 未真机、未部署生产、未 push。报告 `docs/reports/D-316-题答同传更名与题号输入框显式几何-20261224.md`。
