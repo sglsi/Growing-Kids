@@ -10,6 +10,8 @@ export interface FramedInputProps {
   placeholderClass?: string
   /** 只在 true 时下发；微信里 focus={false} 是强制失焦（父组件用条件展开传入） */
   focus?: boolean
+  /** D-317：强制 iOS 原生 input 保持同层渲染（仅 iOS 生效；Android 无效，另有根 ScrollView 高度修复） */
+  alwaysEmbed?: boolean
   adjustPosition?: boolean
   cursorSpacing?: number
   confirmType?: 'done' | 'search' | 'next' | 'go' | 'send'
@@ -47,10 +49,14 @@ export interface FramedInputProps {
  *    （只留 flex-1 / 类），微信原生 input 的自带行高撑不满 42px 内容区 ⇒ 占位贴框上沿、输入文字
  *    看起来不在框内（思傅 12-23、12-24 两次反馈「故障依旧」）。
  *  - D-315：改成复用 `ui/input` 的 `Input` 适配层（单一实现），但重新加了 `alwaysEmbed` ⇒ 复发。
- *  - **D-316 定论**：⛔ 不下发 `alwaysEmbed`；内层原生输入必须给**显式内联几何**
- *    `height = lineHeight = 外壳高度 − 2(边框)`、`width:100%`、`flex:1 1 0%`、`display:block`、
- *    `padding/margin:0`、`boxSizing:border-box`；外壳保持 `flex / align-items:center /
- *    overflow:hidden`。这是 D-175 之前长期稳定、D-305 真机验证过的口径。
+ *  - D-316：曾据此删掉 `alwaysEmbed` 改为内层显式几何，但思傅真机（华为 ALT-AL10 / Android 12 /
+ *    微信 8.0.81 / 基础库 3.18.3）复测仍未修好。查官方文档：`always-embed` **仅在 iOS 下生效**，
+ *    真机是 Android，删不删都不影响它 —— 前一版把「加回 alwaysEmbed」当成通用解是误判。
+ *  - **D-317 定论（Android 真因）**：`<ScrollView>` 根容器占满整屏高度且内部滚动/键盘避让写
+ *    `scrollTop` 时，Android 原生 input 的文字/占位图层坐标错位（输入文字/占位飘到框外甚至压到
+ *    上方图片上；社区长期 Bug，工作法＝根 ScrollView 高度 `calc(100% - 1px)`，且 iOS 端继续
+ *    `alwaysEmbed` 强制同层）。本组件保留 D-316 内层显式几何（`height=lineHeight=外壳高−2`）
+ *    负责框内垂直居中，`alwaysEmbed` 作可选项由调用方显式开启（仅 iOS 有效）。
  *  - 内层一律走全站成熟组件 `ui/input` 的 `Input`；外观参数翻译成 `shellStyle` / `inputStyle`。
  *  - 受控纪律（value / onInput / 条件 focus / 键盘避让 id）仍由调用方按既有口径传入。
  */
@@ -60,6 +66,7 @@ export function FramedInput({
   placeholder,
   placeholderClass,
   focus,
+  alwaysEmbed,
   adjustPosition,
   cursorSpacing,
   confirmType,
@@ -91,6 +98,8 @@ export function FramedInput({
         placeholderClass={placeholderClass}
         // ⚠️ focus 只在 true 时下发；微信里 focus={false} 是强制失焦
         {...(focus ? { focus: true } : {})}
+        // D-317：仅 iOS 生效，强制 input 聚焦期间保持同层；传 false 时不占位
+        {...(alwaysEmbed ? { alwaysEmbed: true } : {})}
         adjustPosition={adjustPosition}
         cursorSpacing={cursorSpacing}
         confirmType={confirmType}

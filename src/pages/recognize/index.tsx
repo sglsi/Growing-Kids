@@ -3264,11 +3264,17 @@ export default function RecognizePage() {
 
   // D-144：根节点被动记录贴左边缘的滑动 —— 用来区分「误滑退出」与「主动退出」
   // （点左上角是原生导航栏，事件不会传进页面，所以不会误判）
+  // D-317（Android 真机 华为 ALT-AL10 / Android 12 / 微信 8.0.81 / 基础库 3.18.3 实证）：
+  // 根 ScrollView 占满整屏高度时，内部滚动（含 kb.reveal 写 scrollTop）会让 Android 原生 input
+  // 的文字/占位图层坐标错位（占位/输入文字飘出输入框、压到上方来源页图片上）。社区长期 Bug 的
+  // 稳定规避是根滚动容器高度比视口少 1px（calc(100% - 1px)）——注意不是 100%/100vh。
+  // ⛔ 改回 h-full / 100vh；iOS 另由 FramedInput alwaysEmbed 强制同层。
   return (
     <ScrollView
       id="recognize-scroll"
       scrollY
-      className={`h-full bg-background ${fontClass}`}
+      className={`bg-background ${fontClass}`}
+      style={{ height: 'calc(100% - 1px)' }}
       scrollTop={kb.scrollTop}
       onScroll={kb.onScroll}
       onTouchStart={edgeSwipe.onTouchStart}
@@ -3542,12 +3548,14 @@ export default function RecognizePage() {
               </Text>
               {/* D-307：原「从 PDF 取页图 / 从资料库选择」两个按钮已移除——来源输入统一收口到上方「来源页 → 添加图片」，
                   题号提取只负责按题号定位，不再重复要一次资料。 */}
-              {/* D-316：输入框复用成熟组件 ui/input（FramedInput 只是其样式适配层，不再自绘原生 Input）；
-                  ⛔ 不下发 alwaysEmbed（D-305 真机：同层渲染下占位/文字脱离边框）；
-                  框内几何由 FramedInput 内联定死（height/lineHeight = 44-2 = 42px），占位与输入文字稳定落框内。
+              {/* D-317：输入框复用成熟组件 ui/input（FramedInput 只是其样式适配层，不再自绘原生 Input）；
+                  alwaysEmbed 仅 iOS 生效（强制同层），Android 不生效；Android 真因已由本页根 ScrollView
+                  `height: calc(100% - 1px)` 规避；框内几何仍由 FramedInput 内联定死
+                  （height/lineHeight = 44-2 = 42px）保证垂直居中。
                   键盘避让仍由 kb.reveal('#seq-inline-input') 负责（D-132）。 */}
               <FramedInput
                 id="seq-inline-input"
+                alwaysEmbed
                 className="mb-3"
                 height={44}
                 radius={12}
@@ -3866,6 +3874,7 @@ export default function RecognizePage() {
                   只推页面、推不动 ScrollView，统一接 kb.reveal。 */}
               <FramedInput
                 id="seq-quick-input"
+                alwaysEmbed
                 style={{ flex: '1 1 120px', minWidth: 0, width: 'auto' }}
                 height={36}
                 radius={12}

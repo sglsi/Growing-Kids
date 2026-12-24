@@ -81,11 +81,11 @@ function reportIncludes(f, str) {
   return read(f).includes(str)
 }
 
-m.test('A2 输入框：不下发 alwaysEmbed（D-316）+ 内层显式几何 + 两处输入 + 受控/避让纪律', (c) => {
+m.test('A2 输入框：alwaysEmbed 可选项（仅 iOS，D-317）+ 内层显式几何 + 两处输入 + 受控/避让纪律', (c) => {
   const f = read(FRAMED)
   c.ok(/import \{ Input \} from '\.\/input'/.test(f) && /<Input\b/.test(f), '仍须复用成熟 ui/input 的 Input')
   c.ok(!/<TaroInput/.test(f), '不得直接渲染原生 TaroInput')
-  c.ok(!/alwaysEmbed\?: boolean/.test(f) && !f.includes('alwaysEmbed: true') && !f.includes('alwaysEmbed ?'), 'D-316：FramedInput 不得再提供/透传 alwaysEmbed')
+  c.ok(/alwaysEmbed\?: boolean/.test(f) && f.includes('alwaysEmbed ? { alwaysEmbed: true } : {}'), 'D-317：FramedInput 恢复 alwaysEmbed 可选项（仅 iOS 生效）')
   c.ok(f.includes('const innerHeight = Math.max(1, height - 2)'), 'D-316：innerHeight = max(1, 外壳高 − 2px 边框)')
   c.ok(f.includes("display: 'flex'") && f.includes("flexDirection: 'row'") && f.includes("alignItems: 'center'"), 'D-316：壳须 flex 行向居中')
   c.ok(f.includes('height: innerHeight') && f.includes('minHeight: innerHeight') && f.includes('lineHeight: `${innerHeight}px`'),
@@ -102,8 +102,8 @@ m.test('A2 输入框：不下发 alwaysEmbed（D-316）+ 内层显式几何 + �
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), '题号输入容器 id 保留')
-  c.ok(!/<FramedInput[\s\S]{0,500}id="seq-inline-input"[\s\S]{0,400}\balwaysEmbed\b/.test(card), 'D-316：题号输入不得下发 alwaysEmbed')
-  c.ok(!/<FramedInput[\s\S]{0,500}id="seq-quick-input"[\s\S]{0,300}\balwaysEmbed\b/.test(s), 'D-316：序号快选不得下发 alwaysEmbed')
+  c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"[\s\S]{0,400}\balwaysEmbed\b/.test(card), 'D-317：题号输入下发 alwaysEmbed（仅 iOS 强制同层）')
+  c.ok(/<FramedInput[\s\S]{0,500}id="seq-quick-input"[\s\S]{0,300}\balwaysEmbed\b/.test(s), 'D-317：序号快选下发 alwaysEmbed（仅 iOS 强制同层）')
   c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), '条件 focus 保留')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), 'adjustPosition={false} / cursorSpacing={24} 保留')
   c.ok(/value=\{seqInput\}/.test(card) && /onInput=\{handleSeqInput\}/.test(card), '受控 value / onInput 保留')
@@ -135,8 +135,8 @@ m.test('B1 旧门禁同步：M53 / M60 / M128 / M191 / M215 / M216 / M218 / M226
   ]) {
     c.ok(mod(f).includes('D-316') || f.startsWith('191-'), `门禁 ${f} 须同步 D-316 口径`)
   }
-  c.ok(mod('53-recognize-seq-crop.mjs').includes('innerHeight'), 'M53 A13 须锁 innerHeight')
-  c.ok(mod('60-seq-input-sheet-and-library-source.mjs').includes('不下发 alwaysEmbed'), 'M60 A1 须锁不下发 alwaysEmbed')
+  c.ok(mod('53-recognize-seq-crop.mjs').includes('innerHeight') && mod('53-recognize-seq-crop.mjs').includes('D-317'), 'M53 A13 须锁 innerHeight 并同步 D-317')
+  c.ok(mod('60-seq-input-sheet-and-library-source.mjs').includes('D-317') && mod('60-seq-input-sheet-and-library-source.mjs').includes('alwaysEmbed'), 'M60 A1 须锁下发 alwaysEmbed（D-317）')
   c.ok(mod('128-p067-word-source-and-caret.mjs').includes('innerHeight'), 'M128 A4 须锁 innerHeight')
   c.ok(mod('215-d303-split-region-board.mjs').includes('P-143-题答分传按题号存储框选区域-D303.md'), 'M215 历史提案路径须保持旧文件名')
   c.ok(mod('218-d307-split-source-unify-and-framed-input.mjs').includes('P-146-题答分传来源入口收口与通用带框输入框-D307.md'), 'M218 历史提案路径须保持旧文件名')
@@ -169,7 +169,7 @@ m.test('C1 文档闭环：P-155 六栏 / 台账 D-316 / 报告 / 规则 04 / MEM
   c.ok(log.includes('D-316') && log.includes('题答同传') && log.includes('innerHeight'), '当日日志须记 D-316')
 
   const srs = read(SRS03)
-  c.ok(/版本：v3\.12/.test(srs) && srs.includes('D-316'), 'GK-SRS-03 须为 v3.12 并含 D-316')
+  c.ok(/版本：v3\.13/.test(srs) && srs.includes('D-316'), 'GK-SRS-03 须为 v3.13 并含 D-316')
   for (const [label, f] of [['说明书 md', MANUAL_MD], ['说明书 html', MANUAL_HTML]]) {
     const s = read(f)
     c.ok(s.includes('D-316') && s.includes('题答同传'), `${label} 须写 D-316 与「题答同传」`)

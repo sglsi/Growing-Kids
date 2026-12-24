@@ -79,9 +79,9 @@ m.test('A4 题号输入框：FramedInput 复用成熟 ui/input + 内层显式高
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,400}id="seq-inline-input"/.test(card), 'D-307：题号输入须走共享 FramedInput 且保留容器 id')
   c.ok(!/import \{[^}]*\bInput\b[^}]*\} from '@tarojs\/components'/.test(s), 'D-307：页面不得再直接引入原生 Input')
-  c.ok(!/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
-    'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染下占位/文字脱离边框）')
-  c.ok(!/alwaysEmbed\?: boolean/.test(read('src/components/ui/framed-input.tsx')), 'D-316：FramedInput 不再提供 alwaysEmbed 透传入口')
+  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-317：题号输入下发 alwaysEmbed（仅 iOS 强制同层）')
+  c.ok(/alwaysEmbed\?: boolean/.test(read('src/components/ui/framed-input.tsx')), 'D-317：FramedInput 恢复 alwaysEmbed 可选项（仅 iOS 生效）')
   c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), 'focus 只在 true 时下发；微信里 focus={false} 是强制失焦')
   c.ok(!/focus=\{seqTopFocus\}/.test(card), '不许再无条件下发布尔 focus')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), 'D-132 键盘避让不能丢')

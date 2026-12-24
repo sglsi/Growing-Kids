@@ -206,8 +206,8 @@ m.test('A4 recognize：来源页入口收口（D-307）+ 题号输入框内渲�
   const cardEnd = raw.indexOf('D-303：区域看板', cardStart)
   const card = raw.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), 'D-307：题号输入走共享 FramedInput 且保留容器 id')
-  c.ok(!/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
-    'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染下占位/文字脱离边框）；改由 FramedInput 内层显式 height/lineHeight 落框内')
+  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card),
+    'D-317：题号输入下发 alwaysEmbed（仅 iOS 强制同层）；框内几何仍由 FramedInput 内层显式 height/lineHeight 落框内')
   c.ok(read('src/components/ui/framed-input.tsx').includes('height: innerHeight'), 'D-316：内层原生输入须显式高度')
   c.ok(/\{\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)\}/.test(card), '条件 focus 保留（focus={false} 会强制失焦）')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')

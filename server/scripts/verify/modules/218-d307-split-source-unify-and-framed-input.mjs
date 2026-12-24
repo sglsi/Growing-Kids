@@ -77,8 +77,8 @@ m.test('A2 通用带框输入框 FramedInput：成熟 ui/input 的样式适配�
     '字号/字色经 inputStyle 传给内层')
   c.ok(framed.includes('const innerHeight = Math.max(1, height - 2)') && framed.includes('height: innerHeight') && framed.includes('lineHeight: `${innerHeight}px`'),
     'D-316：内层原生输入显式 height/lineHeight = 外壳高 − 2（占位/输入文字稳定落框内）')
-  c.ok(!/alwaysEmbed\?: boolean/.test(framed) && !framed.includes('alwaysEmbed: true'),
-    'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染下文字脱离边框）')
+  c.ok(/alwaysEmbed\?: boolean/.test(framed) && framed.includes('alwaysEmbed ? { alwaysEmbed: true } : {}'),
+    'D-317：alwaysEmbed 可选项恢复（仅 iOS 强制同层；Android 真因由根 ScrollView calc(100% - 1px) 规避）')
 
   const uiInput = read('src/components/ui/input.tsx')
   c.ok(uiInput.includes('shellStyle?: React.CSSProperties') && uiInput.includes('inputStyle?: React.CSSProperties'),
@@ -94,13 +94,13 @@ m.test('A2 通用带框输入框 FramedInput：成熟 ui/input 的样式适配�
   const cardEnd = s.indexOf('D-303：区域看板', cardStart)
   const card = s.slice(cardStart, cardEnd)
   c.ok(/<FramedInput[\s\S]{0,500}id="seq-inline-input"/.test(card), '题号输入保留容器 id')
-  c.ok(!/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card), 'D-316：题号输入不下发 alwaysEmbed')
+  c.ok(/<FramedInput[\s\S]{0,400}\balwaysEmbed\b/.test(card), 'D-317：题号输入下发 alwaysEmbed（仅 iOS 强制同层）')
   c.ok(/\.\.\.\(seqTopFocus \? \{ focus: true \} : \{\}\)/.test(card), '条件 focus 保留')
   c.ok(/adjustPosition=\{false\}/.test(card) && /cursorSpacing=\{24\}/.test(card), '键盘避让参数保留')
   c.ok(/value=\{seqInput\}/.test(card) && /flushSync\(\(\) => setSeqInput\(next\)\)/.test(s), '受控 value + flushSync 保留')
   c.ok(/onFocus=\{\(\) => \{ setSeqTopFocus\(true\); kb\.reveal\('#seq-inline-input'\) \}\}/.test(card), '聚焦 reveal 保留')
   c.ok(/onBlur=\{\(\) => setSeqTopFocus\(false\)\}/.test(card), '失焦复位保留')
-  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"/.test(s) && !/alwaysEmbed\b/.test(s.split('id="seq-quick-input"')[0].slice(-200)) && !/<FramedInput[\s\S]{0,400}id="seq-quick-input"[\s\S]{0,300}\balwaysEmbed\b/.test(s), '序号快选同样走共享组件、保留 id 且不下发 alwaysEmbed')
+  c.ok(/<FramedInput[\s\S]{0,400}id="seq-quick-input"[\s\S]{0,300}\balwaysEmbed\b/.test(s), '序号快选同样走共享组件、保留 id 并下发 alwaysEmbed（仅 iOS 强制同层）')
 })
 
 m.test('B1 旧门禁同步：M60 / M128 / M216 已按 D-307 口径修订', (c) => {

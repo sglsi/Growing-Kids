@@ -155,7 +155,8 @@ m.test('A13 题号输入框：共享 FramedInput（复用成熟 ui/input）+ 内
     'FramedInput 外壳（高度/圆角/裁剪）经 shellStyle 表达')
   c.ok(fi.includes('const innerHeight = Math.max(1, height - 2)'), 'D-316：内容区高 = 外壳高 − 2px 边框（原生输入显式高度）')
   c.ok(fi.includes('height: innerHeight') && fi.includes('lineHeight: `${innerHeight}px`') && fi.includes("width: '100%'"), 'D-316：内层 inputStyle 须定死 height / lineHeight / width')
-  c.ok(!/\balwaysEmbed\b/.test(fi.slice(fi.indexOf('export function FramedInput'))), 'D-316：不下发 alwaysEmbed（D-305 真机：同层渲染占位/文字脱离边框）')
+  c.ok(/alwaysEmbed\?: boolean/.test(fi) && fi.includes('alwaysEmbed ? { alwaysEmbed: true } : {}'),
+    'D-317：alwaysEmbed 为可选项（仅 iOS 强制同层；Android 真因由识别页根 ScrollView calc(100% - 1px) 规避）')
 })
 
 m.test('A14 候选框精度：末题不得框到页底、x 不得恒为整宽（P-031 r2）', (c) => {
