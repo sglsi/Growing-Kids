@@ -1,9 +1,21 @@
 # 新手操作帮助与引导流程设计
 
-> 编号：GK-SRS-25 ｜ 版本：v1.3 ｜ 日期：2026-12-18 ｜ 状态：P1 已实施（D-273 / P-114）、P2 已实施（D-276 / P-117）、P3 已实施（D-277 / P-118）  
+> 编号：GK-SRS-25 ｜ 版本：v1.4 ｜ 日期：2026-12-24 ｜ 状态：P1 已实施（D-273 / P-114）、P2 已实施（D-276 / P-117）、P3 已实施（D-277 / P-118）；按当前实现回写 + 实施记录归附录  
 > 读者：产品（思傅）/ 前端 / 内容维护 ｜ 上游：`GK-SRS-02`（交互与视觉规范）、`GK-SRS-03`（用户使用手册）、`GK-SRS-20a` §M6/M11、`P-063`（帮助中心）  
 > 下游：`src/constants/help-content.ts`、`src/pages/guide/index.tsx`、`src/components/help-entry.tsx`、`docs/用户使用操作说明书.md`  
 > 本文只做**设计与流程**，不改代码；落地时按第 10 章分期另起提案（P-NNN）并补门禁。
+> 阅读约定：**正文陈述当前帮助体系设计、11 个任务主题与五条主路径**；版本变更、决策来源与三期实施记录一律见**附录 A**，实施记录见文末（历史沿革）。`help-content.ts` 11 主题、六层帮助体系与「去这里」跳转规则为 M187/M190/M191/M227 的锚点，原样保留。
+
+### 0.1 当前态口径速查（2026-12-24）
+
+| 项 | 当前实际 |
+|---|---|
+| 帮助中心 | `src/constants/help-content.ts` **11 个任务主题**（start/input/split/import-doc/edit/organize/review/export/library/memory/account），每主题 `done/pitfalls/faq/go/pages/keywords` + `searchHelpTasks`（同义词加权、fallback export/input/library）+ `TAB_ROUTES` |
+| 分期落地 | P1 内容与直达（`D-273`/`P-114`）、P2 首用三步条与空态内联帮助（`D-276`/`P-117`）、P3 3 张示意图 + 说明书同步脚本 + FAQ 24 条（`D-277`/`P-118`）均已实施 |
+| 图文与同步 | `src/assets/help/flow-{input,export,review}.png`（合计 230,343 B ≤ 300KB）；`scripts/manual-from-help.mjs` 生成说明书「附录 A：11 个任务照着做」，FAQ 21→24 条 |
+| 文案口径 | `split` 模式标签＝「**题答同传**」（D-316 / M227 统一更名）；帮助页零网络/零写/零个人信息，文案过 M16 |
+| 开发版 | `2026.12.18.3`（1,489,308 B，角标 12-18 12:21 · 82635ee）；**P1/P2/P3 均未真机验收、未 push** |
+| 门禁 | M187 / M190 / M191 / M189 / M122 / M103 + `manual:check` / `method-gates` |
 
 
 
@@ -420,20 +432,43 @@ export const HELP_TOPIC_HINT: Record<HelpTaskId, string> // 页内「?」旁/空
 
 ---
 
-## 实施记录（P1 / D-273，2026-12-17）
+## 附录 A · 历史沿革与决策来源索引
+
+> 正文陈述当前帮助体系设计、11 个任务主题与五条主路径；本附录集中登记版本沿革、决策来源与三期实施记录。决策全文以 `docs/design/method/decision-log.md` 为准。
+
+### A.1 版本与口径沿革
+
+- **v1.0（2026-12-17）**：建立六层帮助体系、11 个任务主题、五条主路径与单文件数据源设计，明确个人主体与零网络约束（不做 AI 对话助手、视频、UGC）。
+- **v1.1（2026-12-17，P1 / D-273）**：P1 内容与直达实施（见 A.3）。
+- **v1.2（2026-12-18，P2 / D-276）**：P2 首用三步条与空态内联帮助实施（见 A.3）。
+- **v1.3（2026-12-18，P3 / D-277）**：P3 图文与说明书同步实施（见 A.3）。
+- **v1.4（2026-12-24，本次）**：头部加阅读约定与 §0.1 当前态口径速查、三期实施记录归入本附录 A.3、新增变更记录（历史沿革）；正文设计、11 主题、五条主路径与门禁锚点一字未动。
+
+### A.2 决策来源索引
+
+| 决策 | 与本设计相关结论 |
+|---|---|
+| D-273 / P-114 | P1：帮助中心 5→11 主题 + 直达折叠 + 搜索加权 + 6 页 topic 校正，新增 M187 |
+| D-276 / P-117 | P2：首页 L0 三步细条 + 空态内联帮助 8 处 + 新手引导本地状态机，新增 M190 |
+| D-277 / P-118 | P3：3 张示意图 + `manual-from-help.mjs` 说明书同步 + FAQ 24 条，新增 M191 |
+| D-316 / M227 | `split` 模式用户可见文案统一为「题答同传」，help-content 同步更正 |
+| D-320~D-325 | 「只移历史沿革」文档口径统一；SRS 系列当前态口径同步 |
+
+### A.3 三期实施记录（历史沿革）
+### 实施记录（P1 / D-273，2026-12-17）
 
 - **P1 内容 + 直达 + 搜索已实施**（提案 P-114，决策 D-273）：`help-content.ts` 11 主题（补 `done/pitfalls/faq/go/pages/keywords` + `searchHelpTasks` 同义词加权 + `TAB_ROUTES`）；`guide/index.tsx` 任务卡五段、`?topic=` 只展开当前主题其余收进「其他任务（10）」、搜索无结果 3 推荐、底部「没找到答案？」反馈入口；`help-entry.tsx` 始终「? 帮助」；6 页 topic 校正（subject→review、library→library、recognize 随 mode 动态）；新增门禁 `M187`，同步修订 `M122`/`M48`。
 - **未实施（留给 P2/P3）**：L0 首页首用三步条与状态机、空态内联帮助链接、记忆/文档编辑页新增「?」、示意图片、说明书同步脚本、视频/收藏/评论/AI 对话。
 - ⚠️ P1 已出开发版但**未真机验收**；未 push。
 
-## 实施记录（P2 / D-276，2026-12-18）
+### 实施记录（P2 / D-276，2026-12-18）
 
 - **P2 首用路与空态已实施**（提案 P-117，决策 D-276）：`src/lib/onboarding.ts`（纯状态机，`gk:onboarding:v1`，`resolveOnboardBanner` 三步 input→edit→export + 导出确认态）与 `onboarding-store.ts`（仅本机 Storage）；首页 L0 细条（单行 `bg-muted`、可关 7 天、隐私同意后经 `onAgreed` 放行、年级提示未处理时让位、题数 ≥5 退场；行动：去拍照 / 看最近题目 / 去复习本 / 去我的文档）；`EmptyState`/`EmptyCard` 增可选 `helpLabel`/`helpTopic`，`InlineHelpLink` 文字链落在 8 处空态/失败态（首页无题 start、复习本无到期 review、复习本筛空 organize、汇总无题 export、资料库搜不到 library、识别失败 input、导入文档失败 import-doc、记忆无记录/筛空 memory）；记忆（搜索行右）/ 文档编辑（标题行右）/ 我的（身份行右）新增 `HelpEntry`；学习手册底部「重新显示新手上路」重置并回首页；详情记 edit、汇总/详情导出记 export；复习本消费一次性 `subject_docs_pending` 落「我的文档」。新增门禁 `M190`。
 - **最小扩展（相对 8.4 状态机）**：`dismissedAt`（7 天冷却）、`exportedAt`（导出确认态 1 天）、`force`（重置后老用户也能再看到一次）。
 - **未实施（留给 P3）**：任务卡示意图片、`manual-from-help` 同步脚本、FAQ 扩到 22 条；明确排除项不变（AI 对话 / 视频 / 收藏评论 / UGC / 埋点）。
 - ⚠️ P2 **未真机验收**；未 push。
 
-## 实施记录（P3 / D-277，2026-12-18）
+### 实施记录（P3 / D-277，2026-12-18）
 
 - **P3 图文与同步已实施**（提案 P-118，决策 D-277）：
   ① 3 张关键任务卡示意图 `src/assets/help/flow-{input,export,review}.png`（68,358 / 68,704 / 93,281 B，合计 230,343 B ≤ 300KB）；`guide/index.tsx` 新增 `HELP_FIGURES`（`input`/`export`/`review`），`TaskCard` 在「一句话」与「步骤」之间渲染 `<Image mode="widthFix" ariaLabel>` + 圆角描边容器 + `text-sm` 图注；`help-content.ts` 保持纯数据不 import 图片；`config/index.ts` 的 `mini.imageUrlLoaderOption` 设 `limit: 0` + `name` 相对路径，3 张图独立成 `dist/assets/help/*.png`（不内联 base64）。包体：dist 1,147,618 → 1,379,589 B（+231,971 B ≈ +226.5KB），上传包 1,257,351 → 1,489,308 B。
@@ -443,3 +478,11 @@ export const HELP_TOPIC_HINT: Record<HelpTaskId, string> // 页内「?」旁/空
 - **边界**：只做 3 张关键任务卡图（其余 8 张保持纯文字）；不做全本自动生成、远程图床/视频示意；未改后端/库/接口/判定层；P1/P2 排除项不变。
 - **构建与开发版**：提交 `71097be` + `82635ee`；`pnpm build:weapp` 成功（dist 1,379,589 B，角标 12-18 12:21 · 82635ee）；`release-check --dev` 14 通过 / 2 警告 / 0 阻断；开发版 **2026.12.18.3** 已传（1,489,308 B）。
 - ⚠️ P3 **未真机验收**；未 push。
+
+---
+
+## 变更记录（历史沿革）
+
+| 版本 | 日期 | 变更摘要 |
+|---|---|---|
+| v1.4 | 2026-12-24 | 头部加阅读约定与 §0.1 当前态口径速查、三期实施记录归入附录 A.3、新增变更记录（历史沿革）；正文设计、11 主题、五条主路径与 M187/M190/M191/M227 锚点一字未动；纯文档，未真机、未部署生产、未 push |
