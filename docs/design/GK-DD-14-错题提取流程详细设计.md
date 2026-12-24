@@ -1,10 +1,11 @@
 # GK-DD-14 错题提取流程详细设计
 
-> 编号：GK-DD-14 ｜ 版本：v1.0 ｜ 日期：2026-10-27 ｜ 状态：**正文完成**
+> 编号：GK-DD-14 ｜ 版本：v1.2 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
 > 读者：前端 / 算法 ｜ 上游：SRS-01、DD-10 ｜ 下游：QA-15、OPS-18
-> 定位：拍照 → 多页 → 识别 → 条目切分 → 编辑 → 入题 的**完整业务状态机**。
+> 定位：拍照 / 选文件 → 识别 → 切分或框选 → 编辑 → 入题 的**完整业务状态机**。
 > 边界：识别算法见 DD-10，图像编辑见 DD-08 第 11 章，接口见 ADD-06，本文讲流程与数据结构。
-> 主战场：`src/pages/recognize/index.tsx`（2080 行）+ 三个 wrongq 组件。
+> 主战场：`src/pages/recognize/index.tsx` + `src/lib/split-regions.ts` / `src/components/split-region-board.tsx`。
+> 阅读约定：**正文陈述当前录入四模式流程与数据结构**；版本变更、决策来源、历史验收数据与已暂停链路一律见**附录 C**，变更记录见文末。各模块关键流程保留在正文。
 
 ---
 
@@ -16,16 +17,19 @@
 
 ## 2. 流程总览
 
-### 2.1 三种模式
+### 2.1 录入四模式（当前）
 
-| 模式 | 入口 | 识别接口 | 结果结构 | 自动切题 |
-|---|---|---|---|---|
-| `paper` 拍照识别 | 首页写入 `recog_mode='paper'` 后跳转 | `POST /api/ocr/recognize-exam` | `Draft[]` | ✅ |
-| `split` 错题提取 | `recog_mode='split'` | `POST /api/image/ocr-page`（逐页/逐题） | `BoardEntry[]` | ❌ **人工** |
-| `doc` 导入文档 | `recog_mode='doc'` | `POST /api/ocr/recognize-doc`（**240s 超时**） | `Draft[]` | ✅ |
+| 模式 | 名称 | 入口 | 识别接口 | 结果结构 | 切题方式 |
+|---|---|---|---|---|---|
+| `paper` | 快速录入 | 首页写入 `recog_mode='paper'` 后跳转 | `POST /api/ocr/recognize-exam` | `Draft[]` | ✅ 自动 |
+| `auto` | 自动分题 | `recog_mode='auto'` | `POST /api/jobs` / 分题框选（多页） | `AutoSplitGroup[]`（`autoPages`） | ✅ 自动分题 + 框选调整 |
+| `split` | 题答同传 | `recog_mode='split'` | `POST /api/image/ocr-page`（定位提取题号） | `SplitQuestion[]`（`split-regions.ts`） | ❌ **按题号区域看板** |
+| `doc` | 导入文档 | `recog_mode='doc'` | `POST /api/ocr/recognize-doc`（**240s 超时**） | `Draft[]` | ✅ 自动 |
 
-- `recog_mode` 由首页写入 storage，识别页挂载时读取**且读完即删**（只生效一次）；
-- 学科列表挂载即拉；默认学科取 `list[1]?.id || list[0]?.id`（⚠️ **下标 1 是硬编码偏好**，非业务语义）。
+- `type Mode = 'paper' | 'split' | 'doc' | 'auto'`，`recog_mode` 由首页写入 storage，识别页挂载时读取**且读完即删**（只生效一次）；
+- 默认学科取 `list[1]?.id || list[0]?.id`（下标 1 是硬编码偏好，非业务语义）；
+- ⛔「题答分传」旧称（D-316 已统一更名「题答同传」）；
+- 模式条顺序、入口收口与帮助主题见 GK-SRS-02 §4 / GK-SRS-03。
 
 ### 2.2 `paper` / `doc` 状态机
 
@@ -50,28 +54,30 @@ S7 保存后            Modal：「另存 Word」/「完成」→ navigateBack
 
 **D-278（2026-12-18，思傅平板新用户报障）**：`paper` 的 `recognizePaper` 在后端未给 `question_image_keys` 时补**本次上传的来源图 key**（`attachSourceImageKeys`；上传仍不带 purpose ⇒ 持久化 blob，⛔ `temp` 会在 24h 后把已存题图裂掉）；`handleRecognizePaper` 草稿显式 `figure_mode: 'none'`（整页原图只作「从题面图裁图」的源，不自动当「整题原图」印进汇总/导出；用户裁出内嵌切图后 D-270 的 `preferInline` 自动按 `inline` 出卷）；`handleExportDocx` 同 key 全卷只嵌首次（`collectDocxImages`）；`mergeSelectedDrafts` 图片 key 去重（`dedupeImageKeys`）。`doc` 模式（无单张来源图）本轮不动。
 
-### 2.3 `split` 状态机（人工辅助，当前主入口）
+### 2.3 `split` 题答同传状态机（当前主入口，按题号存储框选区域）
+
+当前 `split` 模式（名称「题答同传」，D-316）不再逐题裁剪→识别→勾段落，改为**来源页上叠加区域看板**（`src/components/split-region-board.tsx` + 纯函数 `src/lib/split-regions.ts`，D-303）：
 
 ```
-S0 初始化            board = [1 条空条目]（用户删光后不补）
-S1 选页（可多选）     ≤9 页 → 逐个 uploadImage → BoardPage{ocr:'idle'}
-S2 页操作            切换 / 看大图 / 失败重试（沿用 lastMode）/ 点图进全功能编辑
-S3 整页 OCR（次要）  ocrPage(url, mode) → 回填 image_url + page + page_text + orient_suspect
-S4 条目管理          增删 / 排序 / 文本（≤30 题）
-S5 裁剪入题          ImageEditor cropOnly → uploadImage(purpose:'attach') → e.images（每题 ≤9 图）
-S6 本题 OCR          ocrPage(src, mode, { rectify: false })
-S7 段落→题干         appendSegmentsToEntry / handlePasteToEntry（含三重分家守护）
-S8 入题              createTimelineBatch（source='人工整理'）
+S0 选来源图          单一「添加图片」卡片（拍照 / 相册 / 资料库 / 微信文件）→ 母卷 key（D-300）
+S1 题号提取          定位题号 → storeSeqRowsToRegions（rect01ToBox → upsertSplitRegionSeeds）→ 写入区域看板
+S2 区域看板          题目绿实线（circledNumber 题序号）/ 答案橙虚线「答」/ 图形蓝虚线；点框或题号选中本题
+S3 区域调整          拖框 moveBoxBy / 四角 fitAdjustedBox / 四边 resizeBoxByEdge；手绘层 catchMove
+                     ＋ 手动加题 / ＋ 补题目框 / ＋ 加答案框 / ＋ 加图形，操作条改题号 / 删除所选区域 / 删除本题
+S4 存入区域          「存入区域（N）」（定位成功后即标注，D-315 定位即标注）
+S5 入题              handleSaveSplit 按当前框分段 cropBoxHighRes(temp:true) 裁图 →
+                     question_images=[...stemKeys,...figureKeys]、answer_images、question:''、
+                     figure_mode:'whole'、source_image_key(s)、status:'pending'；缺题目框禁用保存
 旁路                 导出 Word / 打印（**仅 H5**）
 ```
 
-⚠️ **自动链路已暂停**（`index.tsx:235-240`）：`handleLink`（双图上传 → `recognizeSeparate` → `extract-wrong`）**零 UI 调用点**，仅 `void handleLink` 占位过编译。代码全保留，恢复路径见 `docs/reports/错题自动识别-成果留存索引.md:105-111`。
-
-因为 split 不再设置 `showEditor` / `pageText`，`WrongqBoxEditor` 与 `WrongqTextPanel` **当前不会渲染**。
+纯函数 `SplitQuestion{id,label,stemSegments,answerSegments,figures,ocrText}`、`SplitRegionKind='stem'|'answer'|'figure'`、`MAX_SPLIT_QUESTIONS=30`/`MAX_SPLIT_SEGMENTS=9`/`MAX_SPLIT_FIGURES=9`/`MIN_SPLIT_BOX=12`；草稿 `RecogDraft.splitQuestions`（`RECOG_DRAFT_V=2`）。共享手势见 DD-08（D-305/D-311）。题答同传 ⛔ 文字输入框；旧 `BoardEntry[]`/`seqCropping`/`WrongqBoxEditor`/`WrongqTextPanel` 已删除，其历史人工辅助流与已暂停的 `extract-wrong` 自动链路见**附录 C.3**。
 
 ---
 
 ## 3. 来源页管理（`split`）
+
+> 边界说明：§3–§7 记录 D-303 前的 `BoardEntry[]` 人工辅助流与已暂停的 `extract-wrong` 自动链路细节（题号八级签名、`level`/`parent_index`、段落面板、裁剪存图等）——当前 `split` 实现以 **§2.3 题答同传区域看板**为准，历史验收与残留问题见**附录 C.3**。§6 的 `purpose='attach'` 铁律、§8.1 批量保存 payload、§8.2 图文分家三重守护、§8.4 缓存失效与 §9 异常处置仍为当前生效口径。
 
 ### 3.1 数据结构
 
@@ -309,9 +315,44 @@ interface BoardEntry {
 
 ---
 
-## 10. 验收结果
+## 10. 当前上限与边界
 
-### 10.1 三轮真实作业验收（`docs/reports/错题提取-真实作业验收报告.md`）
+- 人工流上限：**9 页 / 30 题 / 每题 9 图**（防滥用 + 控导出体积）；
+- 合并**仅支持相同学科**且**不可撤销**；
+- **打印仅 H5**：非 Web 环境引导「导出 Word」后打印/转发；
+- PDF 页数截断：文字页 50、扫描页 8（可用 `OCR_PDF_MAX_*_PAGES` 调）；
+- 微信小程序**读不到系统剪贴板中的图片**（只能粘贴文字）⇒ 「粘贴手截错题图」落为**页内裁剪**；
+- 重路径受 **60s 硬顶**（`Network.request` timeout ≤55s、自动分题 `enhance+x2` 走 `POST /api/jobs`，见 DD-09 §15 / DD-10 §13）；
+- 题号输入与占位边界：根 `ScrollView` `height: calc(100% - 1px)`（Android 错位，D-317）、`FramedInput` 自绘占位层不向原生 Input 传 `placeholder`/`placeholderClass`（D-318）、`alwaysEmbed` 仅 iOS 生效（D-317），见 DD-08 §12.7。
+
+> 历史验收数据（三轮真实作业验收 / PaddleOCR 3.7.0 接入验证 / 四轮 A/B 与残留问题）一律见**附录 C.3**，⛔ 不作为当前判定层能力口径（判定层红线见 DD-11 §2.2）。
+
+---
+
+## 附录 C · 历史沿革与决策来源索引
+
+> 正文陈述当前录入四模式流程与数据结构；本附录集中登记版本沿革、决策来源、历史验收数据与已暂停链路。决策全文以 `docs/design/method/decision-log.md` 为准。
+
+### C.1 版本与口径沿革
+
+- **v1.0（2026-10-27）**：正文完成，三模式状态机（split 人工辅助为主入口、自动链路已暂停）、来源页数据结构、条目级切分五阶段与题号八级签名、批量保存 payload、图文分家三重守护、三轮验收数据与 9 项残留问题。
+- **v1.1（2026-12-18，D-278）**：paper 整卷识别来源图 key 随题入库（`attachSourceImageKeys`）、草稿 `figure_mode:'none'`、另存 Word `collectDocxImages` 同 key 去重、合并 `dedupeImageKeys`。
+- **v1.2（2026-12-24，本次）**：正文回写录入四模式（`paper`/`auto`/`split`/`doc`）、`split` 题答同传区域看板状态机（D-303/D-315/D-316）、当前上限与 60s/输入边界；§3–§7 旧人工辅助流与已暂停自动链路、§10 历史验收数据归本附录 C.3；新增附录 C，正文加阅读约定。
+
+### C.2 决策来源索引
+
+| 决策 | 与本详细设计相关结论 |
+|---|---|
+| D-198 / D-199 | 60s 硬顶：`Network.request` timeout ≤55s、`shouldUseImageJob()` 单一判据、`POST /api/jobs` 异步 |
+| D-278 | paper 来源图 key 随文字入库（`attachSourceImageKeys` / `collectDocxImages` / `dedupeImageKeys`），草稿 `figure_mode:'none'` |
+| D-291 / D-292 | 像素引擎单一真源 `preset-pixels.ts` 与 `PRESET_ENGINE_VERSION='d291.1'` 版本握手 |
+| D-303 / D-315 | 题答同传按题号存储框选区域（`split-regions.ts` / `split-region-board.tsx`）、定位即标注 |
+| D-316 | 「题答分传」更名「题答同传」 |
+| D-317 / D-318 | Android 根 ScrollView `calc(100% - 1px)`、`alwaysEmbed` 仅 iOS、自绘占位层消原生 placeholder 重影 |
+
+### C.3 历史验收数据与已暂停链路（追溯备查，⛔ 非当前能力口径）
+
+#### C.3.1 三轮真实作业验收（`docs/reports/错题提取-真实作业验收报告.md`）
 
 样本：两张英语作业照片（正面 6 错 / 背面 3 错，1920×1440 横躺无 EXIF）。
 
@@ -332,7 +373,7 @@ interface BoardEntry {
 | 红笔订正文字 OCR | ❌ 基本读不出 |
 | 手写学生作答 OCR | ❌ 乱码 |
 
-### 10.2 PaddleOCR 3.7.0 接入验证
+#### C.3.2 PaddleOCR 3.7.0 接入验证
 
 四页英语作业 + 学案正/反夹具：
 
@@ -352,7 +393,7 @@ interface BoardEntry {
 
 🔴 **架构决策**：自动错题提取**推迟到项目后期**，改交付**人工辅助流程**（即当前 `split` 模式）。
 
-### 10.3 红笔检测与条目级切分（四轮 A/B：F0 → G0 → G3 → G4）
+#### C.3.3 红笔检测与条目级切分（四轮 A/B：F0 → G0 → G3 → G4）
 
 | 页面 | 真值错题 | units F0→G4 | blocks F0→G4 |
 |---|---|---|---|
@@ -365,7 +406,7 @@ interface BoardEntry {
 
 **红笔 GT 命中**：gt-back **3/3 全覆盖**；gt-front **1/6**（"完成句子 4/5/8/11/17"题号被 OCR 系统性吞吃）。
 
-### 10.4 残留问题（登记 OPS-18）
+#### C.3.4 残留问题（登记 OPS-18，已暂停自动链路）
 
 | # | 问题 |
 |---|---|
@@ -378,20 +419,13 @@ interface BoardEntry {
 | 28 | item 文本质量：34 条中订正/答案多为空；文本补全依赖 VLM 语义层 |
 | 29 | 🔴 RapidOCR 是印刷体模型，红笔连笔/手写读不出 ⇒ **接 VLM 是唯一能同时解决「读红笔字」与「分辨划线 vs 订正」的方案** |
 
-### 10.5 其它边界
-
-- 人工流上限：**9 页 / 30 题 / 每题 9 图**（防滥用 + 控导出体积）；
-- 合并**仅支持相同学科**且**不可撤销**；
-- **打印仅 H5**：非 Web 环境引导「导出 Word」后打印/转发；
-- PDF 页数截断：文字页 50、扫描页 8（可用 `OCR_PDF_MAX_*_PAGES` 调）；
-- 微信小程序**读不到系统剪贴板中的图片**（只能粘贴文字）⇒ 「粘贴手截错题图」落为**页内裁剪**。
-
 ---
 
-## 变更记录
+## 变更记录（历史沿革）
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
 | v0.0 | 2026-10-24 | 建立提纲（待审） |
 | v1.0 | 2026-10-27 | **正文完成**：三模式状态机（含 split 人工流为当前主入口、自动链路已暂停）、来源页数据结构与状态机、条目级切分五阶段与题号八级签名、`level`/`parent_index` 八条规则、`stem`/`question_label` 产出时机、文本分段与前端消费、裁剪存图的 `attach` 铁律、编辑替换清 segments、批量保存 payload 与 `parent_index` 重映射、图文分家三重守护、异常处置 10 类、三轮验收数据与 9 项残留问题（含两域批阅语义冲突、VLM 是唯一解法） |
 | v1.1 | 2026-12-18 | **D-278**：`paper` 整卷识别的来源图 key 随题入库（`attachSourceImageKeys`，`question_images` 不再恒空）；草稿 `figure_mode: 'none'`；另存 Word `collectDocxImages` 同 key 全卷去重；合并题 `dedupeImageKeys` 去重。修复「存入收件箱后没有原图、无法从题面图裁插图」 |
+| v1.2 | 2026-12-24 | 按当前实现回写：§2.1 三模式→录入四模式（`paper`/`auto`/`split`/`doc`）、§2.3 `split` 改题答同传区域看板状态机（D-303/D-315/D-316）、§10 当前上限与 60s/输入边界（D-317/D-318）；§3–§7 旧人工辅助流与已暂停自动链路、历史验收数据归附录 C.3；新增附录 C 收敛历史沿革，正文加阅读约定；M192 的 D-278 断言保持 |
