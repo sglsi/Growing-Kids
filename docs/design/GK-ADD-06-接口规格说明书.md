@@ -1,9 +1,10 @@
 # GK-ADD-06 接口规格说明书（REST API）
 
-> 编号：GK-ADD-06 ｜ 版本：v1.1 ｜ 日期：2026-11-04 ｜ 状态：正文完成（待统一校正）
+> 编号：GK-ADD-06 ｜ 版本：v1.2 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
 > 读者：前后端 / 测试 ｜ 上游：SRS-01、ADD-05 ｜ 下游：DD-08、DD-09、QA-15
 > 定位：前后端**唯一契约来源**。改接口不改本文视为缺陷；e2e 用例以本文为准。
-> 数据来源：2026-10-25 从 `server/src/*/*.controller.ts` 全量提取（**20 个 controller / 70 个处理器**），与代码冲突时以代码为准并回写本文。
+> 阅读约定：**正文陈述当前契约与规范**；版本变更、决策来源与演进沿革一律见**附录 C**，变更记录见文末。各模块关键流程保留在正文。
+> 数据来源：按 `server/src/*/*.controller.ts` 全量核对，当前 **26 个 controller / 126 个处理器**（2026-12-24），与代码冲突时以代码为准并回写本文。
 
 ---
 
@@ -15,13 +16,15 @@
 | 全局前缀 | 后端 `app.setGlobalPrefix('api')` ⇒ **所有路径必须 `/api/xxx`**。⚠️ 历史上 `src/services/memory.ts` 整份漏写前缀导致 404，新增 service 必须自查 |
 | 端口 | `-p` > `PORT` > `SERVER_PORT` > 3000；当前本机 3001，唤醒服务 3002 |
 | Content-Type | JSON（上传除外，见第 6 章）；请求体上限 50MB（大图 base64 需要） |
-| CORS | `origin: true`，`credentials: true`，暴露 `X-User-Id` |
-| 请求头 | `X-Auth-Token`（**唯一被采信的业务身份**，HMAC 验签）；`X-Device-Id` / `X-Open-Id` **仅在引导路由**用于换取第一张令牌，其余路由传了也一律 401 |
+| CORS | `origin: true`，`credentials: true`，暴露 `X-User-Id` 与 `X-Auth-Token`（H5 扫码登录令牌续签所需） |
+| 请求头 | `X-Auth-Token`（**唯一被采信的业务身份**，HMAC 验签）；`X-Device-Id` / `X-Open-Id` **仅在引导路由**用于换取第一张令牌，其余路由传了也一律 401。前端首发前必 `tokenForRequest()`；401 无条件清牌＋`ensureAuthToken(true)`；正式号一律 `silentRelogin()`（⛔ 换匿名牌） |
 | 响应头 | `X-User-Id`（服务端回写）、`X-Auth-Token`（每次响应滑动续签） |
 | 时间格式 | ISO 8601（UTC，如 `2026-10-24T15:27:15.032Z`） |
 | 空值 | 未设置的文本字段返回 `null`；数组默认 `[]`；布尔不省略 |
-| 分页默认 | `page` 从 1 起，默认 1；`page_size` 默认 20（后端上限 100） |
-| POST 状态码 | 全局拦截器把 201 统一改为 200（前端只认 200） |
+| 分页默认 | `page` 从 1 起，默认 1；`page_size` 默认 20（后端上限 100）；首页最近题目 `INBOX_PAGE_SIZE=20` |
+| 排序稳定性 | 列表排序须补 `.order('id', { ascending: false })` 作稳定次序；416 / `PGRST103` 回查返 `{rows:[], total}`（D-271） |
+| POST 状态码 | 全局拦截器把 201 统一改为 200（前端只认 200）；长任务走 202 + 轮询 |
+| 长请求硬顶 | 小程序 `Network.request` 必显式 `timeout ≤55s`（60s 硬顶，D-198/199）；`auto`＋`enhance+x2` 走 `POST /api/jobs`（判据 `shouldUseImageJob()`） |
 
 ---
 
@@ -118,7 +121,8 @@
 
 | 方法 | 路径 | 用途 | 入参 | 身份 |
 |---|---|---|---|---|
-| POST | `/api/auth/login` | 微信登录 | `code`(必)、`anonymous_id?`、`nickname?`、`avatar_url?`；另取 `X-Device-Id` → `{user, migrated, auth_token}` | 否 |
+| POST | `/api/auth/login` | 微信登录 | `code`(必)、`anonymous_id?`、`nickname?`、`avatar_url?`；另取 `X-Device-Id` → `{user, migrated, auth_token}`；经 `auth/subject-merge.ts` 处理同名学科唯一键冲突（D-230） | 否 |
+| POST | `/api/auth/anonymous` | 引导匿名身份并签发令牌 | `X-Device-Id` → `{user, auth_token}` | 否 |
 | GET | `/api/auth/me` | 当前用户资料 | — | 需 |
 | PATCH | `/api/auth/profile` | 改昵称/头像 | `nickname?`、`avatar_url?` | 需 |
 | POST | `/api/auth/logout` | 登出（服务端无状态） | — | 否 |
@@ -143,6 +147,13 @@
 | GET | `/api/timeline/overview` | 概览 + recent | — | 需 |
 | POST | `/api/timeline` | 新建条目 | `CreateTimelineDto`（kind/title/file_key/thumb_key/content/tags/subject_id/**grade**…） | 需 |
 | POST | `/api/timeline/batch` | 批量新建 | `{items: CreateTimelineDto[]}`（空 → 400；`grade` 缺省的条目整批只查一次用户年级） | 需 |
+| GET | `/api/timeline/review/summary` | 复习汇总（须声明在 `:id` 之前） | — | 需 |
+| GET | `/api/timeline/review/paused` | 暂停复习列表（须在 `:id` 之前） | — | 需 |
+| POST | `/api/timeline/review/paused` | 暂停复习 | — | 需 |
+| DELETE | `/api/timeline/review/paused` | 取消暂停 | — | 需 |
+| GET | `/api/timeline/review/stages` | 复习阶段表 | — | 需 |
+| PUT | `/api/timeline/review/stages` | 更新复习阶段 | — | 需 |
+| GET | `/api/timeline/:id/ocr-text` | 条目的 OCR 文本（须在 `:id` 之前） | — | 需 |
 | POST | `/api/timeline/review-book` | 加入复习本 | `{ids}` | 需 |
 | DELETE | `/api/timeline/review-book` | 移出复习本 | `{ids}` | 需 |
 | POST | `/api/timeline/:id/similar` | 相似/变式题推荐 | `{limit?}`（钳制 1~20，默认 5） | 需 |
@@ -170,8 +181,18 @@
 | POST | `/api/library` | 新建条目 | `name`、`file_key`、`thumb_key?`、`subject_id?`、`mime_type?`、`width/height?`、`size_bytes?`、`file_hash?`、`source?`、`tags?`、**`grade?`** | 需 |
 | PATCH | `/api/library/:id` | 改名 / 归属学科 / 改年级 | `{name?, subject_id?, grade?}`（`subject_id=null` = 未分类；`grade=null` = 取消标注；传 id 时校验属于本人，否则 400） | 需 |
 | POST | `/api/library/index-text` | 补抽存量资料的正文（迁移 0023 之前入库的 `text_status` 全是 `pending`） | `{force?: boolean, limit?: number}`（默认只补 pending，一次 ≤200） | 需 |
+| POST | `/api/library/:id/index-text` | 单条补抽正文 | — | 需 |
+| POST | `/api/library/:id/ocr-reviewed` | 提交人工校对后的 OCR 结果 | — | 需 |
+| POST | `/api/library/source` | 登记母卷来源（图片编辑器 / 首页·学科页「另存母卷」，D-300 后自动分题不再调用） | `archive_to=source` | 需 |
+| POST | `/api/library/combine-images` | 多图合成为 PDF/Word 归档 | — | 需 |
+| POST | `/api/library/edit-pdf` | 编辑内容页 PDF（含 `op='arrange'` 页面管理，D-301） | `op`、`pages?`、新图 ≤20 | 需 |
+| POST | `/api/library/batch-preview` | 批量编辑预设预览 | — | 需 |
+| POST | `/api/library/pdf-page-thumbs` | PDF 页面缩略图（只读单次 ≤10） | — | 需 |
+| POST | `/api/library/docx-structure` | 解析 Word 结构 | — | 需 |
+| POST | `/api/library/edit-docx` | Word 保真改写 | — | 需 |
+| POST | `/api/library/docx-image-pages` | Word 图片页列表 | — | 需 |
 | POST | `/api/library/batch-delete` | 批量删除 | `{ids}` | 需 |
-| DELETE | `/api/library/:id` | 删除（软删） | — | 需 |
+| DELETE | `/api/library/:id` | 删除（物理删除，D-156） | — | 需 |
 
 ### 5.6 upload
 
@@ -191,7 +212,9 @@
 | POST | `/api/image/wrongq` | 错题区域粗框（VLM + 红笔证据） | `ProcessImageDto` | 需 |
 | POST | `/api/image/extract-wrong` | 错题切块 + 逐块 OCR | `image_url`、`answer_image_keys?` | 需 |
 | POST | `/api/image/extract-wrong-recrop` | 改框重切重识 | `image_url`、`box`、`system_box?`、`question_label?`、`answer_content?`、`answer_image_keys?` | 需 |
-| POST | `/api/image/ocr-page` | 全页 OCR（摆正 + 阅读序，不切块） | `image_url`、`mode?`(precise\|fast)、`rectify?` | 需 |
+| POST | `/api/image/crop-box` | 按框裁图（题答同传 / 整卷识别裁切） | `image_url`、`box` | 需 |
+| POST | `/api/image/ocr-page` | 全页 OCR（摆正 + 阅读序，不切块；默认 `rectify=true`，`curved:false` 只跳自研曲面不跳 UVDoc） | `image_url`、`mode?`(precise\|fast)、`rectify?` | 需 |
+| POST | `/api/image/ocr-warmup` | OCR 侧车预热 | — | 需 |
 
 ### 5.8 documents / document / pdf
 
@@ -208,11 +231,12 @@
 
 | 方法 | 路径 | 用途 | 入参 | 身份 |
 |---|---|---|---|---|
-| POST | `/api/ocr/recognize-exam` | 整卷识别 | `subject_id`、`image_keys[]` | 否 |
+| POST | `/api/ocr/recognize-exam` | 整卷识别（回填来源图 key：`question_image_keys` 随文字入库，D-278；草稿 `figure_mode:none`） | `subject_id`、`image_keys[]` | 否 |
 | POST | `/api/ocr/recognize-exam-url` | 整卷识别（URL 版） | `subject_id`、`urls[]` | 否 |
 | POST | `/api/ocr/recognize-pair` | 题答同传识别 | `question_image_keys[]`、`answer_image_keys[]`（答案 keys 原样回传） | 否 |
 | POST | `/api/ocr/recognize-doc` | 文档识别 | `file_url` | 否 |
-| POST | `/api/ocr/export-docx` | 识别结果导出 Word | `items[]`、`title?`（空 → 400） | 需 |
+| POST | `/api/ocr/doc-pages` | 整卷文档逐页识别 | `file_url` | 否 |
+| POST | `/api/ocr/export-docx` | 识别结果导出 Word（`latexToReadable` 可读化 + 同题多图并排，D-269/272） | `items[]`、`title?`（空 → 400） | 需 |
 
 ### 5.10 search / answer-search
 
@@ -326,6 +350,38 @@
 
 > ⚠️ **服务端只给 `grade_rollover` 建议，绝不自动改写 `users.grade`**：留级/跳级/休学/复读都不适用，静默改用户数据不可逆（`P-005` 决策 7；`GK-SRS-20a M11` 只允许引导性展示）。
 
+### 5.16 jobs（异步长任务 · 0020）
+| 方法 | 路径 | 用途 | 入参 | 身份 |
+|---|---|---|---|---|
+| POST | `/api/jobs` | 提交长任务（`auto`＋`enhance+x2` 等 >60s 走异步，判据 `shouldUseImageJob()`） | 任务类型与参数 | 需 |
+| GET | `/api/jobs` | 任务列表 | — | 需 |
+| GET | `/api/jobs/:id` | 轮询任务状态与结果 | — | 需 |
+| DELETE | `/api/jobs/:id` | 取消/删除任务 | — | 需 |
+
+> 任务只在内存跑，重启即 failed；前端 `Network.request` 必显式 `timeout ≤55s`（60s 硬顶，D-198/199）。
+
+### 5.17 library/folders 与 document-folders（文件夹树 · 0033 / 0037）
+| 方法 | 路径 | 用途 | 身份 |
+|---|---|---|---|
+| GET / POST | `/api/library/folders` | 资料库文件夹树列表 / 新建 | 需 |
+| PATCH / DELETE | `/api/library/folders/:id` | 改名·移动 / 删除 | 需 |
+| GET / POST | `/api/document-folders` | 我的文档文件夹树列表 / 新建 | 需 |
+| PATCH / DELETE | `/api/document-folders/:id` | 改名·移动 / 删除 | 需 |
+| PATCH | `/api/document-folders/docs/:docId` | 改生成文档的归属文件夹 | 需 |
+
+> ⚠️ 路由声明顺序：`library/folders` 与 `document-folders` 的多段路径须在单段 `:id` 之前，否则被 `:id` 吞掉。共享核心 `FolderServiceCore`（D-312）；我的文档与资料库共用 `folder-tree.ts` / `folder-picker-sheet.tsx`（D-274）。
+
+### 5.18 account / curriculum
+| 方法 | 路径 | 用途 | 身份 |
+|---|---|---|---|
+| DELETE | `/api/account` | 账号级删除（`users` 级联删全部业务行，须先 release 引用） | 需 |
+| GET | `/api/curriculum/topics` | 课程主题字典 | 需 |
+
+### 5.19 接口侧近期纪律（D-230 / D-278 / D-316）
+- **登录 `subjects` 唯一键冲突（D-230）**：`POST /api/auth/login` 与 `POST /api/auth/qr-login/authorize` 共用 `auth/subject-merge.ts` 解决 `UNIQUE(user_id,name)` 撞键，先改挂引用再删行、在其它表之前执行。
+- **整卷识别图片随文字入库（D-278）**：`/api/ocr/recognize-exam` 的 `items[].question_image_keys` 必回填来源图 key（上传不带 `purpose` ⇒ 持久化、⛔ `temp`），否则详情页「从题面图裁图」报无题面图。
+- **面客功能名统一「题答同传」**（D-316）：后端错误文案与全站一致，⛔ 不得回退为旧称。
+
 ---
 
 ## 6. 文件上传协议
@@ -410,6 +466,12 @@
 | `sendChatMessage` / `getChatMessages` | `/api/chat/message`、`/api/chat/messages` | — |
 | 通用对话（`services/chat.ts`） | `POST /api/chat` | — |
 | `openStorageFile`（`services/net.ts`） | `/api/storage/files/{fileKey}` | 读 |
+| `submitImageJob` / `pollJob` | `/api/jobs*` | —（60s 硬顶异步） |
+| `getLibraryFolders` / `createLibraryFolder` 等 | `/api/library/folders*` | `lib` |
+| `getDocumentFolders` / `createDocumentFolder` 等 | `/api/document-folders*` | `doc` |
+| `editPdfFile` / `getDocxStructure` / `editDocxFile` | `/api/library/edit-pdf`、`/docx-structure`、`/edit-docx` | `lib` |
+| `deleteAccount` | `DELETE /api/account` | 清全缓存 |
+| `getCurriculumTopics` | `GET /api/curriculum/topics` | 读 |
 
 **已定义但前端未调用**：`/api/questions*`、`/api/materials*`（v3 遗留，见 5.14）；`/api/auth/qr-login/*`（仅 H5 扫码落地页调用）。
 
@@ -436,10 +498,25 @@
 
 ---
 
-## 变更记录
+## 附录 C · 历史沿革与决策来源索引
+
+> 正文陈述当前接口契约；本附录集中登记版本变更与决策来源，全文见 `docs/design/method/decision-log.md`。
+
+### C.1 版本沿革
+- **v1.0（2026-10-25）**：按当时代码全量提取 20 controller / 70 处理器；标注 `mode` 走 body、身份缺失表现为 500 等实测坑；第 8 章 `/api/v2` 标「已决策未实施」。
+- **v1.1（2026-11-04）**：补 `settings` 整节（5.15）与 `grade` 检索五条不拦截规则（`P-005` / `D-008`）。
+- **v1.2（2026-12-24，本次）**：按当前实现回写规模至 26 controller / 126 处理器；§1 补 CORS 暴露 `X-Auth-Token`、60s 硬顶与 202 异步、稳定排序；§5.2/5.4/5.5/5.7/5.9 补新增端点；新增 §5.16~5.19（jobs / 文件夹树 / account / curriculum / 接口纪律 D-230/D-278/D-316）；§9 补前端调用对照；新增本附录收敛历史沿革。
+
+### C.2 决策来源索引
+D-198/199（60s 硬顶 + `/api/jobs`）、D-230（`subject-merge.ts`）、D-271（稳定排序 + 416 收敛）、D-278（整卷识别图片随文字入库）、D-300/301（母卷随分题、PDF 页面管理）、D-312/314（文件夹服务收口）、D-316（题答同传更名）。
+
+---
+
+## 变更记录（历史沿革）
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
 | v0.0 | 2026-10-23 | 建立提纲（待审） |
 | v1.0 | 2026-10-25 | 全章正文落地：按 2026-10-25 代码全量提取 **20 controller / 70 处理器**端点表、统一信封与错误码表、鉴权链路、上传 purpose 语义表、分页筛选规范、前端调用对照表、变更流程；标注 `mode` 必须走 body、身份缺失表现为 500 等实测坑；第 8 章 `/api/v2` 标注为「已决策未实施」 |
 | v1.1 | 2026-11-04 | **补 `settings` 整节（5.15）** —— 原文档根本没有 settings 端点表，`GET /api/settings`、`PUT /api/settings/ai` 长期漏记；同时新增 `PUT /api/settings/grade` 与 `grade` / `grade_label` / `grade_rollover` 三个响应字段。**年级检索（`P-005` / `D-008`）**：5.4 timeline 补 `grade` 入参与五条不拦截规则（不传不筛 / 本年级有命中不扩散 / 0 命中 ±1→±2 / NULL 永远可见 / 计数失败按 0 处理），5.5 library 补 `grade` 入参与创建快照、PATCH 可改；7 章筛选表补 `grade` 行，写明「空 = 不筛，不是 0」 |
+| v1.2 | 2026-12-24 | 按当前实现回写：规模 20/70→**26 controller / 126 处理器**；§1 补 CORS 暴露 `X-Auth-Token`、60s 硬顶与 202 异步、稳定排序；§5.2/5.4/5.5/5.7/5.9 补新增端点；新增 §5.16~5.19（jobs / 文件夹树 / account / curriculum / 接口纪律 D-230/D-278/D-316）；§9 补前端调用对照；新增附录 C 收敛历史沿革，正文加阅读约定 |

@@ -1,8 +1,9 @@
 # GK-DD-08 前端详细设计
 
-> 编号：GK-DD-08 ｜ 版本：v1.2 ｜ 日期：2026-11-04 ｜ 状态：**正文完成**
+> 编号：GK-DD-08 ｜ 版本：v1.3 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
 > 读者：前端 ｜ 上游：SRS-01、SRS-02、ADD-06 ｜ 下游：QA-15
 > 定位：Taro 前端的结构说明 + **坑位地图**。缓存与性能细节引用 DD-13，接口契约引用 ADD-06，此处不重复。
+> 阅读约定：**正文陈述当前前端结构与规范**；版本变更、决策来源与演进沿革一律见**附录 C**，变更记录见文末。各模块关键流程保留在正文。
 
 ---
 
@@ -30,7 +31,7 @@
 | 构建 | `pnpm build:weapp`（约 30s）= `node scripts/gen-build-meta.mjs && pnpm exec taro build --type weapp` |
 | 产物 | 仓库自己的 `dist/`；`project.config.json` 的 `miniprogramRoot` 指向 `./dist` |
 | 图标库 | `lucide-react-taro` |
-| UI 基础件 | `components/ui/`（shadcn 风格，49 个） |
+| UI 基础件 | `components/ui/`（shadcn 风格，**54 个**） |
 
 ### 2.1 ⚠️ commit ≠ 发货（交付前必做）
 
@@ -57,8 +58,8 @@ pnpm build:weapp  →  开发者工具重新编译  →  真机调试「重新�
 
 ```
 src/
-├── pages/          页面（10 个目录，13 个页面路径）
-├── components/     业务组件 21 个 + ui/ 基础件 49 个
+├── pages/          页面（15 个页面路径，4 Tab：首页 / 复习本 / 资料库 / 记忆）
+├── components/     业务组件 37 个 + ui/ 基础件 54 个
 ├── services/       api / auth / cache / chat / memory / net / types / wake
 ├── utils/          answer-merge / latex / privacy / url / use-caret
 ├── lib/            hooks/ measure / platform / theme / use-selection / utils
@@ -79,37 +80,39 @@ src/
 | `services/` | 网络与身份，**唯一的后端出入口** | UI 逻辑 |
 | `utils/` | 纯函数（无 React、无网络） | 有副作用的东西 |
 | `lib/` | React hooks 与主题等运行时设施 | 纯函数（放 `utils/`） |
-| `assets/` | **仅 TabBar 图标**（8 个 PNG） | 任何内容图片 |
+| `assets/` | **仅 TabBar 图标（8 个 PNG）与新手帮助配图**（`assets/help/flow-*.png` 3 张，D-277） | 任何内容图片 |
 
 ---
 
 ## 4. 页面清单
 
-TabBar 四项：首页 / 复习本 / 文档 / 记忆。
+TabBar 四项：首页 / 复习本 / 资料库 / 记忆（`selectedColor: '#0B7A55'`）。共 **15 个页面路径**。
 
 | 页面 | 路径 | TabBar | 职责 | 入参 | 离开/返回行为 |
 |---|---|---|---|---|---|
-| **index** | `pages/index/index` | ✅ 首页 | 统一收件箱（最近题目）：筛选、搜索、加复习本、删除、跳详情 | — | 从详情返回**按 id 锚回**原位 |
-| **subject** | `pages/subject/index` | ✅ 复习本 | 顶部两视图：**科目**（复习本列表 + 学科管理 + 合成 PDF/Word 四选弹层）／**导出资料**（导出物列表、按 Word/PDF 筛选、打开、改名、批量删除）。两视图各持一套 `useSelection` | — | 同上 |
-| **summary** | `pages/summary/index` | — 二级页（复习本「科目」视图顶部「汇总生成」进入） | **只做汇总生成**：时间段 × 学科 × 是否含已掌握 → 预览成卷 → 导出练习卷／答疑版（2026-11-04 起导出物列表已搬到 `subject`） | — | 筛选条件变化自动重新生成 |
+| **index** | `pages/index/index` | ✅ 首页 | 统一收件箱（最近题目）：筛选、搜索、加复习本、删除、跳详情；首页最近题目分页 `INBOX_PAGE_SIZE=20` / `loadMoreInbox` / `pages` 保住已翻页数 / `onScrollToLower` + 底部可点（D-268） | — | 从详情返回**按 id 锚回**原位（`inboxRef` 收敛 total，D-271） |
+| **subject** | `pages/subject/index` | ✅ 复习本 | 顶部两视图：**科目**（复习本列表 + 学科管理 + 合成 PDF/Word 四选弹层）／**导出资料**（导出物列表、按 Word/PDF 筛选、打开、改名、批量删除）。两视图各持一套 `useSelection`；`range=auto` 锚点 `reviewCtxKey(subjectId,kw,tag,due)`（D-268） | — | 同上 |
+| **summary** | `pages/summary/index` | — 二级页（复习本「科目」视图顶部「汇总生成」进入） | **只做汇总生成**：时间段 × 学科 × 是否含已掌握 → 预览成卷 → 导出练习卷／答疑版；`manualIds` 手动导出、`previewSeqRef` 守卫（D-271）；默认文字+内嵌切图（D-270）、同题多图并排（D-272） | — | 筛选条件变化自动重新生成 |
 | **memory** | `pages/memory/index` | ✅ 记忆 | 成长记忆列表（分类/时间筛选） | — | 同上 |
-| **detail** | `pages/detail/index` | — | 题目详情：题干/答案/解析编辑、图片管理、错因、AI 讲解 | `id` | 返回时写 `restoreItemIdRef` |
-| **recognize** | `pages/recognize/index` | — | **错题提取主流程**（三种模式：整卷 / 分栏 / 文档） | — | 最大页面（2080 行） |
-| **library** | `pages/library/index` | — | 资料库：上传/导入文档、选取作为答案附件 | — | — |
-| **chat** | `pages/chat/index` | — | AI 对话（提问、追问） | — | — |
-| **chat/admin** | `pages/chat/admin` | — | 知识库管理（受 `requireAdmin` 保护） | — | — |
+| **library** | `pages/library/index` | ✅ 资料库 | 资料库：上传/导入文档、文件夹树（面包屑+子文件夹+目录抽屉）、标题搜索、批量移动/命名/删除（D-274）、选取作为答案附件 | — | — |
+| **detail** | `pages/detail/index` | — | 题目详情：题干/答案/解析编辑、图片管理、错因、AI 讲解、母卷（原卷）核对入口（D-300） | `id` | 返回时写 `restoreItemIdRef` |
+| **recognize** | `pages/recognize/index` | — | **录入主流程**（四模式：快速录入 / 自动分题 / 题答同传 / 导入文档；面客统一「题答同传」，D-316；定位即标注 D-315；根 `ScrollView#recognize-scroll` 高度 `calc(100% - 1px)` 与 `FramedInput` 自绘占位 D-317/318） | — | 最大页面 |
+| **guide** | `pages/guide/index` | — | 新手帮助（11 主题任务卡 / 合法 `?topic=` / 搜索 3 推荐 / 图文 `HELP_FIGURES`，D-273/276/277） | `?topic?` | 「去这里」tab 走 `switchTab` 不带 query |
+| **doc-editor** | `pages/doc-editor/index` | — | 资料文件内容编辑（PDF 页面管理：缩略图/调序/增删页，D-301；Word 保真改写） | `id` | — |
+| **privacy** / **agreement** | `pages/privacy/index`、`pages/agreement/index` | — | 隐私政策 / 用户协议（上线验收要求，配合 `guardPolicy`+`guardPrivacy` 串行） | — | — |
 | **memory/detail** | `pages/memory/detail` | — | 记忆详情 | `id` | — |
 | **memory/edit** | `pages/memory/edit` | — | 记忆编辑（正文 + 媒体） | `id?` | — |
-| **profile** | `pages/profile/index` | — | 账户：登录/登出、身份信息、配额、清空缓存 | — | — |
+| **profile** | `pages/profile/index` | — | 账户：登录/登出、身份信息、年级设置、配额、清空缓存 | — | — |
 | **scan-login** | `pages/scan-login/index` | — | H5 扫码登录的手机端落地页（授权） | `token` | — |
 
-⚠️ `recognize` 未挂在 TabBar，从首页「+」进入——这是刻意设计：错题提取是**重流程**，不该占一个常驻入口。
+⚠️ `recognize` 未挂在 TabBar，从首页「+」进入——这是刻意设计：录入是**重流程**，不该占一个常驻入口。
+⚠️ 智能客服 `pages/chat/index` 与知识库管理 `pages/chat/admin` 已于 2026-11-14（D-058）连同源码删除，个人主体下 AI 助手对用户不可用，⛔ 不要再注册回来。
 
 ---
 
 ## 5. 组件清单
 
-### 5.1 业务组件（21 个）
+### 5.1 业务组件（37 个；下表列核心 22 个，其余为共享弹层/看板/文件夹/帮助等收口组件）
 
 | 组件 | 用途 | 复用页 | 行数 |
 |---|---|---|---|
@@ -135,6 +138,11 @@ TabBar 四项：首页 / 复习本 / 文档 / 记忆。
 | `memory-card` | 记忆卡片 | memory | 175 |
 | `qr-login-modal` | 扫码登录弹窗（H5 侧） | — | 179 |
 | `question-card` | 题目卡片（**转发壳**，实际逻辑在 review-item-card） | index | 12 |
+| `framed-input` | 通用带框输入框（`ui/input` 样式适配层；自绘占位、显式几何、`alwaysEmbed` 仅 iOS；D-307/315/316/317/318） | 识别页 / 筛选头 / 重命名弹窗等 | — |
+| `bottom-sheet` / `modal-dialog` | 共享弹层壳（D-308/314） | 全局 | — |
+| `folder-picker-sheet` / `action-sheet` | 资料库与我的文档共享文件夹选择与页内菜单（D-274） | library / subject | — |
+| `help-entry` / `inline-help-link` | 帮助入口与空态引导链接（D-273/275/276） | 6 页页头 + 空态 | — |
+| `page-sort-manager` | PDF 页面管理全屏组件（3 列缩略图/拖动调序/增删页，D-301） | doc-editor | — |
 
 ### 5.2 三个必须展开的重点
 
@@ -358,23 +366,32 @@ useEffect(() => {
 
 显式 `timeout: 30000`；失败兜底复制链接到剪贴板（比干等 60s 体验好，也便于诊断）。
 
-### 12.7 其它
+### 12.7 ⚠️ Android 原生 input 在整屏 ScrollView 内错位与占位重影（D-317 / D-318）
+- **根因**：`always-embed` 微信官方「仅在 iOS 下生效」，华为 ALT-AL10 / Android 12 无效。Android 真因＝原生 input 位于占满整屏高度的 ScrollView 内，内部滚动（`kb.reveal` 写 `scrollTop`）时主文字层与占位图层坐标错位、飘出框外；`placeholder` 属独立系统图层，滚动后旧坐标残影不清。
+- **处置**：① 识别页根 `<ScrollView id="recognize-scroll">` 去 `h-full`，改 `style={{ height: 'calc(100% - 1px)' }}`（⛔ 改回 100%/100vh/h-full）；② `FramedInput` **不向原生 Input 传 `placeholder`/`placeholderClass`**，改 WebView 层自绘占位（`!value && placeholder`、`position:relative` 外层 + `absolute pointer-events-none` 容器，`left/right: paddingX+1`、`top:1`、`height/lineHeight: innerHeight`、`text-muted-foreground`、单行省略）；③ 保留 D-316 内层显式几何（`innerHeight = height - 2`）与可选 `alwaysEmbed`（仅 iOS 同层）。调用方占位文案全部保留，`ui/input` 未改。
+
+### 12.8 ⚠️ 60s 硬顶与图片量取 / 像素单一真源（D-198/199/200/229/231~234）
+- **60s 硬顶**：`Network.request` 必显式 `timeout ≤55s`；`auto`＋`enhance+x2` 走 `POST /api/jobs`（单一判据 `shouldUseImageJob()`）；⛔ 全局关 OCR／拆 x2 守门。
+- **图片量取**：`getImageInfo` 对 WebP `fail invalid` ⇒ 唯一 `lib/image-measure.ts`（⛔ 裸调／按扩展名猜；失败先 `hideLoadingSafe()`）。几何不吃 1280 预压；`sr_scale` 缺省 1；`conformSize` 只缩不放；仅高清扩展才 `displayMaxEdge=2400`；⛔ `key` 指 `original`。
+- **像素单一真源**：`shared/preset-pixels.ts` 唯一 + `sync-preset-pixels.mjs` 生成副本（`preset:check` 阻断）；⛔ 在 `image-editor.tsx` 再写一套；黑白＝高对比灰阶，⛔ 硬二值化。
+
+### 12.9 其它
 
 | 坑 | 处置 |
 |---|---|
 | 域名校验 | 生产必须在 mp 后台配 request 合法域名；`urlCheck:false` **仅开发** |
 | ⚠️ 开发版豁免 ≠ 体验版豁免 | 三个断层（打包裁图标 / 隐私未声明 / 密钥）**首次真点「上传」时才集中爆发**，见 QA-16 第 4、7 章 |
 | `packOptions.ignore` 不得忽略 `./assets` | TabBar 图标在 `dist/assets/tabbar/`；**只在上传/预览生效、编译无感** ⇒ 本地看不出来 |
-| 包体积 | 主包 < 2MB；图片一律走对象存储，本地只留 TabBar 8 个 PNG |
-| 真机与模拟器差异 | 后端域名 `PROJECT_DOMAIN=http://192.168.3.242:3001`（IP 变要改）；需同 Wi-Fi + 防火墙放行 3001 |
-| 基础库 | libVersion **3.17.4 无需升级**（实证 3.14.0/2026-01、3.15.1/2026-03、3.16.0/2026-05），只做回归 |
+| 包体积 | 主包 < 2MB；图片一律走对象存储，本地只留 TabBar 8 个 PNG 与帮助配图 3 张（独立 `dist/assets/help/*.png`，`imageUrlLoaderOption` limit:0） |
+| 真机与模拟器差异 | 后端域名 `PROJECT_DOMAIN`（缺省 `http://127.0.0.1:3001`）；真机调试为同机 L3 或局域网后端，需同 Wi-Fi + 防火墙放行；`STORAGE_PUBLIC_BASE_URL=https://deep-root.cn`，`:8080` 是 Caddy，真健康打 `:3000/api/health` |
+| 基础库 | 真机实测微信 8.0.81 / 基础库 3.18.3（1094，华为 ALT-AL10 / HarmonyOS 31）；只做回归 |
 | `src/` 下禁用 `process.env` | lint 规则 `no-restricted-syntax`；跨平台判断用 API 存在性检测（`lib/platform.ts`） |
 
 ---
 
 ## 13. 性能与包体积
 
-- **主包限制 2MB**，当前 918 KB（2026-10-26）；
+- **主包限制 2MB**，当前约 1.57 MB（2026-12-24，含 3 张新手帮助配图 230 KB）；
 - **图片资源一律走对象存储**，本地 `assets/` 只有 TabBar 图标 8 个 PNG；
 - 长列表分页 + `ScrollView`；列表图片用 `thumb_key`（WebP ≤400 宽）；
 - 首屏走 SWR（0 网络等待）；
@@ -409,7 +426,32 @@ useEffect(() => {
 
 ---
 
-## 变更记录
+## 附录 C · 历史沿革与决策来源索引
+
+> 正文陈述当前前端结构与坑位规范；本附录集中登记版本变更、决策来源与演进沿革，决策全文见 `docs/design/method/decision-log.md`。
+
+### C.1 版本沿革
+- **v1.0（2026-10-27）**：正文完成，13 个页面 / 21 业务组件 / 49 ui，确立「commit ≠ 发货」与滚动位置两套机制。
+- **v1.1（2026-11-04）**：`pages/subject` 改双视图、`pages/summary` 收窄为纯汇总生成页。
+- **v1.2（2026-11-04）**：新增第 14 章年级筛选与升学提示（`P-005` / `D-008`）。
+- **v1.3（2026-12-24，本次）**：按当前实现回写 4 Tab / 15 页面、37 业务组件 / 54 ui、录入四模式与题答同传、新手帮助与文件编辑、共享弹层/看板/文件夹收口、Android input 坑位与 60s 硬顶、像素与图片量取真源；新增附录 C 收敛历史沿革。
+
+### C.2 近期决策来源索引（D-198 ~ D-318，节选与本前端层相关者）
+| 决策 | 内容 | 落地位置 |
+|---|---|---|
+| D-198/199 | 60s 硬顶、`/api/jobs` 异步判据 `shouldUseImageJob()` | §12.8 / ADD-06 §5.16 |
+| D-200/229/231~234 | 像素单一真源 `preset-pixels.ts`、图片量取 `image-measure.ts`、几何/贴边/锐化与 adaptive | §11 / §12.8 |
+| D-226~228 | 输入框一条路：⛔ iOS 特判、框高只由内容决定、`reveal(measureSelector)`、`flushSync()` | §12.4 / §12.7 |
+| D-268/271/272 | 首页最近题目分页、复习本锚点、稳定排序、同题多图并排 | §4 / §5.1 |
+| D-273~277 | 新手帮助 P1–P3（11 主题 / 图文 / 新手上路状态机 / 说明书同步） | §4 `guide` / §5.1 |
+| D-274/275 | 我的文档对齐资料库、帮助入口并入 6 页页头 | §4 `library` / §5.1 |
+| D-301 | 编辑内容页 PDF 页面管理（`page-sort-manager`） | §4 `doc-editor` / §5.1 |
+| D-308~314 | 弹层壳、列表、选图、看板、文件夹、几何工具与 `callApi` 共享收口 | §5.1 |
+| D-315~318 | 定位即标注、题答同传更名、Android 根 ScrollView `calc(100% - 1px)`、自绘占位 | §4 `recognize` / §5.1 / §12.7 |
+
+---
+
+## 变更记录（历史沿革）
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
@@ -417,3 +459,4 @@ useEffect(() => {
 | v1.0 | 2026-10-27 | **正文完成**：技术栈与「commit ≠ 发货」验证两步、目录结构与准入条件、13 个页面清单（TabBar 归属与返回行为）、21 个业务组件清单与三个重点展开、状态管理与单向数据流、服务层逐文件职责与上传要点、滚动位置两套机制、公式自研与三个易错点、图片保存分流、平台坑位 7 条 + 其它 6 条 |
 | v1.1 | 2026-11-04 | **`pages/subject` 改为双视图**（科目 / 导出资料），`pages/summary` 收窄为纯汇总生成页。记录两条实现要点：① 两视图**各持一套 `useSelection`**（共用会把「已选 N 道题」带进资料列表，删除时对象与计数对不上）；② 固定顶栏高度**运行时实测**（`#gk-topbar` boundingClientRect）而非写死——标签行只在 `tagPool` 非空时渲染、两视图头高度不同，实测同一份代码两次量到 189 与 237 两个值 |
 | v1.2 | 2026-11-04 | **新增第 14 章「年级筛选与升学提示」（`P-005` / `D-008`）**：三个参与页面与各自职责（profile 唯一写入口 / index / library），显式列出**复习本、成长记忆、识别页都不传 grade**（到期复习不能被年级筛掉）；六条实现要点（缓存 key 必带 grade、先对齐年级再拉列表、必须带回退开关、扩散打年级徽章、提示是引导不是门槛、settings 失败降级为全量）；常量双份 + M26 断言守一致性；说明为何详情页不开放改年级入口 |
+| v1.3 | 2026-12-24 | 按当前实现回写：4 Tab / 15 页面、37 业务组件 / 54 ui、录入四模式与题答同传、新手帮助 `guide` 与 `doc-editor`、删除客服与知识库页；§4/§5 补分页、母卷、PDF 页面管理、共享弹层/文件夹/帮助组件；§12 新增 12.7 Android input 错位与自绘占位、12.8 60s 硬顶与图片/像素真源，§12.9/§13 更新过时数字；新增附录 C 收敛历史沿革，正文加阅读约定 |

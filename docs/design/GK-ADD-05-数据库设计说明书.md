@@ -1,15 +1,17 @@
 # GK-ADD-05 数据库设计说明书
 
-> 编号：GK-ADD-05 ｜ 版本：v1.3 ｜ 日期：2026-11-04 ｜ 状态：**正文完成**
+> 编号：GK-ADD-05 ｜ 版本：v1.5 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
 > 读者：后端 / 运维 ｜ 上游：SRS-01、ADD-04 ｜ 下游：DD-09、DD-10、DD-11、DD-12、DD-14、QA-16
 > 定位：数据层权威说明，含数据字典（原 SRS-03 的数据字典部分并入第 4 章）。
-> 🔴 **现状校准（2026-12-12，生产 `42.192.36.120` 实测）**：生产 public schema 共 **29 张表**
-> = 业务表 **28 张** + 迁移记录表 `schema_migrations` 1 张（迁移 44 条，与 `migrations/*.sql` 44 个文件一致）。
-> 本文 v1.3 登记 **18 张**（含 1 张已废弃的 `health_check`），另有 **10 张本文尚未建字典**：
+> 阅读约定：**正文只陈述当前数据与规范**；版本变更、决策来源与演进沿革一律见**附录 C**（迁移逐条清单见 §10.1、变更记录见文末）。各模块关键流程保留在正文。
+> 🔴 **现状校准（2026-12-23，生产 `42.192.36.120` 实测）**：生产 public schema 共 **30 张表**
+> = 业务表 **29 张** + 迁移记录表 `schema_migrations` 1 张；`schema_migrations` 已至 **48**，与 `migrations/*.sql` **47 个文件**（0002→0048，中间有跳号）对应。
+> 其中 0046 新增 `derived_change_marks`（派生表变更标记，行级触发器由 0047 改定），0048 为清理母卷资料库条目（无结构变更）。
+> 本文 §3 表清单登记 **29 张业务表**，第 4 章数据字典仍**尚未覆盖** 11 张后补表：
 > `async_jobs`(0020)、`review_events`(0021)、`question_objects`(0026)、`question_figures`(0028)、
 > `question_inline_figures`(0029)、`question_inline_done`(0030)、`doc_convert_done`(0031)、
-> `library_folders`(0033)、`document_folders`(0037)、`library_ocr_jobs`(0039)。
-> ⇒ **不得再把「17 张表」当作表总数**；表清单以 `migrations/` + 生产 `pg_tables` 为准，字典缺口见 §3.1。
+> `library_folders`(0033)、`document_folders`(0037)、`library_ocr_jobs`(0039)、`derived_change_marks`(0046)。
+> ⇒ **不得再把「17 张表」当作表总数**；表清单以 `migrations/` + 生产 `pg_tables` 为准，字典缺口按对应迁移文件查。
 > 唯一真相源：**`migrations/*.sql`**。代码里 `.from('表名')` 的静态扫描**不完整**（部分访问走 RPC / 常量变量 / raw SQL），不得作为表清单依据。
 
 ---
@@ -100,10 +102,9 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 
 ## 3. 表清单与职责
 
-> 🔴 **本表已按生产实测补齐（2026-12-12）**：v1.3 只登记到 18 行且头部误记「17 张」。
-> 现补入 19–28 行的 10 张表（全部由 0020–0039 迁移新增，此前漏登）。
-> 生产 public schema 共 29 张：本表 **28 张（含 1 张废弃 `health_check`）** + `schema_migrations`。
-> ⚠️ 第 4 章数据字典**尚未覆盖**这 10 张（已知缺口，不得据本文反推字段）；
+> 🔴 **本表已按生产实测补齐（2026-12-23）**：生产 public schema 共 30 张：本表 **29 张（含 1 张废弃 `health_check`）** + `schema_migrations`。
+> 第 29 行 `derived_change_marks` 由 0046 新增（0047 改行级触发器）。
+> ⚠️ 第 4 章数据字典**尚未覆盖**后补的 11 张（已知缺口，不得据本文反推字段）；
 > 需要字段详情时以 `migrations/<对应文件>` 为准。
 
 | # | 表 | 一句话职责 | 状态 | 主要写入方 |
@@ -136,6 +137,7 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | 26 | `library_folders` | 资料库文件夹树（0033） | 活跃 | `library-folder.service.ts` |
 | 27 | `document_folders` | 生成文档文件夹树（0037，同时含 subject 字段变更） | 活跃 | `document-folder.service.ts` |
 | 28 | `library_ocr_jobs` | 资料库 OCR 检索索引任务（0039） | 活跃 | `library-ocr-index.service.ts` |
+| 29 | `derived_change_marks` | 派生表变更标记（0046 建 / 0047 行级触发器）：把「三张派生表要不要纳入本次备份」从 O(N) 全量扫描降为读 3 行 `build_batch`（D-252→D-254） | 活跃 | 库级行级触发器（009 ROW + 3 TRUNCATE，事务级 GUC 短路） |
 
 ---
 
@@ -175,6 +177,7 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | `created_at` | timestamptz | | |
 
 约束：`unique (user_id, name)` —— 同用户同学科唯一（替代旧的全局 unique）。
+⚠️ **D-230（2026-12-24）**：该唯一键在匿名账号整体迁移 `update user_id` 到正式账号时会撞键（同名默认学科），导致「微信登录失败」永久登不进。唯一实现收口在 `server/src/auth/subject-merge.ts`（登录与扫码授权两入口共用、先改挂引用再删行、在其它表之前执行；`questions` 走 CASCADE）；⛔ 改挂引用时不要加 `user_id` 条件（跨账号脏引用会被 SET NULL 清空）。
 
 ### 4.3 timeline_items（活跃 · 核心表）
 
@@ -621,6 +624,9 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 
 | `0044_purge_soft_deleted.sql` | 建 `gk_purge_soft_deleted(p_grace_days, p_dry_run)`：宽限期内软删行先 `gk_blob_release_many` 释放引用、再物理删六张业务表；宽限期外只删行（引用早被旧任务重复减过）；表不存在自动跳过 | **D-156**。三个调用方共用：gk-api 每日 03:00、`db-backup` 快照前、`purge-soft-deleted.mjs` CLI。⚠️ 纯函数，不改表结构 |
 | `0045_purge_security_definer.sql` | 把 `gk_purge_soft_deleted` 改为 `security definer`（owner `gk_owner`）并锁 `search_path`；`revoke ... from public`，只授权 `gk_owner` / `gk_backup` / `service_role`（带角色存在性守卫） | **D-156 补丁**。生产实测 `gk_backup` 有 EXECUTE 但六张表 `DELETE=false`，`db-backup` 又是用备份角色连库 ⇒ 不解决就是「清理每天静默跳过、日志看着正常」。只授函数、不给表的 DELETE，权限更窄 |
+| `0046_derived_change_marks.sql` | 建 `derived_change_marks` + **语句级**触发器：三张派生表任何 DML 刷新 `build_batch`，把备份判定从 O(N) 全量摘要降为读 3 行（D-252） | 生产 12-12 连续备份失败根因：判定 144–190s 撞 `statement_timeout=120000` |
+| `0047_derived_marks_rowlevel.sql` | 触发器改**行级**（`FOR EACH ROW` + `UPDATE WHEN OLD.* IS DISTINCT FROM NEW.*` + 事务级 GUC 短路）；周 GC 先 count 再删（0 孤儿不执行 DELETE）（D-254） | 修 0046 语句级在 0 行 DML 时也刷标 ⇒ 每周日白备 466MB / 1086s；判定 49ms |
+| `0048_source_mother_with_question_d300.sql` | 仅删除被题目 `content.source_doc_id` 引用的 `library_docs(source='paper_source')` 行，**不释放 blob 引用、不删对象文件**（D-300） | 母卷随分题保存（多题共用同一 `source_image_key`），生产执行时待清理行 0，幂等 |
 
 ### 10.2 迁移纪律（写死）
 
@@ -668,9 +674,21 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 |---|---|
 | 数据库备份 | ✅ `server/scripts/db-backup.mjs` 每日 03:30：单事务只读快照 → 逐表 ctid 分页 NDJSON → gzip → AES-256-GCM 加密 → 落盘 + 百度网盘 → **立即读回自检**；保留 14 份（约 14 天） |
 | 恢复演练 | ✅ `db-restore.mjs --verify` 每周日 04:30，空库灌数 + 逐表内容多重集 sha256 比对；2026-11-24（P0-②）起**演练也执行三张派生表重建并断言非空**，不再假绿 |
-| 派生表 | ⛔ `question_objects` / `question_figures` / `question_inline_figures` 不进备份（65 万行会撑爆备份进程）；恢复后由 `manifest.rebuildSteps` 三条命令重建；见 QA-16 §6.1.2 |
+| 派生表 | ✅ 由 `derived_change_marks`（0046/0047）行级标记判定是否变化，**变化才纳入**；判定由全量扫描 144–190s 降为 **49ms**（D-252→D-254）；恢复后仍由 `manifest.rebuildSteps` 三条命令重建；见 QA-16 §6.1.2 |
 | 迁移脚本 | ✅ `migrations/*.sql` 全幂等；`migrate.mjs` 用 `schema_migrations` 记账（含 sha256）；2026-11-24 起加 **advisory lock**，两人同时发版时后者立即安全退出，不会重复执行 DDL |
 | 对象存储 | blob 有引用计数 + 孤儿 GC，误删风险低于数据库行 |
+
+**备份链现行参数（D-154 / D-252→D-254）**：
+
+| 项 | 现行值 |
+|---|---|
+| 归档格式 | 流式 **GKBK v1**，指纹 `04ce97bcb306`；`KEY-ESCROW-<12位指纹>.txt` 多代次托管（一把口令一份，只创建不覆盖，见 ADD-07 §4.3） |
+| 保留份数 | db 本地 **7** / 百度网盘 **14**；files 周日本地 **2** / 网盘 **6**（⛔ 本地 files 调 6 会爆盘） |
+| 触发窗口 | db **06:35** / files **周日 07:30**（避开 OCR 22:00–06:00 低峰窗口的 IO 争抢） |
+| 语句超时 | db **1800s** / files **10800s**（含派生表实测 1096s；files 3.34GB 实测 7100s / 118min） |
+| 派生表判定 | `decideDerived()` 只读 `derived_change_marks` 三行 `build_batch`（49ms）；行级触发器 `FOR EACH ROW` + `WHEN (OLD.* IS DISTINCT FROM NEW.*)` + 事务级 GUC 短路，0 行 DML 不刷标；周 GC 先 count 再删（0 孤儿不执行 DELETE） |
+| 清理时机 | 上传校验通过后**才删**本地旧备份；备份未成功前不 `--apply` 迁移 |
+| 出口带宽 | 实例 **5Mbps**（4C4G / 500GB 流量包），实测 0.53–0.58MB/s 且 4 路并发不叠加 ⇒ 出口封顶，与网盘无关；32MB 分片对第三方 openapi 不生效 |
 
 ### 12.2 恢复目标（RPO / RTO）
 
@@ -693,7 +711,29 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 
 ---
 
-## 变更记录
+## 附录 C · 历史沿革与决策来源索引
+
+> 正文陈述当前数据事实与规范；本附录集中登记版本变更、决策来源与演进沿革。逐条 DDL 以 `migrations/*.sql` 为准，决策全文以 `docs/design/method/decision-log.md` 为准。
+
+### C.1 表分类与口径订正沿革
+- **v1.0 → v1.1（2026-10-27）**：`knowledge_articles` 由「废弃」改判为**活跃全局表**（`chat.service.ts` `getActiveArticles()` 读取 `is_active=true` 拼进 system prompt，写操作走 `requireAdmin`），表分类由「活跃 12 + 备用 1 + 空转 2 + 废弃 2」改为「活跃 13 + 备用 1 + 空转 2 + 废弃 1」。
+- **v1.1 → v1.2（2026-10-27）**：`login_tickets` 由「备用」改判为**活跃**（`QR_TICKET_STORE=auto` 默认优先落库，OPS-18 `R-技术-10` 第 2 项），非活跃表由 4 张减为 3 张。
+- **v1.3（2026-11-04，`P-005` / `D-008`）**：新增 `grade` 年级属性（0025），补 5.2.1 年级值域与两条部分索引，迁移清单补齐 0017–0025。
+- **v1.4（2026-11-24）**：第 12 章按代码与生产实况重写，删「Supabase 待确认 / `pg_dump` / 尚无演练」草稿口径，定义 RPO≤24h / RTO≤4h，登记 0040 周级 GC 与 advisory lock。
+- **v1.5（2026-12-24，本次）**：按当前实现回写生产 30 表 / 迁移至 48 / 47 个迁移文件；补 `derived_change_marks`(0046/0047)、D-230 `subject-merge.ts`、D-252→D-254 备份链现行参数，历史沿革收敛到本附录。
+
+### C.2 近期决策来源索引（D-156 ~ D-318，节选与本数据层相关者）
+| 决策 | 内容 | 落地位置 |
+|---|---|---|
+| D-156 | 六张业务表物理删除、无回收站、删除顺序与 `gk_purge_soft_deleted`（0044/0045） | §9.2.1 / §9.4 |
+| D-154 | 备份加密口令多代次托管（GKBK v1 指纹、`KEY-ESCROW-<指纹>.txt`） | §12.1 / ADD-07 §4.3 |
+| D-230 | `subjects` 唯一键冲突导致登录失败，唯一实现 `auth/subject-merge.ts` | §4.2 |
+| D-252→D-254 | 备份链派生表判定行级化（0046/0047）、窗口与超时、周 GC 空跑保护 | §3 第 29 行 / §10.1 / §12.1 |
+| D-300 | 自动分题母卷随分题保存，清理被引用的 `paper_source` 条目（0048） | §6.2 / §10.1 |
+
+---
+
+## 变更记录（历史沿革）
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
@@ -703,3 +743,4 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | v1.2 | 2026-10-27 | **表分类第二次订正**：`login_tickets` 由「备用」改判为**活跃**（`QR_TICKET_STORE=auto` 默认优先落库，OPS-18 `R-技术-10` 第 2 项）⇒ 17 张表分类改为 **活跃 14 + 空转 2 + 废弃 1**；2.3 节由「非活跃 4 张」改为「3 张」并附订正说明；3 章表清单第 13 行状态与写入方更新；4.12 补写入方与"token 即凭据、`user_id` 非隔离维度"说明；**顺带订正 4.15 标题**（`knowledge_articles` 是活跃全局表，原与 `health_check` 并列写作「废弃」是遗留错误） |
 | v1.3 | 2026-11-04 | **年级属性（0025 / `P-005` / `D-008`）**：4.1 补 `grade` / `grade_confirmed_year`，4.3 补 `timeline_items.grade` 并写明"创建时快照、升学不回溯、NULL 必须兜底可见"，4.4 补 `library_docs.grade`；**新增 5.2.1「`grade` 年级值域」**（12 档编号、三列语义差异表、四条硬约束、扩散序列唯一定义与三处镜像）；7.2 补两条部分索引；**10.1 迁移清单由「15 个 / 0002→0016」补齐到「23 个 / 0002→0025」**（原缺 0017–0025 九行，属长期漏记） |
 | v1.4 | 2026-11-24 | 第 12 章按代码/生产实况重写：删「Supabase 待确认 / `pg_dump` / 尚无演练」过时口径，补现行加密备份 + 每周演练 + 派生表三表重建；定义 **RPO≤24h / RTO≤4h**；登记 0040 周级 GC、advisory lock、冗余索引修正与 `questions_user_recognized_idx` 复核结论。历史迁移 0013/0038 的回滚 SQL 写在 0040 注释中（不改旧文件以免破坏 checksum） |
+| v1.5 | 2026-12-24 | 按当前实现回写：头部现状校准更新为生产 30 表 / 迁移至 48 / 47 迁移文件；§3 补 `derived_change_marks` 第 29 行、§4.2 补 D-230 `subject-merge.ts`、§10.1 补 0046/0047/0048、§12.1 补备份链现行参数（GKBK v1 指纹、保留份数、窗口、超时、49ms 判定、5Mbps 出口）；新增附录 C 收敛历史沿革与决策来源索引，正文加阅读约定 |

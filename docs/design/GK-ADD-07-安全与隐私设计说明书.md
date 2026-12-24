@@ -1,8 +1,9 @@
 # GK-ADD-07 安全与隐私设计说明书
 
-> 编号：GK-ADD-07 ｜ 版本：v1.0 ｜ 日期：2026-10-27 ｜ 状态：**正文完成**
+> 编号：GK-ADD-07 ｜ 版本：v1.2 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
 > 读者：全体 / 合规 ｜ 上游：SRS-01、ADD-04、ADD-05 ｜ 下游：QA-16（发布清单）、DD-09、OPS-18
 > 定位：安全基线与合规口径。**发布前必读**。本文不复制密钥值，只登记密钥的存放位置与轮换方式。
+> 阅读约定：**正文陈述当前安全规范与合规口径**；版本变更、决策来源与演进沿革一律见**附录 C**，变更记录见文末。各模块关键流程保留在正文。
 
 ---
 
@@ -23,7 +24,7 @@
 | # | 威胁 | 现状处置 | 残余风险 |
 |---|---|---|---|
 | T1 | **越权读取他人数据**（IDOR） | ① 所有查询强制 `.eq('user_id', userId)`；② 静态门禁 `check-isolation.mjs`；③ 身份令牌防伪造头 | 已缓解。漏写仍可能发生 ⇒ 门禁是启发式，需人工确认告警 |
-| T2 | **伪造身份头**（直接带他人 `X-User-Id`） | 服务端签发 `X-Auth-Token`（HMAC-SHA256，TTL 30 天，定长比较） | 过渡期仍兼容裸 `X-User-Id`（每次 warn），待前端全量升级后禁用 |
+| T2 | **伪造身份头**（直接带他人 `X-User-Id`） | 服务端签发 `X-Auth-Token`（HMAC-SHA256，TTL 30 天，定长比较）；0041 加 `token_version` 可吊销 | 严格模式已启用：裸 `X-User-Id` 一律 401；401 无条件清牌＋`ensureAuthToken(true)` |
 | T3 | **密钥随部署包泄露** | 敏感项拆 `.env.secrets` → AES-256-GCM 加密 → 只传密文，容器启动还原 | 派生因子是公开的 AppID ⇒ **防扫描不防定向攻击**；且 `WX_SECRET` 已明文上传过，**必须轮换** |
 | T4 | 小程序包反编译 | 包内**无任何密钥**：不直连 Supabase、不直连 LLM，一律走后端 `/api` | 接口可被直接调用 ⇒ 靠身份令牌 + 配额约束 |
 | T5 | 第三方数据传输 | 送 ima / LLM 的仅题干文本与图片；内容安全检测送微信 | 需在使用手册中明示（第 7 章） |
@@ -65,8 +66,10 @@
 ```
 
 - **滑动续期**：每个响应都回传 `X-User-Id` 与续签后的 `X-Auth-Token`，前端覆盖本地 ⇒ 30 天不过期。
+- **令牌可吊销（0041 / D-152）**：`users.token_version` 单调自增，新令牌 5 段 `v1.<uid>.<exp>.<ver>.<sig>`，退出登录原子 `+1` 使旧令牌立即失效（判据必库内 `current>0`，非 `claims.version>0`）；验签同时兼容 4/5 段，存量用户版本 0 不集体掉线。
 - **过期匿名视为失效**：匿名 id 已过 `expire_at` 则继续按设备/匿名重建，避免"前端带失效 id 被静默当合法身份，数据全进新号、旧号成孤儿"。
-- **用户对象内存缓存 60s**（`USER_CACHE_TTL`）：中间件对每个请求都查一次 users 表（新加坡 RTT ~1.5s）曾是"点开题目要等"的后端主因；只缓存非 null 且下游只消费 `id / is_anonymous / expire_at`，一致性无风险。
+- **用户对象内存缓存 60s**（`USER_CACHE_TTL`）：只缓存非 null 且下游只消费 `id / is_anonymous / expire_at`，一致性无风险。
+- **前端令牌纪律（D-135/145/146）**：未登录可用≠无鉴权；401 无条件清牌＋`ensureAuthToken(true)`；正式号一律 `silentRelogin()`（⛔ 换匿名牌）；首发前必 `tokenForRequest()`。
 
 ### 2.3 微信登录链路
 
@@ -88,7 +91,7 @@ migrateAnonymousData：把 anonymous_id **以及该 device_id 名下所有历史
 
 ⚠️ **失败时降级为匿名而非阻塞**：`code2Session` 失败（40029 无效 code、45011 频率限制、-1 系统繁忙）抛 `BadRequestException`，前端提示后仍可继续用匿名身份，不阻断收集动作。
 
-⚠️ **迁移后同名学科会撞唯一约束** `(user_id, name)`：迁移逻辑会 `dedupeSubjects` 保留最早创建的、删除重复残留。
+⚠️ **迁移后同名学科会撞唯一约束** `(user_id, name)`（D-230）：批量 `update user_id` 必撞键 ⇒ 永久「微信登录失败」。唯一实现收口在 `server/src/auth/subject-merge.ts`（登录与扫码授权两入口共用、先改挂引用再删行、在其它表之前；`questions` 走 CASCADE）；⛔ 改挂引用加 `user_id` 条件（跨账号脏引用被 SET NULL 清空）。
 
 ### 2.4 扫码登录（H5）
 
@@ -122,13 +125,13 @@ migrateAnonymousData：把 anonymous_id **以及该 device_id 名下所有历史
 
 ### 3.2 静态门禁 `check-isolation.mjs`
 
-扫描 `server/src` 下所有 `.from()` 调用点，向后看 12 行内必须出现 `.eq('user_id'`，否则 exit 1。当前 **113 处调用点全通过**（2026-10-27 实测；`answer_cache` / `ocr_results` 接入后由 93 增至 108，扫码票据落库后 `login_tickets` 入白名单再增至 113）。
+扫描 `server/src` 下所有 `.from()` 调用点，向后看 12 行内必须出现 `.eq('user_id'`，否则 exit 1。当前 **191 处调用点全通过**（2026-12-24 实测；较 10-27 的 113 处增长，主要来自文件夹服务、文档编辑、母卷与派生表标记等新模块）。无 RLS ⇒ 查询必 `.eq('user_id',…)`；删除加 `.select('id')`；真相源只有 `migrations/`；空串≠NULL 回写前 `trim()`；U+0000 ⇒ `stripNul()`；媒体端点必 `res.sendFile`。
 
 **四类豁免（有意设计，逐条有据，不得为过检而删检查）**：
 
 | 类型 | 内容 | 理由 |
 |---|---|---|
-| 表级白名单 | `knowledge_articles` / `blob_objects` / `ocr_results` / `health_check` / `users` | 全局表按内容寻址/按 id 限定，不属任何用户；`ocr_results` 表内**无 `user_id` 列**，键含内容指纹 + 引擎版本，跨用户共享（ADD-05 第 4 章） |
+| 表级白名单 | `knowledge_articles` / `blob_objects` / `ocr_results` / `health_check` / `users` / `derived_change_marks` | 全局表按内容寻址/按 id 限定，不属任何用户；`ocr_results` 表内**无 `user_id` 列**，键含内容指纹 + 引擎版本，跨用户共享（ADD-05 第 4 章）；`derived_change_marks`(0046) 为派生表变更标记，仅库级触发器写 |
 | 文件级白名单 | `maintenance.service.ts` / `tier-stats.service.ts` / `supabase-db.provider.ts` | cron 全表扫描、容量统计、通用出口（where 由调用方给） |
 | insert / upsert 链 | 隔离靠 payload 里的 `user_id` | 由 code review + DTO 不含该字段共同保证；**upsert 额外要求**窗口内可见 `user_id`（payload 或 `onConflict`），否则按缺口报出——upsert 语义上可覆盖他人行，比 insert 危险 |
 | 源码级 | `// check-isolation-ignore: 理由` | **理由必须写清**（例：`auth.service.ts` 的 `dedupeSubjects` 按同用户查询结果删除残留） |
@@ -270,6 +273,8 @@ AES-256-GCM 加密（密钥 = scrypt(AppID | 'growing-kids/.env.secrets/v1', 随
 | 日志脱敏 | `file_key` 可打；**签名 URL、token、openid 不打** | ✅ |
 | 隐私授权 | `app.config.ts` 开 `__usePrivacyCheck__`；全局 `onNeedPrivacyAuthorization` 弹窗，同意键必须是**原生 button + `openType=agreePrivacyAuthorization`**（View 伪造无效） | ✅ 已落地，仍需 mp 后台勾选（见第 7 章） |
 | 内容安全 | UGC 入口（提问、知识库文章）过 `security.msgSecCheck` v2 | ✅ 已落地（见 7.4） |
+| 隐私与政策串行 | `guardPolicy` + `guardPrivacy` 串行（政策同意与隐私授权两道门）；失败禁 `catch {}`；面客说「资料库」（⛔ 技术词）；tab 只能 `switchTab`（D-135/145/146） | ✅ 已落地（`services/policy-gate.ts`、`components/policy-consent.tsx`） |
+| 隐私开关 | `GK_PRIVACY_CHECK` 默认关闭（指引未配时自锁），发布态 `GK_PRIVACY_CHECK=1` 开启；`release-check` 对发布态未开启直接阻断 | ⚠️ 当前开发态关闭（已知警告） |
 
 ---
 
@@ -285,7 +290,7 @@ AES-256-GCM 加密（密钥 = scrypt(AppID | 'growing-kids/.env.secrets/v1', 随
 |---|---|
 | 授权用户数据 | 长期保存，直到用户删除 |
 | 匿名用户数据 | 1 天（滑动续期），过期后由每小时任务清理 |
-| 软删条目 | 7 天宽限期后可恢复，之后文件被 GC 回收，**不可恢复** |
+| 删除条目 | **物理删除、无回收站、无恢复入口**（D-156）：用户点删除即真删；`deleted_at` 列只保留给历史数据兼容，由每日 `purgeSoftDeleted` 清空，不再有新写入 |
 | `temp` 中间文件 | 24 小时孤儿 GC |
 
 ### 7.3 用户权利
@@ -294,7 +299,7 @@ AES-256-GCM 加密（密钥 = scrypt(AppID | 'growing-kids/.env.secrets/v1', 随
 |---|---|
 | 查看 | 收件箱 / 复习本 / 资料库 / 成长记忆列表 |
 | 导出 | 导出 Word（含 ids 白名单 + 是否含答案）、合成 PDF/Word（默认不带答案） |
-| 删除 | 条目软删（7 天窗口）；**账号级删除需人工流程**（联系开发者，走 `users` 级联删除）⇒ 登记 OPS-18 待办 |
+| 删除 | 条目**物理删除、无回收站**（D-156）；账号级删除已提供 `DELETE /api/account`（`users` 级联，须先 release 引用） |
 
 ### 7.4 第三方数据传输
 
@@ -317,9 +322,9 @@ AES-256-GCM 加密（密钥 = scrypt(AppID | 'growing-kids/.env.secrets/v1', 随
 
 | 待办 | 状态 |
 |---|---|
-| 正式《隐私政策》文本并在小程序中展示（微信平台通常要求） | ⬜ **待确认 / 待办** |
+| 正式《隐私政策》与《用户协议》在小程序中展示 | ✅ 已落地 `pages/privacy` / `pages/agreement` |
 | mp 后台「用户隐私保护指引」**勾选相册 / 摄像头** | ⬜ **必须人工做**：不勾选则 `getPrivacySetting` 恒返回 `needAuthorization=false`，**用户点了同意也无效** |
-| 账号级删除的自助入口 | ⬜ 待办（登记 OPS-18） |
+| 账号级删除的自助入口 | ✅ `DELETE /api/account`（`pages/profile` 入口） |
 
 ---
 
@@ -383,7 +388,28 @@ AES-256-GCM 加密（密钥 = scrypt(AppID | 'growing-kids/.env.secrets/v1', 随
 
 ---
 
-## 变更记录
+## 附录 C · 历史沿革与决策来源索引
+
+> 正文陈述当前安全规范与合规口径；本附录集中登记版本变更、决策来源与演进沿革，决策全文见 `docs/design/method/decision-log.md`。
+
+### C.1 历史事故与口径订正
+- **换锁覆盖事故（2026-10-27→10-30，D-154）**：至少换锁 2 次（A→B→C→D），6 份备份中 2 份永久作废。根因＝单槽位 `KEY-ESCROW.txt` 每次换锁就地覆盖 + 缺口令时静默生成新锁 ⇒ 改多代次托管（§4.3）。
+- **RLS 重新评估（2026-10-24，§3.1′）**：结论不启用，改用静态门禁 `check-isolation.mjs` 兜底；同步修掉越权读（`chat.service.ts` 补 `user_id`）与全局表零鉴权（`0017` + `requireAdmin()` fail-closed）。
+- **扫码票据落库（2026-10-27，OPS-18 R-技术-10）**：由进程内存改 `QR_TICKET_STORE=auto` 默认 db 优先，防多副本查不到票。
+- **前台身份严格模式（2026-10-27 起）**：裸 `X-User-Id` 一律 401，过渡期兼容作废。
+
+### C.2 近期决策来源索引（D-135 ~ D-318，节选与本安全层相关者）
+| 决策 | 内容 | 落地位置 |
+|---|---|---|
+| D-135/145/146 | 令牌与隐私纪律：401 无条件清牌、`silentRelogin()`、首发前 `tokenForRequest()`、`guardPolicy`+`guardPrivacy` 串行、面客说「资料库」、tab 只能 `switchTab` | §2.2 / §6 / ADD-06 §1 |
+| D-152（0041） | 令牌可吊销（`token_version` 单调自增，判据库内 `current>0`） | §2.2 |
+| D-154 | 备份加密口令多代次托管（GKBK v1 指纹） | §4.3 |
+| D-156（0044/0045） | 六表物理删除、无回收站、`gk_purge_soft_deleted` definer 收权 | §7.2 / §7.3 / ADD-05 §9.2.1 |
+| D-230 | `subjects` 唯一键冲突，唯一实现 `auth/subject-merge.ts` | §2.3 |
+
+---
+
+## 变更记录（历史沿革）
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
@@ -391,10 +417,13 @@ AES-256-GCM 加密（密钥 = scrypt(AppID | 'growing-kids/.env.secrets/v1', 随
 | v0.1 | 2026-10-24 | 落地 RLS 重新评估结论（不启用 + 静态门禁）、身份令牌方案、两个授权缺口修复 |
 | v1.0 | 2026-10-27 | **正文完成**：补齐威胁模型与资产分级、身份三态与解析优先级、微信登录与匿名数据迁移链路、扫码登录、隔离六条强制规范与文件访问三种形态、密钥全量表与 `WX_SECRET` 轮换 5 步、部署包加密与边界声明、儿童隐私与第三方数据传输、配额档位与滥用防护、发布前 14 项安全清单、三类事件处置流程 |
 | v1.1 | 2026-10-27 | **门禁口径同步**：调用点由 93 → **108**（`answer_cache` / `ocr_results` 接入后）；表级白名单增列 `ocr_results`（表内无 `user_id` 列，内容寻址跨用户共享）；豁免类型由「insert 链」扩为「insert / upsert 链」，并明确 **upsert 额外要求窗口内可见 `user_id`**（可覆盖他人行，比 insert 危险） |
+| v1.2 | 2026-12-24 | 按当前实现回写：调用点 108→**191**、白名单增 `derived_change_marks`；§1/§2.2 补令牌可吊销（0041/D-152）、严格模式与前端令牌/隐私串行纪律；§2.3 补 D-230 `subject-merge.ts`；§6 补 `guardPolicy`+`guardPrivacy` 串行与隐私开关现状；§7 留存/删除/合规待办改物理删除（D-156）与已落地隐私政策/账号删除；§4.3 历史事故归附录 C；新增附录 C 收敛历史沿革，正文加阅读约定 |
 
 ### 4.3 备份加密口令的多代次托管（D-154 / 2026-11-25）
 
-历史事故：2026-10-27→10-30 至少换锁 2 次（A→B→C→D），6 份备份里 2 份永久作废。根因不是运气，而是**单槽位 `KEY-ESCROW.txt` 每次换锁就地覆盖** + **缺口令时静默生成新锁**。现行规则：
+> 历史事故（单槽位 `KEY-ESCROW.txt` 换锁覆盖导致 2/6 份备份永久作废）与决策来源见附录 C。
+
+现行规则：
 
 | 项 | 规则 |
 |---|---|
