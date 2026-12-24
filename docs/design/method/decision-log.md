@@ -11407,3 +11407,10 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **改动**：`src/components/ui/framed-input.tsx`：引入 `Text`；外层 `style={{ position: 'relative', ...style }}`；`<Input>` 删除 `placeholder` / `placeholderClass` 透传；`!value && placeholder` 时渲染自绘占位层（`absolute pointer-events-none flex flex-row items-center`、`left/right: paddingX + 1`、`top: 1`、`height: innerHeight`、`overflow: hidden`；`Text` 用 `placeholderClass || 'text-muted-foreground'`、`fontSize`、`lineHeight: `${innerHeight}px``、单行省略）；头注释记 D-318 与 ⛔ 再传回原生 Input。调用方文案与 `placeholderClass` 全部保留；`ui/input` 未改。文档：`GK-SRS-03` v3.14（版本历史行）、说明书 md+html 版本行前置 D-318。
 - **门禁**：新增 `M229`；修订 `M227 C1`、`M228 C1` 版本断言为 v3.14 并记 D-318。
 - **边界**：无迁移/DDL/接口/库表/判定层/像素引擎/后端改动；`ui/input` 未改；⚠️ 未真机、未部署生产、未 push。报告 `docs/reports/D-318-输入框占位重影修复自绘占位层-20261224.md`。
+
+## D-319（2026-12-24）：SRS-01 按当前实现回写至 v1.3 + 历史沿革收敛到附录 C
+
+- **触发**：思傅要求「根据当前项目的实际情况和最新需求，更新项目的需求文档，文档中过程类的内容都放入到附录中」；口径经确认为「只移历史沿革」（各模块「关键流程」保留在正文四段式内，仅版本变更/决策来源/排期沿革归附录）。
+- **改动**：`docs/design/GK-SRS-01-软件需求规格说明书.md` v1.2 → v1.3（2026-12-24）。正文回写 12-11→12-24 的实际功能与更名：4 Tab / 15 页面、删除智能客服与知识库管理前端页、补新手帮助 `pages/guide` 与 `pages/doc-editor`；M4「错题提取」改「录入」并补全四模式（快速录入/自动分题/题答同传/导入文档）、整卷识别图片随文字入库、像素引擎与题号输入框边界；补 F1.7/F1.8、F2.5、F3.7、F6.3/F6.8、F8.5/F8.6、F9.1/F9.5；§7 物理删除口径 + 辅助表；§8/§6 更正为同机 PG 与 5Mbps；附录 A 术语更新（⛔「题答分传」→「题答同传」、新增自动分题/母卷/自绘占位等）。历史沿革收敛到新增**附录 C**（C.1 文档与定位沿革 / C.2 方法论依据与落地顺序 / C.3 产品优先级与排期沿革 / C.4 近期功能演进索引 D-267~D-318），正文不再出现决策沿革编号与「当前排期」。
+- **门禁**：新增 `M230` 锁定 v1.3 结构与「正文纯需求 / 历史沿革归附录」；M94 断言「登录失败不得阻塞使用」仍成立。
+- **边界**：纯文档更新，无源码/接口/库表/判定层/像素引擎/后端改动；未真机、未部署生产、未 push。
