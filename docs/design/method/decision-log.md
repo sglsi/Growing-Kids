@@ -11488,3 +11488,22 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - `GK-SRS-26` v1.1→v1.2：头部加阅读约定与 §0.1 当前态口径速查（D-274/P-115 一次落地、共享 `folder-tree.ts`/`folder-picker-sheet.tsx`/`action-sheet.tsx`、我的文档 P1/P2/P3、开发版 `2026.12.17.6`、M188 9/9）；§13 实施记录归入附录 A.3，新增附录 A.1/A.2 与变更记录（历史沿革）；正文对齐裁决表、交互设计与不做清单与 M188 锚点（已实施 / D-274）一字未动。
 - **门禁**：新增 `M237` 锁定两份文档结构与回写；M187/M188/M190/M191/M227 全绿（M227 曾因新写速查带出禁用旧词字面失败，已改为仅陈述「题答同传」后全过）；M230–M236 旧门禁锚点保持。
 - **边界**：纯文档更新，无源码/接口/库表/后端改动；未真机、未部署生产、未 push。
+
+## D-327（2026-12-25）：接口契约进 CI —— `api-core` 改自起隔离栈（去外部密钥依赖）
+
+- **触发**：思傅「进行①消角标阻断并传开发版；③ 接口契约进 CI」。① 重跑 `pnpm build:weapp` 刷新角标 `10596ec`=HEAD，`release:check --dev` 14 通过 / 2 警告 / 0 阻断，`cli.bat upload` 上传开发版 `2026.12.25.1`（1,568,119 B）；③ 要求把接口契约真正纳入 CI 阻断。
+- **根因**：`ci.yml` 原 `api-core` 依赖 `GK_SUPABASE_URL` / `GK_SUPABASE_SERVICE_ROLE_KEY` 等密钥，无密钥则 `precheck` 跳过。但生产是同机 PG 17.11（D-248）、supabase.co 项目已撤销（D-248），密钥常年未配 ⇒ `api-core` 从未在 CI 真正跑过，接口契约未阻断。
+- **改动**（`.github/workflows/ci.yml`）：删 `precheck` 作业，`api-core` 改为自起隔离栈、每次 push/PR 无条件执行（`needs: [gate]`）：
+  - `services: postgres:17` 服务容器 + `server/scripts/verify/env/ci-bootstrap.sql`（建 `gk_owner`/`authenticator`/`gk_rest_anon`/`service_role`/`gk_backup`，对齐生产 D-248 角色拓扑）+ `ci-default-privileges.sql`（`service_role`/`gk_backup` 默认特权）；
+  - `node scripts/migrate.mjs` 跑全量 47 迁移（schema 与代码同版本）；
+  - 下载 PostgREST 12.2.3 单二进制（与生产同版本）+ `rest-proxy.js` 剥离 `/rest/v1`（等价生产 Caddy）；
+  - 以 CI 一次性固定测试 secret 签发 `service_role` JWT + 最小 env（`STORAGE_DRIVER=local`、`AI_PROVIDER=none` 等，⛔ 无生产密钥）启动 gk-api；
+  - 跑 `node scripts/verify/run.mjs M01 M02 M03 M04 M05 M06 M07 M08 M15`（115 条），失败即阻断、上传报告。
+  - 新增辅助脚本 `server/scripts/verify/env/ci-make-jwt.mjs`（纯 Node crypto 签 HS256 JWT，CI 内联同算法，供离线复现）。
+- **离线全链路验证**（生产机临时库 `gk_qa_ci` / `gk_qa_ci2`，端口 3012/3013/3014，不碰生产 3000/gk）：
+  - 空库 bootstrap + 默认特权 + 47 迁移从零跑通（`migrate RC=0`，31 表 / 47 迁移 / `service_role` 读写权限 true）；
+  - PostgREST 200 + rest-proxy 200 + 最小 env gk-api health 200；
+  - 接口套件 M01–M08 + M15 **115/115 全绿**；
+  - 收尾核验：生产 3000 health 200、`gk.users=62` 未变、临时库与端口已清。
+- **门禁**：新增 `M238` 锁定自起栈配置与三份辅助脚本；QA-15 v1.10 保持不动（M234 锚点锁定，且「纳入≠生效」要求见到绿色 run 前不得宣称接口已在 CI 阻断）。
+- **边界**：⛔ 未 push ⇒ GitHub Actions 真实绿色 run 尚未出现，**尚不能表述为「接口契约已在 CI 生效」**；待 push 后核实 `api-core` 绿色 run 再回填 QA-15 §8.1/§8.3。未部署生产、未真机。

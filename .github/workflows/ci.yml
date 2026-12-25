@@ -9,14 +9,17 @@
 #                这一层保证「代码进主干前不会连编译都不过」，也保证
 #                「提案单缺栏 / 文案违禁 / 参数与断言漂移」不会悄悄合进来。
 #
-#   api-core  —— 需要一套可用的 Supabase（真实后端 + 真实数据库）
-#                在 runner 上起 NestJS，再跑 M01–M08 + M15（不含 OCR / 大模型相关模块）。
-#                没配密钥时**自动跳过而不是失败**：个人项目不该因为没给 CI 配库就常年红。
+#   api-core  —— **自起隔离栈**（postgres:17 服务容器 + PostgREST 12.2.3 +
+#                /rest/v1 代理 + NestJS gk-api），跑迁移后执行 M01–M08 + M15。
+#                不依赖任何外部密钥、不碰生产库：CI 每次从空库建起，跑完即弃。
+#                2026-12-25 起改为自起栈（D-327）：此前依赖 GK_SUPABASE_* 密钥，
+#                但生产是同机 PG（D-248）、supabase.co 已撤销，密钥常年未配
+#                ⇒ api-core 从未在 CI 真正跑过，接口契约未阻断。
 #
-# 为什么 OCR / AI 模块（M09–M11、M14）不在 CI：
-#   它们要 PaddleOCR 侧车（几百 MB 模型 + Python venv）、大模型 Key、以及本机
-#   备份计划的注册状态——这些在 GitHub runner 上复现成本远高于收益，属于
-#   「交付前在本机跑一次」的范畴。GK-QA-21 §2.3 已写明分工。
+# 为什么 OCR / AI 模块（M09–M11、M14、M17）不在 CI：
+#   它们要 PaddleOCR / ocr-engine 侧车（几百 MB 模型 + Python venv）、大模型 Key、
+#   以及本机备份计划的注册状态——这些在 GitHub runner 上复现成本远高于收益，
+#   属于「交付前在本机 / 生产机独立测试库跑一次」的范畴。GK-QA-21 §2.3 已写明分工。
 #
 # OCR 质量真值评测（server/scripts/ocr-gt/）同理不进 CI：它比的是"识别得准不准"，
 # 需要真引擎，且结论是相对基线的——跑在噪声大的 runner 上只会制造假回归。
@@ -136,31 +139,32 @@ jobs:
           if-no-files-found: ignore
 
   # ----------------------------------------------------------
-  # 作业 2：接口契约（需要一套真实后端环境）
+  # 作业 2：接口契约（自起隔离栈，无需外部密钥 / 不碰生产）
   # ----------------------------------------------------------
-  # 先探测密钥在不在：GitHub 不允许在 job 级 if 里直接用 secrets，
-  # 所以用一个小作业把它变成 output。
-  precheck:
-    name: 探测接口测试密钥
-    runs-on: ubuntu-latest
-    outputs:
-      enabled: ${{ steps.check.outputs.enabled }}
-    steps:
-      - id: check
-        run: |
-          if [ -n "${{ secrets.GK_SUPABASE_URL }}" ] && [ -n "${{ secrets.GK_SUPABASE_SERVICE_ROLE_KEY }}" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "接口测试：已配置 Supabase 密钥，将执行"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "接口测试：未配置 GK_SUPABASE_URL / GK_SUPABASE_SERVICE_ROLE_KEY，跳过（本地用 pnpm verify 跑）"
-          fi
-
+  # 链：postgres:17 服务容器 → 角色/默认特权 → 47 迁移 → PostgREST 12.2.3
+  #     → /rest/v1 代理 → gk-api → M01–M08 + M15（115 条）。
+  # 与生产同机 PG 17.11 + PostgREST 12.2.3 + Caddy 剥离 /rest/v1 等价（D-248）。
+  # 2026-12-25 已用生产机临时库 gk_qa_ci + 最小 env 离线演练 115/115 全绿。
   api-core:
-    name: 接口契约（M01–M08 + M15）
-    needs: [gate, precheck]
-    if: needs.precheck.outputs.enabled == 'true'
+    name: 接口契约（M01–M08 + M15，自起隔离栈）
+    needs: [gate]
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_pg_pwd
+          POSTGRES_DB: gk_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d gk_qa"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # CI 一次性测试容器的固定公开值，库随作业销毁；⛔ 不是生产密钥
+      CI_JWT_SECRET: ci-test-jwt-secret-4f8a2c9e1b7d6035a2e4f8b1c9d3e7a5
+      CI_AUTH_TOKEN_SECRET: ci-test-auth-token-secret-7c1e3a9f5b2d8046
     steps:
       - uses: actions/checkout@v4
 
@@ -176,40 +180,87 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 写入测试环境（server/.env）
-        # 只写接口测试真正需要的项：
-        #   · Supabase 走 service_role（RLS 未启用，隔离靠 .eq(user_id)，见 ADD-05）
-        #   · 存储用 local 驱动 —— 跑完即弃，不需要动真实 bucket
-        #   · AUTH_TOKEN_SECRET 必须配：严格令牌模式是套件的前提（裸 X-User-Id 一律 401）
-        run: |
-          cat > server/.env <<'EOF'
-          SUPABASE_URL=${{ secrets.GK_SUPABASE_URL }}
-          STORAGE_DRIVER=local
-          STORAGE_PUBLIC_BASE_URL=http://127.0.0.1:3001
-          SERVER_PORT=3001
-          ANSWER_SEARCH_PROVIDER=none
-          AI_PROVIDER=none
-          LIBRARY_NETDISK_SYNC=false
-          EOF
-          cat > server/.env.secrets <<'EOF'
-          SUPABASE_ANON_KEY=${{ secrets.GK_SUPABASE_ANON_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY=${{ secrets.GK_SUPABASE_SERVICE_ROLE_KEY }}
-          AUTH_TOKEN_SECRET=${{ secrets.GK_AUTH_TOKEN_SECRET }}
-          EOF
-
       - name: 构建后端
         run: pnpm build:server
 
-      - name: 跑迁移（保持 schema 与代码同版本）
+      - name: 初始化角色与默认特权（对齐生产 gk 拓扑）
+        env:
+          PGPASSWORD: ci_pg_pwd
+        run: |
+          psql -h 127.0.0.1 -U postgres -d gk_qa -v ON_ERROR_STOP=1 \
+            -f server/scripts/verify/env/ci-bootstrap.sql
+          PGPASSWORD=ci_owner_pwd psql -h 127.0.0.1 -U gk_owner -d gk_qa -v ON_ERROR_STOP=1 \
+            -f server/scripts/verify/env/ci-default-privileges.sql
+
+      - name: 跑迁移（47 个，schema 与代码同版本）
         working-directory: server
         env:
-          DATABASE_URL: ${{ secrets.GK_DATABASE_URL }}
-        run: |
-          if [ -n "$DATABASE_URL" ]; then node scripts/migrate.mjs; else echo "未提供 GK_DATABASE_URL，跳过迁移（假定 schema 已是最新）"; fi
+          DATABASE_URL: postgres://gk_owner:ci_owner_pwd@127.0.0.1:5432/gk_qa
+        run: node scripts/migrate.mjs
 
-      - name: 启动后端
+      - name: 下载并启动 PostgREST 12.2.3
+        run: |
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz -o /tmp/pgrst.tar.xz
+          tar -xJf /tmp/pgrst.tar.xz -C /tmp
+          chmod +x /tmp/postgrest
+          cat > /tmp/ci-postgrest.conf <<EOF
+          db-uri = "postgres://authenticator:ci_auth_pwd@127.0.0.1:5432/gk_qa"
+          db-schemas = "public"
+          db-anon-role = "gk_rest_anon"
+          jwt-secret = "$CI_JWT_SECRET"
+          server-host = "127.0.0.1"
+          server-port = 3002
+          db-max-rows = 2000
+          db-pool = 10
+          db-use-legacy-gucs = false
+          EOF
+          /tmp/postgrest /tmp/ci-postgrest.conf > /tmp/postgrest.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf --max-time 2 http://127.0.0.1:3002/ > /dev/null; then
+              echo "PostgREST 就绪（${i}s）"; exit 0
+            fi
+            sleep 1
+          done
+          echo "PostgREST 未就绪"; tail -60 /tmp/postgrest.log; exit 1
+
+      - name: 启动 /rest/v1 代理（等价生产 Caddy 剥离）
+        run: |
+          GK_QA_REST_PORT=3002 GK_QA_PROXY_PORT=3004 \
+            node server/scripts/verify/env/rest-proxy.js > /tmp/proxy.log 2>&1 &
+          for i in $(seq 1 20); do
+            if curl -sf --max-time 2 http://127.0.0.1:3004/rest/v1/ > /dev/null; then
+              echo "代理就绪（${i}s）"; exit 0
+            fi
+            sleep 1
+          done
+          echo "代理未就绪"; tail -40 /tmp/proxy.log; exit 1
+
+      - name: 写入最小测试 env + 启动 gk-api
         working-directory: server
         run: |
+          SR=$(node -e "
+            const c=require('crypto');const s=process.argv[1];
+            const b=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
+            const now=Math.floor(Date.now()/1000);
+            const h=b({alg:'HS256',typ:'JWT'}),p=b({role:'service_role',iss:'supabase',iat:now,exp:now+3600});
+            process.stdout.write(h+'.'+p+'.'+c.createHmac('sha256',s).update(h+'.'+p).digest('base64url'));
+          " "$CI_JWT_SECRET")
+          cat > .env <<EOF
+          SERVER_PORT=3001
+          SUPABASE_URL=http://127.0.0.1:3004
+          STORAGE_DRIVER=local
+          STORAGE_LOCAL_DIR=/tmp/gk-ci-storage
+          STORAGE_PUBLIC_BASE_URL=http://127.0.0.1:3001
+          ANSWER_SEARCH_PROVIDER=none
+          AI_PROVIDER=none
+          LIBRARY_NETDISK_SYNC=false
+          THROTTLE_LIMIT=1000000
+          EOF
+          cat > .env.secrets <<EOF
+          SUPABASE_SERVICE_ROLE_KEY=$SR
+          AUTH_TOKEN_SECRET=$CI_AUTH_TOKEN_SECRET
+          EOF
+          mkdir -p /tmp/gk-ci-storage
           node dist/main -p 3001 > /tmp/server.log 2>&1 &
           echo "等待 /api/health …"
           for i in $(seq 1 60); do
@@ -224,7 +275,7 @@ jobs:
 
       - name: 验证套件（M01–M08 + M15）
         working-directory: server
-        # 不跑 M09/M10/M11/M14：需要 OCR 侧车 / 大模型 Key / 本机备份任务（见文件头）
+        # 不跑 M09/M10/M11/M14/M17：需要 OCR 侧车 / 大模型 Key / 本机备份任务（见文件头）
         run: node scripts/verify/run.mjs M01 M02 M03 M04 M05 M06 M07 M08 M15
 
       - name: 后端日志（失败时）
