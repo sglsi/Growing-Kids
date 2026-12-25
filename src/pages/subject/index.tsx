@@ -253,9 +253,16 @@ export default function SubjectPage() {
       onLoaded: (res) => {
         // 当前列表实际用的 since（刷新/翻页沿用）
         activeSinceRef.current = since
-        // D-268：锚点连同它的筛选上下文一起记；空结果清掉时间戳（不能让旧锚点继续卡空列表）
-        const ts = res.list[0] ? (res.list[0].added_to_review_at || res.list[0].created_at) || undefined : undefined
-        autoAnchorRef.current = { key: reviewCtxKey(subjectId, kw, tag, due), ts }
+        // D-328：'auto' 锚点只由「无时间筛选的全量查询」(since 为空) 定，
+        // ⛔ 不得拿固定档（今天/近N天）列表首条时间去改写它。
+        // 否则点「今天」后锚点被写成今天 → 切回「自动」时 sinceFor 算出 24h 窗口
+        // ⇒ 自动档又只显示今天（D-268「今天→自动恢复全量」自救路径重现失效）。
+        // 固定档加载时锚点保持 resetAndLoad 清掉的状态，切回「自动」即全量恢复。
+        if (!since) {
+          // D-268：锚点连同它的筛选上下文一起记；空结果清掉时间戳（不能让旧锚点继续卡空列表）
+          const ts = res.list[0] ? (res.list[0].added_to_review_at || res.list[0].created_at) || undefined : undefined
+          autoAnchorRef.current = { key: reviewCtxKey(subjectId, kw, tag, due), ts }
+        }
       },
       onSettled: () => {
         // 列表已渲染出来 → 按 id 锚回原题（双帧 + 先偏移再归位强制 Taro 触发滚动）
