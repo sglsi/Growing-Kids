@@ -11507,3 +11507,4 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - 收尾核验：生产 3000 health 200、`gk.users=62` 未变、临时库与端口已清。
 - **门禁**：新增 `M238` 锁定自起栈配置与三份辅助脚本；QA-15 v1.10 保持不动（M234 锚点锁定，且「纳入≠生效」要求见到绿色 run 前不得宣称接口已在 CI 阻断）。
 - **边界**：⛔ 未 push ⇒ GitHub Actions 真实绿色 run 尚未出现，**尚不能表述为「接口契约已在 CI 生效」**；待 push 后核实 `api-core` 绿色 run 再回填 QA-15 §8.1/§8.3。未部署生产、未真机。
+- **D-327 补记（2026-12-25 22:5x，CI 首跑实证与修复）**：push `4c30bb1` 触发 run `51802530665`：`gate` 全绿，`api-core` 在「跑迁移」失败——`[migrate] ✗ 连接数据库失败： The server does not support SSL connections`。根因：`migrate.mjs` 硬编码 `ssl: { rejectUnauthorized: false }`，而 CI `postgres:17` 服务容器未开 SSL（生产机 PG 开了 SSL 故离线演练未暴露）。修：`migrate.mjs` 连接串含 `sslmode=disable` 时 `ssl=false`（生产连接串不含该参数，SSL 行为不变）；CI `DATABASE_URL` 加 `?sslmode=disable`。待复跑核实绿色 run 后再回填 QA-15 §8.1/§8.3。

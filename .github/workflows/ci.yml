@@ -195,7 +195,7 @@ jobs:
       - name: 跑迁移（47 个，schema 与代码同版本）
         working-directory: server
         env:
-          DATABASE_URL: postgres://gk_owner:ci_owner_pwd@127.0.0.1:5432/gk_qa
+          DATABASE_URL: postgres://gk_owner:ci_owner_pwd@127.0.0.1:5432/gk_qa?sslmode=disable
         run: node scripts/migrate.mjs
 
       - name: 下载并启动 PostgREST 12.2.3

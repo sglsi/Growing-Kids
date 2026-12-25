@@ -225,9 +225,12 @@ async function main() {
     return
   }
 
+  // CI / 本地自起 postgres 容器未开 SSL：连接串带 sslmode=disable 时关闭 SSL。
+  // 生产连接串不含该参数，仍走 SSL（rejectUnauthorized: false），行为不变。
+  const ssl = /[?&]sslmode=disable\b/i.test(conn) ? false : { rejectUnauthorized: false }
   const client = new pg.Client({
     connectionString: conn,
-    ssl: { rejectUnauthorized: false },
+    ssl,
     connectionTimeoutMillis: 20000,
   })
 
