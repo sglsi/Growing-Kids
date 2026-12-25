@@ -46,3 +46,8 @@ GRANT pg_read_all_data TO gk_backup;
 -- public schema：gk_owner 拥有建对象权；service_role / gk_backup 可用
 GRANT ALL ON SCHEMA public TO gk_owner, service_role, gk_backup;
 GRANT USAGE ON SCHEMA public TO authenticator, gk_rest_anon;
+
+-- 预装 pg_trgm：生产 gk_owner 非 superuser（D-248），pg_trgm 由 postgres superuser
+-- 预装；迁移 0024/0027 的 `create extension if not exists pg_trgm` 因此直接跳过。
+-- 本脚本以 postgres superuser 执行，故对齐生产预装，避免 gk_owner 越权报错 42501。
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
