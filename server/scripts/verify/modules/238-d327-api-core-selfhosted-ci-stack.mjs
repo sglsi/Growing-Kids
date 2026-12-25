@@ -9,7 +9,7 @@
 //      （postgres:17 + ci-bootstrap.sql + 47 迁移 + PostgREST 12.2.3 +
 //       rest-proxy.js + 最小 env + M01–M08/M15），无 continue-on-error
 //   A2 三份辅助脚本落位：ci-bootstrap.sql / ci-default-privileges.sql / ci-make-jwt.mjs
-//   B1 QA-15 v1.10 保持不动（M234 锚点，纳入≠生效）
+//   B1 QA-15 v1.11 已回填 api-core 绿色 run 实证（51803538334 / 115/115）
 //   C1 文档闭环：台账 D-327 / 当日日志 2026-12-25
 
 import fs from 'fs'
@@ -64,9 +64,12 @@ m.test('A2 三份辅助脚本落位且职责完整', (c) => {
     'ci-make-jwt.mjs 须能签发 service_role HS256 JWT')
 })
 
-m.test('B1 QA-15 v1.10 保持不动（M234 锚点 + 纳入≠生效）', (c) => {
-  c.ok(/版本：v1\.10/.test(qa15) && /日期：2026-12-24/.test(qa15),
-    '见到 CI 绿色 run 前 QA-15 须保持 v1.10（M234 锚点）')
+m.test('B1 QA-15 v1.11 已回填 api-core 绿色 run 实证（纳入＝生效）', (c) => {
+  c.ok(/版本：v1\.11/.test(qa15) && /日期：2026-12-25/.test(qa15),
+    '见到 CI 绿色 run 后 QA-15 须升级到 v1.11（M234 锚点同步）')
+  c.ok(qa15.includes('51803538334') && qa15.includes('115/115')
+    && qa15.includes('接口契约'),
+    '§8.1/§8.3 须回填 api-core 绿色 run 51803538334 与 115/115 实证')
 })
 
 m.test('C1 文档闭环：台账 D-327 / 当日日志', (c) => {
