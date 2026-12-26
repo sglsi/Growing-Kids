@@ -10,7 +10,7 @@ import * as https from 'https'
 import { StorageService } from '../storage/storage.service'
 import { TimelineService } from '../timeline/timeline.service'
 import { DocumentsService } from '../documents/documents.service'
-import { layoutQuestionBlocks, planImageRow, MIN_IMAGE_ROW_HEIGHT_PT, type BlockInput, type RowInput, type ImageRowPlan } from './question-block-layout'
+import { layoutQuestionBlocks, planImageRow, canJoinFigureRow, MIN_IMAGE_ROW_HEIGHT_PT, type BlockInput, type RowInput, type ImageRowPlan } from './question-block-layout'
 import { computeUniformScales } from './uniform-scale'
 import { practiceSpacePoints } from './question-space'
 // D-063：A4 / 页边距提到共用模块（一图一页与智能拼页同一套版面常量）
@@ -55,6 +55,12 @@ interface SourceMeta {
    * 有值时该图按母卷算出的统一 k 缩放；无值则作为孤立图按自身尺寸定 k。
    */
   scaleRef?: { key: string; refWidth: number; refHeight: number }
+  /**
+   * D-332：是否为「题目图形」（题干内嵌切图，如 `#inline-N`）。
+   * 只有同一题目的图形可并排（Word 无边框表格 / PDF 视觉行）；题干整题裁图与答案图都不是图形。
+   * Word 对齐：图形居中，其余（题干裁图/答案图）左对齐。
+   */
+  figure?: boolean
 }
 
 interface ImageSource extends SourceMeta {
@@ -228,7 +234,7 @@ export class PdfService {
               if (run.text.trim()) units.push({ id: `${it.id}#t-stem-${textRunIdx++}`, text: { lines: run.text.split('\n') }, groupKey, role: 'question', label, spacePt })
             } else {
               consumedSlots.add(run.slot)
-              units.push({ id: `${it.id}#inline-${run.slot}`, url: run.ref, groupKey, role: 'question', label, spacePt })
+              units.push({ id: `${it.id}#inline-${run.slot}`, url: run.ref, groupKey, role: 'question', label, spacePt, figure: true })
             }
           }
           // 🔴 D-270：没有 [图N] 锚点的内嵌切图（历史回填/用户删了标记）也要显示：
@@ -236,7 +242,7 @@ export class PdfService {
           //   否则 D-270 把这类题切到 inline 后，切图会整张丢失（只剩文字）。
           const restSlots = [...keyBySlot.keys()].filter((s) => !consumedSlots.has(s)).sort((a, b) => a - b)
           for (const slot of restSlots) {
-            units.push({ id: `${it.id}#inline-${slot}`, url: keyBySlot.get(slot)!, groupKey, role: 'question', label, spacePt })
+            units.push({ id: `${it.id}#inline-${slot}`, url: keyBySlot.get(slot)!, groupKey, role: 'question', label, spacePt, figure: true })
           }
         }
         if (decision.withWhole) {
@@ -300,7 +306,7 @@ export class PdfService {
     for (const u of units) {
       // 文本块单元：不下载，直接作为 SourceUnit 交给下游（docx 原生段落 / PDF 位图渲染）
       if (u.text) {
-        out.push({ id: u.id, text: u.text, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt, scaleRef: u.scaleRef })
+        out.push({ id: u.id, text: u.text, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt, scaleRef: u.scaleRef, figure: u.figure })
         continue
       }
       if (!u.url) continue
@@ -326,7 +332,7 @@ export class PdfService {
         console.error('[combine] 无法解析图片，跳过', u.id)
         continue
       }
-      out.push({ id: u.id, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt, scaleRef: u.scaleRef, ...norm })
+      out.push({ id: u.id, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt, scaleRef: u.scaleRef, figure: u.figure, ...norm })
     }
     return out
   }
@@ -544,9 +550,10 @@ export class PdfService {
         const d = byUnit.get(u.id)
         // D-272：标 figure=true 的才是真实图片行（文本块渲染的位图不标），同题题干多图可并排（答案不并排）
         // D-329：先乘统一 k（同卷同比例），再交给版式引擎；text 文本块不参与母卷缩放（k 退化为自身适配）
+        // D-332：只有「题目图形」（题干内嵌切图 figure=true）可并排；题干整题裁图/答案图不并排
         if (d) {
           const sc = scaledPdf(d)
-          rows.push({ key: d.key, width: sc.width, height: sc.height, kind: u.role, figure: !isTextUnit(u) })
+          rows.push({ key: d.key, width: sc.width, height: sc.height, kind: u.role, figure: u.figure === true })
         }
       }
       // D-088：练习卷在「题面 → 答案」之间留做题空白（选择 24pt / 应用 96pt）。
@@ -704,7 +711,8 @@ export class PdfService {
       heightSum += height
       try {
         return new Paragraph({
-          alignment: AlignmentType.CENTER,
+          // D-332：图形居中；题干整题裁图、答案图等文字内容载体一律左对齐（符合常见排版习惯）
+          alignment: s.figure ? AlignmentType.CENTER : AlignmentType.LEFT,
           spacing: { before: 120, after: 120 },
           children: [
             new ImageRun({
@@ -833,10 +841,15 @@ export class PdfService {
       }
       // D-272：只有题干（question）图片缓冲成组并排；答案/解析图片一律单独一段竖排
       //   （思傅 2026-12-17 修订：答案不用并排，只用将题目中的图片并排即可）
-      if (unit.role !== 'question') {
+      // D-332：并排行缓冲按「同一道题 + 图形（figure=true）」隔离——换题必先冲刷，
+      //   不同题目绝不并排；整题裁图/答案图/文本块直接单图顺排（左对齐）。
+      const canJoin = canJoinFigureRow(pending.length ? pending[0].groupKey : null, unit)
+      if (!canJoin) {
         flushImages()
-        pushSingle(unit)
-        continue
+        if (unit.role !== 'question' || unit.figure !== true) {
+          pushSingle(unit)
+          continue
+        }
       }
       pending.push(unit)
     }

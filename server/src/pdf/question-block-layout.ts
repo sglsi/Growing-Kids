@@ -116,6 +116,20 @@ export interface ImageRowPlan {
 }
 
 /**
+ * D-332：Word 并排缓冲判定 —— 只有「同一道题的题干图形（role=question 且 figure=true）」
+ * 才可进入并排行缓冲。不同题目（groupKey 不同）必须各自顺排、绝不并排；
+ * 整题裁图（题干文本载体）、答案图、文本块都不是图形，不进并排行。
+ * prevGroupKey=null 表示缓冲为空（新开一组）。
+ */
+export function canJoinFigureRow(
+  prevGroupKey: string | null,
+  next: { groupKey: string; role: 'question' | 'answer'; figure?: boolean },
+): boolean {
+  if (next.role !== 'question' || next.figure !== true) return false
+  return prevGroupKey === null ? true : prevGroupKey === next.groupKey
+}
+
+/**
  * D-272：把 2 张及以上同组图片按「等行高、不放大、不超宽」并排成一行。
  * 返回 null = 并排会缩得太小（低于 minRowHeight 或单张竖排高度的 50%）⇒ 调用方保持竖排。
  * 纯函数，PDF（pt）与 Word（px）共用，只由调用方传对应单位。

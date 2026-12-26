@@ -16,6 +16,10 @@
 //      并排缩得太小或表格写失败回退原单图段落；答案图直接 pushSingle 竖排；text 文本块前 flush 缓冲。
 //   ④ 未改库数据、未改接口/前端。
 //
+//   ⚠️ D-332 修订（2026-12-26）：figure 仅标题干内嵌切图（figure=true）；Word 并排缓冲
+//      改由 canJoinFigureRow 按「同题 + figure=true」判定，换题必 flush（不同题目绝不并排）；
+//      对齐改为图形居中、题干整题裁图/答案图左对齐。本模块 A2/A3 断言已随 D-332 同步。
+//
 // ── 锁什么 ──────────────────────────────────────────────────────────────────
 //   A1 契约：RowInput.figure + PlacedRow.cells + planImageRow 导出与阈值常量
 //   A2 PDF 链：figure 标记 + cells 绘制分支
@@ -73,7 +77,8 @@ m.test('A1 契约：figure 标记 / PlacedCell / planImageRow / 阈值常量', (
 
 m.test('A2 PDF 链：只标真实图片 figure + 绘制支持 cells', (c) => {
   const s = read(PDF)
-  c.ok(/figure: !isTextUnit\(u\)/.test(s), 'PDF rows 必须只给真实图片单元标 figure（文本块位图不并排）')
+  // D-332 修订：figure 只标「题目图形」（题干内嵌切图 figure=true）；整题裁图/文本块/答案图不并排
+  c.ok(/figure: u\.figure === true/.test(s), 'PDF rows 必须只给题目图形标 figure（D-332）')
   c.ok(/const cells = r\.cells && r\.cells\.length/.test(s) &&
     /PAGE_MARGIN \+ r\.x \+ c\.x/.test(s) &&
     /contentTop - \(r\.y \+ c\.y \+ c\.height\)/.test(s),
@@ -93,8 +98,12 @@ m.test('A3 Word 链：仅连续题干图片缓冲 → 无边框表格并排（�
   c.ok(/Table, TableRow, TableCell, TableBorders, WidthType/.test(s),
     'Word 并排必须使用 docx 的 Table/TableRow/TableCell 等导出')
   c.ok(/const flushImages = \(\) => \{/.test(docxPart), 'Word 链必须有图片缓冲冲刷函数')
-  c.ok(/if \(unit\.role !== 'question'\) \{[\s\S]{0,140}flushImages\(\)[\s\S]{0,80}pushSingle\(unit\)/.test(docxPart),
-    '答案/解析图片不得进并排缓冲，必须直接走单图竖排段落')
+  // D-332 修订：Word 缓冲改由 canJoinFigureRow 判定（同题 + figure=true 才进并排；换题/非图形先 flush）
+  c.ok(/canJoinFigureRow\(pending\.length \? pending\[0\]\.groupKey : null, unit\)/.test(docxPart) &&
+    /if \(!canJoin\) \{\s*flushImages\(\)/.test(docxPart),
+    'Word 并排缓冲必须按 canJoinFigureRow 判定，不满足先 flush（D-332）')
+  c.ok(/unit\.role !== 'question' \|\| unit\.figure !== true\) \{\s*pushSingle\(unit\)/.test(docxPart),
+    '答案/解析图片与整题裁图（非题目图形）不得进并排缓冲，必须直接走单图顺排段落')
   c.ok(/isTextUnit\(unit\)\) \{[\s\S]{0,120}flushImages\(\)/.test(docxPart),
     '文本块会打断连续性，进入文本块前必须冲刷已缓冲图片')
   c.ok(/borders: TableBorders\.NONE/.test(docxPart) && /columnWidths: cols/.test(docxPart) &&

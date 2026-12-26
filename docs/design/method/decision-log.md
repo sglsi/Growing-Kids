@@ -11541,3 +11541,40 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - 会话时间线：`11:01:01.980` 起（hb + login），`11:01:26.734` 有 `subscribeHandler injected failed`（起会话时的良性告警，其后正常跑了 55 分钟），到 `12:01:07.282` 正好 **60 分 05 秒**，房间被服务端撤销。
 - **判定**：`cmd 2006`=调试消息下发（dm-*）、`cmd 2005`=sync、`cmd 2004`=quit。三条错误是**真机调试 60 分钟会话到期/对端房间已关**时，IDE 还在发最后几个包、对端已不在（`could not find room`）产生的传输层 teardown 报错；`-1`=内部错误/无 ack，`-50004`=同步包对应房间不存在。**与小程序业务代码无关**：同段小程序 console/落盘日志无 error，`wx.request` 全 `request:ok`；仓库全量 grep `50004|received error code|on sync-` 业务代码 0 命中（唯一命中是 ESPCN 权重数字）。
 - **处置**：无需改代码、无需提缺陷。真机调试面板再出现这三条，直接「结束调试 → 重新生成二维码并重新扫码」即可（Q&A-16 第 10 章已有同口径）。⛔ 不把它当业务异常去改前端/后端；排查真机问题仍以「调试器 console 红字 + 小程序落盘日志」为准。
+
+## D-331（2026-12-26）：开发版 2026.12.26.1 上传（D-329 提交后刷新角标）
+
+- 思傅「将最新的修改部署到开发版上」→ 本地提交 D-329 + D-330 台账 `0b6dd49` → `pnpm build:weapp`（角标 `12-26 13:59 · 0b6dd49`）→ `release:check --dev` 14 通过 / 2 警告 / 0 阻断 → `cli.bat upload --project "D:/AI/Growing-Kids" --port 48969 -v 2026.12.26.1` → `√ upload`，**1,568,131 B**，AppID `wx48bf5ba9bae0bf39`（`islogin=true`，同实例 48969 连续调用）。
+- ⚠️ 开发版包=前端；`.env.local` 的 `PROJECT_DOMAIN=https://deep-root.cn` 指生产后端。D-329 排版改动在 `server/dist`（`pdf/uniform-scale.js` 新文件 + `pdf/pdf.service.js`），**尚未部署生产** ⇒ 开发版点汇总仍是旧排版；要真机验证 D-329 须按规则六步换 dist 并重启 gk-api。
+- 仅前端包重传 + 角标刷新；未 push、未真机。
+
+### D-331 后端部署（2026-12-26 14:05，思傅「部署后端」）
+
+- 本地 `rm server/dist/tsconfig.tsbuildinfo && npx nest build`（HEAD `0b6dd49`，`tsconfig.build` 无独立 outDir 差异，产物 `dist/pdf/uniform-scale.js` 新增 + `pdf.service.js` 重编）。
+- 全量比对（生产 vs 本地 `dist` 全部 226/234 个 `.js`）：**changed 2**（`pdf/pdf.service.js` 预期 + `image/extract-wrong-quota.js` 仅 D-316 文案「题答分传→题答同传」，⛔ 本次不夹带，留待下轮）；**only local 1**（`pdf/uniform-scale.js`，原本不存在）；**only prod 9**（`.backup-P2-20261126-115332/*` 与 `dist-d204-20261202_2250/*` 历史快照，忽略不动）。`pdf.service.js` 162 行 diff 逐行核对只含 D-329（`scaleRef`/`computeUniformScales`/`maxRowHeightRatio:1`/Word 同链）。
+- 备份 `/opt/gk/server/backup-dist-20261226-d329/pdf.service.js`（旧 33,316 B / 12-17）；`sudo install -o gk -g gk -m 644` 覆盖 `dist/pdf/uniform-scale.js`（1,487 B，sha `907b4c8e…`）与 `dist/pdf/pdf.service.js`（36,057 B，sha `83e747af…`），**两边 sha256 零差异**。
+- 重启 `gk-api`：`active`、`http://127.0.0.1:3000/api/health` 200、公网 `https://deep-root.cn/api/health` 200、`Nest application successfully started`、无 `Cannot find module`/ERROR；`sudo -u gk node -e require(...)` 产出 `computeUniformScales,uniformScaleForSheet`。
+- ⚠️ 未真机/未用 6 题实测；开发版 `2026.12.26.1` 连生产后端，思傅重新汇总同组 6 题即可验 D-329（整页图与 5 题裁条字号是否一致、题图是否协调）。
+
+## D-332（2026-12-26）：不同题目不得并排 + Word 图形居中 / 题干左对齐
+
+- **触发（思傅 2026-12-26 复习本「我的文档」实测）**：最新生成的多科 9 题含答案文档中，同一页面裁出的 5 道题目最后 2 道被并列排版；且「有些题干内容按中间位置放置」。要求：同一道题里的**图形**可并排，不同题目必须按顺序排列；图形可放页面中间，**题干应靠左**（正常排版习惯）。
+- **根因**：
+  1. `combineIntoDocx` 的 `pending` 只按「连续的 question 图片」缓冲，**不区分题目（groupKey）也不区分图片种类** ⇒ 同一页裁出的 5 道整题图（`#qN`，无文本块打断）全部进入同一缓冲，末尾两张恰好满足 `planImageRow` ⇒ 被排成无边框表格（跨题并排）。
+  2. `singleImageParagraph` 对所有图片一律 `AlignmentType.CENTER` ⇒ 题干整题裁图（文字内容载体）也被居中。PDF 路径逐行 `x=0` 左对齐，无此问题；跨题并排也只在 Word 链存在（PDF 一题一 block）。
+- **修复口径**：
+  1. `SourceMeta` 增 `figure?: boolean`：仅题干内嵌切图（`#inline-N`，两处 push）标 `true`；整题裁图 `#qN`、答案图 `#a/#att`、图片素材均非图形。
+  2. `question-block-layout.ts` 导出纯函数 `canJoinFigureRow(prevGroupKey, next)`：仅「同一题（groupKey 相同）且 role=question 且 figure=true」返回 true；空缓冲时题干图形可开新组。
+  3. Word 缓冲：`canJoin = canJoinFigureRow(pending 首图 groupKey, unit)`；不成立先 `flushImages()`，非题干图形直接 `pushSingle(unit)` 顺排 —— 换题必冲刷，不同题绝不并排。
+  4. Word 单图段落对齐：`s.figure ? AlignmentType.CENTER : AlignmentType.LEFT`（图形居中；题干裁图/答案图左对齐；文本段落本就默认左对齐；并排图形表格仍居中）。
+  5. PDF `rows.figure` 由 `!isTextUnit(u)` 收紧为 `u.figure === true`（整题裁图不参与并排；D-272 同题图形并排保持）。
+  6. 文档标题 + 生成信息仍是居中（非题干，不动）；PDF 仍全部左对齐（题干已符合左对齐；图形是否也居中见「边界」）。
+- **门禁**：新增 `M241`（A1 纯函数 / A2 源接线 / A3 版式动态 / B1 5 题复演 / C1 台账），同步修订 `M186` A2/A3 断言至 D-332 口径（并注明修订）。
+- **边界**：仅后端合成（Word 为主、PDF figure 标记收紧），未改库数据/接口/前端；未真机复测；**开发版无需重传**（后端改动），须换生产 `server/dist` 后重新生成文档验证。
+
+### D-332 后端部署（2026-12-26 14:27）
+
+- `rm server/dist/tsconfig.tsbuildinfo && npx nest build`（工作区基于 `0b6dd49`）；全量比 JS：changed = `pdf/pdf.service.js`、`pdf/question-block-layout.js`（均为 D-332）+ 既有未夹带的 `image/extract-wrong-quota.js`（D-316 文案，仍留待下轮）。
+- 备份 `/opt/gk/server/backup-dist-20261226-d332/`（旧 `pdf.service.js` 12-17、`question-block-layout.js` 12-17）；`install -o gk -g gk -m 644` 覆盖：`pdf/question-block-layout.js`（8,647 B，sha `27eaab0a…`）、`pdf/pdf.service.js`（36,371 B，sha `17c4fa78…`），两边 sha256 零差异。
+- 重启 `gk-api`：active、本地 `:3000/api/health` 200、公网 `https://deep-root.cn/api/health` 200、`Nest application successfully started`；生产 `node -e require(".../question-block-layout.js")` → `canJoinFigureRow(sameQ)=true / (diffQ)=false / stem=false`。
+- 验证：M241 5/5、M186 8/8、M240 6/6、M66–68 11/11（30/30）；`method:check` 三硬门通过；`tsc --noEmit` EXIT=0。开发版无需重传（纯后端）；思傅在「我的文档」重新生成同组 9 题 Word 文档即可确认。
