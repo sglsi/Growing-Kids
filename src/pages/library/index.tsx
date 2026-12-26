@@ -288,6 +288,14 @@ export default function LibraryPage() {
 
   /** 每页条数：滚到底追加，避免一次拉太多在慢网上白等 */
   const PAGE_SIZE = 30
+  /**
+   * D-337：请求序号守卫（同首页/复习本 useInboxList 的 seq 口径）。
+   * iOS 上 `chooseMessageFile` 返回会触发 `useDidShow` 的 `probe→getSettings→load`，
+   * 与 `doUpload` 成功后的 `load({silent:true})` 并发；无守卫时更早发出、但晚于上传落库
+   * 返回的旧 fetchLibrary 会覆盖新列表并把旧结果写回 SWR 缓存 ⇒ 表现为「提示已归档，
+   * 但列表不刷新（重进才出现）」。新请求一律接管，过期响应丢弃、不 setDocs、不 cacheSet。
+   */
+  const loadSeqRef = useRef(0)
 
   /**
    * 加载资料库。
@@ -303,6 +311,8 @@ export default function LibraryPage() {
     const sid = opts.subjectId || undefined
     const grade = opts.grade === undefined ? gradeFilter : opts.grade
     const append = opts.append === true
+    // D-337：每次 load 递增序号；只有最新一轮允许回写列表与缓存（详情见 loadSeqRef 注释）
+    const seq = ++loadSeqRef.current
     const nextPage = append ? page + 1 : 1
     // D-068：当前文件夹也要进缓存 key，否则切目录会命中上一个目录的缓存（与 grade 同坑）
     // D-336：搜索时忽略当前文件夹做**全库跨子文件夹搜索**（keyword 非空 ⇒ 不传 folder_id，
@@ -337,19 +347,26 @@ export default function LibraryPage() {
         pageSize: PAGE_SIZE,
         folderId: fid,
       })
+      // D-337：过期响应整段丢弃（不 setDocs、不 cacheSet），避免旧列表覆盖上传后的新列表
+      if (seq !== loadSeqRef.current) return
       setDocs((prev) => (append ? [...prev, ...res.list] : res.list))
       setTotal(res.total)
       setPage(res.page || nextPage)
       if (!append) setGradeScope(res.grade_scope ?? null)
       if (listKey) cacheSet(listKey, res)
     } catch (e) {
+      // D-337：过期请求的失败不打扰当前筛选（也不打错误日志，纯竞态残留）
+      if (seq !== loadSeqRef.current) return
       console.error('加载资料库失败', e)
       // 追加失败只说「加载更多失败」，不要把已有列表清成空态
       if (append) Taro.showToast({ title: '加载更多失败，请重试', icon: 'none' })
       else if (!opts.silent) Taro.showToast({ title: '加载失败，请稍后重试', icon: 'none' })
     } finally {
-      setLoading(false)
-      setLoadingMore(false)
+      // D-337：只有最新一轮负责撤骨架屏，避免旧请求提前关掉新请求的 loading
+      if (seq === loadSeqRef.current) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
     }
   }
 
