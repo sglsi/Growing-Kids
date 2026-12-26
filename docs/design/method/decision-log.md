@@ -11518,3 +11518,26 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **修复**：`src/pages/subject/index.tsx` 的 `onLoaded` 中 `autoAnchorRef.current = { key, ts }` 写入加 `if (!since)` 保护——**auto 锚点只由「无时间筛选的全量查询」(since 为空) 定**，固定档（今天/近N天）带 since 的加载不得改写锚点；锚点保持 `resetAndLoad` 清掉的状态，切回「自动」因 key 不匹配 → `sinceFor` 返回 undefined → 全量恢复。`activeSinceRef.current = since` 仍无条件记录（刷新/翻页沿用不变）。
 - **门禁**：新增 `M239`（A1 onLoaded 写入受 `if (!since)` 保护 / A2 resetAndLoad 清锚点不回退 / B1 台账+日志）；既有 `M182` 8/8 保持通过。
 - **边界**：仅前端改动，未改后端/库；⛔ 未真机复测，不宣称已修复上线，须上传开发版由思傅安卓真机按「今天→自动」重验。未 push（等思傅明确说）。
+
+## D-329（2026-12-26）：汇总排版按母卷统一缩放系数 k —— 同卷字号一致、题干与图形协调、超 A4 才等比缩减
+
+- **触发（思傅 2026-12-26 匿名用户实测）**：存 6 道题（第 1 道为原图优化后的整页图，另 5 道为对该原图自动分题的裁图），汇总生成后第 1 道整页图宽度最小、5 道裁条偏宽；另早前发现「同一道题的题干与单独框选存储的图形，输出时图形比题干大不少，失去原始协调关系」。诉求：① 尽量按图片原始尺寸与 A4 的比例关系排布，使同一文档各题字号大致相同；② 题干与图形保持原始协调；③ 超出 A4 放不下的按比例缩减。
+- **根因**：`question-block-layout.ts` 的 `fitRow` / `singleFitHeight` 与 `pdf.service.ts` 的 `singleImageParagraph` 对**每张图各自**算 `min(1, 可用宽/w, maxH/h)`，且 `maxH=0.6×可用高`、不放大分支按 `1px=1pt`。三类图无统一「像素→pt」基准：整页图（高，被 maxH 卡）压窄、分题裁条（宽，被页宽卡）铺满、图形切图（窄，走不放大 1px=1pt）相对题干被放大数倍。⛔「图片优化」是逐像素 LUT（D-200/229~234/265/267）与 storage 等比 inside 只缩不放（P-079），不改变宽高比，不是根因。
+- **拍板（思傅 2026-12-26，两次确认）**：① 统一 k 由「同卷母卷/整页原图宽度」定（同卷以母卷宽度定 k，局部拍摄不强行铺满）；② 放得下就不缩、仅超 A4 才等比缩减（高度上限从 60% 放宽到整页可用高）；③ 保留 D-272 并排，但并排图先乘统一 k。
+- **像素空间一致性（关键前提，已核实）**：裁图 `cropByBox` 从母卷 display 档（1600px 长边）按归一化框 `sharp.extract` 直裁，其 original/display 与母卷 display 档同空间；故母卷参考尺寸取 display 档（`download` 而非 `downloadOriginalPreferred`），与裁图乘同一个 k 才严格保持题干∶图形原始比例。
+- **改动**：
+  - 新增纯函数 `server/src/pdf/uniform-scale.ts`（零 Nest 依赖）：`computeUniformScales(items, avail)` 按 `refKey` 分组，组内 `k = min(1, avail.width/refWidth, avail.height/refHeight)`（放得下不缩、仅超 A4 才缩、绝不放大）；无母卷的孤立图按自身尺寸套同一公式，不强行铺满。
+  - `pdf.service.ts`：`SourceMeta` 加 `scaleRef?:{key,refWidth,refHeight}`；`fetchImages` 按 `source_image_urls[0]` 下载母卷 display 档取尺寸（按 URL 缓存，同卷只下一次），挂到该条目产出的所有 unit；PDF 链在 `decoded` 后算 `scalesPdf`、图片行先乘 k 再进 `layoutQuestionBlocks`（`maxRowHeightRatio: 1`）；Word 链算 `scalesDocx`（avail 用 `DOCX_MAX_W/H`，与 PDF bin 宽高比一致、k 无量纲同值），`singleImageParagraph` 与 `planImageRow` 均先乘 k。文本块渲染位图不带 `scaleRef`，不参与母卷缩放。
+- **门禁**：新增 `M240`（A1 纯函数分组统一 k / A2 放得下不缩仅超 A4 缩且≤1 / A3 题干图形同卷协调 / B1 PDF 与 Word 双链接入且高度上限放宽 / C1 台账在场）；既有 `M186`（D-272 并排）须保持通过。
+- **边界**：仅后端汇总排版，未改库数据与判定层、未改前端；⛔ 未部署生产、未真机复测，不宣称已解决，须上传/部署后由思傅用同组 6 题重验字号与协调。未 push（等思傅明确说）。
+
+## D-330（2026-12-26）：真机调试 12:01 三条错误（-1 / -1 / -50004）定性为调试会话到期 teardown，非项目代码
+
+- **触发（思傅 2026-12-26 12:2x 贴报错原文）**：`12:01:03 received error code -1 on dm-1350-1350-1/1-(13)-1798257662998`、`12:01:06 received error code -1 on dm-1351-1351-1/1-(13)-1798257666004`、`12:01:07 received error code -50004 on sync-8487`。
+- **取证（本机日志，未改代码）**：
+  - `%LOCALAPPDATA%/微信开发者工具/User Data/<该账号>/WeappRemote/log/error.2026-12-26 11-01-01-559.txt` 原文三行：`received error code -1` ×2 + `internal error -1` ×2、`received error code -50004`。
+  - 同目录 `log.2026-12-26 11-01-01-559.1.txt` 末尾：`12:01:02.998 SEND cmd 2006 dm-1350`、`12:01:06.004 SEND cmd 2006 dm-1351`、`12:01:07.234 SEND cmd 2005 sync-8487`，**三条全部没有对应 `<RECEIVED>`**（此前 dm-1347/1348/1349 均秒回 `<RECEIVED>` + `onReceiveSendDebugMessageParallellyResponse`）；随后 `12:01:07.286 SEND cmd 2004 quit-1798257667284`，日志结束。
+  - 主日志 `WeappLog/logs/2026-12-26-10-52-48-809.log` 14360–14380：三条 error 的 `base_response` 分别为 `errcode:-1`（`max_ack/min_ack: undefined`）与 `-50004`（`send_ack: 0`），紧接着 `could not find room`、`logic.destroy`、`logic.reset`、`messager has already been destroyed`。
+  - 会话时间线：`11:01:01.980` 起（hb + login），`11:01:26.734` 有 `subscribeHandler injected failed`（起会话时的良性告警，其后正常跑了 55 分钟），到 `12:01:07.282` 正好 **60 分 05 秒**，房间被服务端撤销。
+- **判定**：`cmd 2006`=调试消息下发（dm-*）、`cmd 2005`=sync、`cmd 2004`=quit。三条错误是**真机调试 60 分钟会话到期/对端房间已关**时，IDE 还在发最后几个包、对端已不在（`could not find room`）产生的传输层 teardown 报错；`-1`=内部错误/无 ack，`-50004`=同步包对应房间不存在。**与小程序业务代码无关**：同段小程序 console/落盘日志无 error，`wx.request` 全 `request:ok`；仓库全量 grep `50004|received error code|on sync-` 业务代码 0 命中（唯一命中是 ESPCN 权重数字）。
+- **处置**：无需改代码、无需提缺陷。真机调试面板再出现这三条，直接「结束调试 → 重新生成二维码并重新扫码」即可（Q&A-16 第 10 章已有同口径）。⛔ 不把它当业务异常去改前端/后端；排查真机问题仍以「调试器 console 红字 + 小程序落盘日志」为准。

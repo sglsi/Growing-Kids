@@ -11,6 +11,7 @@ import { StorageService } from '../storage/storage.service'
 import { TimelineService } from '../timeline/timeline.service'
 import { DocumentsService } from '../documents/documents.service'
 import { layoutQuestionBlocks, planImageRow, MIN_IMAGE_ROW_HEIGHT_PT, type BlockInput, type RowInput, type ImageRowPlan } from './question-block-layout'
+import { computeUniformScales } from './uniform-scale'
 import { practiceSpacePoints } from './question-space'
 // D-063：A4 / 页边距提到共用模块（一图一页与智能拼页同一套版面常量）
 import { A4_PT, PAGE_MARGIN } from './one-image-per-page'
@@ -49,6 +50,11 @@ interface SourceMeta {
   label: string
   /** D-088：本题要留的做题空白高度（pt），应用题多、填空选择少 */
   spacePt: number
+  /**
+   * D-329：母卷统一缩放参考（同卷裁图共用同一 key 与母卷 display 尺寸）。
+   * 有值时该图按母卷算出的统一 k 缩放；无值则作为孤立图按自身尺寸定 k。
+   */
+  scaleRef?: { key: string; refWidth: number; refHeight: number }
 }
 
 interface ImageSource extends SourceMeta {
@@ -153,11 +159,33 @@ export class PdfService {
     //     缺哪块跳哪块——合成里默认只有题面图（不带答案），带答案由用户显式选择。
     // 复习本里「批量选题 → 合成」是主用法：旧逻辑 kind!=='image' 全跳过，
     // 前端误报「请选择图片资料」、后端就算收到也只会抛「没有可合成的图片」。
+    // D-329：母卷 display 档尺寸缓存（key = 母卷签名 URL）。同一母卷拆出的多题共享，
+    // 只下载一次。⚠️ 走 `download`（display 档）而非 `downloadOriginalPreferred`，
+    // 才能与裁图 `cropByBox`（从 display 档裁出）保持同一像素空间。
+    const motherSizeCache = new Map<string, { width: number; height: number } | null>()
+    const motherScaleRef = async (it: (typeof items)[number]): Promise<SourceMeta['scaleRef']> => {
+      const motherUrl = it.source_image_urls?.[0]
+      if (!motherUrl) return undefined
+      if (!motherSizeCache.has(motherUrl)) {
+        let size: { width: number; height: number } | null = null
+        try {
+          const norm = await normalizeImageSource(await this.download(motherUrl), `母卷 ${it.id}`)
+          if (norm && norm.width > 0 && norm.height > 0) size = { width: norm.width, height: norm.height }
+        } catch (e) {
+          console.warn('[combine] 母卷尺寸读取失败，本题退化为孤立图缩放', it.id, e)
+        }
+        motherSizeCache.set(motherUrl, size)
+      }
+      const size = motherSizeCache.get(motherUrl)
+      return size ? { key: motherUrl, refWidth: size.width, refHeight: size.height } : undefined
+    }
+
     const units: ({ id: string; url?: string; text?: TextBlock } & SourceMeta)[] = []
     for (const it of items) {
       // D-269：记录本题开始前的单元数——若题面（文字/整题图）一个单元都没产出，
       //   下面的答案块不得单独入卷（否则会变成「多出来的一道答案」）。
       const unitStart = units.length
+      const scaleRef = await motherScaleRef(it)
       // D-087：题号标签来自用户录入时的 question_label；没有就用选中序号兜底，
       // 但绝不把「第 N 题」写进存量数据——只用于本次合成的可读标题。
       const groupKey = it.id
@@ -260,6 +288,11 @@ export class PdfService {
           }
         }
       }
+      // D-329：把本条目的母卷参考挂到它产出的所有单元上（文本块下游忽略）。
+      // 同一母卷拆出的多题共用同一 scaleRef.key ⇒ computeUniformScales 会给它们同一 k。
+      if (scaleRef) {
+        for (let ui = unitStart; ui < units.length; ui += 1) units[ui].scaleRef = scaleRef
+      }
     }
     if (!units.length) throw new BadRequestException('所选素材中没有可合成的图片')
 
@@ -267,7 +300,7 @@ export class PdfService {
     for (const u of units) {
       // 文本块单元：不下载，直接作为 SourceUnit 交给下游（docx 原生段落 / PDF 位图渲染）
       if (u.text) {
-        out.push({ id: u.id, text: u.text, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt })
+        out.push({ id: u.id, text: u.text, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt, scaleRef: u.scaleRef })
         continue
       }
       if (!u.url) continue
@@ -293,7 +326,7 @@ export class PdfService {
         console.error('[combine] 无法解析图片，跳过', u.id)
         continue
       }
-      out.push({ id: u.id, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt, ...norm })
+      out.push({ id: u.id, groupKey: u.groupKey, role: u.role, label: u.label, spacePt: u.spacePt, scaleRef: u.scaleRef, ...norm })
     }
     return out
   }
@@ -454,12 +487,13 @@ export class PdfService {
     // 页脚页码保留；文档标题仍在 documents.title 里，不靠页眉也能辨认。
 
     // 内容解码：文本块渲染成白底 PNG；图片格式双向兜底（与旧版一致）
-    const decoded: Array<{ key: string; image: any; width: number; height: number; groupKey: string; role: 'question' | 'answer' }> = []
+    const decoded: Array<{ key: string; image: any; width: number; height: number; groupKey: string; role: 'question' | 'answer'; scaleRef?: SourceMeta['scaleRef'] }> = []
     for (const unit of fetched) {
       let s: ImageSource
       if (isTextUnit(unit)) {
         const png = await this.renderTextPng(unit.text)
         if (!png) continue
+        // 文本块位图不带 scaleRef（D-329）：它不是原卷裁图，按自身尺寸适配，不参与母卷统一缩放
         s = { id: unit.id, buffer: png.buffer, isPng: true, width: png.width, height: png.height, groupKey: unit.groupKey, role: unit.role, label: unit.label, spacePt: unit.spacePt }
       } else s = unit
       let image: any
@@ -470,10 +504,29 @@ export class PdfService {
         console.error('[pdf] 图片解码失败，跳过', s.id, e)
         continue
       }
-      decoded.push({ key: s.id, image, width: image.width || s.width, height: image.height || s.height, groupKey: s.groupKey, role: s.role })
+      decoded.push({ key: s.id, image, width: image.width || s.width, height: image.height || s.height, groupKey: s.groupKey, role: s.role, scaleRef: s.scaleRef })
     }
     const byUnit = new Map(decoded.map((d) => [d.key, d]))
     if (!byUnit.size) throw new BadRequestException('所选素材中没有可合成的图片')
+
+    // D-329：按母卷算统一缩放系数 k。bin 依赖下列常量，故在其后计算；
+    // 所有图片先乘 k 得到「同卷同比例」的排版尺寸，再交给 layoutQuestionBlocks。
+    const binPdf = {
+      width: A4_PT.width - PAGE_MARGIN * 2,
+      height: A4_PT.height - PAGE_MARGIN * 2 - 0 - 26, // HEADER_H=0 / FOOTER_H=26
+    }
+    const scalesPdf = computeUniformScales(
+      decoded.map((d) => ({
+        id: d.key,
+        width: d.width,
+        height: d.height,
+        refKey: d.scaleRef?.key,
+        refWidth: d.scaleRef?.refWidth,
+        refHeight: d.scaleRef?.refHeight,
+      })),
+      binPdf,
+    )
+    const scaledPdf = (d: (typeof decoded)[number]) => scalesPdf.get(d.key) || { k: 1, width: d.width, height: d.height }
 
     // 一题一区块：题号 → 题面 → 解答标签 → 答案/解析，组间留白 22pt、组内 10pt
     const blocks: BlockInput[] = []
@@ -490,7 +543,11 @@ export class PdfService {
         }
         const d = byUnit.get(u.id)
         // D-272：标 figure=true 的才是真实图片行（文本块渲染的位图不标），同题题干多图可并排（答案不并排）
-        if (d) rows.push({ key: d.key, width: d.width, height: d.height, kind: u.role, figure: !isTextUnit(u) })
+        // D-329：先乘统一 k（同卷同比例），再交给版式引擎；text 文本块不参与母卷缩放（k 退化为自身适配）
+        if (d) {
+          const sc = scaledPdf(d)
+          rows.push({ key: d.key, width: sc.width, height: sc.height, kind: u.role, figure: !isTextUnit(u) })
+        }
       }
       // D-088：练习卷在「题面 → 答案」之间留做题空白（选择 24pt / 应用 96pt）。
       // D-089：含答案解析的复习资料不放做题空间——答案紧跟题面，只留一个换行（20pt），
@@ -515,7 +572,8 @@ export class PdfService {
     const contentTop = A4_PT.height - PAGE_MARGIN - HEADER_H
     // D-089：长解答允许跨两页、短题可合并同页——不再「一题超高就整块压缩到一页」。
     // 练习卷（无答案）仍走旧规则保持每题独立可作答。
-    const packed = layoutQuestionBlocks(blocks, bin, { allowSplit: includeAnswers })
+    // D-329：高度上限放宽到整页可用高（放得下就不缩，仅超 A4 才等比缩减）
+    const packed = layoutQuestionBlocks(blocks, bin, { allowSplit: includeAnswers, maxRowHeightRatio: 1 })
     if (!packed.length) throw new BadRequestException('所选素材中没有可合成的图片')
 
     // y 向下 → pdf-lib y 向上翻转；同一题的题与答永远相邻、不跨页
@@ -597,7 +655,22 @@ export class PdfService {
     if (!fetched.length) throw new BadRequestException('所选素材中没有可合成的图片')
 
     const day = new Date().toLocaleDateString('zh-CN')
-    const imageCount = fetched.filter((u) => !isTextUnit(u)).length
+    const imageUnits = fetched.filter((u): u is ImageSource => !isTextUnit(u))
+    const imageCount = imageUnits.length
+    // D-329：Word 与 PDF 同口径——按母卷算统一 k，所有图片先乘 k 再排版。
+    // avail 用 DOCX 可用区（px @96dpi），与 PDF bin（pt）宽高比一致，k 无量纲、数值相同。
+    const scalesDocx = computeUniformScales(
+      imageUnits.map((s) => ({
+        id: s.id,
+        width: s.width,
+        height: s.height,
+        refKey: s.scaleRef?.key,
+        refWidth: s.scaleRef?.refWidth,
+        refHeight: s.scaleRef?.refHeight,
+      })),
+      { width: DOCX_MAX_W, height: DOCX_MAX_H },
+    )
+    const scaledDocx = (s: ImageSource) => scalesDocx.get(s.id) || { k: 1, width: s.width, height: s.height }
     const children: Array<Paragraph | Table> = [
       new Paragraph({
         heading: HeadingLevel.TITLE,
@@ -623,10 +696,11 @@ export class PdfService {
     const DOCX_ROW_GAP = 10 // px
     const DOCX_MIN_ROW_H = Math.round(MIN_IMAGE_ROW_HEIGHT_PT * (96 / 72)) // 72pt → 96px
     const singleImageParagraph = (s: ImageSource): Paragraph | null => {
-      // 等比缩放到正文可用区内；原图更小则保持原始尺寸（不放大）
-      const scale = Math.min(1, DOCX_MAX_W / s.width, DOCX_MAX_H / s.height)
-      const width = Math.max(1, Math.round(s.width * scale))
-      const height = Math.max(1, Math.round(s.height * scale))
+      // D-329：先乘统一 k（同卷同比例），再兜底等比缩放到正文可用区内（不放大）
+      const base = scaledDocx(s)
+      const scale = Math.min(1, DOCX_MAX_W / base.width, DOCX_MAX_H / base.height)
+      const width = Math.max(1, Math.round(base.width * scale))
+      const height = Math.max(1, Math.round(base.height * scale))
       heightSum += height
       try {
         return new Paragraph({
@@ -700,8 +774,12 @@ export class PdfService {
         let plan: ImageRowPlan | null = null
         let end = idx
         for (let k = idx + 1; k < group.length; k += 1) {
+          // D-329：并排图先乘统一 k（同卷同比例），再判能否并排；未缩放时保持原口径
           const cand = planImageRow(
-            group.slice(idx, k + 1).map((s) => ({ key: s.id, width: s.width, height: s.height })),
+            group.slice(idx, k + 1).map((s) => {
+              const b = scaledDocx(s)
+              return { key: s.id, width: b.width, height: b.height }
+            }),
             DOCX_MAX_W, DOCX_MAX_H, DOCX_ROW_GAP, DOCX_MIN_ROW_H,
           )
           if (!cand) break
