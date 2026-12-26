@@ -126,7 +126,8 @@ m.test('A6 队列走既有 markReviewed，且卡上不出现答案/解析', asyn
   c.ok(/from '@\/components\/review-queue'/.test(s), '复习本页须引入队列组件')
   c.ok(/const startQueue\s*=/.test(s), '须有 startQueue（「开始复习」入口）')
   c.ok(/开始复习（/.test(s), '横幅须有「开始复习（N 题）」按钮')
-  c.ok(/due:\s*true/.test(s), '队列须只取到期题（due=true）')
+  // D-336：无筛选（默认「全部」）时队列仍走 due:true；有筛选时按当前筛选取题（思傅拍板「全部按筛选同步」）
+  c.ok(/\{ scope: 'review', due: true, page: 1, pageSize: QUEUE_MAX \}/.test(s), '默认态队列须只取到期题（due=true）')
 })
 
 m.test('A7 边界：五档数值与「做错归零」一字未动，判定层未动', async (c) => {

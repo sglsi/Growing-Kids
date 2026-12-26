@@ -11639,3 +11639,24 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - 源码仅注释：`src/components/answer-editor.tsx`、`src/pages/detail/index.tsx`、`src/services/api.ts`、`server/src/answer-search/answer-search.service.ts`、`answer-search.controller.ts`。
   - 门禁：`M230`–`M235`、`M238` 版本锚点同步到新版本号与日期（2026-12-26）；重跑 `M230 M231 M232 M233 M234 M235 M238` **38/38 通过**；`method:check` 三硬门通过；`tsc --noEmit`（server 0 错；前端 `src/` 0 错，仅既有 node_modules 类型告警）。
   - 未改后端行为、未改库/接口/迁移；**未部署（仅注释，运行产物无需更换）**；未真机、未 push。
+
+## D-336（2026-12-26）：资料库全局搜（跨子文件夹并显示路径）+ 复习本横幅/开始复习按当前筛选同步
+
+- **触发（思傅 2026-12-26）**：「在资料库中进行搜题时，当前应该是只显示根文件夹目录下搜索到的文件，对于子文件夹下搜索到的文件如何显示，因为当点入子文件夹后，搜索功能应切换到了进入子文件夹目录的功能；选择今天/近2天/近3天后，同步应该将今天该复习X题及下部的『开始复习（X题）』的信息也随之进行同步」。
+- **AskUserQuestion 思傅拍板**：① 资料库 → **全局搜并显示路径**；② 复习本 → **全部按筛选同步**（明确接受改变间隔复习语义、与现有排程红线的冲突）。
+- **现状核对**：
+  - 资料库 `folderQuery()` 返回 `currentFolderId ?? 'root'`，后端 `library.service.ts` 把 `'root'` 解释为 `folder_id is null`、具体 id 解释为 `.eq('folder_id', id)`（仅直属、不含子文件夹）；`keyword` 与 `folder_id` 叠加 ⇒ 根目录搜不到子文件夹内容，点进子文件夹 `enterFolder()` 清空关键词变为目录内搜索。
+  - 复习本 `RangePicker`（今天/近2天/近3天）走 `resetAndLoad({range})` → `load({since})`，按**加入复习本时间**（`added_to_review_at`/`created_at`）筛列表；「今天该复习 X 题」/「开始复习（X 题）」来自 `fetchReviewSummary().due_today`，按**排程到期日**全局统计，不受筛选影响；`startQueue` 拉 `due:true` 全本到期题。两维度正交。
+- **修复（纯前端，零后端/库/迁移改动）**：
+  - `src/pages/library/index.tsx`：
+    - `load()` 中 `const fid = kw ? undefined : folderQuery()`——搜索时不传 `folder_id`，后端 `applyCommon` 不加目录条件，命中覆盖全部文件夹；缓存 key 仍带 `fid`（搜索态为 `''`）。
+    - 新增 `docFolderPath(folderId)` 复用共享 `folderPathOf(folders, folderId)`，搜索命中卡片显示 `📁 所属目录（› 拼接层级）`；计数行改「全部文件夹中找到 X 份资料」；空态提示说明「已在全部文件夹（含子文件夹）」。
+    - `enterFolder()` 仍 `setKeyword('')` ⇒ 点进子文件夹自然切回「浏览该目录」。
+    - 搜索框 placeholder 维持 `搜索资料名称或内容`（M188/GK-SRS-26 锁死，不与「我的文档」只搜文件名冲突）。
+  - `src/pages/subject/index.tsx`：
+    - 新增 `scopedFilter = !!(range!=='all' || activeSinceRef.current || activeSubject || keyword || activeTag || dueOnly)` 与 `bannerDue = scopedFilter ? total : (sum?.due_today ?? 0)`。
+    - 横幅主文案：筛选态「当前筛选 X 题」/「当前筛选没有题目」，默认态「今天该复习 X 题」/「今天没有到期的题」；副文案对应说明筛选口径；「开始复习（{Math.min(bannerDue, QUEUE_MAX)} 题）」与横幅同源。
+    - `startQueue`：有筛选时带 `since/subjectId/keyword/tag` 与 `due: dueOnly || undefined` 按当前筛选取题，无筛选时仍 `{ scope:'review', due:true, ... }` 只取到期题。
+    - 默认态（「全部」无筛选）间隔复习语义与 C4 行动号召不变。
+- **门禁**：新增 `M244`（全局搜不传 folder_id / 路径显示 / 横幅与队列同源）；`M73 A6` 的 `due:true` 断言改为校验默认态分支真实字面（原正则仅匹配注释，属假阳性）。回归 `M52/M73/M86/M102/M182/M188` 全绿。
+- ⚠️ 筛选态「开始复习」会对当前筛出的题（含未到期）作答并推进档位，间隔排程语义按思傅拍板改变；**纯前端，未改后端、未真机、未 push**。

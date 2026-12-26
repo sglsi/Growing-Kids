@@ -99,6 +99,15 @@ export default function SubjectPage() {
   /** 只看今天该复习（含逾期） */
   const [dueOnly, setDueOnly] = useState(false)
   /**
+   * D-336（思傅 2026-12-26 拍板「全部按筛选同步」）：
+   * 是否存在会收窄列表的筛选（时间段 / 学科 / 关键词 / 标签 / 只看今日到期）。
+   * 有筛选时，横幅「今天该复习 X 题」与「开始复习（X 题）」改为按当前筛选命中数
+   * `total` 同步，startQueue 也按同一筛选取题——所见即所复习；
+   * 无筛选（默认「全部」）时仍用 `sum.due_today` 与 `due: true`，间隔复习语义不变。
+   */
+  const scopedFilter = !!(range !== 'all' || activeSinceRef.current || activeSubject || keyword || activeTag || dueOnly)
+  const bannerDue = scopedFilter ? total : (sum?.due_today ?? 0)
+  /**
    * P-033（D）复习队列。null = 不在队列里（显示普通列表）；
    * 非 null = 队列快照，覆盖层一次一题作答。
    *
@@ -678,9 +687,22 @@ export default function SubjectPage() {
     if (busy || queueItems) return
     setBusy(true)
     try {
-      const res = await fetchTimeline({ scope: 'review', due: true, page: 1, pageSize: QUEUE_MAX })
+      // D-336：有筛选时队列按当前筛选取题（含 since/学科/关键词/标签/到期），
+      // 与横幅「开始复习（X 题）」命中数同源；无筛选时仍只取到期题（due: true）。
+      const res = await fetchTimeline(scopedFilter
+        ? {
+            scope: 'review',
+            subjectId: activeSubject || undefined,
+            keyword: keyword || undefined,
+            tag: activeTag || undefined,
+            since: activeSinceRef.current || undefined,
+            due: dueOnly || undefined,
+            page: 1,
+            pageSize: QUEUE_MAX,
+          }
+        : { scope: 'review', due: true, page: 1, pageSize: QUEUE_MAX })
       if (!res.list.length) {
-        Taro.showToast({ title: '今天没有到期的题', icon: 'none' })
+        Taro.showToast({ title: scopedFilter ? '当前筛选没有题目' : '今天没有到期的题', icon: 'none' })
         return
       }
       // P-034 §3.6：投影每题「上次错因」的展示名——队列作答卡不持有提示数据，
@@ -1319,11 +1341,13 @@ export default function SubjectPage() {
             {sum && sum.in_book > 0 && (
               <View
                 className="rounded-2xl p-3 mb-3"
-                style={{ backgroundColor: sum.due_today > 0 ? 'rgba(16, 185, 129, 0.08)' : '#F7F5EF' }}
+                style={{ backgroundColor: bannerDue > 0 ? 'rgba(16, 185, 129, 0.08)' : '#F7F5EF' }}
               >
                 <View className="flex flex-row items-center justify-between">
                   <Text className="block text-sm font-semibold text-foreground">
-                    {sum.due_today > 0 ? `今天该复习 ${sum.due_today} 题` : '今天没有到期的题'}
+                    {bannerDue > 0
+                      ? (scopedFilter ? `当前筛选 ${bannerDue} 题` : `今天该复习 ${bannerDue} 题`)
+                      : (scopedFilter ? '当前筛选没有题目' : '今天没有到期的题')}
                   </Text>
                   <View
                     className="px-2 py-1 rounded-lg"
@@ -1338,7 +1362,9 @@ export default function SubjectPage() {
                   </View>
                 </View>
                 <Text className="block text-sm text-muted-foreground mt-1">
-                  「只看今日到期」按排程算，不等于今天新录入；新录入的题会排到下次复习日
+                  {scopedFilter
+                    ? '已按当前时间段/学科/关键词/标签筛选，上方题数与「开始复习」同步；点档位「全部」恢复今天到期口径'
+                    : '「只看今日到期」按排程算，不等于今天新录入；新录入的题会排到下次复习日'}
                 </Text>
                 <Text className="block text-xs text-muted-foreground mt-1">
                   复习本共 {sum.in_book} 题
@@ -1384,11 +1410,11 @@ export default function SubjectPage() {
                   * 此前只有数字、没有入口，家长要自己在列表里挑题、点进详情、
                   * 滚到复习区再点按钮——一次复习 5 步，这是执行率的结构性杀手。
                   */}
-                {sum.due_today > 0 && (
+                {bannerDue > 0 && (
                   /* P-040/D-119：复习是这页的唯一主行动，提为 BRAND 实心主按钮（原无底小字） */
                   <Button className="h-11 rounded-xl mt-3" onClick={startQueue} disabled={busy}>
                     <Text className="block text-sm text-brand-foreground">
-                      开始复习（{Math.min(sum.due_today, QUEUE_MAX)} 题）
+                      开始复习（{Math.min(bannerDue, QUEUE_MAX)} 题）
                     </Text>
                   </Button>
                 )}

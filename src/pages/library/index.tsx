@@ -67,7 +67,7 @@ function isImageDoc(mime: string | null): boolean {
  * 搜索无结果时只如实说明边界与自动处理，不再指路去点按钮。
  */
 const SEARCH_NO_RESULT_HINT =
-  '目前按资料名称和已提取的文字匹配；图片、扫描件的正文会在后台自动识别，稍后再搜。也可以换个名称关键词。'
+  '已在全部文件夹（含子文件夹）按资料名称和已提取的文字匹配，没有找到；图片、扫描件的正文会在后台自动识别，稍后再搜。也可以换个名称关键词。'
 
 /** 生成图片默认名（chooseImage 不返回原始文件名，微信只给临时路径） */
 function genImageName(): string {
@@ -305,7 +305,10 @@ export default function LibraryPage() {
     const append = opts.append === true
     const nextPage = append ? page + 1 : 1
     // D-068：当前文件夹也要进缓存 key，否则切目录会命中上一个目录的缓存（与 grade 同坑）
-    const fid = folderQuery()
+    // D-336：搜索时忽略当前文件夹做**全库跨子文件夹搜索**（keyword 非空 ⇒ 不传 folder_id，
+    // 后端 applyCommon 不加目录条件，命中覆盖所有文件夹）；只有浏览态才按当前目录过滤。
+    // 点进子文件夹 enterFolder() 会清空 keyword ⇒ 自然切回「浏览该目录」。
+    const fid = kw ? undefined : folderQuery()
     // 追加页不进缓存（key 会膨胀，且意义小），只缓存第一页
     // ⚠️ 缓存 key 必须带 grade：否则切年级会命中上一个年级的缓存，看着像"筛了没用"
     const listKey = append ? '' : cacheListKey('lib', {
@@ -1083,6 +1086,11 @@ export default function LibraryPage() {
   const getSubjectName = (id: string | null) => (id ? subjects.find((s) => s.id === id)?.name || '' : '')
   // D-274：当前目录的直属子文件夹（按名称排序，孤立文件夹视为根级）——共享纯函数
   const currentSubFolders = childFolders(folders, currentFolderId)
+  // D-336：全库搜索命中卡片显示所属目录路径（根目录/未归类显示「全部资料」）
+  const docFolderPath = (folderId: string | null | undefined): string => {
+    const path = folderPathOf(folders, folderId)
+    return path.length ? path.map((f) => f.name).join(' › ') : '全部资料'
+  }
 
   return (
     <View className={`bg-background ${fontClass}`} style={{ position: 'relative', height: '100vh' }}>
@@ -1206,7 +1214,7 @@ export default function LibraryPage() {
           {/* 年级口径说明 + 一键回到全量：筛掉的资料必须有一条随时能走回来的路 */}
           <View className="flex flex-row items-center justify-between mb-3">
             <Text className="block text-xs text-muted-foreground">
-              共 {total} 份资料{docs.length < total ? `（已显示 ${docs.length}）` : ''}
+              {keyword ? `全部文件夹中找到 ${total} 份资料` : `共 ${total} 份资料`}{docs.length < total ? `（已显示 ${docs.length}）` : ''}
             </Text>
             {userGrade ? (
               <View
@@ -1272,6 +1280,10 @@ export default function LibraryPage() {
                         {/* 扩散时标出「不是本年级」的那份来自哪一档，避免用户以为是标错了 */}
                         {gradeScope?.spread && d.grade && d.grade !== gradeScope.requested ? ` · ${gradeLabel(d.grade)}` : ''}
                       </Text>
+                      {/* D-336：全库搜索命中时标出文件所在目录，便于定位子文件夹里的资料 */}
+                      {keyword ? (
+                        <Text className="block text-xs text-brand-text mt-1">📁 {docFolderPath(d.folder_id)}</Text>
+                      ) : null}
                     </View>
                     {!sel.selecting && (
                       <View className="p-2" onClick={(e) => { e.stopPropagation?.(); handleMore(d) }}>
