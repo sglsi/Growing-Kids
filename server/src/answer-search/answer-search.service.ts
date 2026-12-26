@@ -18,20 +18,22 @@ import { REFERENCE_DISCLAIMER } from '../shared/question-reference'
 import type { AnswerSearchResult, WebItem } from './answer-search.types'
 
 /**
- * 题目答案的三种获取方式（思傅 2026-10-23 明确拆分，互不混淆）：
+ * 题目答案获取通道（后端按 mode 彻底拆分、互不混淆；**当前对用户仅 `mode=kb` 开放**）：
  *
- *   mode=search（联网搜题）：**只做真实网络检索**，不喂给 AI 解题。
- *     直接返回最相关来源的摘要 + 参考链接，让用户自己看原文。
- *     检索不到就如实说检索不到，**绝不拿 AI 答案冒充搜索结果**。      source=search / verified=true
- *
- *   mode=kb（资料库检索）：**只查自有题库 / 自有资料库 / 运营者公共资料库**，不喂给 AI。
+ *   mode=kb（资料库检索，当前唯一用户入口）：**只查自有题库 / 自有资料库 / 运营者公共资料库**，不喂给 AI。
  *     🔴 D-060：外部知识库因访问限制已整体移除，不再作为召回源。
  *     未命中时如实返回 source=none 或 topic，绝不静默降级或伪造。        source=netdisk / kb / none
  *
- *   mode=ai（AI 解题）：**只做模型推理**，不检索。
+ *   mode=search（联网搜题，后端保留通道、不对用户开放）：**只做真实网络检索**，不喂给 AI 解题。
+ *     直接返回最相关来源的摘要 + 参考链接，让用户自己看原文。
+ *     检索不到就如实说检索不到，**绝不拿 AI 答案冒充搜索结果**。      source=search / verified=true
+ *
+ *   mode=ai（AI 解题，后端保留通道、不对用户开放）：**只做模型推理**，不检索。
  *     模型基于学科知识推导，明确标注「未联网核实」。                  source=llm / verified=false
  *
- *   三者都失败 → source=none，明确说明原因，绝不伪造。
+ *   任一通道失败 → source=none，明确说明原因，绝不伪造；各通道互不兜底。
+ *   ⚠️ 个人主体不开放 AI 外发与深度合成类目：前端无 search/ai 入口、服务端过 requireAiEnabled
+ *     （关闭时 403），因此**不称「三模式」**；保留通道只作合规兜底与未来预留。
  *
  * ⚠️ 历史：早期版本把「检索」和「推理」混在一条链里（检索成功→AI 基于检索提炼，失败→AI 纯推理），
  *    导致按钮叫「联网搜答案」但结果可能是 AI 推理——思傅 2026-10-23 指出此问题。

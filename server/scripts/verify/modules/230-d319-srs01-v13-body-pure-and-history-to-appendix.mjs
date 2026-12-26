@@ -35,7 +35,7 @@ const body = text.slice(text.indexOf('## 1. 文档目的与读者'), text.indexO
 const appendixC = text.slice(text.indexOf('## 附录 C'))
 
 m.test('A1 版本 v1.3 / 2026-12-24；正文十章齐全 + 各模块关键流程保留四段式内', (c) => {
-  c.ok(/版本：v1\.3/.test(text) && /日期：2026-12-24/.test(text), 'SRS-01 须为 v1.3 / 2026-12-24')
+  c.ok(/版本：v1\.4/.test(text) && /日期：2026-12-26/.test(text), 'SRS-01 须为 v1.4 / 2026-12-26（D-335 搜题口径统一）')
   for (let i = 1; i <= 10; i++) {
     c.ok(new RegExp(`^## ${i}\\. `, 'm').test(text), `正文须有第 ${i} 章`)
   }

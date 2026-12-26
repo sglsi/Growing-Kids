@@ -1,6 +1,6 @@
 # GK-ADD-05 数据库设计说明书
 
-> 编号：GK-ADD-05 ｜ 版本：v1.5 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
+> 编号：GK-ADD-05 ｜ 版本：v1.6 ｜ 日期：2026-12-26 ｜ 状态：**按当前实现回写**
 > 读者：后端 / 运维 ｜ 上游：SRS-01、ADD-04 ｜ 下游：DD-09、DD-10、DD-11、DD-12、DD-14、QA-16
 > 定位：数据层权威说明，含数据字典（原 SRS-03 的数据字典部分并入第 4 章）。
 > 阅读约定：**正文只陈述当前数据与规范**；版本变更、决策来源与演进沿革一律见**附录 C**（迁移逐条清单见 §10.1、变更记录见文末）。各模块关键流程保留在正文。
@@ -328,7 +328,7 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | `category` | `study` \| `life` \| `hobby` \| `feel` \| `other` | memories | 成长记忆分类 |
 | `mood` | `happy` \| `calm` \| `excited` \| `thoughtful` \| `sad` \| `proud` | memories | 心情 |
 | `tier` | `free` \| `member` \| `family` \| `anonymous` | user_quota | 配额档位 |
-| `mode` | `search` \| `ai` \| `kb` | answer_cache | 搜题模式（三模式边界见 DD-11） |
+| `mode` | `search` \| `ai` \| `kb` | answer_cache | 搜题缓存模式键（当前仅 `kb` 对用户开放；`search`/`ai` 为后端保留通道，边界见 DD-11） |
 | `mode` | `fast` \| `precise` \| `rapid` \| 空 | ocr_results | OCR 精度模式 |
 | `scope` | `recent` \| `review` | 列表查询参数 | 最近题目 / 复习本 |
 | `role` | `user` \| `assistant` | chat_messages | 对话角色 |
@@ -744,3 +744,4 @@ node server/scripts/migrate.mjs --only 0008_updated_at_trigger.sql
 | v1.3 | 2026-11-04 | **年级属性（0025 / `P-005` / `D-008`）**：4.1 补 `grade` / `grade_confirmed_year`，4.3 补 `timeline_items.grade` 并写明"创建时快照、升学不回溯、NULL 必须兜底可见"，4.4 补 `library_docs.grade`；**新增 5.2.1「`grade` 年级值域」**（12 档编号、三列语义差异表、四条硬约束、扩散序列唯一定义与三处镜像）；7.2 补两条部分索引；**10.1 迁移清单由「15 个 / 0002→0016」补齐到「23 个 / 0002→0025」**（原缺 0017–0025 九行，属长期漏记） |
 | v1.4 | 2026-11-24 | 第 12 章按代码/生产实况重写：删「Supabase 待确认 / `pg_dump` / 尚无演练」过时口径，补现行加密备份 + 每周演练 + 派生表三表重建；定义 **RPO≤24h / RTO≤4h**；登记 0040 周级 GC、advisory lock、冗余索引修正与 `questions_user_recognized_idx` 复核结论。历史迁移 0013/0038 的回滚 SQL 写在 0040 注释中（不改旧文件以免破坏 checksum） |
 | v1.5 | 2026-12-24 | 按当前实现回写：头部现状校准更新为生产 30 表 / 迁移至 48 / 47 迁移文件；§3 补 `derived_change_marks` 第 29 行、§4.2 补 D-230 `subject-merge.ts`、§10.1 补 0046/0047/0048、§12.1 补备份链现行参数（GKBK v1 指纹、保留份数、窗口、超时、49ms 判定、5Mbps 出口）；新增附录 C 收敛历史沿革与决策来源索引，正文加阅读约定 |
+| v1.6 | 2026-12-26 | 搜题口径统一（D-335）：§4.10 `answer_cache.mode` 字段说明改为「当前仅 `kb` 对用户开放；`search`/`ai` 为后端保留通道」，不再称「三模式」 | §4.10 | 思傅 |

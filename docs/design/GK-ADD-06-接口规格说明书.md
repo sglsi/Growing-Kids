@@ -1,6 +1,6 @@
 # GK-ADD-06 接口规格说明书（REST API）
 
-> 编号：GK-ADD-06 ｜ 版本：v1.2 ｜ 日期：2026-12-24 ｜ 状态：**按当前实现回写**
+> 编号：GK-ADD-06 ｜ 版本：v1.3 ｜ 日期：2026-12-26 ｜ 状态：**按当前实现回写**
 > 读者：前后端 / 测试 ｜ 上游：SRS-01、ADD-05 ｜ 下游：DD-08、DD-09、QA-15
 > 定位：前后端**唯一契约来源**。改接口不改本文视为缺陷；e2e 用例以本文为准。
 > 阅读约定：**正文陈述当前契约与规范**；版本变更、决策来源与演进沿革一律见**附录 C**，变更记录见文末。各模块关键流程保留在正文。
@@ -243,9 +243,11 @@
 | 方法 | 路径 | 用途 | 入参 | 身份 |
 |---|---|---|---|---|
 | POST | `/api/search/solve` | 题目求解（联网 + 大模型） | `{question_content}`（空 → 400） | 否 |
-| POST | `/api/answer-search/:id` | 为题目搜答案，**不写库**（前端「采纳」才落库） | path `id`；**body** `{force?: boolean, mode?: 'search'\|'ai'\|'kb'}`（默认 search） | 需 |
+| POST | `/api/answer-search/:id` | 为题目搜答案，**不写库**（前端「采纳」才落库） | path `id`；**body** `{force?: boolean, mode?: 'search'\|'ai'\|'kb'}`（仅 `kb` 对用户开放；缺省 `search` 为后端保留通道） | 需 |
 
-> ⚠️ `mode` 是 **body 参数**，写在 query 上会静默走默认 `search`（联网搜题约 70s）。出参含 `cached` 标记（命中持久化缓存）。
+> ⚠️ **当前口径**：个人主体下仅「资料库搜题」（`mode=kb`）对用户开放，前端只传 `kb`；`search` / `ai` 为后端保留通道（前端无入口、`requireAiEnabled` fail-closed），不构成「三模式」。
+>
+> ⚠️ `mode` 是 **body 参数**，写在 query 上会静默走默认 `search`（保留通道，当前前端不会触发）。出参含 `cached` 标记（命中持久化缓存）。
 >
 > `mode=kb`（「资料库搜题」）走 `requireUserId()`，不受 `users.ai_enabled` 约束（`search`/`ai` 才受）。出参 `source` 取值 `search | netdisk | kb | llm | none`，`refs[].url` 在 `netdisk` 下为空串（网盘文件没有直链）。
 >
@@ -520,3 +522,4 @@ D-198/199（60s 硬顶 + `/api/jobs`）、D-230（`subject-merge.ts`）、D-271�
 | v1.0 | 2026-10-25 | 全章正文落地：按 2026-10-25 代码全量提取 **20 controller / 70 处理器**端点表、统一信封与错误码表、鉴权链路、上传 purpose 语义表、分页筛选规范、前端调用对照表、变更流程；标注 `mode` 必须走 body、身份缺失表现为 500 等实测坑；第 8 章 `/api/v2` 标注为「已决策未实施」 |
 | v1.1 | 2026-11-04 | **补 `settings` 整节（5.15）** —— 原文档根本没有 settings 端点表，`GET /api/settings`、`PUT /api/settings/ai` 长期漏记；同时新增 `PUT /api/settings/grade` 与 `grade` / `grade_label` / `grade_rollover` 三个响应字段。**年级检索（`P-005` / `D-008`）**：5.4 timeline 补 `grade` 入参与五条不拦截规则（不传不筛 / 本年级有命中不扩散 / 0 命中 ±1→±2 / NULL 永远可见 / 计数失败按 0 处理），5.5 library 补 `grade` 入参与创建快照、PATCH 可改；7 章筛选表补 `grade` 行，写明「空 = 不筛，不是 0」 |
 | v1.2 | 2026-12-24 | 按当前实现回写：规模 20/70→**26 controller / 126 处理器**；§1 补 CORS 暴露 `X-Auth-Token`、60s 硬顶与 202 异步、稳定排序；§5.2/5.4/5.5/5.7/5.9 补新增端点；新增 §5.16~5.19（jobs / 文件夹树 / account / curriculum / 接口纪律 D-230/D-278/D-316）；§9 补前端调用对照；新增附录 C 收敛历史沿革，正文加阅读约定 |
+| v1.3 | 2026-12-26 | 搜题口径统一（D-335）：§5.10 `answer-search` 入参说明改为「仅 `kb` 对用户开放；缺省 `search` 为后端保留通道」，补「不构成三模式」说明；接口路径与字段不变 | §5.10 | 思傅 |

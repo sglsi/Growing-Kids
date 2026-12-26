@@ -194,7 +194,7 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
    */
   const editingRef = useRef('')
   const [saving, setSaving] = useState(false)
-  // 当前正在进行的解题模式（null=空闲）：'search' 联网搜题 / 'kb' 知识库 / 'ai' AI 解题
+  // 当前正在进行的解题模式（null=空闲）：'kb' 资料库搜题（唯一入口）；'search'/'ai' 仅后端保留通道
   const [searching, setSearching] = useState<'search' | 'kb' | 'ai' | null>(null)
   /**
    * 卸载探针（GK-23-19）：联网搜题/AI 解题最长 270s，用户收起面板或返回上一页后
@@ -703,10 +703,10 @@ export default function AnswerEditor({ item, onSaved, hideTextBox, onAdopt }: Pr
     else void handlePickLibraryForCrop(d)
   }
 
-  // ---------- 联网搜题 / 知识库 / AI 解题（思傅 2026-10-23：三者彻底拆开，不再混为「联网搜答案」） ----------
-  // 联网搜题 = 只做真实网络检索，直接给来源摘要+链接，不喂给 AI
-  // 知识库   = 只检索运营者公共资料库（D-060 移除外部知识库），给命中条目，不喂给 AI
-  // AI 解题   = 只做模型推理，不检索，结果明确标注「未联网核实」
+  // ---------- 资料库搜题 / 保留通道（思傅 2026-10-23：通道彻底拆开，不再混为「联网搜答案」） ----------
+  // 当前 UI 只渲染「资料库搜题」（kb，唯一用户入口）；search / ai 为后端保留通道，前端无入口
+  // 资料库搜题 = 只检索自有题库 / 自有资料库 / 运营者公共资料库（D-060 移除外部知识库），不喂给 AI
+  // 保留通道 search = 联网检索；ai = 模型推理（个人主体不开放，⛔ 称「三模式」）
   const handleSearch = async (searchMode: 'search' | 'kb' | 'ai') => {
     const searchLabel = searchMode === 'kb' ? '资料库检索' : '检索中'
     // R-合规-02：联网搜题 / AI 解题都往外部发内容，未开启时后端会 403 AI_DISABLED，

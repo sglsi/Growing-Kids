@@ -389,7 +389,7 @@ export default function DetailPage() {
     }
   }
 
-  // 「联网搜答案」已由 AnswerEditor 接管（带来源标注 + 采纳才入库），
+  // 搜题能力已由 AnswerEditor 接管（带来源标注 + 采纳才入库），
   // 旧的 handleSearch（直接填文本框、无来源标注）已移除，避免两套搜题入口。
 
   /**
@@ -1216,7 +1216,7 @@ export default function DetailPage() {
             <Text className="block text-sm text-muted-foreground">图片或文字，可同时存在</Text>
           </View>
 
-          {/* 思傅 2026-10-22 / 2026-10-26：图片类题目也要支持答案输入与联网搜题。
+          {/* 思傅 2026-10-22 / 2026-10-26：图片类题目也要支持答案输入与资料库搜题（联网搜题不对用户开放）。
               答案与解题过程合并成一个框（页面统管，底部「保存修改」一次写 answer+solution），
               AnswerEditor 只留附件/搜题能力；后端 update() 对 content 做局部合并、不校验 kind。 */}
           <AnswerSolutionEditor
@@ -1662,7 +1662,7 @@ export default function DetailPage() {
 
         {/* 答案区（思傅 2026-10-21 / 2026-10-26）：答案与解题过程合并成一个框，
             内容由页面 state（answerDraft）统管，底部「保存修改」一次写入 answer+solution；
-            AnswerEditor 只负责附件（图片/文档/资料库）与联网搜题/AI 解题。
+            AnswerEditor 只负责附件（图片/文档/资料库）与资料库搜题（唯一搜题入口；联网搜题 / AI 解题不对用户开放）。
             ⚠️ 必须等 item 到位再挂载：AnswerEditor 的 useState 初值取 item.content，
             首帧 item=null 时渲染会 TypeError 崩整页（2026-10-22 详情页打不开根因，
             回归引入于 d3e4e98）。 */}
