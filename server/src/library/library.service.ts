@@ -5,6 +5,7 @@ import { BlobService } from '../storage/blob.service'
 import { BaiduNetdiskService } from '../storage/baidu-netdisk.service'
 import { extractDocContent } from '../ocr/pdf-tool'
 import { gradeSpread, normalizeGrade } from '../shared/grade'
+import { buildKeywordOrFilter } from '../shared/search-keyword'
 import { LibraryFolderService } from './library-folder.service'
 import {
   LIBRARY_SOURCE_PAPER, LIBRARY_SOURCE_PAPER_TAG,
@@ -96,16 +97,15 @@ export class LibraryService {
       // 关键词同时搜文件名与正文（思傅 2026-11-03：资料库也要能搜内容）。
       // 正文是入库时抽好的 text_content，命中后前端照常打开原文件。
       if (query.keyword) {
-        // PostgREST 的 or 表达式里逗号/括号/百分号是语法字符，必须剔干净
-        const kw = query.keyword.replace(/[%,()]/g, '').trim()
-        if (kw) {
-          // D-133：ocr_text 是**本用户自有资料的隐藏检索文本**，只在这里参与「资料库搜索」；
-          // 不进 answer-search / question-match（判定层一行未动），公共库 netdisk_files 也不参与。
-          const cols = OCR_INDEX_ENABLED
-            ? `name.ilike.%${kw}%,text_content.ilike.%${kw}%,ocr_text.ilike.%${kw}%`
-            : `name.ilike.%${kw}%,text_content.ilike.%${kw}%`
-          out = out.or(cols)
-        }
+        // D-334：与复习本共用同一套关键词归一化（形近字变体 + PostgREST 语法字符安全化），
+        // 避免搜「一次函数」错过 OCR 存成「—次函数」的正文。
+        // D-133：ocr_text 是**本用户自有资料的隐藏检索文本**，只在这里参与「资料库搜索」；
+        // 不进 answer-search / question-match（判定层一行未动），公共库 netdisk_files 也不参与。
+        const fields = OCR_INDEX_ENABLED
+          ? ['name', 'text_content', 'ocr_text']
+          : ['name', 'text_content']
+        const orFilter = buildKeywordOrFilter(fields, query.keyword)
+        if (orFilter) out = out.or(orFilter)
       }
       return out
     }

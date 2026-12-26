@@ -171,6 +171,8 @@ interface FlowRow {
   height: number
   cells?: ImageRowPlan['cells']
   isTitle?: boolean
+  /** D-333：题干图形行（figure=true）水平居中绘制；题干文字/标签/答案保持左对齐 */
+  center?: boolean
 }
 
 /**
@@ -214,6 +216,8 @@ function buildFlowRows(rows: RowInput[], bin: Bin, maxH: number, gap: number): F
             width: bestPlan.width,
             height: bestPlan.height,
             cells: bestPlan.cells,
+            // D-333：同题图形并排行整体在页内水平居中（与 Word 图形居中一致）
+            center: true,
           })
           start = bestEnd + 1
         } else {
@@ -223,6 +227,7 @@ function buildFlowRows(rows: RowInput[], bin: Bin, maxH: number, gap: number): F
             kind: rows[start].kind || 'question',
             width: Math.min(f.width, bin.width),
             height: f.height,
+            center: true,
           })
           start += 1
         }
@@ -237,6 +242,8 @@ function buildFlowRows(rows: RowInput[], bin: Bin, maxH: number, gap: number): F
       width: Math.min(f.width, bin.width),
       height: f.height,
       isTitle: r.kind === 'label' && r.key.endsWith(':title'),
+      // D-333：只有题干内嵌图形（figure=true 且 kind=question）居中；整题裁图/答案图/文本块左对齐
+      center: r.figure === true && r.kind === 'question',
     })
     i += 1
   }
@@ -296,11 +303,13 @@ export function layoutQuestionBlocks(
           seg = { key: b.key, label: b.label, rows: [], y: rowY, height: 0 }
           page.blocks.push(seg)
         }
+        const placedWidth = Math.min(f.width, bin.width)
         const placed: PlacedRow = {
           key: f.key,
-          x: 0,
+          // D-333：题干图形行水平居中（与 Word 图形居中同口径）；其余行 x=0 左对齐
+          x: f.center ? Math.max(0, (bin.width - placedWidth) / 2) : 0,
           y: rowY,
-          width: Math.min(f.width, bin.width),
+          width: placedWidth,
           height: h,
           kind: f.kind,
         }
@@ -345,13 +354,14 @@ export function layoutQuestionBlocks(
     const placed: PlacedRow[] = []
     let cursor = y
     for (const f of flow) {
-      const w = f.width * compress
+      const w = Math.min(f.width * compress, bin.width)
       const h = f.height * compress
       const pr: PlacedRow = {
         key: f.key,
-        x: 0,
+        // D-333：题干图形行水平居中；其余行左对齐
+        x: f.center ? Math.max(0, (bin.width - w) / 2) : 0,
         y: cursor,
-        width: Math.min(w, bin.width),
+        width: w,
         height: h,
         kind: f.kind,
       }

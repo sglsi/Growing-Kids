@@ -42,8 +42,10 @@ m.test('C2 政策：r12 已披露并同步镜像文档', (c) => {
 m.test('C3 检索：ocr_text 只进资料库搜索，不进判定层，缓存版本不动', (c) => {
   const lib = read('server/src/library/library.service.ts')
   c.ok(/LIBRARY_OCR_INDEX_ENABLED/.test(lib), '未迁移环境须有关闭开关，避免资料库整页 500')
-  c.ok(/ocr_text\.ilike\.%/.test(lib), 'ocr_text 须能参与按内容搜索')
-  c.ok(/name\.ilike[\s\S]{0,160}ocr_text\.ilike/.test(lib), '原有 name/text_content 双通道须保留')
+  c.ok(/buildKeywordOrFilter\(fields, query\.keyword\)/.test(lib), 'ocr_text 须能参与按内容搜索（D-334 起走 search-keyword 统一构造）')
+  c.ok(/OCR_INDEX_ENABLED[\s\S]{0,120}\['name', 'text_content', 'ocr_text'\]/.test(lib) &&
+    /: \['name', 'text_content'\]/.test(lib),
+    '原有 name/text_content 双通道须保留，ocr_text 受开关约束（D-334 修订断言）')
   const as = read('server/src/answer-search/answer-search.service.ts')
   c.ok(/const CACHE_VERSION = 'v17'/.test(as), 'B 段不改答案检索结果结构 ⇒ CACHE_VERSION 保持 v17')
   c.ok(!/ocr_text/.test(as), '机器 OCR 文本不得进答案检索（这是检索自有资料，不是搜答案）')

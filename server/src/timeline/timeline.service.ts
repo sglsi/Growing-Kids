@@ -4,6 +4,7 @@ import { mirrorInsert, mirrorUpdate } from '../storage/database/dual-write'
 import { findSimilarQuestions } from '../ocr/ocr-similar'
 import { buildReviewPlan, advanceReview, firstReviewAt, endOfLocalDay, localDayKey, REVIEW_STAGES, normalizeGraduateStages, type GraduateStages, type ReviewState, type ReviewResult } from './review'
 import { gradeSpread, normalizeGrade } from '../shared/grade'
+import { buildKeywordOrFilter } from '../shared/search-keyword'
 import { StorageService } from '../storage/storage.service'
 import { BlobService } from '../storage/blob.service'
 import { IngestService } from '../storage/ingest.service'
@@ -17,6 +18,25 @@ import type {
 } from './timeline.types'
 
 const TABLE = 'timeline_items'
+
+/**
+ * D-334：复习本关键词检索覆盖的字段。
+ * 除原有标题/题干/答案/题号标签/隐藏 OCR 外，补上解析、错答、原始 OCR、错因与旧 stem：
+ * 用户照屏幕看到的任何正文都应能搜到，而不是只有题干命中。
+ * ⚠️ `content->>ocr_text` 是隐藏检索层（D-285）：只用于本检索，不下发前端、不进判定层。
+ */
+const KEYWORD_SEARCH_FIELDS: ReadonlyArray<string> = [
+  'title',
+  'content->>question',
+  'content->>answer',
+  'content->>solution',
+  'content->>wrong_answer',
+  'content->>question_label',
+  'content->>ocr_text',
+  'content->>raw_ocr_text',
+  'content->>error_analysis',
+  'content->>stem',
+]
 
 /**
  * P-033（A）：批量录入时的首档错峰窗口（天）。
@@ -399,9 +419,11 @@ export class TimelineService {
       }
       if (query.tag) out = out.contains('tags', [query.tag])
       if (query.keyword) {
-        const kw = `%${query.keyword}%`
-        // 题目按题干/答案/题号标签搜；图片按 title 搜（content->>question / content->>question_label / title）
-        out = out.or(`title.ilike.${kw},content->>question.ilike.${kw},content->>answer.ilike.${kw},content->>question_label.ilike.${kw},content->>ocr_text.ilike.${kw}`)
+        // D-334：OCR 形近字（—/一、十/+、1/l、0/O、×/x）展开为多候选 + PostgREST 语法字符安全化。
+        // 根因（2026-12-26 生产实证）：题目 4f7cc397… 正文是「—次函数」，用户输入「一次函数」
+        // 字面 ilike 不命中 ⇒ 显示已存题目却搜不到。此处由纯函数 search-keyword 生成 or 过滤串。
+        const orFilter = buildKeywordOrFilter(KEYWORD_SEARCH_FIELDS, query.keyword)
+        if (orFilter) out = out.or(orFilter)
       }
       if (query.since) {
         if (scope === 'review') {

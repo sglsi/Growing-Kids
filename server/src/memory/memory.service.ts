@@ -3,6 +3,7 @@ import { getSupabaseClient } from '../storage/database/supabase-client'
 import { StorageService } from '../storage/storage.service'
 import { UgcTextGuard } from '../security/ugc-text-guard.service'
 import { cleanStr, cleanDate } from '../shared/query-param'
+import { buildKeywordOrFilter } from '../shared/search-keyword'
 import type {
   Memory, MemoryMedia, MemoryListQuery,
   CreateMemoryDto, UpdateMemoryDto, CreateMemoryMediaDto,
@@ -58,8 +59,9 @@ export class MemoryService {
     if (subjectId) q = q.eq('subject_id', subjectId)
     if (tag) q = q.contains('tags', [tag])
     if (keyword) {
-      const kw = `%${keyword}%`
-      q = q.or(`title.ilike.${kw},content.ilike.${kw}`)
+      // D-334：与复习本/资料库共用关键词归一化（形近字变体 + PostgREST 语法字符安全化）
+      const orFilter = buildKeywordOrFilter(['title', 'content'], keyword)
+      if (orFilter) q = q.or(orFilter)
     }
     if (since) q = q.gte('occurred_at', since)
 

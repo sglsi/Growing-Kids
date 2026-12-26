@@ -200,7 +200,10 @@ m.test('A4 隐藏 OCR 存储/检索/剥离/按需取回接线', (c) => {
   c.ok(/ocr_text\?: string/.test(types) && /隐藏 OCR 文本/.test(types), 'QuestionContent 须声明 ocr_text（隐藏检索层）')
   c.ok(/typeof c\.ocr_text === 'string' && c\.ocr_text \? \{ ocr_text: c\.ocr_text \}/.test(svc),
     'buildPayload 须把 ocr_text 随题落库')
-  c.ok(/content->>ocr_text\.ilike\.\$\{kw\}/.test(svc), '关键词检索须覆盖隐藏 ocr_text')
+  // D-334 修订：关键词检索改走 buildKeywordOrFilter（形近字变体 + 语法安全化），
+  //   断言从「裸 ilike 字符串模板」改为「字段清单含 ocr_text 且走统一过滤构造」。
+  c.ok(/'content->>ocr_text'/.test(svc) && /buildKeywordOrFilter\(KEYWORD_SEARCH_FIELDS/.test(svc),
+    '关键词检索须覆盖隐藏 ocr_text（D-334 改走 search-keyword 统一构造）')
   c.ok(/delete visibleContent\.ocr_text/.test(svc) && /enriched\.content = visibleContent as typeof enriched\.content/.test(svc),
     'withUrls 须剥离 ocr_text（不随列表/详情下发前端）')
   c.ok(/async getHiddenOcrText\(userId: string, id: string\): Promise<string>/.test(svc), '须提供隐藏 OCR 取回服务方法')

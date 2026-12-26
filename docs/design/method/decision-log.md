@@ -11578,3 +11578,53 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - 备份 `/opt/gk/server/backup-dist-20261226-d332/`（旧 `pdf.service.js` 12-17、`question-block-layout.js` 12-17）；`install -o gk -g gk -m 644` 覆盖：`pdf/question-block-layout.js`（8,647 B，sha `27eaab0a…`）、`pdf/pdf.service.js`（36,371 B，sha `17c4fa78…`），两边 sha256 零差异。
 - 重启 `gk-api`：active、本地 `:3000/api/health` 200、公网 `https://deep-root.cn/api/health` 200、`Nest application successfully started`；生产 `node -e require(".../question-block-layout.js")` → `canJoinFigureRow(sameQ)=true / (diffQ)=false / stem=false`。
 - 验证：M241 5/5、M186 8/8、M240 6/6、M66–68 11/11（30/30）；`method:check` 三硬门通过；`tsc --noEmit` EXIT=0。开发版无需重传（纯后端）；思傅在「我的文档」重新生成同组 9 题 Word 文档即可确认。
+
+## D-333（2026-12-26）：PDF 里的图形也居中（与 Word 对齐）
+
+- **触发（思傅 2026-12-26）**：「PDF 里的图形也按 Word 居中」——D-332 只把 Word 单图段落改成 `figure ? CENTER : LEFT`，PDF 版式仍是所有行 `x=0` 左对齐。
+- **口径**：仅「题干内嵌图形」（`RowInput.figure === true && kind === 'question'`）的行水平居中；题干整题裁图（figure 未标）、题干文字/文本块位图、答案图、题号/解析标签、做题空白保持左对齐。与 Word 同一判据（都只看 `figure`），不动判定层/库数据/前端。
+- **实现（`server/src/pdf/question-block-layout.ts`）**：
+  - `FlowRow` 增 `center?: boolean`；`buildFlowRows` 在图形分支（单张图形 + 同题多图形并排行 `bestPlan`）置 `center: true`，普通行按 `r.figure === true && r.kind === 'question'` 判定。
+  - 两条排布路径都按居中算 `x`：allowSplit 分支 `x = f.center ? Math.max(0, (bin.width - placedWidth) / 2) : 0`；旧模式（整块压缩）`x = f.center ? Math.max(0, (bin.width - w) / 2) : 0`（用压缩后的宽度，中心始终在页面中线）。
+  - 并排行整体居中，`cells` 相对偏移不变；`pdf.service.ts` 绘制仍用 `PAGE_MARGIN + r.x + c.x`（绘制层零改动）。
+- **门禁**：新增 `M242`（A1 单图形居中其余左对齐 / A2 并排行整体居中 / A3 旧模式压缩后仍居中 / B1 源接线与 Word 对齐不变 / C1 台账）；`M241`（D-332）、`M186`（D-272 并排）保持通过。
+
+## D-334（2026-12-26）：检索关键词 OCR 形近字归一 + PostgREST 语法安全化
+
+- **触发（思傅 2026-12-26）**：搜「一次函数」搜不到已存题目，「是看着下面的题干内容输入的关键词」，要求全面核对检索功能。
+- **生产只读取证（已复现）**：
+  - 题目 `4f7cc397-95f2-4a0a-938e-569f0b580ed8`（用户 `cc6d7b10…` 数学 9 年级，复习本内）：`content.question` 第 9 位、`content.ocr_text` 第 17 位存的是「**—次函数**」（U+2014 破折号），不是汉字「一次函数」。
+  - 用该用户令牌实测生产接口：`keyword=一次函数` → `total=0`；`keyword=—次函数` → `total=1`（`2026-12-21 第9题`）。
+  - 根因：复习本检索只做字面 `ilike` 子串匹配，OCR 形近字（—≠一、十≠+、l≠1、O≠0、×≠x）一律不命中；且关键词里的 `,()` 未清洗会截断 PostgREST `or` 列表。全库 `timeline_items.content::text LIKE '%一次函数%'` = 0 行，证明不是数据丢失、不是筛选/分页/权限问题（该题 `in_review_book=t`、`grade=9`、`subject=数学`，与用户一致；且前端不传 `grade` 参数）。
+- **修复**：
+  - 新增纯函数 `server/src/shared/search-keyword.ts`：
+    - `sanitizeSearchKeyword`：去首尾空白、换行折叠；半/全角逗号与括号 → `%`（保留「(1)」匹配「（1）」且不破坏 or 语法）；引号/反斜杠/`*`/`_` 剔除；纯 `%` 按空串处理（绝不生成匹配全表的 `%%`）。
+    - `expandSearchKeywordVariants`：形近字分组展开（`一/—/－/-/–/−/―/─`、`十/+`、`0/O/〇`、`1/l/I`、`x/×`），单字替换优先（保证核心修复不因上限失效）、双字组合仅在上限内、含空格补去空白变体；返回 `[原词, …]`。
+    - `buildKeywordOrFilter`：字段 × 变体拼 or 串，子句总数封顶 60（字段多时自动收紧变体数：10 字段 × ≤6 变体）；空关键词返回 `undefined`。
+  - `timeline.service.ts`：检索字段 5 → 10（`title`、`question`、`answer`、`solution`、`wrong_answer`、`question_label`、`ocr_text`、`raw_ocr_text`、`error_analysis`、`stem`），改用 `buildKeywordOrFilter(KEYWORD_SEARCH_FIELDS, keyword)`。
+  - `library.service.ts` / `memory.service.ts` 同一套归一化（资料库正文同样可能被 OCR 错字挡住；`ocr_text` 仍受 `LIBRARY_OCR_INDEX_ENABLED` 开关约束，判定层仍一行未动）。
+  - **不改库数据、不改接口契约、不建迁移**（仍 30 表 / 48 迁移）。
+  - 门禁：新增 `M243`（纯函数 / 变体覆盖生产正文 / or 子句合法与封顶 / 三服务接线 / 台账）；同步修订 `M199`（A4 改断言 `'content->>ocr_text'` + `buildKeywordOrFilter(KEYWORD_SEARCH_FIELDS)`）与 `M93`（C3 改断言三通道字段清单 + 开关 + 统一构造）。
+- **检索功能全面核对结论（同轮）**：
+  - 复习本题目检索：本次已修（形近字 + 语法字符 + 补全字段 + 空词处理）。
+  - 资料库检索（name/text_content/ocr_text）：同样统一归一化；仍只按自有资料检索，隐藏 OCR 不进判定层。
+  - 我的文档（仅文件名 title ilike）/素材（name ilike）：单列 ilike 无 or 语法风险，不涉 OCR，无需改。
+  - 记忆（title/content）：已统一归一化。
+  - 残存边界（未改）：① 存储文本中若关键词跨 OCR 换行（如「一次\n函数」）仍不命中（需库内归一化列/迁移，本轮不引入）；② 关键词 3 字以下且形近字变体多时只有前若干变体参与（受 60 子句上限约束）；③ 答案附件文本（`answer_attachments.text`）未纳入检索。
+
+### D-333 / D-334 后端部署（2026-12-26 14:45）
+
+- `rm server/dist/tsconfig.tsbuildinfo && npx nest build`；全量比对 227/235 个 `.js`：**新增 1**（`shared/search-keyword.js`）+ **变化 4**（`pdf/question-block-layout.js`、`timeline/timeline.service.js`、`library/library.service.js`、`memory/memory.service.js`），另有既存未夹带的 `image/extract-wrong-quota.js`（D-316 文案，仍留待下轮）；生产多 9 个为历史快照目录，不动。
+- 备份 `/opt/gk/server/backup-dist-20261226-d333-d334/{pdf,timeline,library,memory}/`；`install -o gk -g gk -m 644` 覆盖 5 文件，生产与本地 sha256 逐个零差异：
+  - `pdf/question-block-layout.js` `08c6b34a…`
+  - `shared/search-keyword.js` `da8106db…`（新）
+  - `timeline/timeline.service.js` `abbfa884…`
+  - `library/library.service.js` `0be04fbf…`
+  - `memory/memory.service.js` `227356f5…`
+- 重启 `gk-api`：`active`、`:3000/api/health` 200、日志 `Nest application successfully started`。
+- **生产实测（匿名测试账号 cc6d7b10… 真实令牌，https://deep-root.cn）**：
+  - `keyword=一次函数` → `200 total=1`（`2026-12-21 第9题`）✅（修复前同参数 `total=0`）
+  - `keyword=—次函数` → `200 total=1`；`keyword=" 一次函数 "` → `200 total=1`（空白清理生效）
+  - `keyword=函数` → `200 total=2`（第 9 题 + 第 11 题，后者本就含「函数」）
+  - `keyword=求f(x), 并计算`（含语法字符）→ `200 total=0`（不再 500）；`keyword=(1)` → 200（通配化后偏宽，见报告边界）
+- ⚠️ 未真机复测；PDF 图形居中只做门禁动态验证 + 生产文件同哈希，未在生产真跑含图形 PDF 目视。
