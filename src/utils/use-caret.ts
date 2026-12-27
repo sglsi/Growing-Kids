@@ -31,6 +31,13 @@ function isIOS(): boolean {
 export const IOS_BLUR_EDGE_MS = 320
 
 /**
+ * 🔴 D-343：边沿结束后仍保护 `blur()` 不回写的余波时长。
+ * 原生 `bindblur` 经桥异步到达，回焦之后仍可能收到迟到的 blur 回声；
+ * 余波内若照常 `setFocused(false)` / `releaseCursor()`，会把刚恢复的光标再弄丢。
+ */
+export const IOS_BLUR_EDGE_GRACE_MS = 600
+
+/**
  * 输入框光标的「庇护所」（思傅 2026-10-26 起；2026-10-31 第十一轮重写）
  *
  * ## 定性（在微信开发者工具里实测得出，不是推理）
@@ -149,9 +156,12 @@ export function useCaret(): Caret {
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-339/D-342：iOS 边沿定时器（IOS_BLUR_EDGE_MS 后撤 focus:false 并同批下发 cursor + focus:true） */
   const edgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 🔴 D-343：保护窗口截止时刻（ms 时间戳）；窗口内 `blur()` 不回写、不清边沿定时器 */
+  const edgeProtectUntilRef = useRef(0)
 
   /** 撤掉可能残留的 focus:false 边沿开关，并清掉未执行的边沿定时器 */
   const clearBlurEdge = useCallback(() => {
+    edgeProtectUntilRef.current = 0
     if (edgeTimerRef.current) {
       clearTimeout(edgeTimerRef.current)
       edgeTimerRef.current = null
@@ -298,6 +308,8 @@ export function useCaret(): Caret {
       setBlurEdge(true)
       setFocused(false)
       focusedRef.current = false
+      // D-343：必须先于 edgeTimer 设定保护窗（clearBlurEdge 会清零它），盖住整个边沿 + 回焦余波
+      edgeProtectUntilRef.current = Date.now() + IOS_BLUR_EDGE_MS + IOS_BLUR_EDGE_GRACE_MS
       edgeTimerRef.current = setTimeout(() => {
         edgeTimerRef.current = null
         blurEdgeRef.current = false
@@ -361,6 +373,17 @@ export function useCaret(): Caret {
   }, [clearBlurEdge])
 
   const blur = useCallback((cursor?: number) => {
+    /**
+     * 🔴 D-343：iOS 微调边沿期间（及回焦余波内）的 blur 是「点 ← 按钮导致原生失焦」或我们自己的
+     * `focus:false` 的回传。此前这里照常 `clearBlurEdge()`，把负责回焦的定时器当场取消 ——
+     * 真机因此表现成「点一次只收键盘不动光标；再点一次（已失焦、不再发 blur）键盘才回、光标才动一格」，
+     * D-339 与 D-342 两轮只改门槛/时长都没碰到这条。
+     *
+     * 保护期内：① 不清边沿定时器、② 不撤 `shot`、③ 不改 `focused`、④ 不用 blur 携带的
+     * 旧 cursor 覆盖已算好的 `live.current`（保证连点 ← 时目标位逐格累加，不被拉回原地）。
+     * 非边沿期（正常打字后失焦）逐字节走原逻辑。
+     */
+    if (Date.now() < edgeProtectUntilRef.current) return
     clearBlurEdge()
     setFocused(false)
     focusedRef.current = false

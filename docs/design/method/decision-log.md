@@ -11767,3 +11767,19 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **分析**：① D-339 边沿分支条件含 `focusedRef.current`，而用户手指点输入框聚焦时 caret 的 focused 状态仍为 false（只由 `focusAt`/`refocus` 置 true）⇒ 第一次点击走旧路径「移除 focus 20ms 后置 true」对 iOS 已聚焦无效；② 进入边沿后 90ms 短于 iOS 键盘收起动画（~250ms）⇒ 首次 `focus:true` 被忽略；第二次点击时键盘已收完，同样的 90ms 边沿反而成功。
 - **修复（`src/utils/use-caret.ts`）**：条件改为 `opts?.blurEdge && isIOS()`（iOS 微调一律走 `focus:false` 边沿，不依赖 focused 状态）；`IOS_BLUR_EDGE_MS` 90 → **320**。安卓 / 插入符号（无 blurEdge）链路逐字节不变。
 - **门禁**：`M247` 断言同步（320ms / 去 focusedRef 门槛），文案更新为 D-339/D-342 试探；⛔ 仍不宣称已解决，待真机。
+
+## D-343（2026-12-27）：iOS ←→ 第三次迭代——修「blur 回调取消回焦定时器」这一真根因
+
+- **触发（思傅 2026-12-27 真机，2026.12.27.3 含 D-342）**：「iOS 系统中的 ←→ 故障依旧」，表现与 D-339 那轮完全一致：点一次键盘收起、光标不显示；再点一次键盘呈现、光标移动一格。
+- **为什么改门槛和 90→320ms 都没用（两轮现象一字不差的原因）**：
+  1. 第 2 次点击能移动光标 ⇒ iOS 在 `focus:true + cursor` 同批下发时**本身能准确落位**，cursor 通道没问题，也不需要请回 `selection-*`。
+  2. 第 1 次点击失败的真因：手指点输入框外的 ← 按钮时原生就会失焦，加上我们边沿分支下发 `focus:false`；原生 `bindblur` 经桥**异步**回到 JS 层 → 页面 `onBlur` → `caret.blur()` → **`clearBlurEdge()` 把 320ms（此前 90ms）恢复定时器当场清掉**，并 `releaseCursor()` + `setFocused(false)`，于是键盘收了就再也不回来。
+  3. 第 2 次点击时输入框早已失焦，**不会再发 `bindblur`**，定时器没人取消 ⇒ 到期正常下发 `cursor + focus:true` ⇒ 键盘回来、光标动一格。
+  4. 附带问题：`blur()` 在定时器未执行前还会用 blur 携带的旧 cursor 覆盖 `live.current`，连点 ← 时目标位置被拉回旧值。
+- **修复（`src/utils/use-caret.ts`，其余链路一行未动）**：
+  - 新增 `IOS_BLUR_EDGE_GRACE_MS = 600` 与 `edgeProtectUntilRef`；
+  - `blurEdge` 分支在 `clearBlurEdge()` **之后**设 `edgeProtectUntilRef = Date.now() + IOS_BLUR_EDGE_MS + IOS_BLUR_EDGE_GRACE_MS`（320ms 边沿 + 600ms 回焦余波，覆盖迟到的 blur 回声）；
+  - `blur()` 第一行 `if (Date.now() < edgeProtectUntilRef.current) return`（在 `clearBlurEdge()` 之前）：保护期内不清定时器、不撤 `shot`、不改 `focused`、不用旧 cursor 覆盖 `live.current`；
+  - `clearBlurEdge()` 同步清零保护窗（外部显式取消仍有效）；非保护期的 `blur()` 与安卓/插入/打字路径逐字节不变。
+- **门禁**：新增 `M250`（5 条，含顺序断言：保护窗须在 clearBlurEdge 之后设、blur 守卫须在 clearBlurEdge 之前）；M247 原断言全保留。
+- **诚实边界**：⛔ 未真机前不宣称已解决；已知边界同 D-241（首次微调起点取决于 `live.current`/点击按钮时先到的 blur cursor，首次可能偏一格，连点以我们下发的位置为准；连点间隔 <320ms 时位置逐格累加、回焦合并到最后一次目标位）。

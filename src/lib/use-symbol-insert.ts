@@ -140,8 +140,9 @@ export function useCaretNudge(
       // focusAt 内部 quiet 模式在「目标 === 当前 shot」时会直接 return，
       // 不下发 cursor ⇒ 用户点了没反应。先撤掉旧 shot，保证每次必下发。
       caret.releaseCursor()
-      // D-339：请求 iOS 专属的 focus:false 强制失焦边沿（仅 iOS 且已聚焦时生效，
-      // 安卓/插入链路逐字节不变）。组件只收受控布尔 blurEdge，不做平台判断。
+      // D-339/D-342/D-343：请求 iOS 专属的 focus:false 强制失焦边沿（iOS 微调一律走，
+      // 边沿期 blur 由 caret 保护窗忽略；安卓/插入链路逐字节不变）。
+      // 组件只收受控布尔 blurEdge，不做平台判断。
       caret.focusAt(next, cur, { blurEdge: true })
     },
     [caret, read],
