@@ -99,6 +99,34 @@ export class UsersService {
   }
 
   /**
+   * 退出登录解绑设备锚点（D-338 / P-105 P0-01 真机隐私缺陷）：
+   *
+   * `logout` 只 bump token_version 时，正式账号仍占着 users.device_id。
+   * 本机保留的 X-Device-Id 在下次请求经 `ensureAuthToken()` →
+   * `/api/auth/anonymous` → `findOrCreateByDeviceId()` 又查回这个正式账号
+   * 并签发新令牌 ⇒ UI 显示「未登录」，数据却仍是登录账号的（题目/复习本/
+   * 资料库全可见、新录入也写进正式账号）——隐私越权 + 数据串号。
+   *
+   * 条件更新 `.eq('id', userId).eq('device_id', deviceId)` 防并发误清别人
+   * 刚接管的设备（同 transferDevice 口径）。只清 device_id 锚点，openid 与
+   * 全部业务数据不动：重新微信登录时按 openid 找回正式账号、transferDevice
+   * 重新绑定，退出期间新建的匿名号数据由 migrateAnonymousData 迁移回去，
+   * 与前端退出弹窗「原有记录保留在账号里，重新登录即可恢复」一致。
+   */
+  async unbindDevice(userId: string, deviceId?: string): Promise<void> {
+    if (!userId || !deviceId) return
+    const client = getSupabaseClient()
+    const { error } = await client
+      .from(TABLE)
+      .update({ device_id: null })
+      .eq('id', userId)
+      .eq('device_id', deviceId)
+    if (error) {
+      console.warn('[users] 退出解绑 device_id 失败（不阻断退出）', error.message)
+    }
+  }
+
+  /**
    * 用 openid 找用户；不存在则创建（已注册用户）。
    *
    * D-137：同设备首次微信登录不能再裸 insert 带 device_id。

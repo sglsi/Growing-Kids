@@ -219,9 +219,13 @@ export class AuthService {
    * 前端仍照旧清本地存储；双保险——即使本地清理失败或被恶意重放，旧令牌也进不来了。
    * userId 为空（公开路由无身份，例如老版本前端没带令牌）时只返回成功，保持兼容。
    */
-  async logout(userId?: string): Promise<{ ok: boolean; token_version?: number }> {
+  async logout(userId?: string, deviceId?: string): Promise<{ ok: boolean; token_version?: number }> {
     if (!userId) return { ok: true }
     const version = await this.usersService.bumpTokenVersion(userId)
+    // D-338：同时解绑本机 device_id 锚点，否则下次匿名引导会凭 device_id
+    // 把正式账号签回来（UI 未登录但数据仍是登录账号的，隐私越权）。
+    // openid/数据保留，重新微信登录按 openid 找回并重新绑定。
+    await this.usersService.unbindDevice(userId, deviceId)
     return { ok: true, token_version: version }
   }
 }

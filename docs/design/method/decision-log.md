@@ -11675,3 +11675,16 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - 为什么「iOS 有、安卓未见」：PDF 批量预设全在后端 `processRenderedPage`（D-264 内容区套 `applyPresetPixels`）→ `buildOneImagePerPagePdf`，产出与客户端平台无关；「两处都有」正因预览缩略图与成品 PDF 都出自同一后端产物。差异来自**本次导入的照片底部拍进了桌面木纹**（拍摄构图），而非 iOS 代码分支；此前安卓测试样本无此桌面带。D-264 的 `PAGE_BLANK_CHANNEL=250` 内容包围盒把 <250 的木纹当成「内容」一并套预设，导致深纹被压黑——属同类「内容包围盒误纳」，但算法无法区分「深色桌面木纹」与「深色题面/手写」，⛔ 不得为这一张图改单一真源 `preset-pixels.ts` 或加平台特判（多轮取证锁定、易误伤真实题面）。
   - 处置建议（供思傅拍板）：拍照/合成时避开桌面边缘或裁掉底部桌面带（编辑内容页单页裁剪即可），再套预设；若确需算法侧缓解须另立取证，不动现有锁定链。
 - **状态**：仅前端 `src/pages/library/index.tsx` + 新门禁 `M245` + 台账/日志；未改后端/像素引擎/库/迁移；**未部署、未真机、未 push**。
+
+## D-338（2026-12-27）：退出登录后端解绑 device_id（P0 隐私越权 / 数据串号）
+
+- **触发（思傅 2026-12-26 双真机矩阵 iOS 第 1 项「登录/匿名可用」）**：「在微信端退出登录后，题目列表中显示的内容仍然为登录时的内容，新加入内容也会显示在该题目列表中，同时复习本、资料库中的内容在未登录状态下也能看到」。命中矩阵「停止条件：任一隐私异常 / 数据串号 ⇒ 立即转 P0 缺陷，不进入提审」。
+- **AskUserQuestion 思傅拍板**：修复范围选「P0 退出登录身份隔离」+「安卓 A2 摆正失败不弹窗」；P0 方案选「后端退出时解绑 device_id（推荐）」。
+- **根因（代码级确定）**：`/api/auth/logout` 只做 `bumpTokenVersion(userId)` + 前端清 `gk_auth_state`/`gk_user_id`/`gk_auth_token`/SWR 缓存，但**未解绑 `users.device_id`**（微信登录时 `transferDevice()` 已把 device_id 绑到正式账号）。退出后本机仍带 `X-Device-Id` 且无有效令牌 ⇒ 首个请求 `tokenForRequest()` → `ensureAuthToken()` → `POST /api/auth/anonymous`（带原 `X-Device-Id`）→ `findOrCreateByDeviceId()` 按 device_id **又查回该正式账号并签发新令牌**。结果：UI 因 `gk_auth_state` 为空显示「未登录」，实际所有请求都带正式账号令牌，读到/写入的都是登录账号数据。与平台无关，安卓同链路也会中招（安卓矩阵第 1 项标「通过」很可能是没走「登录→退出→再看」路径，建议补测）。
+- **修复（后端 3 文件，零库/迁移/前端改动）**：
+  - `auth.controller.ts`：`logout` 透传 `req.deviceId`。
+  - `auth.service.ts`：`logout(userId?, deviceId?)` 保留 `bumpTokenVersion(userId)`，之后调 `unbindDevice(userId, deviceId)`。
+  - `users.service.ts`：新增 `unbindDevice(userId, deviceId)`，按 `.eq('id', userId).eq('device_id', deviceId)` 仅置 `device_id = null`；openid / token_version / 全部业务数据不动（条件更新防并发误清别人刚接管的设备，同 `transferDevice` 口径）。
+  - 闭环：退出后匿名引导用 device_id 找不到正式账号 ⇒ 走 P-007 闸门新建匿名号（真正回到未登录态）；重新微信登录按 openid 找回正式账号、`transferDevice` 重新绑定，退出期间匿名号数据由 `migrateAnonymousData` 迁移回去，与前端退出弹窗「原有记录保留在账号里，重新登录即可恢复」一致。若 logout 请求未带有效令牌（`req.userId` 为空，公开路由兼容），跳过解绑，保持 M01 语义。
+- **门禁**：新增 `M246`（A1 透传 / A2 bump+解绑顺序 / A3 只清 device_id 锚点 / C1 台账）；`M01` 静态部分、`M28` 静态部分、`M96`、`M111` 全绿（动态 `M01/M28` 需隔离后端栈，本轮未起）。
+- **状态**：后端 3 文件 + M246 + 台账；**需 `nest build` + 部署生产 dist 才能生效**，未部署、未真机、未 push。

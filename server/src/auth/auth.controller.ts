@@ -111,7 +111,7 @@ export class AuthController {
   @Post('logout')
   @HttpCode(200)
   async logout(@Req() req: RequestWithUser) {
-    const data = await this.authService.logout(req.userId)
+    const data = await this.authService.logout(req.userId, req.deviceId)
     return { code: 200, msg: 'success', data }
   }
 
