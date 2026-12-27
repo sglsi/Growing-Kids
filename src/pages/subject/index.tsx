@@ -336,7 +336,14 @@ export default function SubjectPage() {
      * 失败互不影响：学科/汇总只影响胶囊与顶部横幅，列表才是主内容。
      */
     const subsTask = (async () => {
-      if (subjects.length > 0) return
+      /**
+       * D-340：⛔ 不得用「subjects 非空就 return」当一次拉取守卫。
+       * iOS 微信 tab 页实例常驻内存（登录/切号不重建页面），页面级 state 会跨账号存活。
+       * 微信登录会合并同名学科并删掉匿名账号那份（D-230 / auth.service），旧 state
+       * 里全是已删除的学科 id；拿它去改分类 ⇒ 后端按 M03 静默降级为未分类（返回 200+null）
+       * ⇒ 界面「显示成功」但列表是未分类（只会在 iOS 复现，安卓页面被重建掩盖了）。
+       * 口径与首页 load() 一致：先缓存铺首屏，再**每次显示都**后台拉一份新列表。
+       */
       const cachedSubs = cacheGet<Subject[]>('subj:list')
       if (cachedSubs) setSubjects(cachedSubs)
       const subs = await fetchSubjects()
@@ -804,8 +811,25 @@ export default function SubjectPage() {
     if (!item) return
     closePicker()
     try {
-      await updateTimeline(item.id, { subject_id: sub ? sub.id : null })
-      Taro.showToast({ title: sub ? `已归为「${sub.name}」` : '已设为未分类', icon: 'none' })
+      const updated = await updateTimeline(item.id, { subject_id: sub ? sub.id : null })
+      /**
+       * D-340：写成功 ≠ 按所选值落库。后端对「已删除/非本人学科 id」按 M03 口径
+       * 静默降级成未分类（200 + subject_id:null）。必须以**服务端返回值**为准：
+       * 传了非空学科却回来 null ⇒ 选的分类已失效（典型＝跨账号陈旧 subjects state），
+       * 提示失败并立刻刷新学科列表，⛔ 不许按 sub.name 报「已归为」。
+       */
+      if (sub && updated.subject_id !== sub.id) {
+        Taro.showToast({ title: '所选分类已失效，请重新选择', icon: 'none' })
+        try {
+          const subs = await fetchSubjects()
+          setSubjects(subs)
+          if (subs.length) cacheSet('subj:list', subs)
+        } catch (e) {
+          console.error('刷新学科列表失败', e)
+        }
+      } else {
+        Taro.showToast({ title: sub ? `已归为「${sub.name}」` : '已设为未分类', icon: 'none' })
+      }
       await load({ subjectId: activeSubject, keyword, tag: activeTag, page: 1, since: activeSinceRef.current, silent: true })
     } catch (e) {
       console.error('改分类失败', e)

@@ -620,20 +620,37 @@ export default function IndexPage() {
     setInbox((p) => p.map((it) => it.id === item.id ? { ...it, ...next } : it))
     closePicker()
     try {
-      await updateTimeline(item.id, { subject_id: sub ? sub.id : null })
+      const updated = await updateTimeline(item.id, { subject_id: sub ? sub.id : null })
+      /**
+       * D-340：后端对已删除/越权学科 id 按 M03 口径静默降级为 null（返回 200）。
+       * 传了非空学科却返回 null ⇒ 该学科已失效（典型＝跨账号陈旧的 subjects state），
+       * ⛔ 不能按 sub.name 报成功：回滚本地为真实值（未分类）并刷新学科列表。
+       */
+      const degraded = !!sub && updated.subject_id !== sub.id
+      const finalSid = updated.subject_id || ''
+      if (degraded) {
+        setInbox((p) => p.map((it) => (it.id === item.id ? { ...it, subject_id: null, subjects: null } : it)))
+        void fetchSubjects()
+          .then((subs) => {
+            setSubjects(subs)
+            if (subs.length) cacheSet('subj:list', subs)
+          })
+          .catch((e) => console.error('改分类后刷新学科列表失败', e))
+      }
       // GK-23-17：学科筛选是**后端按 subjectId** 筛的，改完分类就不再属于当前筛选
       // ⇒ 必须当场移出，否则「筛数学却躺着语文题」，且顶部计数与列表对不上。
       // 未筛选（全部）时保留在原位——那条确实还在列表里，没必要让它跳走。
-      const nextSid = sub ? sub.id : ''
-      const stillMatches = !subjectFilter || nextSid === subjectFilter
+      const stillMatches = !subjectFilter || finalSid === subjectFilter
       if (!stillMatches) {
         setInbox((p) => p.filter((it) => it.id !== item.id))
         setInboxTotal((n) => Math.max(0, n - 1))
       }
-      Taro.showToast({
-        title: `${sub ? `已归为「${sub.name}」` : '已设为未分类'}${stillMatches ? '' : '，已移出当前筛选'}`,
-        icon: 'none',
-      })
+      Taro.showToast(degraded
+        ? { title: '所选分类已失效，请重新选择', icon: 'none' }
+        : {
+            title: `${sub ? `已归为「${sub.name}」` : '已设为未分类'}${stillMatches ? '' : '，已移出当前筛选'}`,
+            icon: 'none',
+          })
       // 三个统计数字按学科聚合，改分类必须重算，否则停在旧值（GK-23-17 后半句）。
       // 迟到结果用序号守卫挡掉：期间用户切了筛选，就不该被这次改分类的结果覆盖。
       const seqAtCall = inboxList.currentSeq()

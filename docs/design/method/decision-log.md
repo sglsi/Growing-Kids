@@ -11717,3 +11717,25 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 ### 附：D-338 生产部署（2026-12-27 12:37）
 - 思傅指示部署生产后端。`nest build` 全量（HEAD f25e42e）；与生产 dist 全量比对 236 个 js/json：仅 3 个 D-338 文件（`auth/auth.controller.js` `8780d813…`、`auth/auth.service.js` `f0516f64…`、`users/users.service.js` `b3f2a516…`）+ 已知不夹带的 `image/extract-wrong-quota.js` 文案差异；未动生产 9 个历史快照目录。
 - 备份 `/opt/gk/server/backup-dist-20261227-d338/`；`install -o gk -g gk -m 644` 覆盖 3 文件，两边 sha256 零差异；重启 `gk-api` active、Nest 启动成功无报错、本地 `:3000/api/health` 与公网 `https://deep-root.cn/api/health` 均 200。未真机、未 push。
+
+## D-340（2026-12-27）：iOS 复习本改学科「显示成功实则未分类」—— 跨账号陈旧学科 state + 写后不验返回值
+
+- **触发（思傅 2026-12-27）**：「iOS系统下在复习本中修改题目的学科，显示修改成功，但在复习本和首页中查看都为未分类，从首页修改正常，安卓系统下无此问题，请探究一下这个问题存在的根本原则，后面需避免安卓系统中正常，但iOS系统存在问题的现象」。
+- **证据链（生产日志 + 库）**：
+  - 13:08:23 / 13:08:37 两次微信登录：`[auth] 合并同名学科 10 条（匿名 3735eb80…/2083a772… → ef0db026…）` ⇒ 匿名账号那批学科行合并后**删除**（D-230 / `subject-merge.ts`）。
+  - 13:09:58–13:16:31 连续 5 次 WARN：`[timeline] 学科 id 不可用，降级为未分类：user=ef0db026… subject=27dd8574…/91624ef4…`。这两个 id 在 `subjects` 表**已不存在**（正是被合并删掉的匿名学科 id）。
+  - `ef0db026` 当前学科为 `fa7dea77`(语文)/`bd882d5e`(数学)… 等 10 条（11-21 创建）。
+- **根因（三层，缺一不可）**：
+  1. **直接原因**：`src/pages/subject/index.tsx` 的 `useDidShow → init()` 里 `subsTask` 有 `if (subjects.length > 0) return` 一次拉取守卫。iOS 微信 tab 页实例常驻内存（登录/切号不重建页面），页面级 `subjects` state 仍是登录前匿名账号的学科列表 ⇒ 永远不刷新；首页 `load()` 每次无条件 `fetchSubjects()`，所以首页改分类正常。
+  2. **放大原因（契约）**：后端 `resolveSubject` 对「已删除/越权学科 id」按既有 M03 口径**静默降级为 null**（只打 WARN、返回 200 + `subject_id:null`），前端拿 200 就按 `sub.name` 弹「已归为「数学」」⇒ 显示成功、实际落库未分类。该降级为有意识取舍（保题干/答案不因陈旧标签失败，M03 锁死），不改。
+  3. **平台差异本质**：两端代码一致；安卓页面实例被重建（state 归零重拉）掩盖了缺陷，iOS 页面常驻使其必然暴露——**症状是 iOS 特有，缺陷是通用「陈旧 state + 一次拉取守卫」**，⛔ 不因此加平台分支。
+- **修复（纯前端，不动后端/M03）**：
+  - `src/pages/subject/index.tsx`：`subsTask` 删掉 `if (subjects.length > 0) return`；口径对齐首页——`cacheGet('subj:list')` 先铺首屏 → **每次显示**无条件 `fetchSubjects()` → `setSubjects` + `cacheSet('subj:list')`。
+  - `src/pages/subject/index.tsx` / `src/pages/index/index.tsx` 的 `applySubject`：接住 `updateTimeline` 返回值；传了非空学科却返回 `subject_id !== sub.id`（M03 降级）⇒ **提示「所选分类已失效，请重新选择」**（⛔ 报成功）、回滚本地真实值（未分类）、刷新 `fetchSubjects()` 与列表；首页也按服务端实际值判断是否移出当前筛选。
+  - `src/pages/recognize/index.tsx`：同类守卫一并清掉——挂载 effect 不再 `if (subjects.length > 0) return`；`ensureSubjects` 委托 `refreshSubjects()`（写前现拉，不用可能陈旧的 state）；`defaultSubject` 失效时自动纠正到新列表里的有效项。
+- **根本原则（写入规则 04，D-340）**：
+  1. **iOS 微信 tab 页常驻 → 账号私有/可变字典一律「每次 useDidShow 走 SWR 刷新」，⛔ 禁止「已加载过就跳过」的一次拉取守卫**（与规则 04「列表刷新禁用拉过一次就永不重拉」同源，扩到字典/学科）。页面重建不是刷新机制。
+  2. **账号切换（登录/退出/合并/迁移）不仅清 storage，还要假设已挂载页面的 React state 仍在**；服务端可变数据不能只靠页面挂载时拉一次。
+  3. **写操作成败以服务端返回值为准**：后端有容错降级（如 M03 无效学科→null）时，前端必须比对返回字段，⛔ 按请求参数弹成功；降级即失败提示 + 刷新数据源。
+  4. **「安卓正常」不能作为验收充分条件**：凡依赖「页面会重建 / 一次性挂载」的假设，必须按「iOS 页面永远不重建」做真机验证（登录→切换 tab→退出/重登→再回来→修改）。
+- **门禁**：新增 `M248`（复习本每次拉学科 / 两个 applySubject 校验返回 / 识别页无守卫 / 台账）；回归待跑。`M03`（M03 降级用例）不动。纯前端，未部署、未真机、未 push。

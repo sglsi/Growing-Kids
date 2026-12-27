@@ -611,9 +611,10 @@ export default function RecognizePage() {
 
   // #111 doc 模式的「默认归类学科」Picker 也依赖 subjects：改为挂载即拉（原来只在
   // split 模式拉，doc 用户先点 Picker 时 subjects 恒为空数组 → 弹出空白页）
+  // D-340：⛔ 不许「已加载过就跳过」——iOS 页面常驻，账号切换后 state 可能是旧账号的
+  // 已删除学科 id；每次挂载都后台刷新一份，并把失效的 defaultSubject 纠正到新列表里。
   useEffect(() => {
-    if (subjects.length > 0) return
-    void ensureSubjects()
+    void refreshSubjects()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -635,19 +636,25 @@ export default function RecognizePage() {
     void warmupOcr().catch(() => undefined)
   }, [])
 
-  /** 确保学科列表已加载（#111：失败不抛、返回空数组，由调用方做 sid 守卫） */
-  const ensureSubjects = async (): Promise<Subject[]> => {
-    if (subjects.length > 0) return subjects
+  /**
+   * 拉一份最新学科列表（D-340：⛔ 不再以 `subjects.length > 0` 短路本次请求）。
+   * iOS 页面实例常驻，登录/切号后 state 里可能是旧账号已删除的学科 id；
+   * 写前现拉一次，保证拿到的 id 当前账号有效（失败不抛、沿用调用方兜底）。
+   */
+  const refreshSubjects = async (): Promise<Subject[]> => {
     try {
       const list = await fetchSubjects()
       setSubjects(list)
-      setDefaultSubject((prev) => prev || list[1]?.id || list[0]?.id || '')
+      setDefaultSubject((prev) => (prev && list.some((s) => s.id === prev) ? prev : (list[1]?.id || list[0]?.id || '')))
       return list
     } catch (e) {
       console.error('拉取学科列表失败', e)
       return []
     }
   }
+
+  /** 确保学科列表已加载（#111：失败不抛、返回空数组，由调用方做 sid 守卫） */
+  const ensureSubjects = async (): Promise<Subject[]> => refreshSubjects()
 
   const chooseImage = async (slot: 'paper' | 'question' | 'answer' | 'auto') => {
     // D-310 / P0-4：两道闸门（监护人同意 → 平台授权）+ 选图 + 取证统一在 @/lib/image-pick。
