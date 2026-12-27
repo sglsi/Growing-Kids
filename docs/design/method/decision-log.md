@@ -11783,3 +11783,28 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - `clearBlurEdge()` 同步清零保护窗（外部显式取消仍有效）；非保护期的 `blur()` 与安卓/插入/打字路径逐字节不变。
 - **门禁**：新增 `M250`（5 条，含顺序断言：保护窗须在 clearBlurEdge 之后设、blur 守卫须在 clearBlurEdge 之前）；M247 原断言全保留。
 - **诚实边界**：⛔ 未真机前不宣称已解决；已知边界同 D-241（首次微调起点取决于 `live.current`/点击按钮时先到的 blur cursor，首次可能偏一格，连点以我们下发的位置为准；连点间隔 <320ms 时位置逐格累加、回焦合并到最后一次目标位）。
+
+## D-344（2026-12-27）：iOS ←→ 第四次重构——统一根因（起点与真实光标脱节 + 单发 cursor 概率落位）整链重做
+
+- **触发（思傅 2026-12-27 真机，2026.12.27.4 含 D-343）**：三种混乱现象——
+  ① 第 1 次点键盘收放光标移 1 格，第 2 次移 0 格，第 3 次移 2 格（偶发）；
+  ② 手点选位置后第 1 次点 ←，从末尾/旧位置挪 1 格而不是从所选位置（常发）；
+  ③ 微调后再把光标切到别处，再点仍按旧位置移动（**100% 复现**）。思傅判断「这是同一个问题的不同表征状态」。
+- **统一根因（三条证据闭合，替换 D-343 的保护窗方案）**：
+  1. **JS 的 `live.current` 是猜的，不是原生实时位置**：iOS 在已聚焦框里手点换位没有 input/focus 光标信号；D-343 保护窗把 `blur` 整个忽略，反而丢掉了唯一能拿到真实光标的通道 → 现象 ②③。
+  2. **官方文档明示 `blur` 晚于 `tap`**（textarea 官方 Bug & Tip 第 1 条），`bind:blur` 的 `event.detail = { value, cursor }` 是**失去焦点前的光标位置**（微信社区官方答复与多开发者确认）。我们的 `onClick(tap)` 在 `blur` 之前就用旧 `live.current` 把 `next` 算死了。
+  3. **单发 `cursor` 在 iOS 聚焦时是概率生效**（微信社区置顶 #5359：失焦再聚焦 `cursor` 无效）：某次原生没落在我们下发的 `p`，但 JS 已 `live.current = p` 假定落位成功 → 下一次按 `p+dir` 下发 → 原生从旧位跳到新位，视觉上出现「这次不动、下次跳两格」→ 现象 ①。
+  - 反向证据：D-214/D-215/D-218 真机已证明 **`focus` 边沿 + `selection-start`/`selection-end` 同批下发**是确定性落位通道（D-218 原话「程序将光标又重新计算了一个位置」——每次程序写的位置原生都执行了）。
+- **修复（平台判断仍只在 `src/utils/use-caret.ts`，组件与页面零平台分支）**：
+  - `Caret` 新增 `nudge(direction, value)` 与 `nudgeSel`；`useCaretNudge` 只透传 `caret.nudge(direction, read())`，不再先算 `next`；`focusAt` 恢复纯 D-225 两参签名（删掉 `opts.blurEdge` 分支，插入/回填不受影响）。
+  - **iOS `nudge` 会话状态机**：
+    - 新会话先 `blurEdge=true`（失焦期 `cursor` 与 `nudgeSel` 均撤为 `-1` 缺省，保证回焦 diff 必下发），并启动 **120ms 等 blur 兜底计时**；
+    - 若 `blur` 在会话内先到（官方常规顺序）：取 `blur.detail.cursor`（越界兜底 `live.current`）为基准算 `target = clamp(base + Σdir)`，从 **blur 到达时刻**起算 **280ms 回焦计时**（等键盘收起动画结束）；
+    - 若 `blur` 在 tap 前已发（`blur()` 正常分支已把真实 `cursor` 写进 `live.current`）：120ms 兜底计时用最新 `live.current` 结算，再启动 280ms 回焦；
+    - 会话内连点：只累加方向到目标位，**不重启回焦计时、不重新失焦**；
+    - 回焦那一批 React render **同一次 setData** 下发 `selectionStart=p` + `selectionEnd=p` + `cursor=p` + `focus:true`；400ms 后 `cursor` 与 `selection` 一起撤为缺省（D-225 用过即撤不破）；
+    - 回焦后 500ms 余波内的迟到 `blur` 回声直接忽略；非微调路径 `blur()` 逐字节走 D-225 原逻辑。
+  - **安卓 `nudge`**：沿用 `position()` → clamp → `releaseCursor()` → `focusAt` 原路径，不置 `blurEdge`、不发 `selection`。
+  - `ui/textarea.tsx` 只新增受控 prop `nudgeSel` 透传 `selectionStart/selectionEnd`（恰好 1 行、组件不读平台/不算位置/无触摸监听）；`answer-solution-editor` 与 5 处输入框透传 `nudgeSel`。
+- **门禁**：`M250` 重写为 **真状态机仿真**（假时钟 + React hooks 替身现场编译 `use-caret.ts`，跑 6 组场景断言回焦实际 props 批）+ 接线契约；`M162 B4` 加 `nudgeSel` 单点透传豁免（触摸/平台/坐标换算禁令不变）；`M172`、`M247` 同步 D-344 口径。
+- **已知平台代价（诚实说明）**：点页面按钮时原生 textarea 必失焦（官方与社区确认），为读取失焦前真实光标并确定落位，每次微调键盘会收一次再弹起（边沿动作）；D-344 不宣称已解决 iOS 原生能力限制，**待真机验收**。

@@ -112,10 +112,10 @@ export type CaretNudgeDirection = -1 | 1
  * ## 链路（与 `useSymbolInsert` 共用同一个 caret 通道）
  *
  * ```
- * 点 ← / → → 读当前位置（blur 的 cursor 已由 caret.track 记下）
- *         → releaseCursor() 撤掉可能还在的旧 shot
- *         → caret.focusAt(next, value)   cursor + focus:true 同批下发
- *         → 400ms 后 cursor 自动撤掉
+ * 点 ← / → → caret.nudge(direction, read())（D-344 起位置计算收口到 useCaret.nudge）
+ *   · 安卓：caret.position → releaseCursor → focusAt（原路径不变）
+ *   · iOS：失焦 → 等 blur.detail.cursor（失焦前真实光标）定基准 → 280ms 后
+ *           selectionStart/End + cursor + focus:true 同批回焦 → 400ms 后撤光标属性
  * ```
  *
  * - ⛔ **不收键盘**：微调用户会连点多次，`hideKeyboard` 会打断；
@@ -133,17 +133,9 @@ export function useCaretNudge(
   const { caret, read } = opts
   return useCallback(
     (direction: CaretNudgeDirection) => {
-      const cur = read()
-      const pos = caret.position(cur.length)
-      const next = Math.max(0, Math.min(cur.length, pos + direction))
-      if (next === pos) return
-      // focusAt 内部 quiet 模式在「目标 === 当前 shot」时会直接 return，
-      // 不下发 cursor ⇒ 用户点了没反应。先撤掉旧 shot，保证每次必下发。
-      caret.releaseCursor()
-      // D-339/D-342/D-343：请求 iOS 专属的 focus:false 强制失焦边沿（iOS 微调一律走，
-      // 边沿期 blur 由 caret 保护窗忽略；安卓/插入链路逐字节不变）。
-      // 组件只收受控布尔 blurEdge，不做平台判断。
-      caret.focusAt(next, cur, { blurEdge: true })
+      // D-344：位置计算与平台分支统一收在 caret.nudge 内（iOS 等 blur 真实 cursor 作起点，
+      // 同批 selection+cursor+focus 回焦；安卓沿用原 position→focusAt）。本 hook 不再先算位置。
+      caret.nudge(direction, read())
     },
     [caret, read],
   )

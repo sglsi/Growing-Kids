@@ -91,7 +91,7 @@ m.test('B 记忆页「内容」框：autoHeight + minHeight，不再固定 160px
   const src = stripComments(read(MEM_EDIT))
   // 取内容框那一段（id 锚点到闭合）
   const seg = src.split("id=\"memory-content-box\"")[1] || ''
-  const block = seg.slice(0, 900)
+  const block = seg.slice(0, 1200) // D-344 增加 nudgeSel 透传后窗口放宽
   c.ok(/<Textarea/.test(block), '记忆页内容框应仍在 #memory-content-box 里')
   c.ok(/\bautoHeight\b/.test(block), '内容框必须开 autoHeight（框随内容长高，文字不会跑出去）')
   c.ok(/minHeight\s*:\s*160/.test(block), '内容框保底高度必须是 minHeight:160（初始观感不变）')

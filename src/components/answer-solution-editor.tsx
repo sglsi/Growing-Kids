@@ -36,6 +36,7 @@ interface Props {
   focus?: boolean
   /** 🔴 D-339：iOS 光标微调的受控 focus:false 边沿开关（由页面 useCaret 按平台算出，组件只透传） */
   blurEdge?: boolean
+  nudgeSel?: number
   /** 输入回调（第二个参数是原生事件给的光标位置，交给 useCaret.track） */
   onInput: (value: string, cursor?: number) => void
   /**
@@ -84,7 +85,7 @@ interface Props {
   onCollapse?: () => void
 }
 
-export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox }: Props) {
+export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, nudgeSel, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
 
@@ -119,6 +120,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, o
           cursor={cursor}
           focus={focus}
           blurEdge={blurEdge}
+          nudgeSel={nudgeSel}
           revealBox={revealBox}
           onInput={(e) => onInput(e.detail.value, e.detail.cursor)}
           // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，

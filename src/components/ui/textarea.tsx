@@ -111,6 +111,11 @@ export interface TextareaProps
    */
   blurEdge?: boolean
   /**
+   * D-344：iOS 光标微调回焦同批下发的 selectionStart/End 值（由 useCaret 给出，-1/缺省 = 不下发）。
+   * 组件⛔ 不自行计算选区、不读平台；非微调链路恒缺省（原生模板按 -1 处理），D-218 护栏不变。
+   */
+  nudgeSel?: number
+  /**
    * 点这个框时把框滚进键盘上方（量的是框自己）。
    *
    * 不传 ⇒ 行为与改动前**完全一致**（页面自己在 `onFocus` 里调 `kb.reveal`）。
@@ -139,6 +144,7 @@ const Textarea = React.forwardRef<
     autoFocus,
     focus,
     blurEdge,
+    nudgeSel,
     cursor,
     style,
     value,
@@ -419,6 +425,7 @@ const Textarea = React.forwardRef<
            * ⛔ 不许下发 `selection-start/end`，也⛔ 不许造 `focus: false` 边沿。
            */
           {...(cursorProp !== null ? { cursor: cursorProp } : undefined)}
+          {...(typeof nudgeSel === "number" && nudgeSel >= 0 ? { selectionStart: nudgeSel, selectionEnd: nudgeSel } : undefined)}
           {...(blurEdge ? { focus: false } : (focusProp ? { focus: true } : undefined))}
           onInput={handleInput as never}
           onFocus={handleFocus as never}

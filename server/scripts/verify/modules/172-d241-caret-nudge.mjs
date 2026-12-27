@@ -30,16 +30,15 @@ const solution = bare(SOLUTION)
 const detail = bare(DETAIL)
 const memory = bare(MEMORY)
 
-m.test('D-241：useCaretNudge 是唯一的微调实现，走 focusAt 用过即撤', async (c) => {
+m.test('D-241/D-344：useCaretNudge 是唯一的微调入口，统一委托 caret.nudge', async (c) => {
   c.ok(/export function useCaretNudge\(/.test(hook), '缺 useCaretNudge 共享 hook')
   const body = hook.slice(hook.indexOf('export function useCaretNudge('))
-  c.ok(/caret\.position\(cur\.length\)/.test(body), '未用 caret.position 读当前落点')
-  c.ok(/caret\.releaseCursor\(\)/.test(body), '未先撤掉旧 shot：focusAt 的 quiet 早退会让「点了没反应」')
-  c.ok(body.indexOf('caret.releaseCursor()') < body.indexOf('caret.focusAt('), '必须先 releaseCursor 再 focusAt')
-  c.ok(/caret\.focusAt\(next,\s*cur,\s*\{\s*blurEdge:\s*true\s*\}\)|\bcaret\.focusAt\(next,\s*cur\)/.test(body),
-    '未用 focusAt(next, value, {blurEdge:true}) 同批下发（D-339）')
-  c.ok(/Math\.max\(0,\s*Math\.min\(cur\.length/.test(body), '未把目标位置夹在 [0, len]')
-  c.ok(/if \(next === pos\) return/.test(body), '边界上应直接返回，不发多余 setData')
+  c.ok(/caret\.nudge\(direction,\s*read\(\)\)/.test(body), '微调须委托 caret.nudge(direction, read())（D-344 位置计算收口）')
+  c.ok(!/\bcaret\.focusAt\(/.test(body), '⛔ 不许在 hook 里再先算位置再 focusAt（iOS 起点必须先等 blur 真实 cursor）')
+  // 安卓非 iOS 分支仍在 useCaret.nudge 内沿用 position → releaseCursor → focusAt
+  const caretSrc = bare(CARET)
+  c.ok(/export function useCaret\(/.test(caretSrc) && /\bnudge: \(direction: -1 \| 1, value: string\) => void/.test(caretSrc), 'Caret 须暴露 nudge 接口')
+  c.ok(!/Math\.max|pos\s*\+\s*direction/.test(bar), '⛔ 符号栏不许自己算位置，只发方向')
 })
 
 m.test('D-241：微调不收键盘、不改文本、不做平台分支', async (c) => {
@@ -51,7 +50,7 @@ m.test('D-241：微调不收键盘、不改文本、不做平台分支', async (
     const src = bare(file)
     c.ok(!/IS_IOS|PLATFORM|isIOS/.test(src), `${file} 出现平台分支（D-226 明令禁止）`)
   }
-  c.ok(!/selection-start|selection-end/.test(hook), '⛔ 不许用 selection-*（D-226）')
+  c.ok(!/selection-start|selection-end|selectionStart|selectionEnd/.test(hook), '⛔ hook 层不许直接碰 selection-*（只由 useCaret/组件受控下发）')
   c.ok(!/caretIndexFromPoint|textareaHitPoint/.test(hook), '⛔ 不许坐标→索引（D-218/D-225 已否）')
 })
 

@@ -30,7 +30,7 @@ const LOG = 'docs/design/method/decision-log.md'
 m.test('D-339：平台判断只在 use-caret.ts，组件收受控 blurEdge 不做平台分支', async (c) => {
   const caret = bare(CARET)
   c.ok(/getSystemInfoSync\(\)\.platform === 'ios'/.test(caret), 'use-caret 须有 isIOS 判定')
-  c.ok(/IOS_BLUR_EDGE_MS\s*=\s*320/.test(caret), '边沿窗口须为 320ms（D-342：等 iOS 键盘收起动画）')
+  c.ok(/IOS_BLUR_EDGE_MS\s*=\s*280/.test(caret), '边沿窗口须为 280ms（D-344：从 blur 到达起算，盖过键盘收起动画）')
   for (const f of [TA, SOLUTION, DETAIL, MEMORY, INSERT]) {
     const src = bare(f)
     c.ok(!/IS_IOS|PLATFORM|isIOS|getSystemInfoSync/.test(src), `${f} 不得出现平台判断（D-339 只放 use-caret）`)
@@ -39,28 +39,25 @@ m.test('D-339：平台判断只在 use-caret.ts，组件收受控 blurEdge 不�
   c.ok(/blurEdge\?: boolean/.test(read(SOLUTION)), 'AnswerSolutionEditor 须声明 blurEdge')
 })
 
-m.test('D-339/D-342：focusAt 仅 iOS + 微调才走 focus:false 边沿，其余逐字节不变', async (c) => {
+m.test('D-344：iOS 微调走 caret.nudge 独立会话，focusAt 回归纯 D-225 路径', async (c) => {
   const caret = bare(CARET)
-  c.ok(/focusAt:\s*\(pos:\s*number,\s*value\?: string,\s*opts\?: \{ blurEdge\?: boolean \}\)/.test(caret),
-    'focusAt 须支持 opts.blurEdge 第三参')
-  c.ok(/if \(opts\?\.blurEdge && isIOS\(\)\)/.test(caret),
-    '须「微调 + iOS」两条件即走边沿分支（D-342 去掉 focusedRef 门槛）')
+  c.ok(/focusAt:\s*\(pos:\s*number,\s*value\?: string\) => void/.test(caret),
+    'focusAt 恢复为纯 D-225 两参签名（不再背 blurEdge 分支）')
+  c.ok(/nudge:\s*\(direction:\s*-1 \| 1,\s*value:\s*string\) => void/.test(caret),
+    'Caret 须暴露 nudge(direction, value) 入口')
   c.ok(/setBlurEdge\(true\)/.test(caret) && /setBlurEdge\(false\)/.test(caret),
-    '须先置 blurEdge=true 再在边沿窗口后置 false')
-  c.ok(/applyShot\(p, len, true\)[\s\S]{0,120}setFocused\(true\)/.test(caret),
-    '边沿窗口后须 cursor 与 focus:true 同批下发')
+    '微调会话须先 blurEdge=true 再在回焦时置 false')
+  c.ok(/nudgeSelRef\.current = p[\s\S]{0,80}applyShot\(p, len, true\)[\s\S]{0,80}setFocused\(true\)/.test(caret),
+    '回焦批须 selection(nudgeSel=p) + cursor(applyShot) + focus:true 同批下发')
   c.ok(/CARET_RELEASE_MS\s*=\s*400/.test(caret), '400ms 用过即撤不得破（D-225）')
-  c.ok(/clearBlurEdge\(\)/.test(caret), '须有 clearBlurEdge 清理残留开关')
-  c.ok(!/hideKeyboard/.test(caret), '⛔ use-caret 不得直接收键盘（与 useSymbolInsert 分工清晰）')
+  c.ok(!/hideKeyboard/.test(caret), '⛔ use-caret 不得直接调 hideKeyboard')
 })
 
-m.test('D-339：useCaretNudge 请求 blurEdge，且不收键盘 / 不改文本 / 无平台分支', async (c) => {
+m.test('D-344：useCaretNudge 委托 caret.nudge，不收键盘 / 不改文本 / 无平台分支', async (c) => {
   const body = bare(INSERT).slice(bare(INSERT).indexOf('export function useCaretNudge('))
-  c.ok(/caret\.focusAt\(next,\s*cur,\s*\{\s*blurEdge:\s*true\s*\}\)/.test(body),
-    '微调须请求 blurEdge:true')
-  c.ok(/caret\.releaseCursor\(\)/.test(body) && body.indexOf('caret.releaseCursor()') < body.indexOf('caret.focusAt('),
-    '仍须先 releaseCursor 再 focusAt')
-  c.ok(!/hideKeyboard/.test(body) && !/\bwrite\(/.test(body), '微调本身不收键盘、不改文本')
+  c.ok(/caret\.nudge\(direction,\s*read\(\)\)/.test(body), '微调须委托 caret.nudge')
+  c.ok(!/hideKeyboard/.test(body) && !/\bwrite\(/.test(body), '微调本身不主动 hideKeyboard、不改文本')
+  c.ok(!/isIOS|platform/.test(body), '平台判断只在 use-caret.ts')
 })
 
 m.test('D-339：focus:false 全组件恰好 1 处且只由 blurEdge 触发；五处接线齐全', async (c) => {

@@ -102,8 +102,13 @@ m.test('B3 ⛔ 不许再有触摸摆位（点击比例 → scrollTop 那条路�
 
 m.test('B4 ⛔ 不许接管光标 / 造聚焦边沿', (c) => {
   const code = stripComments(read(TA))
-  c.ok(!/selectionStart|selectionEnd|selection-start|selection-end/.test(code),
-    '🔴 ⛔ 不许下发任何 `selection-*`：那是拿 WebView 的近似排版去覆盖 CoreText 的原生结果，越往下越偏')
+  // D-344 定向豁免（仅 iOS ← → 微调回焦那一批，由 useCaret 给值）：组件只透传单一受控 nudgeSel，
+  // ⛔ 不自行计算选区、不挂触摸摆位（B3/A 仍锁死「不许坐标→索引、不许点文本接管光标」）。
+  c.eq((code.match(/selectionStart/g) || []).length, 1, 'selectionStart 全组件仅允许 1 处（nudgeSel 透传）')
+  c.eq((code.match(/selectionEnd/g) || []).length, 1, 'selectionEnd 全组件仅允许 1 处（nudgeSel 透传）')
+  c.ok(/\{\s*\.\.\.\(typeof nudgeSel === "number" && nudgeSel >= 0 \? \{ selectionStart: nudgeSel, selectionEnd: nudgeSel \} : undefined\)\}/.test(code.replace(/\s+/g,' ')) ||
+       /typeof nudgeSel === "number" && nudgeSel >= 0 \? \{ selectionStart: nudgeSel, selectionEnd: nudgeSel \} : undefined/.test(code),
+    'selectionStart/End 必须且只能来自受控 nudgeSel prop（useCaret 算出），⛔ 不许组件自己算')
   // D-339 定向豁免（思傅 2026-12-27 拍板）：仅 iOS 光标微调走一次受控 `blurEdge ? { focus: false }`
   // 强制失焦边沿；组件自身⛔ 不做平台判断（见 B1），只听页面层 useCaret 算出的 blurEdge。
   c.eq((code.match(/\{\s*focus:\s*false\s*\}/g) || []).length, 1,
