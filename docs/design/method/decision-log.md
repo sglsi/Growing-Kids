@@ -11826,3 +11826,21 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - DB 迁移：本地最新 `0048`，生产 `schema_migrations` 已到 `48`，**迁移零缺口**。
   - 补齐（换 dist 六步）：备份 `/opt/gk/server/backup-dist-20261227-d316-align-20261227-212259` → `install -o gk -g gk -m 644` 单文件覆盖 → sha256 `796a5315…` 本地/生产一致 → 重启 `gk-api` → active / `:3000` health 200 / 公网 health 200 / `/api/image/capabilities` 匿名 200 / OCR 常驻预热就绪；终检生产 **227/227 个运行时 `.js` 与本地构建 sha256 全零差异**。
 - **第 2 步（c）提审前置核对**：结果落 `docs/reports/提审前置核对-20261227.md`——代码侧 12 项全过（7 项隐私接口均在用、r12 保存期限数字与第三方 5 条和指引完全一致、SSL 证书至 2027-02-02、首页 `-2` 备案与公安链接在位、无分享钩子）。mp 后台侧历史（11-20 思傅确认指引与 UGC 已办完）已登记，但需思傅目视核对 5 项（M1 三类域名白名单、M2 提审页必须选「采集用户隐私」且核对指引状态防 errno 112、M3 UGC 五类全勾 + method=1、M4 类目与备案号、M5 审核说明）。本次**不轮换 WX_SECRET**（`release-check` 只扫 secret 泄漏）。
+
+## D-346（2026-12-27）：B 标准版 Day 1——QA-15 旧口径同步（v1.13）+ M250 光标仿真参数扫描扩展与慢 blur 重锚定（兜底窗 160ms）
+
+- **触发**：思傅 2026-12-27 22:32 指示「先推进 E1 里那 3 处旧文字和光标仿真，docker 记得本机之前装过，可先在本机检查」。
+- **1）QA-15 旧文字同步（v1.12 / 2026-12-26 → v1.13 / 2026-12-27）**（方案 GK-QA-24 §4.1 三处）：
+  - ① 光标口径（D-345 拍板）：§6.1 `UI-10` 与 §6.3 `TC-QA-008` 预期由「键盘不收起」改为「键盘收放一次可接受；基准位置准确、连点稳定、落点=手选位置 ± 净位移」；
+  - ② 真机状态：§1.1 / §1.3 / §7.1 / §8.3 由「0 项完成 / 未执行」同步为「P0-01 已通过（2026-12-27，双端 22 格，按 D-345 拍板口径）」，并注明 B 标准版系统扩展层另见本轮执行报告；
+  - ③ `TC-QA-001` 发布门禁改为正式提审口径：`GK_PRIVACY_CHECK=1 pnpm build:weapp` → `node scripts/release-check.mjs --prepare` → `pnpm release:check`（不加 `--dev`），预期 0 阻断 / 角标=HEAD / `urlCheck=true`；
+  - 版本锚点：`M234`、`M238` 的 QA-15 版本/日期断言同步 `v1.13` / `2026-12-27`；保留 §7.3 标题「2026-12-24」等 M234 历史锚点不动。
+- **2）M250 光标仿真参数扫描（D-344 会话状态机）**：
+  - 测试骨架：`createHarness` 增 `track()`；新增 `runTaps` 时间线驱动（模拟原生 textarea 只在「新会话」失焦一次、会话中连点不产生新 blur；逐毫秒步进记录每次 `focus:false→true` 回焦结算的 `at / cursor / nudgeSel`）。
+  - 新增 7 组扫描：① 手选位置 `k∈{0,5,len}` × ←/→（过期 live 干扰）；② 连点间隔 `δ∈{0,30,80,119,120,121,200,300,600}ms` 两次同向；③ 连点 1/2/3/5 次同向、正反交替 `(+1,-1,+1)`、边界 `19→20→20→19`、blur 前累积与跨 400ms 新会话；④ blur 延迟 `d∈{0,30,100,250,400}ms`（过期 live=18，必须按真实手选位 5 落 6 且回焦时刻 `d+280`）；⑤ 会话中 value 变长（外部插入 `+3` 字符，len 20→23，落点 20+2=22 不被旧长度截断）；⑥ 回焦后 500ms 余波内迟到 blur 回声（+100ms、+499ms 各一次）不二次移动/不打回失焦；⑦ 回焦 400ms 后 `cursor/nudgeSel=-1`、`blurEdge=false`。
+  - **扫描④ 在旧版 `use-caret.ts`（HEAD `1a8afae`）暴露真实边界缺口**：blur 到达晚于 120ms 兜底、且用户刚手选新位置（`live.current` 过期）时，兜底先按过期 live 结算，随后真实 blur 被当「回声」忽略，回焦落错位（旧版 d=250/400 期望落 6 实际落 19）。
+  - **修复（同文件）**：① `NUDGE_BLUR_WAIT_MS` 120→160（慢桥 400ms 仍在「160 兜底 + 280 回焦 = 440ms」前抵达）；② 会话内若基准并非来自 blur，且真实 blur 在回焦前到达 ⇒ 用 `blur.detail.cursor` 重锚定并 `scheduleNudgeRefocus(true)` 从 blur 到达时刻重排 280ms 回焦；已来自真实 blur 的回声仍忽略；③ 方向记录改为序列 `nudgeDirsRef` + `applyNudgeDirs` 逐步夹取（边界无效按键不累计，重锚定时按同一序列重放；修掉旧净和累计在边界处虚增的隐患）。
+  - **负样本验证（QA-15 §1.5）**：临时把 `src/utils/use-caret.ts` 换回 `HEAD` 旧版跑 M250 → **扫描④ FAIL（13/14 通过）**；还原新版 → **14/14 PASS**（2.7s）。未用 `git stash`。
+  - **受检门禁**：`M13 M162 M172 M234 M238 M247 M250` 共 **58/58 PASS**（69.5s）；`tsc --noEmit --skipLibCheck` RC=0；`eslint src/utils/use-caret.ts` RC=0。
+- **3）Docker 检查（本机实测，待思傅确认）**：Windows 侧未发现任何 Docker 安装痕迹（`C:/Program Files/Docker`、`ProgramData`、`AppData`、注册表卸载项、`Docker Inc` 注册表、服务、PATH、`where docker`、winget、scoop/choco 全空；`D:/soft` 下也无 docker.exe/postgres.exe）。仅发现 `D:/WSL/Ubuntu/ext4.vhdx`（65GB）；此前从 Bash 调 `wsl.exe -e sh -lc` 被沙箱命令安全规则拒绝，未再换工具重试 ⇒ **推测 Docker Engine 装在 WSL Ubuntu 内，待思傅在自己终端确认**。E1 隔离栈尚未启动。
+- **边界与未做**：① 新改动**未重建/未上传体验版 dist**（本地发布态 `dist` 仍对应 `1a8afae`；出体验版前须重跑 `GK_PRIVACY_CHECK=1 pnpm build:weapp` → `release-check --prepare` 使角标=新 HEAD）；② 真机未复测（慢 blur 场景目前仅仿真覆盖，Day 2/3 真机回归补「手选新位后立刻连点」目视）；③ 未 push（遵循思傅「明确说推送才 push」规则）；④ `project.config.json` 现有改动为上一轮 `--prepare` 所留发布态配置，本次未动。

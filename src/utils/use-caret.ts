@@ -23,8 +23,9 @@ export const IOS_BLUR_EDGE_MS = 280
 /**
  * 等 `bindblur` 到达的最长窗口（官方：blur 晚于 tap，JS/UI 桥延时一般在 0.1s 内）。
  * 超时说明 blur 在 tap 前已发（base 已写进 live.current）或输入框本就没聚焦 ⇒ 走兜底结算。
+ * D-346：160ms 让慢桥延时（实测到 400ms）仍能在回焦前用真实 blur cursor 重新锚定。
  */
-export const NUDGE_BLUR_WAIT_MS = 120
+export const NUDGE_BLUR_WAIT_MS = 160
 
 /** 回焦后忽略迟到 blur 回声的余波窗口（只忽略，不影响正常后续操作）。 */
 export const NUDGE_POST_GRACE_MS = 500
@@ -67,7 +68,8 @@ export interface Caret {
    * 🔴 D-344：← → 光标微调唯一入口（平台分支只在本 hook 内部）。
    * - 安卓：`position()` → clamp → `focusAt(next, value)`，与 D-241 原路径一致；
    * - iOS：不立即用猜测的 `live.current` 算位置，而是先发起失焦边沿、**等 blur 带回的失焦前真实 cursor**
-   *   作基准（blur 在 tap 前先到则用已更新的 `live.current`，120ms 兜底），回焦那一批同发
+   *   作基准（blur 在 tap 前先到则用已更新的 `live.current`，160ms 兜底；若 blur 晚于兜底但在回焦前到达，
+   *   用真实 cursor 重锚定并从 blur 到达时刻重排回焦，D-346），回焦那一批同发
    *   `selectionStart/selectionEnd + cursor + focus:true`（D-214/215 验证过的确定性通道）。
    */
   nudge: (direction: -1 | 1, value: string) => void
@@ -83,6 +85,13 @@ export interface Caret {
   blur: (cursor?: number) => void
   /** 当前可用的插入位置 */
   position: (len: number) => number
+}
+
+/** D-346：按方向序列从基准位逐步夹取（边界处无效按键不累计，回焦前重锚定也按同一序列重放） */
+function applyNudgeDirs(base: number, dirs: Array<-1 | 1>, len: number): number {
+  let p = Math.max(0, Math.min(len, Math.round(base)))
+  for (const d of dirs) p = Math.max(0, Math.min(len, p + d))
+  return p
 }
 
 export function useCaret(): Caret {
@@ -108,10 +117,12 @@ export function useCaret(): Caret {
    */
   const nudgeSessionRef = useRef(false)       // 会话进行中（尚未回焦）
   const nudgeBaseReadyRef = useRef(false)     // 基准位已结算（已从 blur cursor 或兜底算出目标位）
+  const nudgeBaseRef = useRef(0)              // 结算时采用的基准位（回焦前可能被真实 blur 重锚定）
+  const nudgeBaseFromBlurRef = useRef(false)  // 基准位是否来自真实 blur（兜底却还没等到 blur = false）
   const nudgeTargetRef = useRef(0)            // 当前已算出的目标位置
-  const nudgeDeltaRef = useRef(0)             // base 未就绪期间用户连点累加的位移
+  const nudgeDirsRef = useRef<Array<-1 | 1>>([]) // 本会话按下的方向序列（边界处逐步夹取，⛔ 不用净和）
   const nudgeLenRef = useRef(0)               // 当前文本长度（用于夹取）
-  const nudgeWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)   // 等 blur 的 120ms 兜底
+  const nudgeWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)   // 等 blur 的 160ms 兜底
   const nudgeFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)  // 从 blur 起算的 280ms 回焦
   const nudgeGraceUntilRef = useRef(0)        // 回焦后迟到 blur 回声的忽略截止时间
 
@@ -131,7 +142,8 @@ export function useCaret(): Caret {
     clearNudgeTimers()
     nudgeSessionRef.current = false
     nudgeBaseReadyRef.current = false
-    nudgeDeltaRef.current = 0
+    nudgeBaseFromBlurRef.current = false
+    nudgeDirsRef.current = []
     nudgeGraceUntilRef.current = 0
     if (blurEdgeRef.current) {
       blurEdgeRef.current = false
@@ -240,15 +252,20 @@ export function useCaret(): Caret {
    * D-344：从「已结算目标位」起算回焦计时。🔴 计时中重复调用**不重置**：
    * 连点只更新 `nudgeTargetRef`，不会因为用户点得快而让键盘一直回不来。
    */
-  const scheduleNudgeRefocus = useCallback(() => {
-    if (nudgeFocusTimerRef.current) return
+  const scheduleNudgeRefocus = useCallback((restart = false) => {
+    if (nudgeFocusTimerRef.current) {
+      if (!restart) return
+      clearTimeout(nudgeFocusTimerRef.current)
+      nudgeFocusTimerRef.current = null
+    }
     nudgeFocusTimerRef.current = setTimeout(() => {
       nudgeFocusTimerRef.current = null
       const len = nudgeLenRef.current
       const p = Math.max(0, Math.min(len, Math.round(nudgeTargetRef.current)))
       nudgeSessionRef.current = false
       nudgeBaseReadyRef.current = false
-      nudgeDeltaRef.current = 0
+      nudgeBaseFromBlurRef.current = false
+      nudgeDirsRef.current = []
       nudgeGraceUntilRef.current = Date.now() + NUDGE_POST_GRACE_MS
 
       // 🔴 同一批 React render ⇒ 一次 setData 同时带 blurEdge:false(focus 由 false→true)、
@@ -290,13 +307,12 @@ export function useCaret(): Caret {
     }
 
     nudgeLenRef.current = len
-    // ① 会话进行中（还在等 blur，或已结算在等回焦）：只累加方向，不重新失焦、不重启计时
+    // ① 会话进行中（还在等 blur，或已结算在等回焦）：只追加方向，不重新失焦、不重启计时
     if (nudgeSessionRef.current) {
+      nudgeDirsRef.current.push(dir)
       if (nudgeBaseReadyRef.current) {
-        nudgeTargetRef.current = Math.max(0, Math.min(len, nudgeTargetRef.current + dir))
+        nudgeTargetRef.current = applyNudgeDirs(nudgeBaseRef.current, nudgeDirsRef.current, len)
         live.current = nudgeTargetRef.current
-      } else {
-        nudgeDeltaRef.current += dir
       }
       return
     }
@@ -309,7 +325,8 @@ export function useCaret(): Caret {
     }
     nudgeSessionRef.current = true
     nudgeBaseReadyRef.current = false
-    nudgeDeltaRef.current = dir
+    nudgeBaseFromBlurRef.current = false
+    nudgeDirsRef.current = [dir]
     nudgeGraceUntilRef.current = 0
 
     // 失焦期 selection 与 cursor 都撤为 -1 ⇒ 回焦那一批必为属性变化、必下发
@@ -326,13 +343,14 @@ export function useCaret(): Caret {
     setFocused(false)
     focusedRef.current = false
 
-    // ③ 兜底：blur 在 tap 前已发（正常分支已把真实 cursor 写进 live.current）或一直不来时，120ms 后结算
+    // ③ 兜底：blur 在 tap 前已发（正常分支已把真实 cursor 写进 live.current）或一直不来时，160ms 后结算
     nudgeWaitTimerRef.current = setTimeout(() => {
       nudgeWaitTimerRef.current = null
       if (!nudgeSessionRef.current || nudgeBaseReadyRef.current) return
       const base = live.current >= 0 ? Math.min(live.current, nudgeLenRef.current) : nudgeLenRef.current
-      nudgeTargetRef.current = Math.max(0, Math.min(nudgeLenRef.current, base + nudgeDeltaRef.current))
-      nudgeDeltaRef.current = 0
+      nudgeBaseRef.current = base
+      nudgeBaseFromBlurRef.current = false
+      nudgeTargetRef.current = applyNudgeDirs(base, nudgeDirsRef.current, nudgeLenRef.current)
       nudgeBaseReadyRef.current = true
       live.current = nudgeTargetRef.current
       scheduleNudgeRefocus()
@@ -358,19 +376,35 @@ export function useCaret(): Caret {
         nudgeWaitTimerRef.current = null
       }
       const len = nudgeLenRef.current
-      const bc = typeof cursor === 'number' && cursor >= 0 && cursor <= len
-        ? cursor
-        : (live.current >= 0 ? Math.min(live.current, len) : len)
-      nudgeTargetRef.current = Math.max(0, Math.min(len, bc + nudgeDeltaRef.current))
-      nudgeDeltaRef.current = 0
+      const hasCursor = typeof cursor === 'number' && cursor >= 0 && cursor <= len
+      const bc = hasCursor ? cursor : (live.current >= 0 ? Math.min(live.current, len) : len)
+      nudgeBaseRef.current = bc
+      nudgeBaseFromBlurRef.current = hasCursor
+      nudgeTargetRef.current = applyNudgeDirs(bc, nudgeDirsRef.current, len)
       nudgeBaseReadyRef.current = true
       live.current = nudgeTargetRef.current
       scheduleNudgeRefocus()
       return
     }
 
-    // ② 会话内已结算后的重复 blur 回声、或回焦后余波内的迟到 blur：忽略，绝不把状态打回失焦
-    if (nudgeSessionRef.current || Date.now() < nudgeGraceUntilRef.current) return
+    // ② 会话内已结算（160ms 兜底先结算）但真实 blur 此刻才到、仍早于回焦：
+    //    兜底基准可能来自过期 live（手选新位置且桥延时 >160ms），改用 blur 的真实 cursor 重锚定，
+    //    并从 blur 到达时刻重排 280ms 回焦（D-346）。已由真实 blur 结算后到达的回声则忽略。
+    if (nudgeSessionRef.current) {
+      if (!nudgeBaseFromBlurRef.current) {
+        const len = nudgeLenRef.current
+        if (typeof cursor === 'number' && cursor >= 0 && cursor <= len) {
+          nudgeBaseRef.current = cursor
+          nudgeBaseFromBlurRef.current = true
+          nudgeTargetRef.current = applyNudgeDirs(cursor, nudgeDirsRef.current, len)
+          live.current = nudgeTargetRef.current
+          scheduleNudgeRefocus(true)
+        }
+      }
+      return
+    }
+    // 回焦后余波内的迟到 blur 回声：忽略，绝不把状态打回失焦
+    if (Date.now() < nudgeGraceUntilRef.current) return
 
     // ③ 正常非微调失焦：与 D-225 一致（只记 live.current、撤 cursor，不写 cursor 属性）
     clearBlurEdge()

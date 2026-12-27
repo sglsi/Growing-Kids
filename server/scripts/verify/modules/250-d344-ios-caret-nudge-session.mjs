@@ -124,6 +124,7 @@ function createHarness(platform = 'ios') {
     cleanup,
     now: () => now,
     caret: () => output,
+    track: (cur, val) => { output.track(cur, val); flush() },
     nudge: (dir, text) => { output.nudge(dir, text); flush() },
     blur: (cur) => { output.blur(cur); flush() },
   }
@@ -191,14 +192,14 @@ m.test('仿真 3（治现象①）：连点 3 次只落一次回焦、位置精�
   } finally { h.cleanup() }
 })
 
-m.test('仿真 4：blur 先于 tap 到达（桥乱序）→ 120ms 兜底用刚记录的 blur cursor 作基准', async (c) => {
+m.test('仿真 4：blur 先于 tap 到达（桥乱序）→ 160ms 兜底用刚记录的 blur cursor 作基准', async (c) => {
   const h = createHarness('ios')
   try {
     h.blur(8) // blur 先于 tap：正常分支记录 live.current=8
     h.nudge(1, TEXT)
-    h.advance(119)
-    c.ok(h.caret().focus === false, '120ms 兜底前尚未结算')
-    h.advance(1) // t=120：兜底用 live.current=8 → target=9，启动 280ms 回焦
+    h.advance(159)
+    c.ok(h.caret().focus === false, '160ms 兜底前尚未结算')
+    h.advance(1) // t=160：兜底用 live.current=8 → target=9，启动 280ms 回焦
     h.advance(280)
     c.ok(h.caret().focus === true, '兜底路径也必须回焦')
     c.eq(h.caret().cursor, 9, '乱序场景落点应为 8+1=9')
@@ -214,6 +215,207 @@ m.test('仿真 5：安卓 nudge 走原路径，不进 blurEdge、绝不下发 se
     c.ok(h.caret().nudgeSel === -1, '安卓不得下发 selection')
     c.eq(h.caret().cursor, 4, '安卓 cursor 应为 4')
     c.ok(h.caret().focus === true, '安卓保持聚焦')
+  } finally { h.cleanup() }
+})
+
+/* ==================== 参数扫描（B 标准版 Day 1 · D-346） ==================== */
+
+const clampPos = (p, len) => Math.max(0, Math.min(len, p))
+
+/**
+ * 按时间线驱动一串微调点击（模拟真实用户：原生的 blur 只在「新会话」失焦一次；
+ * 会话中连点不产生新 blur；settled 记录每次 focus：false→true 的回焦落点）。
+ * steps: [{ at, dir, value? }]，at 为相对起点毫秒。
+ */
+function runTaps({ k, staleLive = null, steps, text = TEXT, blurDelay = 20 }) {
+  const h = createHarness('ios')
+  if (staleLive !== null) h.track(staleLive, undefined)
+  let t = 0
+  let nativePos = k
+  let pending = null // { at, cursor }
+  const settled = []
+  let prevFocus = h.caret().focus
+  const stepTo = (target) => {
+    while (t < target) {
+      h.advance(1)
+      t += 1
+      const c = h.caret()
+      if (c.focus && !prevFocus) {
+        settled.push({ at: t, pos: c.cursor, sel: c.nudgeSel })
+        if (c.cursor >= 0) nativePos = c.cursor // 回焦后原生光标落在目标位，下次新会话的 blur 以此为准
+      }
+      prevFocus = c.focus
+    }
+  }
+  const deliverDue = (until) => {
+    while (pending && pending.at <= until) {
+      stepTo(pending.at)
+      const p = pending
+      pending = null
+      h.blur(p.cursor)
+      prevFocus = h.caret().focus
+    }
+  }
+  for (const st of steps) {
+    deliverDue(st.at)
+    stepTo(st.at)
+    const wasActive = h.caret().blurEdge === true
+    h.nudge(st.dir, st.value || text)
+    if (!wasActive) pending = { at: t + blurDelay, cursor: nativePos }
+  }
+  let guard = 0
+  while (guard++ < 5000) {
+    if (pending) { deliverDue(pending.at); continue }
+    if (h.caret().blurEdge === true) { stepTo(t + 1); continue }
+    break
+  }
+  return { h, settled, last: () => settled[settled.length - 1] }
+}
+
+m.test('扫描①：手选位置 k∈{0,5,len} 后第 1 次点 ←/→，基准取真实手选位而非过期 live', async (c) => {
+  for (const k of [0, 5, TEXT.length]) {
+    for (const dir of [-1, 1]) {
+      const stale = k === 0 ? 7 : k === TEXT.length ? 3 : 17
+      const r = runTaps({ k, staleLive: stale, steps: [{ at: 0, dir }], blurDelay: 20 })
+      try {
+        const exp = clampPos(k + dir, TEXT.length)
+        const last = r.last()
+        const tag = `k=${k} dir=${dir}`
+        c.ok(!!last, `${tag} 必须有回焦结算`)
+        if (last) {
+          c.eq(last.pos, exp, `${tag} 回焦 cursor 须为 ${exp}`)
+          c.eq(last.sel, exp, `${tag} 回焦 selection 须为 ${exp}`)
+        }
+      } finally { r.h.cleanup() }
+    }
+  }
+})
+
+m.test('扫描②：连点间隔 δ∈{0,30,80,119,120,121,200,300,600}ms，两次 → 精确净移 2 格', async (c) => {
+  for (const delta of [0, 30, 80, 119, 120, 121, 200, 300, 600]) {
+    const r = runTaps({
+      k: 5,
+      staleLive: 18,
+      steps: [{ at: 0, dir: 1 }, { at: delta, dir: 1 }],
+      blurDelay: 20,
+    })
+    try {
+      c.ok(r.settled.length >= 1 && r.settled.length <= 2, `δ=${delta} 应只产生 1~2 次回焦，实际 ${r.settled.length}`)
+      const last = r.last()
+      c.eq(last && last.pos, 7, `δ=${delta} 最终落点须为 5+2=7`)
+      c.eq(last && last.sel, 7, `δ=${delta} selection 须为 7`)
+    } finally { r.h.cleanup() }
+  }
+})
+
+m.test('扫描③：连点 1/2/3/5 次同向、正反交替 (+1,-1,+1)、边界逐步夹取与跨会话连点', async (c) => {
+  const cases = [
+    { dirs: [1], gap: 30, k: 5, blur: 20 },
+    { dirs: [1, 1], gap: 30, k: 5, blur: 20 },
+    { dirs: [1, 1, 1], gap: 30, k: 5, blur: 20 },
+    { dirs: [1, 1, 1, 1, 1], gap: 30, k: 5, blur: 20 },
+    { dirs: [1, -1, 1], gap: 50, k: 5, blur: 20 },
+    { dirs: [1, -1, 1, -1, 1, -1], gap: 50, k: 5, blur: 20 },
+    { dirs: [1, 1, -1], gap: 50, k: 19, blur: 20 }, // 19→20→20→19（边界无效按键不累计）
+    { dirs: [1, 1, 1], gap: 5, k: 5, blur: 30 }, // 三次都在 blur 前（基准未结算期累积）
+    { dirs: [1, 1, 1], gap: 400, k: 5, blur: 20 }, // 每次跨越回焦成新会话
+  ]
+  for (const t of cases) {
+    let exp = t.k
+    for (const d of t.dirs) exp = clampPos(exp + d, TEXT.length)
+    const steps = t.dirs.map((dir, i) => ({ at: i * t.gap, dir }))
+    const r = runTaps({ k: t.k, staleLive: 0, steps, blurDelay: t.blur })
+    try {
+      const last = r.last()
+      const tag = `dirs=${t.dirs.join(',')} gap=${t.gap} k=${t.k}`
+      c.ok(!!last, `${tag} 必须有回焦结算`)
+      c.eq(last && last.pos, exp, `${tag} 最终落点须为 ${exp}`)
+      c.eq(last && last.sel, exp, `${tag} selection 须为 ${exp}`)
+      // 任何一次结算都不能跳到范围外（防第 2 次 0 格 / 第 3 次 2 格类跳变）
+      for (const s of r.settled) {
+        c.ok(s.pos >= 0 && s.pos <= TEXT.length, `${tag} 结算落点越界: ${s.pos}`)
+        c.eq(s.pos, s.sel, `${tag} 每次回焦 cursor 与 selection 必须同值`)
+      }
+    } finally { r.h.cleanup() }
+  }
+})
+
+m.test('扫描④：blur 延迟 d∈{0,30,100,250,400}ms，晚于兜底仍须用真实 cursor 重锚定且从 blur 起算回焦', async (c) => {
+  for (const d of [0, 30, 100, 250, 400]) {
+    const r = runTaps({
+      k: 5,
+      staleLive: 18, // 过期 live：若兜底直接当基准会落 19
+      steps: [{ at: 0, dir: 1 }],
+      blurDelay: d,
+    })
+    try {
+      c.eq(r.settled.length, 1, `d=${d} 应只结算一次`)
+      const last = r.last()
+      c.eq(last && last.pos, 6, `d=${d} 落点须为真实手选位 5+1=6（不得从过期 live 起算）`)
+      c.eq(last && last.sel, 6, `d=${d} selection 须为 6`)
+      c.eq(last && last.at, d + 280, `d=${d} 回焦时刻须为 blur 到达后 280ms`)
+    } finally { r.h.cleanup() }
+  }
+})
+
+m.test('扫描⑤：会话中 value 变长（模拟外部插入）后，长度夹取与后续点击按新文本计算', async (c) => {
+  const h = createHarness('ios')
+  try {
+    h.track(18, undefined) // 过期 live
+    h.nudge(1, TEXT) // 旧文本 len=20，光标在末尾 20，+1 待结算
+    h.advance(10)
+    const grown = `${TEXT}XYZ` // 外部插入 3 字符 → len=23
+    h.nudge(1, grown) // 会话中再次点击，带着新 value
+    h.advance(20) // t=30
+    h.blur(20) // blur 携带失焦前真实 cursor=20（仍在 20）
+    h.advance(279) // 回焦在 blur 后 280ms = t=310
+    c.ok(h.caret().focus === false, '回焦前仍应为失焦边沿')
+    h.advance(1)
+    c.ok(h.caret().focus === true, '必须回焦')
+    c.eq(h.caret().cursor, 22, '新长度 23 允许 20+2=22（旧长度 20 会被错截成 20）')
+    c.eq(h.caret().nudgeSel, 22, 'selection 同步为 22')
+  } finally { h.cleanup() }
+})
+
+m.test('扫描⑥：回焦后 500ms 余波内的迟到 blur 回声不得二次移动或打回失焦', async (c) => {
+  const h = createHarness('ios')
+  try {
+    h.track(7, undefined)
+    h.nudge(1, TEXT) // t=0
+    h.advance(20)
+    h.blur(5) // 真实手选位 5 → 目标 6
+    h.advance(280) // t=300 回焦
+    c.ok(h.caret().focus === true, '回焦后 focus 应为 true')
+    c.eq(h.caret().cursor, 6, '回焦落点 6')
+    h.advance(100) // t=400，在 500ms 余波内
+    h.blur(5) // 迟到回声（携带旧 cursor=5）
+    c.ok(h.caret().focus === true, '回声不得把 focus 打回 false')
+    c.eq(h.caret().cursor, 6, '回声不得二次移动光标')
+    c.eq(h.caret().nudgeSel, 6, '回声不得改写 selection')
+    h.advance(399) // t=799，仍在余波内（回焦后 499ms）
+    h.blur(5)
+    c.ok(h.caret().focus === true, '余波最末（499ms）回声仍必须忽略')
+  } finally { h.cleanup() }
+})
+
+m.test('扫描⑦：回焦 400ms 后 cursor 与 nudgeSel 一起释放为 -1，blurEdge 保持 false', async (c) => {
+  const h = createHarness('ios')
+  try {
+    h.track(7, undefined)
+    h.nudge(1, TEXT) // t=0
+    h.advance(20)
+    h.blur(5) // 目标 6
+    h.advance(280) // t=300 回焦
+    c.ok(h.caret().focus === true && h.caret().blurEdge === false, '回焦批：focus=true 且 blurEdge=false')
+    c.eq(h.caret().cursor, 6, '回焦时 cursor=6')
+    c.eq(h.caret().nudgeSel, 6, '回焦时 nudgeSel=6')
+    h.advance(399) // t=699
+    c.eq(h.caret().cursor, 6, '400ms 前 cursor 仍在')
+    c.eq(h.caret().nudgeSel, 6, '400ms 前 selection 仍在')
+    h.advance(1) // t=700 释放
+    c.eq(h.caret().cursor, -1, '400ms 后 cursor 撤销为 -1')
+    c.eq(h.caret().nudgeSel, -1, '400ms 后 nudgeSel 撤销为 -1')
+    c.ok(h.caret().blurEdge === false && h.caret().focus === true, '释放后 blurEdge=false、focus 保持 true')
   } finally { h.cleanup() }
 })
 
