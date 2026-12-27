@@ -11695,3 +11695,21 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - 实证：4 次 UVDoc 侧车**全部成功**（`rectifyFailed=false`，`尝试 1 次`），故 D-235 notice 按契约不下发；但输出内容边距 4/4 贴 0（`t0/b27/l0/r0`、`t1/b43/l0/r0`、`t0/b0/l0/r3`、`t0/b0/l0/r0`），即「侧车成功但输出贴边/未完全摆平」，肉眼观感像没摆正。生产全天 `未能自动摆正`/`rectify_failed` = 0，D-235 notice 通道前后端完好（M169 8/8）。
 - 定性：**非**「摆正失败降级漏弹 notice」的通道故障，而是 D-184 已定性为「只观测、不参与判定」的贴边告警 / UVDoc 假成功质量盲区。一贴边就弹窗会 4/4 全触发（骚扰），且触及 D-184/D-235 多轮锁定链。
 - 处置（思傅拍板）：维持现状、A2 记为「不适用（本次未触发真实摆正失败，需用专门弯曲样本复测）」，不改代码；若日后要治本，另立取证针对 D-184 输出端白边与质量判定，不动 D-235 锁定链。
+
+## D-339（2026-12-27）：iOS A3「← → 不能移动」—— focus:false 边沿试探（D-226 定向豁免）
+
+- **触发（思傅 2026-12-27）**：「先修复 iOS A3 ←→不能移动 的问题」。矩阵 iOS A3 记录「点击符号栏 ← →，不能进行移动」（iPhone 12 / iOS 27.2.1 / 微信 8.0.56 / 基础库 3.18.3 / 包 12-26 13:59-0b6dd49）。
+- **AskUserQuestion 思傅拍板**：选「仅 iOS 放宽 focus:false 边沿试探」（明确接受与 D-226「两端同一条路径」冲突、需 iOS 真机逐次验证、不保证成功）。
+- **根因**：`useCaretNudge` → `caret.releaseCursor()` → `caret.focusAt(next, cur)`；`focusAt` 已聚焦分支靠「移除 focus 键 → 20ms 后置 true」造边沿。安卓上 focus 键消失⇒原生失焦收键盘、20ms 后重聚焦读 `cursor=next`（能动，但键盘闪一下＝安卓 A3）；iOS 上 focus 键消失**不产生有效聚焦边沿**，且微调不改 `value`，D-225 实测确立的两条跳光标条件（聚焦边沿 / value 与原生不一致）都不成立 ⇒ `cursor` 不被重读 ⇒ 点 ← → 纹丝不动。对应 D-225 诚实边界①「移除 focus 属性是否真的产生边沿」未验证项。
+- **改法（纯前端，试探性质，可整体回退）**：
+  - `src/utils/use-caret.ts`：新增 `isIOS()`（`Taro.getSystemInfoSync().platform === 'ios'`，缓存 + try/catch）、`IOS_BLUR_EDGE_MS=90`、`blurEdge` 状态与 `clearBlurEdge()`；`focusAt(pos, value?, opts?: {blurEdge?: boolean})` 仅在「`opts.blurEdge && isIOS() && focusedRef.current`」时下发 `focus:false`（经 `blurEdge` 受控开关）强制失焦，90ms 后撤掉并同批下发 `cursor=p + focus:true` 重聚焦，`CARET_RELEASE_MS=400` 从重聚焦起算；`blur/refocus/卸载` 都清 `blurEdge`。与 `useSymbolInsert` 先 `hideKeyboard` 再 `focusAt` 的定位原理一致。
+  - `src/lib/use-symbol-insert.ts`：`useCaretNudge` 调 `caret.focusAt(next, cur, { blurEdge: true })`，仍不收键盘、不改文本、无平台分支。
+  - `src/components/ui/textarea.tsx`：新增受控 `blurEdge?: boolean`，下发 `{...(blurEdge ? { focus: false } : (focusProp ? { focus: true } : undefined))}`；组件自身⛔ 不做平台判断，只听页面层算出的布尔。
+  - `src/components/answer-solution-editor.tsx` + `src/pages/detail/index.tsx`（题干 2 + 答案 2）+ `src/pages/memory/edit.tsx`（内容框 1）：透传 `blurEdge`。安卓 / 插入 / 打字链路 `blurEdge` 恒 false ⇒ 下发逐字节不变。
+- **门禁**：`M12`、`M162 B4/C` 的「零 `{focus:false}`」如实收紧为「全组件恰好 1 处 `blurEdge ? { focus: false } : (...)` 受控边沿」；`M172` 同步 focusAt 第三参；新增 `M247`（平台判断只在 use-caret / 三条件边沿 / 五处接线 / 台账）。回归 `M162 M172 M12 M158 M159 M160 M18` **57/57** 全绿；`M247` 待补台账后跑；前端 `tsc --noEmit` `src/` 0 错、`eslint` 0 错。
+- **⚠️ 诚实边界**：D-226「两端同一条路径」在本处定向豁免（仅 iOS 微调）；⛔ 不宣称「已解决 iOS 光标问题」，真机未验收；iOS 边沿会收一次键盘（连点会闪），若真机仍不动或体验不可接受，删掉 `focusAt` 的 `opts.blurEdge` 分支即可整体回退。
+- **状态**：纯前端 6 文件 + 门禁同步 + `M247` + 台账；**未部署、未真机、未 push**（需上传开发版供 iOS 真机试探）。
+
+### 附：D-338 归因订正（思傅 2026-12-27 补充）
+- 思傅说明：「之前测试的时候，安卓退出登录后看不到登录账号内容，所有的条目都是从新开始，登录后这些匿名用户所存储的记录内容可以直接合并到登录用户中，这个现象之前只在 iOS 系统中出现」。
+- 订正 D-338 原「与平台无关、安卓同链路也会中招」的推测：**安卓同一路径本就正常，仅 iOS 复现**。D-338 的后端解绑 `device_id` 修复本身仍安全有效（退出后清绑定⇒匿名引导建新号，覆盖 iOS 场景），但「安卓也会中招」的归因不成立；安卓/iOS 差异的更深层原因（如 iOS 上 `X-Device-Id` 持久化或匿名引导时序）待专项取证，⛔ 不据此宣称已定位平台根因。

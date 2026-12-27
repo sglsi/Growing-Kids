@@ -104,8 +104,12 @@ m.test('B4 ⛔ 不许接管光标 / 造聚焦边沿', (c) => {
   const code = stripComments(read(TA))
   c.ok(!/selectionStart|selectionEnd|selection-start|selection-end/.test(code),
     '🔴 ⛔ 不许下发任何 `selection-*`：那是拿 WebView 的近似排版去覆盖 CoreText 的原生结果，越往下越偏')
-  c.eq((code.match(/\{\s*focus:\s*false\s*\}/g) || []).length, 0,
-    '🔴 全组件⛔ 一处 `{ focus: false }` 都不许有：`false` 在微信里是强制失焦（直接收键盘）')
+  // D-339 定向豁免（思傅 2026-12-27 拍板）：仅 iOS 光标微调走一次受控 `blurEdge ? { focus: false }`
+  // 强制失焦边沿；组件自身⛔ 不做平台判断（见 B1），只听页面层 useCaret 算出的 blurEdge。
+  c.eq((code.match(/\{\s*focus:\s*false\s*\}/g) || []).length, 1,
+    '🔴 D-339：全组件仅允许恰好 1 处 `{ focus: false }`，且必须在 `blurEdge ?` 受控开关下')
+  c.ok(/blurEdge \? \{ focus: false \} : \(focusProp \? \{ focus: true \} : undefined\)/.test(code),
+    '🔴 `focus:false` 必须且只能由 `blurEdge` 受控开关触发，其余路径仍只下发 `focus:true`')
   c.ok(!/caretHitFromPoint|caretIndexFromPoint|solveWidthScale|caretRowRatio|iosSel|iosFocus/.test(code),
     '⛔ 换算函数 / 选区状态不许回到组件里（D-218：不该算，而不是算得更准）')
   c.ok(!/PLACE_BLUR_MS|PLACE_GUARD_MS|PLACE_METRICS_MS/.test(code), '⛔ 摆位常量不许回来')
@@ -134,8 +138,8 @@ m.test('C 受控 value：永远下发 + flushSync + 丢空 detail', (c) => {
     '🔴 onInput 里必须 `flushSync()`：否则 Taro 的 `restoreStateIfNeeded` 会拿上一拍的值把文本改回去（英文逐字必现）')
   c.ok(/if \(typeof next !== "string"\) return/.test(code),
     '🔴 `detail` 里没有 value 的 input 是回声，必须丢掉（上抛就是 `setContent("")`）')
-  c.ok(/\.\.\.\(focusProp \? \{ focus: true \} : undefined\)/.test(code),
-    '🔴 `focus` 只下发 `true`；`false` 是强制收键盘')
+  c.ok(/\.\.\.\(blurEdge \? \{ focus: false \} : \(focusProp \? \{ focus: true \} : undefined\)\)/.test(code),
+    '🔴 `focus` 默认只下发 `true`；`false` 仅 D-339 的 `blurEdge` 受控边沿允许')
 })
 
 /* ==================== D 组：接线（页面 / hook / 滚动容器）==================== */

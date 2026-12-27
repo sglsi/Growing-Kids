@@ -106,6 +106,11 @@ export interface TextareaProps
   className?: string
   autoFocus?: boolean
   /**
+   * 🔴 D-339：iOS 光标微调的受控 focus:false 边沿开关（由页面层 useCaret 按平台算出）。
+   * 组件自身⛔ 不做平台判断；非 iOS / 插入 / 打字链路恒为 false。
+   */
+  blurEdge?: boolean
+  /**
    * 点这个框时把框滚进键盘上方（量的是框自己）。
    *
    * 不传 ⇒ 行为与改动前**完全一致**（页面自己在 `onFocus` 里调 `kb.reveal`）。
@@ -133,6 +138,7 @@ const Textarea = React.forwardRef<
     className,
     autoFocus,
     focus,
+    blurEdge,
     cursor,
     style,
     value,
@@ -331,8 +337,14 @@ const Textarea = React.forwardRef<
   /** 下发给原生的文本。⚠️ 这个键**永远不能省**（省掉等于下发 `value: null`） */
   const displayValue = latestRef.current ?? value
   /**
-   * ⚠️ `focus` 只下发 `true`：`false` 在微信里是"**强制失焦**"（会收键盘），
+   * ⚠️ `focus` 平时只下发 `true`：`false` 在微信里是"**强制失焦**"（会收键盘），
    *    用户正在打字时下发一次，表现就是"一打字就退出输入"。
+   *
+   * 🔴 D-339 定向豁免（仅 iOS 光标微调的受控边沿试探，思傅 2026-12-27 拍板）：
+   *    `blurEdge` 由页面层 `useCaret` 按平台算出后下发，本组件⛔ 不做任何平台判断，
+   *    只听这个受控布尔。为 true 时下发一次 `focus:false` 强制失焦，90ms 后 useCaret
+   *    撤掉它与 `cursor + focus:true` 同批重聚焦，让 iOS 在真实聚焦边沿读到目标光标位。
+   *    安卓 / 插入 / 打字链路 `blurEdge` 恒为 false ⇒ 下发内容逐字节不变。
    */
   const focusProp = !!(autoFocus || focus)
 
@@ -407,7 +419,7 @@ const Textarea = React.forwardRef<
            * ⛔ 不许下发 `selection-start/end`，也⛔ 不许造 `focus: false` 边沿。
            */
           {...(cursorProp !== null ? { cursor: cursorProp } : undefined)}
-          {...(focusProp ? { focus: true } : undefined)}
+          {...(blurEdge ? { focus: false } : (focusProp ? { focus: true } : undefined))}
           onInput={handleInput as never}
           onFocus={handleFocus as never}
           onBlur={handleBlur as never}

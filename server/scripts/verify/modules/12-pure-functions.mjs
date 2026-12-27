@@ -297,8 +297,10 @@ m.test('🔴 ui/textarea 必须原样下发 value，focus/cursor 必须条件展
     '又引入了"文本改写层"（第 10 版的失败方案），下发的值必须等于用户眼前的文本'
   )
   c.ok(
-    src.includes('focusProp ? { focus: true } : undefined') && !src.includes('{ focus: false }'),
-    'focus 必须条件展开，且⛔ 全组件不出现 { focus: false }（微信里那是"强制失焦"，会收键盘）',
+    src.includes('focusProp ? { focus: true } : undefined') &&
+    (src.match(/\{\s*focus:\s*false\s*\}/g) || []).length === 1 &&
+    src.includes('blurEdge ? { focus: false } : (focusProp ? { focus: true } : undefined)'),
+    'focus 必须条件展开；D-339 定向豁免：仅允许恰好 1 处 `blurEdge ? { focus: false } : (...)` 受控边沿（组件不做平台判断），其余一律不出现 { focus: false }',
   )
   c.ok(
     src.includes('cursorProp !== null ? { cursor: cursorProp } : undefined'),

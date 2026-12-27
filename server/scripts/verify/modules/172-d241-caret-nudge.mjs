@@ -36,7 +36,8 @@ m.test('D-241：useCaretNudge 是唯一的微调实现，走 focusAt 用过即�
   c.ok(/caret\.position\(cur\.length\)/.test(body), '未用 caret.position 读当前落点')
   c.ok(/caret\.releaseCursor\(\)/.test(body), '未先撤掉旧 shot：focusAt 的 quiet 早退会让「点了没反应」')
   c.ok(body.indexOf('caret.releaseCursor()') < body.indexOf('caret.focusAt('), '必须先 releaseCursor 再 focusAt')
-  c.ok(/caret\.focusAt\(next,\s*cur\)/.test(body), '未用 focusAt(next, value) 同批下发')
+  c.ok(/caret\.focusAt\(next,\s*cur,\s*\{\s*blurEdge:\s*true\s*\}\)|\bcaret\.focusAt\(next,\s*cur\)/.test(body),
+    '未用 focusAt(next, value, {blurEdge:true}) 同批下发（D-339）')
   c.ok(/Math\.max\(0,\s*Math\.min\(cur\.length/.test(body), '未把目标位置夹在 [0, len]')
   c.ok(/if \(next === pos\) return/.test(body), '边界上应直接返回，不发多余 setData')
 })

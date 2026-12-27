@@ -879,6 +879,7 @@ export default function MemoryEditPage() {
            */
           cursor={contentCaret.cursor}
           focus={contentCaret.focus}
+          blurEdge={contentCaret.blurEdge}
           revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => {

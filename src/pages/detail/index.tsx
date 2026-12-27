@@ -1143,6 +1143,7 @@ export default function DetailPage() {
                   maxlength={-1}
                   cursor={qCaret.cursor}
                   focus={qCaret.focus}
+                  blurEdge={qCaret.blurEdge}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
                   revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
@@ -1223,6 +1224,7 @@ export default function DetailPage() {
             value={answerDraft}
             cursor={aCaret.cursor}
             focus={aCaret.focus}
+            blurEdge={aCaret.blurEdge}
             // ⚠️ 同上：实时同步 state，别藏 ref
             onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
             onCaret={(c) => aCaret.track(c)}
@@ -1492,6 +1494,7 @@ export default function DetailPage() {
                 maxlength={-1}
                 cursor={qCaret.cursor}
                 focus={qCaret.focus}
+                blurEdge={qCaret.blurEdge}
                 // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
                 revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                 // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
@@ -1676,6 +1679,8 @@ export default function DetailPage() {
             value={answerDraft}
             onBoxFocus={(c) => revealAnswerBox(c)}
             cursor={aCaret.cursor}
+            focus={aCaret.focus}
+            blurEdge={aCaret.blurEdge}
             // ⚠️ 同上：实时同步 state，别藏 ref
             onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
             onCaret={(c) => aCaret.track(c)}

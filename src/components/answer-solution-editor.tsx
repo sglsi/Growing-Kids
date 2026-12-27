@@ -34,6 +34,8 @@ interface Props {
    * 页面插入后调 `useCaret.refocus()` 制造一次 false→true 边沿，这里只负责透传。
    */
   focus?: boolean
+  /** 🔴 D-339：iOS 光标微调的受控 focus:false 边沿开关（由页面 useCaret 按平台算出，组件只透传） */
+  blurEdge?: boolean
   /** 输入回调（第二个参数是原生事件给的光标位置，交给 useCaret.track） */
   onInput: (value: string, cursor?: number) => void
   /**
@@ -82,7 +84,7 @@ interface Props {
   onCollapse?: () => void
 }
 
-export default function AnswerSolutionEditor({ value, cursor, focus, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox }: Props) {
+export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
 
@@ -116,6 +118,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, onInput, on
           maxlength={-1}
           cursor={cursor}
           focus={focus}
+          blurEdge={blurEdge}
           revealBox={revealBox}
           onInput={(e) => onInput(e.detail.value, e.detail.cursor)}
           // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，

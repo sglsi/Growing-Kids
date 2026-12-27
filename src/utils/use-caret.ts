@@ -1,5 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import Taro from '@tarojs/taro'
 import { diffCursor } from './caret-decision'
+
+/**
+ * 🔴 D-339（2026-12-27）：iOS 光标微调的 focus:false 边沿试探 —— D-226 的定向豁免。
+ *
+ * 仅用于 `useCaretNudge` 的 iOS 已聚焦微调，⛔ 不进 `ui/textarea.tsx` 的平台判断
+ *（组件仍收一个语义无关的受控布尔 `blurEdge`，两端同一份字节）。
+ * 若真机验证无效或产生副作用，删掉 `focusAt` 的 `opts.blurEdge` 分支即可整体回退。
+ */
+let cachedIOS: boolean | null = null
+function isIOS(): boolean {
+  if (cachedIOS !== null) return cachedIOS
+  try {
+    cachedIOS = Taro.getSystemInfoSync().platform === 'ios'
+  } catch {
+    cachedIOS = false
+  }
+  return cachedIOS
+}
+
+/** iOS focus:false 强制失焦 → 重聚焦的边沿窗口（D-210/D-224 验证过的 90ms 安全值） */
+export const IOS_BLUR_EDGE_MS = 90
 
 /**
  * 输入框光标的「庇护所」（思傅 2026-10-26 起；2026-10-31 第十一轮重写）
@@ -71,7 +93,13 @@ export interface Caret {
    * iOS 可能已经把光标按它自己的规则放好了（开头或末尾）；现在三个属性同批到达，
    * 微信在那次聚焦时读到的 `cursor` 就是我们刚插完的位置。
    */
-  focusAt: (pos: number, value?: string) => void
+  focusAt: (pos: number, value?: string, opts?: { blurEdge?: boolean }) => void
+  /**
+   * 🔴 D-339：透传给 Textarea 的受控布尔 —— 为 true 时组件下发 `focus:false`
+   * （强制失焦，制造 iOS 真实 focus 边沿）。组件自身不读平台，只听这个开关。
+   * 非 iOS 微调、以及所有插入/打字链路恒为 false，安卓逐字节不变。
+   */
+  blurEdge: boolean
   /**
    * 把 `cursor` 属性撤掉（回到「不指定」）。
    *
@@ -107,8 +135,25 @@ export function useCaret(): Caret {
   const [focused, setFocused] = useState(false)
   /** `focused` 的同步副本：`focusAt` 在回调里要立刻知道「现在是不是已经聚焦」 */
   const focusedRef = useRef(false)
+  /** 🔴 D-339：iOS focus:false 边沿开关（透传给 Textarea，组件不读平台） */
+  const [blurEdge, setBlurEdge] = useState(false)
+  const blurEdgeRef = useRef(false)
   /** 「用过即撤」的定时器（D-225）：只留一个，新的一次定位会顶掉旧的 */
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-339：iOS 边沿定时器（90ms 后撤 focus:false 并同批下发 cursor + focus:true） */
+  const edgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  /** 撤掉可能残留的 focus:false 边沿开关，并清掉未执行的边沿定时器 */
+  const clearBlurEdge = useCallback(() => {
+    if (edgeTimerRef.current) {
+      clearTimeout(edgeTimerRef.current)
+      edgeTimerRef.current = null
+    }
+    if (blurEdgeRef.current) {
+      blurEdgeRef.current = false
+      setBlurEdge(false)
+    }
+  }, [])
 
   /**
    * 把光标位置下发给 `cursor` 属性。
@@ -203,7 +248,7 @@ export function useCaret(): Caret {
    * ⚠️ `applyShot` 传 `quiet`：插入场景位置每次都变，不需要那个 ±1 的抖动
    *   （抖动是给「输入期间 cursor 值没变」用的，这里只会多一次 setData）。
    */
-  const focusAt = useCallback((pos: number, value?: string) => {
+  const focusAt = useCallback((pos: number, value?: string, opts?: { blurEdge?: boolean }) => {
     const p = Math.max(0, Math.round(pos))
     live.current = p
     if (typeof value === 'string') prevValueRef.current = value
@@ -211,7 +256,54 @@ export function useCaret(): Caret {
       clearTimeout(releaseTimerRef.current)
       releaseTimerRef.current = null
     }
-    applyShot(p, typeof value === 'string' ? value.length : undefined, true)
+    const len = typeof value === 'string' ? value.length : undefined
+
+    /** 用过即撤：CARET_RELEASE_MS 后撤掉 cursor（D-225），保证下一次点击回归原生定位 */
+    const armRelease = () => {
+      releaseTimerRef.current = setTimeout(() => {
+        releaseTimerRef.current = null
+        if (shotRef.current === p) {
+          shotRef.current = -1
+          setShot(-1)
+        }
+      }, CARET_RELEASE_MS)
+    }
+
+    /**
+     * 🔴 D-339：仅 iOS + 微调（opts.blurEdge）+ 已聚焦时，走 focus:false 强制失焦边沿。
+     *
+     * 为什么只有这一支改：iOS 上点 ← → 时原生 textarea 不失焦，旧实现「移除 focus 键
+     * 20ms 后置 true」不产生 iOS 认可的真实 focus 边沿，且微调不改 value，于是 D-225
+     * 的两条跳光标条件（聚焦边沿 / value 变化）都不成立 ⇒ 光标纹丝不动（iOS A3）。
+     * 这里显式下发一次 focus:false（强制失焦、收键盘）→ 90ms 后撤掉并同批下发
+     * cursor=p + focus:true，让 iOS 在真实聚焦那一刻读到目标位置。与 `useSymbolInsert`
+     * 先 `hideKeyboard` 再 `focusAt` 的定位原理一致，只是把「收键盘」收进 caret 边沿。
+     *
+     * ⚠️ 试探性质：真机若证实仍不动或连点体验不可接受，删掉本分支即可整体回退；
+     *    ⛔ 安卓（isIOS=false）、插入符号（无 opts.blurEdge）、未聚焦态均走原逻辑，逐字节不变。
+     */
+    if (opts?.blurEdge && isIOS() && focusedRef.current) {
+      clearBlurEdge()
+      releaseCursor()
+      blurEdgeRef.current = true
+      setBlurEdge(true)
+      setFocused(false)
+      focusedRef.current = false
+      edgeTimerRef.current = setTimeout(() => {
+        edgeTimerRef.current = null
+        blurEdgeRef.current = false
+        setBlurEdge(false)
+        applyShot(p, len, true)
+        setFocused(true)
+        focusedRef.current = true
+        armRelease()
+      }, IOS_BLUR_EDGE_MS)
+      return
+    }
+
+    // 其余路径（安卓、插入、OCR 回填、iOS 未聚焦态）：与 D-225 完全一致
+    clearBlurEdge()
+    applyShot(p, len, true)
     /**
      * 已经聚焦时⛔ 不能只写 `setFocused(true)` —— 值没变 React 不重渲染，
      * 微信也收不到新的 `focus` 属性，于是「插了字、光标不出现」。
@@ -230,20 +322,16 @@ export function useCaret(): Caret {
       setFocused(true)
       focusedRef.current = true
     }
-    releaseTimerRef.current = setTimeout(() => {
-      releaseTimerRef.current = null
-      if (shotRef.current === p) {
-        shotRef.current = -1
-        setShot(-1)
-      }
-    }, CARET_RELEASE_MS)
-  }, [applyShot])
+    armRelease()
+  }, [applyShot, clearBlurEdge, releaseCursor])
 
   useEffect(() => () => {
     if (releaseTimerRef.current) clearTimeout(releaseTimerRef.current)
+    if (edgeTimerRef.current) clearTimeout(edgeTimerRef.current)
   }, [])
 
   const refocus = useCallback(() => {
+    clearBlurEdge()
     setFocused(false)
     focusedRef.current = false
     /**
@@ -261,9 +349,10 @@ export function useCaret(): Caret {
       setFocused(true)
       focusedRef.current = true
     }, 90)
-  }, [])
+  }, [clearBlurEdge])
 
   const blur = useCallback((cursor?: number) => {
+    clearBlurEdge()
     setFocused(false)
     focusedRef.current = false
     if (typeof cursor === 'number' && cursor >= 0) live.current = cursor
@@ -277,7 +366,7 @@ export function useCaret(): Caret {
      * 现在只记录（供插符号取位置），属性本身撤掉 ⇒ 点击走原生。
      */
     releaseCursor()
-  }, [releaseCursor])
+  }, [clearBlurEdge, releaseCursor])
 
   const position = useCallback((len: number) => {
     const p = live.current
@@ -285,5 +374,5 @@ export function useCaret(): Caret {
     return Math.min(p, len)
   }, [])
 
-  return { cursor: shot, focus: focused, track, request, focusAt, releaseCursor, refocus, blur, position }
+  return { cursor: shot, focus: focused, blurEdge, track, request, focusAt, releaseCursor, refocus, blur, position }
 }
