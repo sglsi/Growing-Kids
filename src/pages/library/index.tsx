@@ -1299,7 +1299,7 @@ export default function LibraryPage() {
                       </Text>
                       {/* D-336：全库搜索命中时标出文件所在目录，便于定位子文件夹里的资料 */}
                       {keyword ? (
-                        <Text className="block text-xs text-brand-text mt-1">📁 {docFolderPath(d.folder_id)}</Text>
+                        <Text className="block text-sm text-brand-text mt-1">📁 {docFolderPath(d.folder_id)}</Text>
                       ) : null}
                     </View>
                     {!sel.selecting && (
