@@ -199,7 +199,7 @@ m.test('A6 进度打点与落点：详情记 edit、导出记 export、复习本
   c.ok(/markOnboardingDone\('export'\)/.test(sum), '汇总导出成功记 export')
   const subj = code(SUBJECT)
   c.ok(/subject_docs_pending/.test(subj) && /switchView\('docs'\)/.test(subj), '复习本须消费「去我的文档」标记')
-  c.ok(/useDidShow\(\(\) => \{[\s\S]{0,400}subject_docs_pending/.test(subj), '一次性标记须在 useDidShow 消费')
+  c.ok(/useDidShow\(\(\) => \{[\s\S]{0,900}subject_docs_pending/.test(subj), '一次性标记须在 useDidShow 消费')
 })
 
 m.test('B1 重来入口：学习手册底部「重新显示新手上路」→ 重置本机状态并回首页', (c) => {

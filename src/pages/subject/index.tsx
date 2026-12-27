@@ -1,5 +1,5 @@
 import { View, Text, ScrollView } from '@tarojs/components'
-import Taro, { useDidShow } from '@tarojs/taro'
+import Taro, { useDidShow, useDidHide } from '@tarojs/taro'
 import { useEffect, useState, useRef } from 'react'
 import { FileSearch, FileText, Trash2, FolderMinus, FolderInput, Pencil, BookmarkMinus, Crop, Wand, Sparkles, Tag, Ellipsis, CirclePause, CircleAlert, RefreshCw } from 'lucide-react-taro'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -48,6 +48,15 @@ import { askImportIntent, routeImportIntent } from '@/utils/import-intent'
 import { useFontScaleClass } from '@/services/font-scale'
 
 const PAGE_SIZE = 20
+
+/**
+ * D-341：从详情返回时的滚动还原闭环（与首页同口径，首页验证过的 iOS 参数）。
+ * ⚠️ 复习本此前只做「一次性滚到题顶」且返回时非静默重拉第 1 页：
+ *   iOS 内容塌缩 + 旧 scrollTop 残留 ⇒ 界面跳到列表最后/底部（安卓与首页无此问题）。
+ */
+const RESTORE_MAX_ATTEMPTS = 25
+const RESTORE_STABLE_ROUNDS = 3
+const RESTORE_SETTLE_MS = 180
 
 /**
  * P-033（D）单次复习队列上限。
@@ -189,25 +198,60 @@ export default function SubjectPage() {
   const pendingRestoreIdRef = useRef<string>('')
   /** 离开本页去详情前，记录点的是哪道题，回来时按 id 锚回原题 */
   const restoreItemIdRef = useRef<string>('')
+  /** D-341：用户在恢复过程中自己动了列表 → 立刻停手，不跟用户抢滚动条 */
+  const restoreCancelledRef = useRef(false)
+  /** D-341：离开时被点题目相对列表顶部的偏移（px；-1 = 没量到），回来按同一视觉位置还原 */
+  const restoreAnchorRef = useRef(-1)
+  /** D-341：离开时的原始 scrollTop（先还原它，再由闭环按 id 精修） */
+  const leaveScrollTopRef = useRef(0)
   // 「更多操作」弹层（思傅 2026-10-23：复习本条目也要有「…」——编辑/改分类/移出复习本/删除）
   const [moreItem, setMoreItem] = useState<TimelineItem | null>(null)
   // 学科选择弹层（「…」→ 修改分类）
   const [pickerItem, setPickerItem] = useState<TimelineItem | null>(null)
 
-  /** 按题目 id 把列表滚到该题顶部附近（Taro 受控 scrollTop：值不变不触发滚动，故先偏移再归位） */
-  const scrollToItemById = (id: string, extra = 0) => {
+  /**
+   * D-341：按题目 id 把列表还原到「离开时这道题在屏幕上的位置」（与首页 D-289/返回锚定同口径）。
+   * 改为带锚点偏移 + 节点未就绪重试 + 连续稳定轮次的闭环。
+   * 旧实现只量一次、滚到题顶；iOS 返回瞬间列表还在重建（骨架/图片解码/换行），
+   * 一次测量落空就放弃，残留旧 scrollTop 被钳到最大 ⇒ 看上去「跳到列表最后」。
+   */
+  const scrollToItemById = (id: string, anchor = restoreAnchorRef.current, attempt = 0, stable = 0) => {
+    if (restoreCancelledRef.current) return
     const q = Taro.createSelectorQuery()
     q.select('#list-scroll').scrollOffset()
     q.select('#list-scroll').boundingClientRect()
     q.select(`#tl-item-${id}`).boundingClientRect()
     q.exec((res: any) => {
-      const so = res[0] as { scrollTop: number } | null
-      const sv = res[1] as { top: number } | null
-      const it = res[2] as { top: number } | null
-      if (!so || !sv || !it) return
-      const target = Math.max(0, so.scrollTop + (it.top - sv.top) - extra)
-      setScrollTop(target - 1)
-      setTimeout(() => setScrollTop(target), 40)
+      if (restoreCancelledRef.current) return
+      const so = res?.[0] as { scrollTop: number } | null
+      const sv = res?.[1] as { top: number; height: number } | null
+      const it = res?.[2] as { top: number; height: number } | null
+      if (!so || !sv || !it || !(it.height > 0) || !(sv.height > 0)) {
+        if (attempt < RESTORE_MAX_ATTEMPTS) {
+          setTimeout(() => scrollToItemById(id, anchor, attempt + 1, 0), RESTORE_SETTLE_MS)
+        }
+        return
+      }
+      // 锚点没量到（离开时查询失败/回调迟到）：以返回后第一拍的位置为准，之后只防漂移
+      if (anchor < 0) {
+        restoreAnchorRef.current = Math.max(0, Math.round(it.top - sv.top))
+        setTimeout(() => scrollToItemById(id, restoreAnchorRef.current, attempt + 1, 0), RESTORE_SETTLE_MS)
+        return
+      }
+      const delta = (it.top - sv.top) - anchor
+      if (Math.abs(delta) <= 2) {
+        if (stable + 1 >= RESTORE_STABLE_ROUNDS || attempt >= RESTORE_MAX_ATTEMPTS) return
+        setTimeout(() => scrollToItemById(id, anchor, attempt + 1, stable + 1), RESTORE_SETTLE_MS)
+        return
+      }
+      const target = Math.max(0, so.scrollTop + delta)
+      // 双帧：先偏移 1px 再归位（Taro 受控 scrollTop 同值不触发滚动）
+      setScrollTop(Math.max(0, target - 1))
+      setTimeout(() => {
+        if (restoreCancelledRef.current) return
+        setScrollTop(target)
+        setTimeout(() => scrollToItemById(id, anchor, attempt + 1, 0), RESTORE_SETTLE_MS)
+      }, 40)
     })
   }
 
@@ -238,8 +282,8 @@ export default function SubjectPage() {
    * ⚠️ silent（思傅 2026-10-23）：写操作后非 silent 会把列表换成骨架屏 →
    * ScrollView 内容塌缩 → 滚动位置被钳到顶部（与首页同规则：旧列表留屏静默替换）。
    */
-  const load = async (opts: { subjectId: string; keyword: string; tag: string; page?: number; since?: string; silent?: boolean; due?: boolean }) => {
-    const { subjectId, keyword: kw, tag, page: p = 1, since, silent } = opts
+  const load = async (opts: { subjectId: string; keyword: string; tag: string; page?: number; pages?: number; since?: string; silent?: boolean; due?: boolean }) => {
+    const { subjectId, keyword: kw, tag, page: p = 1, pages, since, silent } = opts
     const due = opts.due ?? dueOnly
     // SWR（思傅 2026-10-21）：只对第一页查询读缓存；写操作已在 api.ts 失效 tl 域
     const listKey = cacheListKey('tl', {
@@ -257,6 +301,7 @@ export default function SubjectPage() {
         pageSize: PAGE_SIZE,
       }),
       silent,
+      pages,
       cacheKey: listKey,
       onCacheHit: () => { activeSinceRef.current = since },
       onLoaded: (res) => {
@@ -274,11 +319,11 @@ export default function SubjectPage() {
         }
       },
       onSettled: () => {
-        // 列表已渲染出来 → 按 id 锚回原题（双帧 + 先偏移再归位强制 Taro 触发滚动）
+        // D-341：列表已渲染 → 按首页同款闭环锚回原题（带锚点偏移/重试/稳定轮次）
         const rid = pendingRestoreIdRef.current
         if (rid) {
           pendingRestoreIdRef.current = ''
-          setTimeout(() => scrollToItemById(rid, 8), 60)
+          setTimeout(() => scrollToItemById(rid), 60)
         }
       },
     })
@@ -367,10 +412,18 @@ export default function SubjectPage() {
     const stagesTask = fetchGraduateStages()
       .then((r) => setGraduateStagesState(r.stages))
       .catch((e) => console.error('加载复习档数失败', e))
+    /**
+     * D-341：从详情返回时必须 ① 保住已翻页数（否则列表缩回第 1 页，原题不在其中，
+     * 旧 scrollTop 被钳到最大 ⇒ 界面跳到列表最后）；② 静默刷新（非 silent 会闪骨架屏，
+     * iOS 下列表塌缩把原生滚动位清掉）。首页早在 D-268 就是这么做的，复习本漏了。
+     */
+    const restoring = !!pendingRestoreIdRef.current
     const listTask = load({
       subjectId: preset, keyword: '', tag: '', page: 1,
       // 恢复的时间段必须同步进首屏请求，否则会先按「全部」拉一遍再被筛（列表闪一下）
       since: getSinceFromRange(rememberedRange),
+      pages: inboxList.pageRef.current || 1,
+      silent: restoring || undefined,
     })
     await Promise.all([subsTask, sumTask, stagesTask, listTask])
   }
@@ -617,10 +670,14 @@ export default function SubjectPage() {
   }
 
   useDidShow(() => {
-    // 从详情页返回：回到「同一道题」（按 id 锚定），只恢复一次
+    // 从详情页返回：回到「同一道题」的同一视觉位置（D-341 对齐首页）
     if (!restoredRef.current && restoreItemIdRef.current) {
-      pendingRestoreIdRef.current = restoreItemIdRef.current
       restoredRef.current = true
+      restoreCancelledRef.current = false
+      pendingRestoreIdRef.current = restoreItemIdRef.current
+      // 先把离开时的原始滚动位还回去（navigateBack 一般会保留，双保险），再由闭环精修
+      if (leaveScrollTopRef.current > 0) setScrollTop(leaveScrollTopRef.current)
+      setTimeout(() => scrollToItemById(restoreItemIdRef.current), 60)
     }
     selDocs.exit()
     init()
@@ -634,6 +691,11 @@ export default function SubjectPage() {
       void loadDocs({ silent: true })
       void loadDocFolders()
     }
+  })
+
+  /** D-341：离开本页（进详情等）停掉恢复闭环，别在后台页面里量布局 */
+  useDidHide(() => {
+    restoreCancelledRef.current = true
   })
 
   // P-036 D2：文件夹/学科筛选变化时重新拉「我的文档」（视图在 docs 才拉）
@@ -913,7 +975,32 @@ export default function SubjectPage() {
     // 记录点的是哪道题，回来时按 id 锚回原题（而非像素偏移 → 列表重排也不跑偏）
     restoreItemIdRef.current = item.id
     restoredRef.current = false
-    Taro.navigateTo({ url: `/pages/detail/index?id=${item.id}` })
+    // D-341：与首页 handleOpen 同口径——先留下原始滚动位与「这道题在屏幕上的视觉偏移」
+    restoreCancelledRef.current = false
+    restoreAnchorRef.current = -1
+    leaveScrollTopRef.current = scrollRef.current
+    let navigated = false
+    const go = () => {
+      if (navigated) return
+      navigated = true
+      Taro.navigateTo({ url: `/pages/detail/index?id=${item.id}` })
+    }
+    const q = Taro.createSelectorQuery()
+    q.select('#list-scroll').boundingClientRect()
+    q.select(`#tl-item-${item.id}`).boundingClientRect()
+    q.exec((res: any) => {
+      const sv = res?.[0] as { top: number; height: number } | null
+      const it = res?.[1] as { top: number; height: number } | null
+      if (sv && it && sv.height > 0 && it.height > 0) {
+        const offset = it.top - sv.top
+        if (offset >= -8 && offset <= sv.height + 50) {
+          restoreAnchorRef.current = Math.max(0, Math.round(offset))
+        }
+      }
+      go()
+    })
+    // 兜底：查询回调不返回也要能进详情，绝不能让点击失灵
+    setTimeout(go, 60)
   }
 
   const handleRemoveFromReview = async () => {
@@ -1337,6 +1424,10 @@ export default function SubjectPage() {
           id="list-scroll"
           scrollY
           scrollTop={scrollTop}
+          // D-341：用户手指一碰就放弃「返回后锚回原题」的自动校正，不跟用户抢滚动条
+          onTouchStart={() => {
+            restoreCancelledRef.current = true
+          }}
           onScroll={(e) => {
             const v = (e as any)?.detail?.scrollTop || 0
             scrollRef.current = v

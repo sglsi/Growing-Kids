@@ -130,7 +130,7 @@ m.test('A2 两页接入与差异保留：首页 scope=recent/grade/pages/概览�
     '复习本锚点须带筛选上下文（D-268）')
   c.ok(/onCacheHit: \(\) => \{ activeSinceRef\.current = since \}/.test(subj), '复习本缓存命中须回填 activeSinceRef')
   c.ok(/onLoaded: \(res\) => \{[\s\S]{0,320}activeSinceRef\.current = since/.test(subj), '复习本加载成功须记录实际 since')
-  c.ok(/onSettled: \(\) => \{[\s\S]{0,360}scrollToItemById\(rid, 8\)/.test(subj), '复习本须保留详情返回滚动归位')
+  c.ok(/onSettled: \(\) => \{[\s\S]{0,360}scrollToItemById\(rid\)/.test(subj), '复习本须保留详情返回滚动归位（D-341 闭环 · 60ms 后启动）')
   c.ok(/const loadMoreReview = async \(\) => \{/.test(subj), '复习本须有 loadMoreReview')
   const lmr = fnBody(subj, 'loadMoreReview')
   c.ok(!!lmr && /inboxList\.loadMore\(\(page\) => fetchTimeline\(\{/.test(lmr), 'loadMoreReview 须委托 inboxList.loadMore')

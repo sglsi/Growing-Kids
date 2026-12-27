@@ -342,7 +342,7 @@ const Textarea = React.forwardRef<
    *
    * 🔴 D-339 定向豁免（仅 iOS 光标微调的受控边沿试探，思傅 2026-12-27 拍板）：
    *    `blurEdge` 由页面层 `useCaret` 按平台算出后下发，本组件⛔ 不做任何平台判断，
-   *    只听这个受控布尔。为 true 时下发一次 `focus:false` 强制失焦，90ms 后 useCaret
+   *    只听这个受控布尔。为 true 时下发一次 `focus:false` 强制失焦，边沿窗口（IOS_BLUR_EDGE_MS）后 useCaret
    *    撤掉它与 `cursor + focus:true` 同批重聚焦，让 iOS 在真实聚焦边沿读到目标光标位。
    *    安卓 / 插入 / 打字链路 `blurEdge` 恒为 false ⇒ 下发内容逐字节不变。
    */

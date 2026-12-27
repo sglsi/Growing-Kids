@@ -20,8 +20,15 @@ function isIOS(): boolean {
   return cachedIOS
 }
 
-/** iOS focus:false 强制失焦 → 重聚焦的边沿窗口（D-210/D-224 验证过的 90ms 安全值） */
-export const IOS_BLUR_EDGE_MS = 90
+/**
+ * 🔴 D-339 / D-342：iOS focus:false 强制失焦 → 重聚焦的边沿窗口。
+ *
+ * 2026-12-27 真机（2026.12.27.1）实测反馈：第一次点 ←/→ 键盘收起、光标不显示，
+ * 再点一次键盘才回、光标移动一格 ⇒ 90ms 时 iOS 键盘收起动画（~250ms）尚未结束，
+ * 此后的 focus:true 被忽略；第二次因键盘早已收完所以成功。
+ * 提到 320ms（> 键盘收起动画）让第一次点击就完成「收键盘 → 重聚焦 + 光标定位」。
+ */
+export const IOS_BLUR_EDGE_MS = 320
 
 /**
  * 输入框光标的「庇护所」（思傅 2026-10-26 起；2026-10-31 第十一轮重写）
@@ -140,7 +147,7 @@ export function useCaret(): Caret {
   const blurEdgeRef = useRef(false)
   /** 「用过即撤」的定时器（D-225）：只留一个，新的一次定位会顶掉旧的 */
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  /** D-339：iOS 边沿定时器（90ms 后撤 focus:false 并同批下发 cursor + focus:true） */
+  /** D-339/D-342：iOS 边沿定时器（IOS_BLUR_EDGE_MS 后撤 focus:false 并同批下发 cursor + focus:true） */
   const edgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   /** 撤掉可能残留的 focus:false 边沿开关，并清掉未执行的边沿定时器 */
@@ -270,19 +277,21 @@ export function useCaret(): Caret {
     }
 
     /**
-     * 🔴 D-339：仅 iOS + 微调（opts.blurEdge）+ 已聚焦时，走 focus:false 强制失焦边沿。
+     * 🔴 D-339 / D-342：仅 iOS + 微调（opts.blurEdge）时，走 focus:false 强制失焦边沿。
      *
      * 为什么只有这一支改：iOS 上点 ← → 时原生 textarea 不失焦，旧实现「移除 focus 键
      * 20ms 后置 true」不产生 iOS 认可的真实 focus 边沿，且微调不改 value，于是 D-225
      * 的两条跳光标条件（聚焦边沿 / value 变化）都不成立 ⇒ 光标纹丝不动（iOS A3）。
-     * 这里显式下发一次 focus:false（强制失焦、收键盘）→ 90ms 后撤掉并同批下发
-     * cursor=p + focus:true，让 iOS 在真实聚焦那一刻读到目标位置。与 `useSymbolInsert`
-     * 先 `hideKeyboard` 再 `focusAt` 的定位原理一致，只是把「收键盘」收进 caret 边沿。
+     * 这里显式下发一次 focus:false（强制失焦、收键盘）→ IOS_BLUR_EDGE_MS 后撤掉并同批
+     * 下发 cursor=p + focus:true，让 iOS 在真实聚焦那一刻读到目标位置。
+     *
+     * D-342：不再要求 `focusedRef.current`（用户手指点输入框聚焦时 caret 状态还是 false，
+     * 旧条件会让第一次点击走无效老路）；iOS 上微调一律走边沿，失焦态也能顺带唤起键盘。
      *
      * ⚠️ 试探性质：真机若证实仍不动或连点体验不可接受，删掉本分支即可整体回退；
-     *    ⛔ 安卓（isIOS=false）、插入符号（无 opts.blurEdge）、未聚焦态均走原逻辑，逐字节不变。
+     *    ⛔ 安卓（isIOS=false）、插入符号（无 opts.blurEdge）均走原逻辑，逐字节不变。
      */
-    if (opts?.blurEdge && isIOS() && focusedRef.current) {
+    if (opts?.blurEdge && isIOS()) {
       clearBlurEdge()
       releaseCursor()
       blurEdgeRef.current = true

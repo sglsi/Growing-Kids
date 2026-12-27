@@ -11739,3 +11739,31 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   3. **写操作成败以服务端返回值为准**：后端有容错降级（如 M03 无效学科→null）时，前端必须比对返回字段，⛔ 按请求参数弹成功；降级即失败提示 + 刷新数据源。
   4. **「安卓正常」不能作为验收充分条件**：凡依赖「页面会重建 / 一次性挂载」的假设，必须按「iOS 页面永远不重建」做真机验证（登录→切换 tab→退出/重登→再回来→修改）。
 - **门禁**：新增 `M248`（复习本每次拉学科 / 两个 applySubject 校验返回 / 识别页无守卫 / 台账）；回归待跑。`M03`（M03 降级用例）不动。纯前端，未部署、未真机、未 push。
+
+### 附：D-340 口径确认（思傅 2026-12-27）
+- 思傅复核质疑（「题目学科一直显示正常，若库里失效两处都该未分类」）→ 复核确认：合并同名学科时 `subject-merge.ts:142` 已把 `timeline_items.subject_id` 改挂到保留学科，**题目学科原本有效**；失效的只是 iOS 常驻页面里的旧学科字典，选旧 id 后由 `resolveSubject` 写成 null（把好数据冲成未分类）。
+- 思傅拍板：**后端 update 遇失效 `subject_id` 静默降级为 null 落库是正确的，不改**——失效 id 走失效流程、有效 id 走有效流程，⛔ 不混为一谈。D-340 前端修复保持（每次刷新字典 + 以服务端返回判定）。
+- 开发版 **2026.12.27.2** 已上传（TOTAL 1,570,794 B，角标 12-27 13:32 · 87d9352），待 iOS 真机复测。
+
+## D-341（2026-12-27）：iOS 复习本从详情返回「跳到列表最后」—— 返回路径未对齐首页（保翻页 + 静默 + 闭环）
+
+- **触发（思傅 2026-12-27 真机）**：iOS 复习本进入某一题目详情后返回本层，界面跳到复习本最后；首页正常、安卓正常。
+- **根因（与首页 D-268 / D-289 已修机制的三处缺口）**：
+  1. 复习本 `load()` 从未向 `useInboxList.replace` 传 `pages` ⇒ 每次 `useDidShow → init()` 只重拉第 1 页；已翻页（如 40 条）时目标题不在新列表，`#tl-item-{id}` 量不到，旧 `scrollTop` 被钳到最大 ≈ 列表最后；首页用 `pages: inboxPageRef.current` 保住已翻页数。
+  2. 复习本返回那次 `load` 非 silent → `loading` 骨架替换列表（ScrollView 内容塌缩），iOS 下原生滚动位被清；首页 `useDidShow` 刷新一律 `silent: true`。
+  3. 复习本 `scrollToItemById` 只量一次、滚到题顶，节点未就绪直接 return（无锚点偏移、无重试、无稳定轮次、无触摸取消）；首页已是 25 次 / 稳定 3 轮 / 180ms 的闭环。
+- **修复（`src/pages/subject/index.tsx`，纯前端）**：
+  - `load` 增加 `pages` 并透传 `replace`；`init` 的列表加载传 `pages: inboxList.pageRef.current || 1`，`restoring = !!pendingRestoreIdRef.current` 时 `silent`。
+  - `load` 常量/refs：`RESTORE_MAX_ATTEMPTS=25` / `RESTORE_STABLE_ROUNDS=3` / `RESTORE_SETTLE_MS=180`、`restoreCancelledRef`、`restoreAnchorRef`、`leaveScrollTopRef`。
+  - `handleOpen` 对齐首页：记录原始 scrollTop 与「被点题相对列表顶部的偏移」，查询后跳转 + 60ms 兜底。
+  - `scrollToItemById` 改为首页同款闭环（锚点偏移 + 节点未就绪重试 + 连续稳定轮次）；`onSettled` 60ms 后启动。
+  - `useDidShow` 先还原 `leaveScrollTopRef` 再启动闭环；`useDidHide` 与列表 `onTouchStart` 取消恢复（不跟用户抢滚动条）。
+- **原则**：iOS 页面常驻 ⇒ tab 页「进子页再返回」的滚动还原必须三件套齐全（保已翻页数 / 静默刷新 / 锚点闭环）；⛔ 只复制旧版「一次性滚到题顶」，新页面不许比已验证页面少机制。
+- **验证**：`M249` 新增（`npx tsc --skipLibCheck` src 0 错、eslint 0 错）；待真机。
+
+## D-342（2026-12-27）：iOS ←→ 光标微调（D-339 真机反馈二次调整：去已聚焦门槛 + 边沿窗口 320ms）
+
+- **触发（思傅 2026-12-27 真机，2026.12.27.1 含 D-339）**：「iOS ←→ 当前点击一次，键盘收起，光标不显示，再点击一次，键盘呈现，光标向前/向后移动一个字符」。
+- **分析**：① D-339 边沿分支条件含 `focusedRef.current`，而用户手指点输入框聚焦时 caret 的 focused 状态仍为 false（只由 `focusAt`/`refocus` 置 true）⇒ 第一次点击走旧路径「移除 focus 20ms 后置 true」对 iOS 已聚焦无效；② 进入边沿后 90ms 短于 iOS 键盘收起动画（~250ms）⇒ 首次 `focus:true` 被忽略；第二次点击时键盘已收完，同样的 90ms 边沿反而成功。
+- **修复（`src/utils/use-caret.ts`）**：条件改为 `opts?.blurEdge && isIOS()`（iOS 微调一律走 `focus:false` 边沿，不依赖 focused 状态）；`IOS_BLUR_EDGE_MS` 90 → **320**。安卓 / 插入符号（无 blurEdge）链路逐字节不变。
+- **门禁**：`M247` 断言同步（320ms / 去 focusedRef 门槛），文案更新为 D-339/D-342 试探；⛔ 仍不宣称已解决，待真机。
