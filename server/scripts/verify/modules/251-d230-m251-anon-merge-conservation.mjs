@@ -118,7 +118,7 @@ m.test('🔴 同名学科合并守恒：不撞 UNIQUE、题目总数守恒、引
     try { await pg.end() } catch {}
     await wipe()
   }
-})
+}, { ciCore: true })
 
 m.test('🔴 跨账号脏引用保护：正式号的行指向匿名字科时，改挂到同名目标学科而非被 SET NULL（D-340）', async (c) => {
   assertLocalOnly()
@@ -144,7 +144,7 @@ m.test('🔴 跨账号脏引用保护：正式号的行指向匿名字科时，�
     try { await pg.end() } catch {}
     await wipe()
   }
-})
+}, { ciCore: true })
 
 m.test('合并幂等：连续触发 2 次不炸、不重复造学科', async (c) => {
   assertLocalOnly()

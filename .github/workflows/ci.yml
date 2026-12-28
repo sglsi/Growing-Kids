@@ -278,6 +278,24 @@ jobs:
         # 不跑 M09/M10/M11/M14/M17：需要 OCR 侧车 / 大模型 Key / 本机备份任务（见文件头）
         run: node scripts/verify/run.mjs M01 M02 M03 M04 M05 M06 M07 M08 M15
 
+      # D-6（GK-QA-24）：合并守恒 + 越权矩阵精简子集（仅 ciCore 标记用例，预算 <20s）
+      - name: 核心安全精简子集（M251 + M256 ciCore，D-6）
+        working-directory: server
+        env:
+          GK_CI_CORE_SUBSET: '1'
+          GK_CLEANUP_IDENTITIES: '1'
+          GK_QA_PG_PORT: '5432'
+          GK_QA_REST_URL: http://127.0.0.1:3004
+        run: |
+          SR=$(node -e "
+            const c=require('crypto');const s=process.argv[1];
+            const b=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
+            const now=Math.floor(Date.now()/1000);
+            const h=b({alg:'HS256',typ:'JWT'}),p=b({role:'service_role',iss:'supabase',iat:now,exp:now+3600});
+            process.stdout.write(h+'.'+p+'.'+c.createHmac('sha256',s).update(h+'.'+p).digest('base64url'));
+          " "$CI_JWT_SECRET")
+          GK_QA_SERVICE_ROLE_KEY="$SR" node scripts/verify/run.mjs M251 M256
+
       - name: 后端日志（失败时）
         if: failure()
         run: tail -120 /tmp/server.log

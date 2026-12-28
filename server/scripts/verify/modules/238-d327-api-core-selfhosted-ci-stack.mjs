@@ -50,6 +50,14 @@ m.test('A1 ci.yml：api-core 自起隔离栈、去外部密钥 gate、无跳过�
     'api-core 须在 gate 后无条件执行')
 })
 
+// D-6（GK-QA-24）：M251 合并守恒 + M256 越权矩阵精简子集纳入 api-core
+m.test('A1b D-6 CI 精简子集：M251/M256 ciCore 子集步骤落位且不放宽失败', (c) => {
+  c.ok(ci.includes('GK_CI_CORE_SUBSET: \'1\'') && ci.includes('run.mjs M251 M256'),
+    'api-core 须以 GK_CI_CORE_SUBSET=1 执行 M251 M256 精简子集')
+  c.ok(ci.includes('GK_QA_PG_PORT: \'5432\'') && ci.includes('GK_QA_REST_URL: http://127.0.0.1:3004'),
+    'M251 子集在 CI 须连隔离栈 5432/3004（非 E1 本机 15432/13004）')
+})
+
 m.test('A2 三份辅助脚本落位且职责完整', (c) => {
   for (const r of ['gk_owner', 'authenticator', 'gk_rest_anon', 'service_role', 'gk_backup']) {
     c.ok(boot.includes(r), `ci-bootstrap.sql 须建 ${r} 角色（对齐生产 D-248 拓扑）`)

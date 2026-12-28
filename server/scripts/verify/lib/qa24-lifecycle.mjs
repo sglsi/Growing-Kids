@@ -49,7 +49,10 @@ export function supabaseAdmin() {
   })
 }
 
+let cachedSubjectMerge = null
+
 export function compileSubjectMerge() {
+  if (cachedSubjectMerge) return cachedSubjectMerge
   const fs = req('node:fs')
   const { execFileSync } = req('node:child_process')
   const out = path.join(ROOT, '.tmp', 'verify-pure')
@@ -67,5 +70,6 @@ export function compileSubjectMerge() {
     ],
     { cwd: ROOT, stdio: 'pipe', encoding: 'utf8' },
   )
-  return req(path.join(out, 'auth', 'subject-merge.js'))
+  cachedSubjectMerge = req(path.join(out, 'auth', 'subject-merge.js'))
+  return cachedSubjectMerge
 }

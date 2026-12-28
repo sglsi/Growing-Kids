@@ -64,12 +64,14 @@ export class Module {
    *
    * @param {string} name
    * @param {(c:any)=>Promise<void>|void} fn
-   * @param {{requireHost?: 'production'|'local'}} [opts]
+   * @param {{requireHost?: 'production'|'local', ciCore?: boolean}} [opts]
    *   requireHost：该用例只在指定主机形态下成立。不匹配时记 **SKIP**
    *   （不计入通过、不计入失败、不参与退出码），理由会写进报告。
+   *   ciCore：标记为 D-6 CI 精简子集；仅在 GK_CI_CORE_SUBSET=1 时过滤启用，
+   *   默认本地/全量运行仍执行全部用例。
    */
   test(name, fn, opts = {}) {
-    this.cases.push({ name, fn, requireHost: opts.requireHost })
+    this.cases.push({ name, fn, requireHost: opts.requireHost, ciCore: Boolean(opts.ciCore) })
   }
 }
 
@@ -183,11 +185,14 @@ export class Runner {
   }
 
   async run(filter = []) {
-    console.log(`\n\x1b[1m分模块验证套件\x1b[0m  目标：${BASE}  主机形态：${this.host}\n${'─'.repeat(64)}`)
+    const ciCoreOnly = process.env.GK_CI_CORE_SUBSET === '1'
+    console.log(`\n\x1b[1m分模块验证套件\x1b[0m  目标：${BASE}  主机形态：${this.host}${ciCoreOnly ? '  [D-6 CI 精简子集]' : ''}\n${'─'.repeat(64)}`)
     for (const mod of this.modules) {
       if (filter.length && !filter.includes(mod.id)) continue
+      const cases = ciCoreOnly ? mod.cases.filter((c) => c.ciCore) : mod.cases
+      if (!cases.length) continue
       console.log(`\n\x1b[36m▸ ${mod.id} ${mod.title}\x1b[0m`)
-      for (const c of mod.cases) {
+      for (const c of cases) {
         c.t0 = Date.now()
         mod.ctx._begin(c)
         if (c.requireHost && c.requireHost !== this.host) {
@@ -200,6 +205,13 @@ export class Runner {
         } catch (err) {
           mod.ctx._fail(err instanceof AssertError ? 'fail' : 'error', err)
         }
+      }
+    }
+    // 可选（GK_CLEANUP_IDENTITIES=1）：跑完后注销本轮 ident() 建立的匿名测试号，
+    // 供隔离栈「残留 0」审计使用；默认关闭，避免模块间共享身份被提前注销。
+    if (process.env.GK_CLEANUP_IDENTITIES === '1') {
+      for (const ident of this.identCache.values()) {
+        try { await api('DELETE', '/account', { token: ident.token }) } catch { /* 审计兜底查库 */ }
       }
     }
     return this.report()
