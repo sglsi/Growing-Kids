@@ -77,13 +77,13 @@ m.test('D-241：题干/答案/记忆三处输入框全部接到同一个 hook', 
   c.ok(qNudge, '详情页题干未创建 nudgeQuestionCaret')
   c.ok(aNudge, '详情页答案未创建 nudgeAnswerCaret')
   c.ok(mNudge, '记忆页内容框未创建 nudgeContentCaret')
-  const questionBars = (detail.match(/<MathSymbolBar onInsert=\{insertQuestionSymbol\} onMoveCaret=\{nudgeQuestionCaret\} \/>/g) || []).length
-  c.ok(questionBars === 2, `详情页题干两个分支应都接微调键，实得 ${questionBars}`)
+  const questionBars = (detail.match(/<MathSymbolBar id="question-sym-bar" onInsert=\{insertQuestionSymbol\} onMoveCaret=\{nudgeQuestionCaret\} onOpenChange=\{setQSymOpen\} \/>/g) || []).length
+  c.ok(questionBars === 2, `详情页题干两个分支应都接微调键与 D-350 符号栏接线，实得 ${questionBars}`)
   const answerEditors = (detail.match(/onInsert=\{insertAnswerSymbol\}\s+onMoveCaret=\{nudgeAnswerCaret\}/g) || []).length
   c.ok(answerEditors === 2, `答案编辑框两个分支应都接微调键，实得 ${answerEditors}`)
-  c.ok(/<MathSymbolBar onInsert=\{insertContentSymbol\} onMoveCaret=\{nudgeContentCaret\} \/>/.test(memory), '记忆页符号栏未接微调键')
+  c.ok(/<MathSymbolBar id="memory-sym-bar" onInsert=\{insertContentSymbol\} onMoveCaret=\{nudgeContentCaret\} onOpenChange=\{setContentSymOpen\} \/>/.test(memory), '记忆页符号栏未接微调键与 D-350 接线')
   c.ok(/onMoveCaret/.test(solution), '答案合并编辑框未透传 onMoveCaret')
-  c.ok(/<MathSymbolBar onInsert=\{onInsert\} onMoveCaret=\{onMoveCaret\} \/>/.test(solution), '答案合并编辑框的符号栏未透传')
+  c.ok(/<MathSymbolBar id="answer-sym-bar" onInsert=\{onInsert\} onMoveCaret=\{onMoveCaret\} onOpenChange=\{onSymbolOpenChange\} \/>/.test(solution), '答案合并编辑框的符号栏未透传')
 })
 
 export default m

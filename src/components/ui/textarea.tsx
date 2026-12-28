@@ -87,8 +87,14 @@ export interface TextareaRevealBox {
    * ⇒ 一像素不滚 ⇒ 框被键盘盖住。现在量的是 `Textarea` 自己的包裹层（`measureSelector`）。
    */
   selector: string
+  /**
+   * D-350：紧邻输入框上方、必须一并保住可见的符号栏选择器（如 `#question-sym-bar`）。
+   * `reveal` 首次滚框进键盘上方时同时量它的 `bottom`，限制位移上限，保证符号栏底边
+   * 不被顶出屏幕可视上沿（纯计算函数 `computeRevealScroll` 不改，只在这里夹取结果）。
+   */
+  keepSelector?: string
   /** 页面把 `useKeyboardAvoid().reveal` 原样传进来即可 */
-  reveal: (selector: string, opts?: { caretRatio?: number; keyboardHeight?: number }) => void
+  reveal: (selector: string, opts?: { caretRatio?: number; keyboardHeight?: number; keepSelector?: string }) => void
   /**
    * 🔴 **D-221：把 `bindfocus` 带回来的键盘高度写回 hook 的状态**
    * （`useKeyboardAvoid().reportKeyboardHeight`，页面原样透传即可）。
@@ -116,6 +122,12 @@ export interface TextareaProps
    */
   nudgeSel?: number
   /**
+   * D-350：插符号回焦窗口标记（由 `useCaret.quietFocus` 下发）。
+   * 为 true 期间发生的原生 `focus` 是「插符号回焦」而非「键盘新弹起」，组件跳过 `reveal` 滚动，
+   * 避免键盘没收、留白没变时程序又推一次 `scrollTop` 让框和符号栏上下跳。组件不读平台。
+   */
+  quietFocus?: boolean
+  /**
    * 点这个框时把框滚进键盘上方（量的是框自己）。
    *
    * 不传 ⇒ 行为与改动前**完全一致**（页面自己在 `onFocus` 里调 `kb.reveal`）。
@@ -128,6 +140,15 @@ export interface TextareaProps
  * 解除「锁高」的历史常量已随 D-226 删除（框不再有高度上限）。
  * 这里保留一行说明，避免下一个人再去找 `capH` / `capped` / `maxHeight`。
  */
+
+/**
+ * D-350：失焦后清零底部键盘留白的延迟确认窗口。
+ * 旧实现 `handleBlur` 立刻 `reportKeyboardHeight(0)`，底部留白从「一整屏」瞬间塌到基准值，
+ * `maxScroll` 收缩把 `scrollTop` 钳回去 ⇒ 文本框与符号栏整体被拽动；稍候重聚焦又涨回来再跳一次。
+ * 现在延迟确认：窗口内重新聚焦则不清零（真实键盘收起仍由 `onKeyboardHeightChange(0)` 即时处理），
+ * 超时仍未聚焦才清零，保证底部不永久残留空白。两端同一路径，无平台判断。
+ */
+export const KB_BLUR_CLEAR_DELAY_MS = 350
 
 const INNER_CLASS =
   "w-full self-stretch bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm selection:bg-selection selection:text-selection-foreground"
@@ -145,6 +166,7 @@ const Textarea = React.forwardRef<
     focus,
     blurEdge,
     nudgeSel,
+    quietFocus,
     cursor,
     style,
     value,
@@ -176,6 +198,15 @@ const Textarea = React.forwardRef<
   const latestRef = React.useRef<string | null>(null)
   /** 是否处于聚焦态（不触发渲染，只用来判断该不该听页面的话） */
   const focusRef = React.useRef(false)
+  /** D-350：插符号回焦窗口（跳过 reveal，不写 state） */
+  const quietFocusRef = React.useRef(false)
+  quietFocusRef.current = !!quietFocus
+  /** D-350：失焦后延迟确认清零键盘高的定时器（只用 ref，不新增组件 state） */
+  const blurKbTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  React.useEffect(() => () => {
+    if (blurKbTimerRef.current) clearTimeout(blurKbTimerRef.current)
+  }, [])
   /** 最新的 onInput：同步渲染里要用"这一次 render 的那一个"，不能闭包住旧的 */
   const onInputRef = React.useRef<typeof onInput>(onInput)
   onInputRef.current = onInput
@@ -236,6 +267,10 @@ const Textarea = React.forwardRef<
   const handleFocus = React.useCallback(
     (e: unknown) => {
       focusRef.current = true
+      if (blurKbTimerRef.current) {
+        clearTimeout(blurKbTimerRef.current)
+        blurKbTimerRef.current = null
+      }
       onFocus?.(e as never)
 
       /**
@@ -256,9 +291,10 @@ const Textarea = React.forwardRef<
        * 与「框比可见区还高就一 px 不滚」两种判定用的是同一份坐标。
        */
       const rb = revealBoxRef.current
-      if (rb) {
+      if (rb && !quietFocusRef.current) {
         rb.reveal(measureSelector, {
           ...(focusKbRef.current > 0 ? { keyboardHeight: focusKbRef.current } : null),
+          ...(rb.keepSelector ? { keepSelector: rb.keepSelector } : null),
         })
       }
 
@@ -309,9 +345,20 @@ const Textarea = React.forwardRef<
   const handleBlur = React.useCallback(
     (e: unknown) => {
       focusRef.current = false
-      /** D-221：键盘收起，hook 里的键盘高度也要归零，否则底部会永久多出一屏空白 */
-      revealBoxRef.current?.reportKeyboardHeight?.(0)
-      focusKbRef.current = 0
+      /**
+       * D-221 + D-350：键盘收起后底部键盘留白最终要归零，否则底部永久多一屏空白；
+       * 但**不能在 blur 这一拍立刻归零**（点符号按钮也会短暂 blur，留白瞬间塌掉会把页面拽跳）。
+       * 改为延迟确认：若窗口内重新聚焦（`focusRef` 复 true）则取消；真收键盘时
+       * `onKeyboardHeightChange(0)` 本就会即时归零状态，这里只作它缺失时的兜底。
+       */
+      if (blurKbTimerRef.current) clearTimeout(blurKbTimerRef.current)
+      blurKbTimerRef.current = setTimeout(() => {
+        blurKbTimerRef.current = null
+        if (!focusRef.current) {
+          revealBoxRef.current?.reportKeyboardHeight?.(0)
+          focusKbRef.current = 0
+        }
+      }, KB_BLUR_CLEAR_DELAY_MS)
       setLockMin(null)
       seenHRef.current = 0
       onBlur?.(e as never)

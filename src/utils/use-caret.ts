@@ -53,6 +53,9 @@ export const NUDGE_POST_GRACE_MS = 500
  */
 const CARET_RELEASE_MS = 400
 
+/** D-350：插符号回焦后抑制 reveal 的窗口（覆盖 20ms 边沿 + 原生 focus 事件派发延时） */
+const QUIET_FOCUS_MS = 450
+
 export interface Caret {
   /** 传给 Textarea 的 cursor；-1 = 不指定（原生按自己的规则走） */
   cursor: number
@@ -65,8 +68,19 @@ export interface Caret {
   /** D-225：程序化定位 + 聚焦，一次 setData 带上 value + cursor + focus:true，400ms 后撤 cursor */
   focusAt: (pos: number, value?: string) => void
   /**
+   * D-350：插数学符号后的光标定位（由 `useSymbolInsert` 在失焦位置读好后调用）。
+   * - ⛔ 绝不调 `hideKeyboard`（收放键盘打断连点并引发底部留白塌陷与盲滚）；
+   * - 安卓：已聚焦时保持 `focus:true` 不动、不走 false 边沿，只同批下发 `value + cursor`（顺带根治 BUG-03 同型闪键盘）；
+   * - iOS：D-212 P5 实测聚焦态直接写 `cursor/selection` 会被忽略，仍走一次受控 focus 边沿，
+   *   回焦那一批同发 `nudgeSel(=selectionStart/End) + cursor + focus:true`（D-344 确定性通道），
+   *   键盘是否收起交由 `hold-keyboard`（符号面板展开期）与原生事件决定，本函数不主动干预。
+   */
+  insertAt: (pos: number, value: string) => void
+  /** D-350：插符号回焦窗口内为 true；Textarea 收到 true 时 handleFocus 不调 reveal 重滚页面（键盘没收，位置归用户） */
+  quietFocus: boolean
+  /**
    * 🔴 D-344：← → 光标微调唯一入口（平台分支只在本 hook 内部）。
-   * - 安卓：`position()` → clamp → `focusAt(next, value)`，与 D-241 原路径一致；
+   * - 安卓：`position()` → clamp → `insertAt(next, value)`（D-350 起不走 focusAt 的 false 边沿，根治 BUG-03 键盘闪）；
    * - iOS：不立即用猜测的 `live.current` 算位置，而是先发起失焦边沿、**等 blur 带回的失焦前真实 cursor**
    *   作基准（blur 在 tap 前先到则用已更新的 `live.current`，160ms 兜底；若 blur 晚于兜底但在回焦前到达，
    *   用真实 cursor 重锚定并从 blur 到达时刻重排回焦，D-346），回焦那一批同发
@@ -111,6 +125,9 @@ export function useCaret(): Caret {
 
   /** 「用过即撤」定时器（D-225） */
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-350：插符号回焦抑制 reveal 标记与定时器 */
+  const [quietFocus, setQuietFocus] = useState(false)
+  const quietTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   /**
    * iOS 微调会话状态（D-344）：一个会话 = 一次边沿（含用户在回焦前连点累加），直到回焦下发结束。
@@ -248,6 +265,73 @@ export function useCaret(): Caret {
     }, CARET_RELEASE_MS)
   }, [applyShot, clearBlurEdge])
 
+  /** D-350：插符号定位（平台分支只在本 hook 内，组件与页面零平台判断） */
+  const insertAt = useCallback((pos: number, value: string) => {
+    clearBlurEdge()
+    const len = value.length
+    const p = Math.max(0, Math.min(len, Math.round(pos)))
+    live.current = p
+    prevValueRef.current = value
+    if (releaseTimerRef.current) {
+      clearTimeout(releaseTimerRef.current)
+      releaseTimerRef.current = null
+    }
+    if (quietTimerRef.current) clearTimeout(quietTimerRef.current)
+    setQuietFocus(true)
+    quietTimerRef.current = setTimeout(() => {
+      quietTimerRef.current = null
+      setQuietFocus(false)
+    }, QUIET_FOCUS_MS)
+
+    const scheduleRelease = () => {
+      releaseTimerRef.current = setTimeout(() => {
+        releaseTimerRef.current = null
+        if (shotRef.current === p) {
+          shotRef.current = -1
+          setShot(-1)
+        }
+        if (nudgeSelRef.current === p) {
+          nudgeSelRef.current = -1
+          setNudgeSel(-1)
+        }
+      }, CARET_RELEASE_MS)
+    }
+
+    if (!isIOS()) {
+      // 安卓：已聚焦时绝不动 focus（避免 focus:true→false→true 触发原生收/弹键盘，BUG-03 根因）；
+      // 若点符号按钮已引发原生 blur（focusedRef=false），补一次 focus:true 把输入态还回来。
+      applyShot(p, len, false)
+      if (!focusedRef.current) {
+        setFocused(true)
+        focusedRef.current = true
+      }
+      scheduleRelease()
+      return
+    }
+
+    // iOS：失焦期先把 cursor 与 nudgeSel 撤为 -1 ⇒ 回焦那一批必为属性变化、必随一次 setData 下发
+    // （与 D-344 微调回焦同一纪律；键盘不收由页面 hold-keyboard + blur 延迟清键盘高共同保护）
+    nudgeSelRef.current = -1
+    setNudgeSel(-1)
+    shotRef.current = -1
+    setShot(-1)
+    const deliver = () => {
+      nudgeSelRef.current = p
+      setNudgeSel(p)
+      applyShot(p, len, true)
+      setFocused(true)
+      focusedRef.current = true
+    }
+    if (focusedRef.current) {
+      setFocused(false)
+      focusedRef.current = false
+      setTimeout(deliver, 20)
+    } else {
+      deliver()
+    }
+    scheduleRelease()
+  }, [applyShot, clearBlurEdge])
+
   /**
    * D-344：从「已结算目标位」起算回焦计时。🔴 计时中重复调用**不重置**：
    * 连点只更新 `nudgeTargetRef`，不会因为用户点得快而让键盘一直回不来。
@@ -301,8 +385,8 @@ export function useCaret(): Caret {
       const pos = p0 < 0 ? len : Math.min(p0, len)
       const next = Math.max(0, Math.min(len, pos + dir))
       if (next === pos) return
-      releaseCursor()
-      focusAt(next, value)
+      // D-350（治 BUG-03）：安卓微调改走 insertAt —— 已聚焦不再经 focusAt 的 false→true 边沿，键盘不收放
+      insertAt(next, value)
       return
     }
 
@@ -355,7 +439,7 @@ export function useCaret(): Caret {
       live.current = nudgeTargetRef.current
       scheduleNudgeRefocus()
     }, NUDGE_BLUR_WAIT_MS)
-  }, [clearBlurEdge, focusAt, releaseCursor, scheduleNudgeRefocus])
+  }, [clearBlurEdge, insertAt, scheduleNudgeRefocus])
 
   const refocus = useCallback(() => {
     clearBlurEdge()
@@ -422,6 +506,7 @@ export function useCaret(): Caret {
 
   useEffect(() => () => {
     if (releaseTimerRef.current) clearTimeout(releaseTimerRef.current)
+    if (quietTimerRef.current) clearTimeout(quietTimerRef.current)
     clearNudgeTimers()
   }, [])
 
@@ -433,6 +518,8 @@ export function useCaret(): Caret {
     track,
     request,
     focusAt,
+    insertAt,
+    quietFocus,
     nudge,
     releaseCursor,
     refocus,

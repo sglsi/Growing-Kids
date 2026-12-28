@@ -83,9 +83,15 @@ interface Props {
    * 收起逻辑由页面持有（`aTextOpen`），这里只负责把入口画出来。
    */
   onCollapse?: () => void
+  /** D-350：符号面板展开期间开启官方 `hold-keyboard`（点符号不收键盘） */
+  holdKeyboard?: boolean
+  /** D-350：插符号回焦窗口（期间 focus 不触发 reveal 重滚） */
+  quietFocus?: boolean
+  /** D-350：符号面板展开状态回调（由页面持有，控制 holdKeyboard） */
+  onSymbolOpenChange?: (open: boolean) => void
 }
 
-export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, nudgeSel, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox }: Props) {
+export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, nudgeSel, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox, holdKeyboard, quietFocus, onSymbolOpenChange }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
 
@@ -104,7 +110,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
         </View>
       </View>
 
-      <MathSymbolBar onInsert={onInsert} onMoveCaret={onMoveCaret} />
+      <MathSymbolBar id="answer-sym-bar" onInsert={onInsert} onMoveCaret={onMoveCaret} onOpenChange={onSymbolOpenChange} />
 
       <Card className="rounded-2xl border-border p-4 mb-2">
         <Textarea
@@ -121,6 +127,8 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
           focus={focus}
           blurEdge={blurEdge}
           nudgeSel={nudgeSel}
+          holdKeyboard={holdKeyboard}
+          quietFocus={quietFocus}
           revealBox={revealBox}
           onInput={(e) => onInput(e.detail.value, e.detail.cursor)}
           // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，

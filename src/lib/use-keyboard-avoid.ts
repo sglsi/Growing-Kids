@@ -112,11 +112,21 @@ export interface RevealOptions {
    */
   keyboardHeight?: number
   /**
+   * D-350：输入框上方需要一并保住可见的符号栏选择器（如 `#question-sym-bar`）。
+   * 短框被顶到键盘上方时，若只量 Textarea 自己，框顶 ≥0 但上方约 210px 的展开符号栏
+   * 会被推出屏幕顶部（思傅 2026-12-28「数学符号直接被顶出当前界面」）。传了它，
+   * 滚动位移会额外受「符号栏底边留在屏幕顶下 `REVEAL_KEEP_TOP_GAP`」约束。
+   */
+  keepSelector?: string
+  /**
    * ⚠️ **D-226 删除了 `visibleHeight` 字段**（原「调用方给的可用可见高」）。
    * 它是「按可见区反推框高」那条路的入口，而那条路就是真机上「文本框被压成一行」
    * 的来源。框现在不设高度上限，塞不下就靠 `reveal` 滚动，⛔ 不要再请回来。
    */
 }
+
+/** D-350：顶部保留给符号栏底边的最小间距（px） */
+export const REVEAL_KEEP_TOP_GAP = 8
 
 interface KeyboardChange {
   height: number
@@ -188,8 +198,12 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     setTimeout(() => {
       const query = Taro.createSelectorQuery()
       query.select(selector).boundingClientRect()
+      if (opts?.keepSelector) query.select(opts.keepSelector).boundingClientRect()
       query.exec((res: unknown[]) => {
         const rect = res?.[0] as { top?: number; bottom?: number; height?: number } | null
+        const symRect = opts?.keepSelector
+          ? (res?.[1] as { bottom?: number } | null)
+          : null
         if (!rect || typeof rect.bottom !== 'number' || typeof rect.top !== 'number') return
         const info = Taro.getWindowInfo?.() || Taro.getSystemInfoSync()
         const windowHeight = info?.windowHeight || 0
@@ -259,7 +273,17 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
           caretRatio: wholeBoxFits ? undefined : opts?.caretRatio,
         })
         if (dy <= 0) return
-        const next = scrollTopRef.current + dy
+        /**
+         * D-350：上方符号栏防顶出护栏（只夹取本次位移上限，`computeRevealScroll` 纯函数一行未改）。
+         * 滚 `appliedDy` 后符号栏底边落在屏幕坐标 `symBottom − appliedDy`；要求它 ≥ `REVEAL_KEEP_TOP_GAP`。
+         * 若符号栏太高与框实在塞不下，宁可少滚框（用户仍可手动滑框内位置），也绝不把符号入口推出屏幕。
+         */
+        let appliedDy = dy
+        if (symRect && typeof symRect.bottom === 'number') {
+          appliedDy = Math.min(appliedDy, Math.max(0, Math.floor(symRect.bottom - REVEAL_KEEP_TOP_GAP)))
+        }
+        if (appliedDy <= 0) return
+        const next = scrollTopRef.current + appliedDy
         scrollTopRef.current = next
         setScrollTop(next)
       })

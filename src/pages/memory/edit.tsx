@@ -217,6 +217,8 @@ export default function MemoryEditPage() {
   // ---------- 表单状态 ----------
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
+  // D-350：符号面板展开期间给内容框开官方 hold-keyboard（点符号按钮键盘不收）
+  const [contentSymOpen, setContentSymOpen] = useState(false)
   /**
    * 输入中的实时文本（思傅 2026-10-31 第十轮，见 工程教训录 L29）
    *
@@ -862,7 +864,7 @@ export default function MemoryEditPage() {
           系统键盘由微信绘制，我们无法把自己的视图放进同一个容器，两者只能互相覆盖。
           符号栏留在页面里，点击它只是普通页面点击，且和框一起被顶到键盘上方，随时可见。
         */}
-        <MathSymbolBar onInsert={insertContentSymbol} onMoveCaret={nudgeContentCaret} />
+        <MathSymbolBar id="memory-sym-bar" onInsert={insertContentSymbol} onMoveCaret={nudgeContentCaret} onOpenChange={setContentSymOpen} />
         <View id="memory-content-box">
         <Textarea
           autoHeight
@@ -880,7 +882,9 @@ export default function MemoryEditPage() {
           cursor={contentCaret.cursor}
           focus={contentCaret.focus}
           blurEdge={contentCaret.blurEdge} nudgeSel={contentCaret.nudgeSel}
-          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+          holdKeyboard={contentSymOpen}
+          quietFocus={contentCaret.quietFocus}
+          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#memory-sym-bar' }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => {
             setContent(e.detail.value)

@@ -166,6 +166,9 @@ export default function DetailPage() {
    */
   const [qTextOpen, setQTextOpen] = useState<boolean | null>(null)
   const [aTextOpen, setATextOpen] = useState<boolean | null>(null)
+  // D-350：符号面板展开期间给对应 Textarea 开官方 hold-keyboard（点符号按钮键盘不收）
+  const [qSymOpen, setQSymOpen] = useState(false)
+  const [aSymOpen, setASymOpen] = useState(false)
   /**
    * D-164（思傅 2026-11-27 更正）：恢复 D-161 之前那套题干显示/编辑/数学符号栏——
    * 那套编辑器经过多轮光标调试（useCaret / 符号插入后回焦 / 键盘避让），功能完备，
@@ -1130,7 +1133,7 @@ export default function DetailPage() {
                 <Text className="block text-sm font-medium text-foreground">题干文字</Text>
                 <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
               </View>
-              <MathSymbolBar onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} />
+              <MathSymbolBar id="question-sym-bar" onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} onOpenChange={setQSymOpen} />
               <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
                 <Textarea
                   className="border-0 ring-0 focus-within:ring-0 rounded-xl"
@@ -1144,8 +1147,10 @@ export default function DetailPage() {
                   cursor={qCaret.cursor}
                   focus={qCaret.focus}
                   blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
+                  quietFocus={qCaret.quietFocus}
+                  holdKeyboard={qSymOpen}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#question-sym-bar' }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1231,7 +1236,10 @@ export default function DetailPage() {
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
             onMoveCaret={nudgeAnswerCaret}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+            holdKeyboard={aSymOpen}
+            quietFocus={aCaret.quietFocus}
+            onSymbolOpenChange={setASymOpen}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#answer-sym-bar' }}
           />
 
           <AnswerEditor
@@ -1483,7 +1491,7 @@ export default function DetailPage() {
               <Text className="block text-sm font-medium text-foreground">题干文字</Text>
               <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
             </View>
-            <MathSymbolBar onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} />
+            <MathSymbolBar id="question-sym-bar" onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} onOpenChange={setQSymOpen} />
             <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
               <Textarea
                 className="border-0 ring-0 focus-within:ring-0 rounded-xl"
@@ -1495,9 +1503,11 @@ export default function DetailPage() {
                 cursor={qCaret.cursor}
                 focus={qCaret.focus}
                 blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
-                // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
-                // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
+                quietFocus={qCaret.quietFocus}
+                holdKeyboard={qSymOpen}
+                  // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
+                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#question-sym-bar' }}
+                  // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                 //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
                 onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
@@ -1687,8 +1697,11 @@ export default function DetailPage() {
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
             onInsert={insertAnswerSymbol}
             onMoveCaret={nudgeAnswerCaret}
+            holdKeyboard={aSymOpen}
+            quietFocus={aCaret.quietFocus}
+            onSymbolOpenChange={setASymOpen}
             onCollapse={() => setATextOpen(false)}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#answer-sym-bar' }}
           />
           </>
         ) : (

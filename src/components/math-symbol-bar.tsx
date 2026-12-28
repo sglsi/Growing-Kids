@@ -173,9 +173,13 @@ interface Props {
   /** 传入则显示「编辑 / 完成」开关（预览态点它进入编辑，编辑态点它保存回预览） */
   preview?: boolean
   onTogglePreview?: () => void
+  /** D-350：根容器 id（供 `reveal` 的防顶出护栏测量符号栏底边，保证不被推出屏幕顶） */
+  id?: string
+  /** D-350：面板展开状态变化通知（页面据此在面板展开期给对应输入框开官方 `hold-keyboard`） */
+  onOpenChange?: (open: boolean) => void
 }
 
-export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onTogglePreview }: Props) {
+export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onTogglePreview, id, onOpenChange }: Props) {
   const [open, setOpen] = useState(false)
   /**
    * 页签用「标签」而不是下标定位（P-063 P3）。
@@ -212,7 +216,7 @@ export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onToggle
   const nudge = 'w-8 h-8 rounded-lg border border-border bg-white flex items-center justify-center'
 
   return (
-    <View className="mb-2">
+    <View id={id} className="mb-2">
       <View className="flex flex-row items-center justify-between">
         <Text className="flex-1 block text-xs text-muted-foreground">
           {onMoveCaret ? '符号插入 · ← → 微调光标' : '数学符号不会打？点开下面面板插入'}
@@ -256,7 +260,11 @@ export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onToggle
         <View
           className="flex flex-row items-center gap-1 px-[10px] h-8 rounded-lg"
           style={{ backgroundColor: open ? BRAND : 'rgba(16, 185, 129,0.08)' }}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            const next = !open
+            setOpen(next)
+            onOpenChange?.(next)
+          }}
         >
           <Text className="block text-xs" style={{ color: open ? BRAND_FOREGROUND : BRAND_TEXT }}>
             {open ? '收起符号面板' : 'Ω 数学符号'}

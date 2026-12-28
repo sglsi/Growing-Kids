@@ -1,9 +1,8 @@
 import { useCallback } from 'react'
-import Taro from '@tarojs/taro'
 import type { Caret } from '@/utils/use-caret'
 
 /**
- * 数学符号插入的**唯一实现**（D-225）。
+ * 数学符号插入的**唯一实现**（D-225 共用模块；**D-350 改为不主动收键盘**）。
  *
  * ## 为什么抽出来
  *
@@ -11,28 +10,30 @@ import type { Caret } from '@/utils/use-caret'
  * 最好是相同功能的模块能够使用同一个模块」。原来这段逻辑只写在详情页，
  * 记忆页没有符号输入；两页各写一遍必然再次分叉 ⇒ 收成一个 hook，两页共用。
  *
- * ## 链路（⛔ 顺序不许改）
+ * ## D-350 链路（⛔ 不再先 `hideKeyboard`）
  *
+ * 思傅 2026-12-28 实测反馈：插符号后软键盘隐藏再显示、文本框随之上下移动、长文本时
+ * 上方符号面板被顶出屏幕、连续输入被打断。根因正是 D-225 留下的「先 `Taro.hideKeyboard()`
+ * → 60ms → `focusAt` 重弹键盘」＋ blur 立即清零键盘高导致一屏留白塌陷 ＋ 回焦触发 `reveal` 重滚。
+ *
+ * 现链路与 `useCaretNudge` 同纪律：**连点场景禁止 `hideKeyboard`**。
  * ```
- * 点符号（页面层 View）
- *   ↓ 微信先让 textarea 失焦（我们已关 hold-keyboard，D-224）
- * Taro.hideKeyboard()                 ← 显式收，别赌 blur 的时机
- *   ↓ 60ms（键盘收起动画里，但插入只是改文本，不需要等动画）
- * 读 pos = caret.position(len)         ← 用户最后停下的光标位置
+ * 点符号（页面层 View，tap 早于原生 blur）
+ *   ↓ 等 SYMBOL_INSERT_DELAY_MS = 60ms：只为等 `blur.detail.cursor` 把真实光标写进 caret
+ *     （官方：blur 晚于 tap；⛔ 这 60ms 不是为了等键盘收起——键盘根本不主动收）
+ * 读 pos = caret.position(len)         ← 优先拿到用户离开时的真实光标
  * 拼 next = 前 + 符号 + 后
- * write(next) + caret.focusAt(pos2)    ← value / cursor / focus:true **同批**下发
+ * write(next) + caret.insertAt(pos2, next)
+ *   · 安卓：已聚焦不走 focus:false 边沿，value+cursor 同批，键盘不动（顺带治 BUG-03）
+ *   · iOS：受控 focus 边沿 + cursor + selection 同批保证落点；面板展开期由 holdKeyboard
+ *           阻止「点页面按钮收键盘」，底部键盘高延迟确认清零 ⇒ 留白不塌、页面不滚
  * ```
  *
- * - **先收键盘再插**：`setState(value)` 落在仍聚焦的原生框上，就是「值与原生文本不一致
- *   ⇒ 光标跳末尾」的成立条件（`ui/textarea` 顶部定性）。插入必须发生在失焦之后。
- * - **插完必须重新聚焦**（D-225 改回来）：不聚焦 = 没有光标 = 用户看不见自己插到哪
- *   （思傅 2026-12-06「光标不在文本框中显示」）。老做法（D-224）为了不赌落点而放弃聚焦，
- *   代价是「每插一个符号都要自己再点一次框」，同样不可接受。
- * - **聚焦必须带 cursor 且同批**：三次 setData（value / cursor / focus）之间的间隙，
- *   正是 iOS 把光标摆到开头或末尾的窗口。
+ * - 插后仍定位光标（继承 D-225「不定位=用户看不见插到哪」的目标），但不收弹键盘、不重滚页面。
+ * - 平台差异全部收在 `useCaret.insertAt`（`src/utils/use-caret.ts`）内，本模块⛔ 不读平台。
  */
 
-/** 点符号 → 插入之间等多久（手指无感；也是 `blur` 的落地窗口） */
+/** 点符号 → 插入前等 blur 真实 cursor 落地的窗口（⛔ 不是等键盘收起的动画） */
 export const SYMBOL_INSERT_DELAY_MS = 60
 
 /**
@@ -81,12 +82,7 @@ export function useSymbolInsert(opts: SymbolInsertOptions): (snippet: string) =>
         const next = cur.slice(0, pos) + plain + cur.slice(pos)
         write(next)
         onDirty?.()
-        caret.focusAt(pos + caretOffset, next)
-      }
-      try {
-        Taro.hideKeyboard({})
-      } catch {
-        /* 某些环境没有这个 API：照样插，只是键盘可能还开着 */
+        caret.insertAt(pos + caretOffset, next)
       }
       setTimeout(apply, SYMBOL_INSERT_DELAY_MS)
     },
