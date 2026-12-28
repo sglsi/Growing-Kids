@@ -11844,3 +11844,21 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - **受检门禁**：`M13 M162 M172 M234 M238 M247 M250` 共 **58/58 PASS**（69.5s）；`tsc --noEmit --skipLibCheck` RC=0；`eslint src/utils/use-caret.ts` RC=0。
 - **3）Docker 检查（本机实测，待思傅确认）**：Windows 侧未发现任何 Docker 安装痕迹（`C:/Program Files/Docker`、`ProgramData`、`AppData`、注册表卸载项、`Docker Inc` 注册表、服务、PATH、`where docker`、winget、scoop/choco 全空；`D:/soft` 下也无 docker.exe/postgres.exe）。仅发现 `D:/WSL/Ubuntu/ext4.vhdx`（65GB）；此前从 Bash 调 `wsl.exe -e sh -lc` 被沙箱命令安全规则拒绝，未再换工具重试 ⇒ **推测 Docker Engine 装在 WSL Ubuntu 内，待思傅在自己终端确认**。E1 隔离栈尚未启动。
 - **边界与未做**：① 新改动**未重建/未上传体验版 dist**（本地发布态 `dist` 仍对应 `1a8afae`；出体验版前须重跑 `GK_PRIVACY_CHECK=1 pnpm build:weapp` → `release-check --prepare` 使角标=新 HEAD）；② 真机未复测（慢 blur 场景目前仅仿真覆盖，Day 2/3 真机回归补「手选新位后立刻连点」目视）；③ 未 push（遵循思傅「明确说推送才 push」规则）；④ `project.config.json` 现有改动为上一轮 `--prepare` 所留发布态配置，本次未动。
+
+## D-347（2026-12-28）：B 标准版 Day 1 下午——E1 隔离栈落地（Windows 便携 PG+PostgREST）+ 基线 115/115 + M251/252/253/256 新增接口模块 + 发现 P2 缺陷 QA24-BUG-01
+
+- **触发**：思傅 2026-12-27 22:53 确认 Docker 装在 WSL Ubuntu（`Docker version 29.5.0`，`docker ps` 正常），按 GK-QA-24 §8.3 D-2 首选 A「本机隔离栈」推进 Day 1 下午。
+- **E1 隔离栈形态（与 CI `api-core` 等价，不碰生产、不依赖 WSL Docker）**：
+  - WSL 直连 Docker Hub 超时（`registry-1.docker.io` Client.Timeout）；改走 Windows 便携版：**EDB `postgresql-17.5-1-windows-x64-binaries.zip`**（321,800,244 B）+ **PostgREST `v12.2.3-windows-x64.zip`**（14,795,879 B）下到 `.tmp/qa-e1/dl/`。PostgREST 需 `LIBPQ.dll`（从 PG bin 复制）+ PG bin 在 PATH。
+  - **环境事实**：沙箱在每条命令结束时清理该命令启动的整棵进程树 ⇒ 常驻服务活不到下一条命令；E1 采用与 CI 同形态的**单命令编排器 `.tmp/qa-e1/run-e1.mjs`**：起栈前按端口精确清理残留监听（只杀 13001/13002/13004/15432 上的 LISTENING，绝不碰 WorkBuddy 自身 node）→ initdb/PG 15432（真实 `select 1` 就绪探测，规避「数据库系统启动中」窗口）→ drop schema public 重建 + `ci-bootstrap.sql` + `ci-default-privileges.sql` + 47 迁移 → PostgREST 13002 → rest-proxy 13004 → gk-api 13001 → 跑 verify 套件 → 收尾 kill + pg_ctl stop。防呆硬闸（qa24-lifecycle.mjs §2.2）：非本机 BASE/REST_URL 立即拒绝、库名不得 gk。全部脚本在 `.tmp/qa-e1/`（gitignore），不入库。
+  - **基线**：`node .tmp/qa-e1/run-e1.mjs`（M01–M08 + M15）**115/115 PASS（8.9s）**，与 CI api-core 对齐。
+- **新增辅助与接口模块（入 `server/scripts/verify/`，D-6 拟纳入 CI 的 M251/M256 均 <20s）**：
+  - `lib/qa24-lifecycle.mjs`：防呆硬闸 + `adminPg()` 隔离库直连 + `supabaseAdmin()` 连隔离 PostgREST + `compileSubjectMerge()`（tsc 单编 `subject-merge.ts`）。不改老 `harness.mjs`/`reporter.mjs` 默认行为，241 个老模块零漂移。
+  - **M251 匿名合并与跨表守恒（5/5）**：直调真实 `mergeAnonSubjects`，覆盖同名学科不撞 UNIQUE、题目总数守恒、6 张引用表无悬空 subject_id、跨账号脏引用改挂不被 SET NULL（D-340）、连续 2 次幂等、清理残留 0。**契约边界**（读 `auth.service.ts` 定）：`mergeAnonSubjects` 只做学科合并 + 引用表 `subject_id` 改挂，业务表 `user_id` 迁移属后续 `MIGRATION_TABLES` 阶段，不臆测。**负样本验证**：临时把 `subject-merge.ts` 引用改挂加回 `.eq('user_id', anonId)`（D-340 旧写法）→ M251「跨账号脏引用保护」精确 FAIL（4/5），还原 → 5/5。
+  - **M252 物理删除、批量删除与幂等（4/4）**：单删详情 404/total-1、batch-delete 混入不存在/他人/重复 id 只删本人且不泄露他人内容、重放不 500、越权单删他人题数据仍在。
+  - **M253 分页稳定性、边界参数与清洗（3/4，含 1 个真实缺陷）**：造 105 题 page_size 10/20/50 跨页无重无漏、超末页空页+正确 total、筛选组合切换不串用均 PASS；**超长关键词 5000 字触发 500** FAIL（详见 QA24-BUG-01）。
+  - **M256 鉴权与全端点越权横向矩阵（5/5）**：未认证/伪造令牌打 6 端点一律 401、越权读/写/改学科/操作他人学科记忆均不得改动对方数据。
+- **🔴 发现真实 P2 设计缺陷 QA24-BUG-01（待思傅裁决，未改业务代码）**：`GET /api/timeline?keyword=<5000 字>` 返回 500 `Internal server error`。根因：`server/src/shared/search-keyword.ts` 的 `sanitizeSearchKeyword` 无长度上限，5000 字关键词拼进 PostgREST `.or()` 过滤串（60 子句上限但单子句无长度截断）→ URL 过长/PostgREST 解析失败。影响：正常用户搜索框不会输入 5000 字，属 A11 极限文本边界，P2 一般缺陷（有绕过、不影响主链路）。**按方案纪律保留真实 FAIL 作为证据、不强行改断言、不擅自改业务代码**（改 `search-keyword.ts` 会牵动后端 dist 重建与生产对齐六步，属 Day 2/3 集中修复范畴）。建议修复方向：`sanitizeSearchKeyword` 对 raw 做合理长度截断（如 ≤200 字符）+ 补一条纯函数单编断言，纳入 M253 后复绿。⚠️ M253 不纳入 CI（D-6 仅 M251+M256 精简子集），故不阻断 CI 三绿。
+- **执行表交付**：`docs/reports/发布前系统测试执行表-B标准版.xlsx`（6 sheet：填写说明、主路径清单 20 行、J×A 交叉矩阵、逐格交叉执行清单 57 格、R-对账表 8 项、Bug 台账含 BUG-03 安卓 A3 与 QA24-BUG-01；下拉勾选；隔离 venv openpyxl 3.1.5 生成）。
+- **组合验证**：`M01–M08 M15 M251 M252 M253 M256` 共 **133 条，132 PASS / 1 FAIL（QA24-BUG-01）**。
+- **边界与未做**：① 未改业务代码/QA-15/生产；② 未 push、HEAD 仍 `c11d0fb`；③ `project.config.json` 仍为上一轮 `--prepare` 发布态配置（未动、未提交）；④ M254/M255/M257/M258、M259+ 纯函数单编、E2E-01~03（`.tmp/qa-e2e`）待推进；⑤ E1 真机未测，慢 blur 等仍待体验版真机回归；⑥ 出体验版前如产生新 commit，须重跑 `GK_PRIVACY_CHECK=1 pnpm build:weapp` + `release-check --prepare` 使角标=HEAD。
