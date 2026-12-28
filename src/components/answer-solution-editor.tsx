@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { View, Text } from '@tarojs/components'
 import { Card } from '@/components/ui/card'
 import { Textarea, type TextareaRevealBox } from '@/components/ui/textarea'
-import MathSymbolBar from '@/components/math-symbol-bar'
+import type { SymbolDockTextareaBridge } from '@/lib/use-symbol-dock'
 import MathText from '@/components/math-text'
 import { readableToLatex } from '@/utils/latex'
 import { BRAND_TEXT } from '@/lib/theme'
@@ -55,13 +55,6 @@ interface Props {
    * 否则用户收不起键盘。
    */
   onBlurCaret?: (cursor?: number) => void
-  /** 点数学符号/模板：页面负责按光标位置插入并回请求光标 */
-  onInsert: (snippet: string) => void
-  /**
-   * D-241（方案 2）：← → 光标微调，由页面的 `useCaretNudge()` 提供。
-   * 本组件只透传，⛔ 不在这里算位置/写 cursor（光标归页面一条通道）。
-   */
-  onMoveCaret?: (direction: -1 | 1) => void
   /**
    * 聚焦时通知页面（2026-11-02）：这个框在页面最下端，手机键盘一弹就把它盖住。
    * 页面接 `useKeyboardAvoid().reveal('#answer-box')` 把它滚到键盘上方。
@@ -83,15 +76,11 @@ interface Props {
    * 收起逻辑由页面持有（`aTextOpen`），这里只负责把入口画出来。
    */
   onCollapse?: () => void
-  /** D-350：符号面板展开期间开启官方 `hold-keyboard`（点符号不收键盘） */
-  holdKeyboard?: boolean
-  /** D-350：插符号回焦窗口（期间 focus 不触发 reveal 重滚） */
-  quietFocus?: boolean
-  /** D-350：符号面板展开状态回调（由页面持有，控制 holdKeyboard） */
-  onSymbolOpenChange?: (open: boolean) => void
+  /** D-351：数学符号与系统键盘交替停靠桥接（固定底栏 + 键盘位停靠面板，页内不再放符号栏） */
+  symbolDock?: SymbolDockTextareaBridge
 }
 
-export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, nudgeSel, onInput, onCaret, onBlurCaret, onInsert, onMoveCaret, onBoxFocus, onCollapse, revealBox, holdKeyboard, quietFocus, onSymbolOpenChange }: Props) {
+export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, nudgeSel, onInput, onCaret, onBlurCaret, onBoxFocus, onCollapse, revealBox, symbolDock }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
 
@@ -110,8 +99,6 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
         </View>
       </View>
 
-      <MathSymbolBar id="answer-sym-bar" onInsert={onInsert} onMoveCaret={onMoveCaret} onOpenChange={onSymbolOpenChange} />
-
       <Card className="rounded-2xl border-border p-4 mb-2">
         <Textarea
           className="border-0 ring-0 focus-within:ring-0 rounded-xl"
@@ -127,16 +114,18 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
           focus={focus}
           blurEdge={blurEdge}
           nudgeSel={nudgeSel}
-          holdKeyboard={holdKeyboard}
-          quietFocus={quietFocus}
+          showConfirmBar={symbolDock ? symbolDock.showConfirmBar : true}
           revealBox={revealBox}
           onInput={(e) => onInput(e.detail.value, e.detail.cursor)}
           // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，
           // 重新聚焦才落在用户离开处）；聚焦只补记位置（手指点选换位没有输入事件）
           onBlur={(e) => {
-            onBlurCaret?.((e.detail as { cursor?: number } | undefined)?.cursor)
+            const c = (e.detail as { cursor?: number } | undefined)?.cursor
+            onBlurCaret?.(c)
+            symbolDock?.onDockBlur(c)
           }}
           onFocus={(e) => {
+            symbolDock?.onDockFocus(e)
             const c = (e.detail as { cursor?: number } | undefined)?.cursor
             onCaret?.(c)
             onBoxFocus?.(c)

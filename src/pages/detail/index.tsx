@@ -17,8 +17,8 @@ import ImageEditor, { PRINT_MAX_SIDE } from '@/components/image-editor'
 import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
-import MathSymbolBar from '@/components/math-symbol-bar'
-import { useSymbolInsert, useCaretNudge } from '@/lib/use-symbol-insert'
+import SymbolDockLayer from '@/components/symbol-dock'
+import { useSymbolDock } from '@/lib/use-symbol-dock'
 import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
 import { useCaret } from '@/utils/use-caret'
@@ -167,8 +167,6 @@ export default function DetailPage() {
   const [qTextOpen, setQTextOpen] = useState<boolean | null>(null)
   const [aTextOpen, setATextOpen] = useState<boolean | null>(null)
   // D-350：符号面板展开期间给对应 Textarea 开官方 hold-keyboard（点符号按钮键盘不收）
-  const [qSymOpen, setQSymOpen] = useState(false)
-  const [aSymOpen, setASymOpen] = useState(false)
   /**
    * D-164（思傅 2026-11-27 更正）：恢复 D-161 之前那套题干显示/编辑/数学符号栏——
    * 那套编辑器经过多轮光标调试（useCaret / 符号插入后回焦 / 键盘避让），功能完备，
@@ -410,17 +408,8 @@ export default function DetailPage() {
    * 且 `cursor` 只在这一次存在（`CARET_RELEASE_MS` 后撤掉）⇒ 之后的**手指点击**回归原生定位
    * —— 这正是思傅第③条「点击后光标在开头」的解药。
    */
-  const insertAnswerSymbol = useSymbolInsert({
-    caret: aCaret,
-    read: () => aDraftRef.current,
-    write: (next) => {
-      aDraftRef.current = next
-      setAnswerDraft(next)
-    },
-    onDirty: () => { dirtyRef.current = true },
-  })
-
-  const insertQuestionSymbol = useSymbolInsert({
+  /** D-351：数学符号与系统键盘交替停靠（页内不再放文档流符号栏；固定底栏 + 占键盘位的停靠面板） */
+  const qSymbolDock = useSymbolDock({
     caret: qCaret,
     read: () => qDraftRef.current,
     write: (next) => {
@@ -428,15 +417,18 @@ export default function DetailPage() {
       setQContent(next)
     },
     onDirty: () => { dirtyRef.current = true },
+    kb,
   })
-
-  /**
-   * D-241（方案 2）：题干框的 ← → 光标微调。
-   * iOS 点 SHDJ 这类连续字母会按词边界吸附，用户可以逐字符挪到想插的位置。
-   * ⛔ 与插入符号共用同一个 `qCaret`，位置计算只有 useCaretNudge 一份。
-   */
-  const nudgeQuestionCaret = useCaretNudge({ caret: qCaret, read: () => qDraftRef.current })
-  const nudgeAnswerCaret = useCaretNudge({ caret: aCaret, read: () => aDraftRef.current })
+  const aSymbolDock = useSymbolDock({
+    caret: aCaret,
+    read: () => aDraftRef.current,
+    write: (next) => {
+      aDraftRef.current = next
+      setAnswerDraft(next)
+    },
+    onDirty: () => { dirtyRef.current = true },
+    kb,
+  })
 
   /**
    * 「导出打印」（思傅 2026-10-26 修两点）：
@@ -1061,6 +1053,7 @@ export default function DetailPage() {
   // 图片资料（kind=image）：只展示图片 + 归属学科，不做题目编辑
   if (item && item.kind === 'image') {
     return (
+      <>
       <KeyboardScrollView kb={kb} className="h-full bg-background" contentClassName="px-4 pt-4 pb-32">
           {/* D-275：帮助并入顶部学科/时间行右侧，不单独占一行 */}
           <View className="flex flex-row items-center justify-between gap-2 mb-4">
@@ -1133,7 +1126,6 @@ export default function DetailPage() {
                 <Text className="block text-sm font-medium text-foreground">题干文字</Text>
                 <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
               </View>
-              <MathSymbolBar id="question-sym-bar" onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} onOpenChange={setQSymOpen} />
               <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
                 <Textarea
                   className="border-0 ring-0 focus-within:ring-0 rounded-xl"
@@ -1147,10 +1139,9 @@ export default function DetailPage() {
                   cursor={qCaret.cursor}
                   focus={qCaret.focus}
                   blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
-                  quietFocus={qCaret.quietFocus}
-                  holdKeyboard={qSymOpen}
+                  showConfirmBar={qSymbolDock.textareaBridge.showConfirmBar}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#question-sym-bar' }}
+                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
@@ -1163,8 +1154,8 @@ export default function DetailPage() {
                   //   仍靠 blur 记下的位置兜底，而不是靠 focus。别再把「focus 带 cursor」
                   //   当成前提去改 `reveal` 的口径（D-207 第一版就栽在这里）。
                   // 失焦还要把受控 focus 一起落下，否则状态与原生不一致，用户会收不起键盘
-                  onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
-                  onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
+                  onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; setQContent(qDraftRef.current); qCaret.blur(c); qSymbolDock.textareaBridge.onDockBlur(c) }}
+                  onFocus={(e) => { qSymbolDock.textareaBridge.onDockFocus(e); const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
                 />
               </Card>
             </>
@@ -1230,16 +1221,12 @@ export default function DetailPage() {
             cursor={aCaret.cursor}
             focus={aCaret.focus}
             blurEdge={aCaret.blurEdge} nudgeSel={aCaret.nudgeSel}
+            symbolDock={aSymbolDock.textareaBridge}
             // ⚠️ 同上：实时同步 state，别藏 ref
             onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
-            onInsert={insertAnswerSymbol}
-            onMoveCaret={nudgeAnswerCaret}
-            holdKeyboard={aSymOpen}
-            quietFocus={aCaret.quietFocus}
-            onSymbolOpenChange={setASymOpen}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#answer-sym-bar' }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           />
 
           <AnswerEditor
@@ -1306,6 +1293,9 @@ export default function DetailPage() {
           <View style={{ position: 'fixed', left: 0, top: 0, right: 0, bottom: 0, zIndex: 300 }} />
         ) : null}
       </KeyboardScrollView>
+      <SymbolDockLayer dock={qSymbolDock} />
+      <SymbolDockLayer dock={aSymbolDock} />
+      </>
     )
   }
 
@@ -1491,7 +1481,6 @@ export default function DetailPage() {
               <Text className="block text-sm font-medium text-foreground">题干文字</Text>
               <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
             </View>
-            <MathSymbolBar id="question-sym-bar" onInsert={insertQuestionSymbol} onMoveCaret={nudgeQuestionCaret} onOpenChange={setQSymOpen} />
             <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
               <Textarea
                 className="border-0 ring-0 focus-within:ring-0 rounded-xl"
@@ -1503,16 +1492,15 @@ export default function DetailPage() {
                 cursor={qCaret.cursor}
                 focus={qCaret.focus}
                 blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
-                quietFocus={qCaret.quietFocus}
-                holdKeyboard={qSymOpen}
+                showConfirmBar={qSymbolDock.textareaBridge.showConfirmBar}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#question-sym-bar' }}
+                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                 //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
                 onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
-                onBlur={(e) => { setQContent(qDraftRef.current); qCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor) }}
-                onFocus={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
+                onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; setQContent(qDraftRef.current); qCaret.blur(c); qSymbolDock.textareaBridge.onDockBlur(c) }}
+                onFocus={(e) => { qSymbolDock.textareaBridge.onDockFocus(e); const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
               />
             </Card>
           </>
@@ -1691,17 +1679,13 @@ export default function DetailPage() {
             cursor={aCaret.cursor}
             focus={aCaret.focus}
             blurEdge={aCaret.blurEdge} nudgeSel={aCaret.nudgeSel}
+            symbolDock={aSymbolDock.textareaBridge}
             // ⚠️ 同上：实时同步 state，别藏 ref
             onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
             onCaret={(c) => aCaret.track(c)}
             onBlurCaret={(c) => { setAnswerDraft(aDraftRef.current); aCaret.blur(c) }}
-            onInsert={insertAnswerSymbol}
-            onMoveCaret={nudgeAnswerCaret}
-            holdKeyboard={aSymOpen}
-            quietFocus={aCaret.quietFocus}
-            onSymbolOpenChange={setASymOpen}
             onCollapse={() => setATextOpen(false)}
-            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#answer-sym-bar' }}
+            revealBox={{ selector: '#answer-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           />
           </>
         ) : (
@@ -1796,6 +1780,9 @@ export default function DetailPage() {
         </Button>
       </View>
     </KeyboardScrollView>
+
+      <SymbolDockLayer dock={qSymbolDock} />
+      <SymbolDockLayer dock={aSymbolDock} />
 
       {/* 识别结果面板（D4：与识别页共用同一个 OCR 面板，勾选段落 → 追加/替换题干） */}
       {renderOcrSheet()}

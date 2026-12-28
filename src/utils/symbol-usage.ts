@@ -37,10 +37,20 @@ export const SYMBOL_FAV_MIN = 1
 /** 「我常用」最多摆 12 个，正好四行三列，与既有网格同款 */
 export const SYMBOL_FAV_LIMIT = 12
 
-/** 把 storage 里的脏数据洗成可用记录：类型不对、计数非正、缺字段的一律丢弃 */
+/**
+ * 把 storage 里的脏数据洗成可用记录：类型不对、计数非正、缺字段的一律丢弃。
+ *
+ * 🔴 D-351（思傅 2026-12-28：「我常用中公式模板同一内容如分数/平均数多次重复出现」）：
+ * 唯一键由 `insert` 改为 **`label`（显示名）**。
+ * 旧版按 `insert` 去重：D-240 把模板标记从 `|` 改成 U+0001 后，本机缓存里同时存在
+ * 同叫「分数」但 `insert` 分别为 `(|)/(|)` 与 `(\u0001)/(\u0001)` 的旧记录与新记录，
+ * 渲染时按 label 取最新模板 ⇒ 一排多个同名「分数」（且 React key 重复）。
+ * 合并口径：同 label 合并为一条，`count` 取较大值、`at` 取最近时间、`insert` 取较新记录的值
+ * （展示层 `latestInsert` 还会再按当前符号表对齐一次 insert）。
+ */
 export function normalizeSymbolUsage(raw: unknown): SymbolUseRecord[] {
   if (!Array.isArray(raw)) return []
-  const byInsert = new Map<string, SymbolUseRecord>()
+  const byLabel = new Map<string, SymbolUseRecord>()
   for (const it of raw) {
     if (!it || typeof it !== 'object') continue
     const r = it as Partial<SymbolUseRecord>
@@ -50,17 +60,25 @@ export function normalizeSymbolUsage(raw: unknown): SymbolUseRecord[] {
     const at = Number(r.at)
     if (!Number.isFinite(count) || count <= 0) continue
     if (!Number.isFinite(at) || at <= 0) continue
-    const prev = byInsert.get(r.insert)
-    if (!prev || count > prev.count) {
-      byInsert.set(r.insert, { label: r.label, insert: r.insert, count, at })
+    const prev = byLabel.get(r.label)
+    if (!prev) {
+      byLabel.set(r.label, { label: r.label, insert: r.insert, count, at })
+    } else {
+      byLabel.set(r.label, {
+        label: r.label,
+        // 保留较新记录（at 更大）的 insert；时间相同取当前遍历项
+        insert: at >= prev.at ? r.insert : prev.insert,
+        count: Math.max(prev.count, count),
+        at: Math.max(prev.at, at),
+      })
     }
   }
-  return Array.from(byInsert.values())
+  return Array.from(byLabel.values())
     .sort((a, b) => (b.count - a.count) || (b.at - a.at))
     .slice(0, SYMBOL_USAGE_MAX)
 }
 
-/** 记一次插入：已有则次数 +1 并刷新时间，没有则新增；返回新数组（不改入参） */
+/** 记一次插入：同 label 则次数 +1 并刷新时间与最新 insert，没有则新增；返回新数组（不改入参） */
 export function bumpSymbolUsage(
   list: readonly SymbolUseRecord[],
   label: string,
@@ -68,13 +86,12 @@ export function bumpSymbolUsage(
   now: number,
   max: number = SYMBOL_USAGE_MAX,
 ): SymbolUseRecord[] {
-  const next = list.map((r) => ({ ...r }))
-  const hit = next.find((r) => r.insert === insert)
+  const next = normalizeSymbolUsage(list).map((r) => ({ ...r }))
+  const hit = next.find((r) => r.label === label)
   if (hit) {
     hit.count += 1
     hit.at = now
-    // label 以最近一次为准（同一 insert 的显示名可能被改过）
-    hit.label = label
+    hit.insert = insert
   } else {
     next.push({ label, insert, count: 1, at: now })
   }
@@ -83,15 +100,16 @@ export function bumpSymbolUsage(
 
 /**
  * 取「我常用」页签内容：够 SYMBOL_FAV_MIN 个不同符号才返回，否则返回空数组（不显示页签）。
- * 排序＝次数降序，同次数按最近用过的在前。
+ * 排序＝次数降序，同次数按最近用过的在前；先经 `normalizeSymbolUsage` 保证 label 唯一。
  */
 export function rankSymbolUsage(
   list: readonly SymbolUseRecord[],
   limit: number = SYMBOL_FAV_LIMIT,
   min: number = SYMBOL_FAV_MIN,
 ): SymbolUseRecord[] {
-  if (list.length < min) return []
-  return [...list]
+  const clean = normalizeSymbolUsage(list)
+  if (clean.length < min) return []
+  return clean
     .sort((a, b) => (b.count - a.count) || (b.at - a.at))
     .slice(0, limit)
 }

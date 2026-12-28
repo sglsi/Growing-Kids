@@ -68,19 +68,18 @@ export interface Caret {
   /** D-225：程序化定位 + 聚焦，一次 setData 带上 value + cursor + focus:true，400ms 后撤 cursor */
   focusAt: (pos: number, value?: string) => void
   /**
-   * D-350：插数学符号后的光标定位（由 `useSymbolInsert` 在失焦位置读好后调用）。
-   * - ⛔ 绝不调 `hideKeyboard`（收放键盘打断连点并引发底部留白塌陷与盲滚）；
-   * - 安卓：已聚焦时保持 `focus:true` 不动、不走 false 边沿，只同批下发 `value + cursor`（顺带根治 BUG-03 同型闪键盘）；
-   * - iOS：D-212 P5 实测聚焦态直接写 `cursor/selection` 会被忽略，仍走一次受控 focus 边沿，
-   *   回焦那一批同发 `nudgeSel(=selectionStart/End) + cursor + focus:true`（D-344 确定性通道），
-   *   键盘是否收起交由 `hold-keyboard`（符号面板展开期）与原生事件决定，本函数不主动干预。
+   * D-350 兼容通道（现仅旧 `useSymbolInsert` 与 `answer-editor.tsx` 等旧路径调用；
+   * D-351 起详情页/记忆页符号插入走 `useSymbolDock.insertSymbol` 纯文本插入，不再调用本函数）：
+   * - ⛔ 绝不调 `hideKeyboard`；
+   * - 安卓：已聚焦时保持 `focus:true` 不动，只同批下发 `value + cursor`；
+   * - iOS：仍走一次受控 focus 边沿，回焦批同发 `nudgeSel + cursor + focus:true`（D-225 用过即撤）。
    */
   insertAt: (pos: number, value: string) => void
   /** D-350：插符号回焦窗口内为 true；Textarea 收到 true 时 handleFocus 不调 reveal 重滚页面（键盘没收，位置归用户） */
   quietFocus: boolean
   /**
-   * 🔴 D-344：← → 光标微调唯一入口（平台分支只在本 hook 内部）。
-   * - 安卓：`position()` → clamp → `insertAt(next, value)`（D-350 起不走 focusAt 的 false 边沿，根治 BUG-03 键盘闪）；
+   * 🔴 D-344：键盘展开态 ← → 光标微调入口（平台分支只在本 hook 内部；符号面板态 ← → 走 useSymbolDock.nudgeInPanel 零键盘动作）。
+   * - 安卓：D-351 恢复 `releaseCursor()` + `focusAt(next, value)`（D-350 的 insertAt 在安卓已聚焦只写 cursor 被原生忽略，光标一动不动）；
    * - iOS：不立即用猜测的 `live.current` 算位置，而是先发起失焦边沿、**等 blur 带回的失焦前真实 cursor**
    *   作基准（blur 在 tap 前先到则用已更新的 `live.current`，160ms 兜底；若 blur 晚于兜底但在回焦前到达，
    *   用真实 cursor 重锚定并从 blur 到达时刻重排回焦，D-346），回焦那一批同发
@@ -99,6 +98,12 @@ export interface Caret {
   blur: (cursor?: number) => void
   /** 当前可用的插入位置 */
   position: (len: number) => number
+  /**
+   * D-351：彻底脱离程序聚焦态（进入符号面板停靠态 / 用户直接原生聚焦时用）。
+   * 取消所有未完成的回焦、兜底、20ms deliver、400ms 撤光标与 quiet 定时器并清空微调会话，
+   * 落到失焦态且撤掉 `cursor/selection`——**绝不留下任何能稍后把键盘弹回来的定时器**。
+   */
+  detach: (pos?: number) => void
 }
 
 /** D-346：按方向序列从基准位逐步夹取（边界处无效按键不累计，回焦前重锚定也按同一序列重放） */
@@ -125,6 +130,11 @@ export function useCaret(): Caret {
 
   /** 「用过即撤」定时器（D-225） */
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-351：insertAt 内 20ms deliver 定时器也纳入登记（旧版未登记，迟到 blur 时会互踩） */
+  const insertDeliverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-351：focusAt（20ms 边沿回焦）与 refocus（90ms）定时器登记（此前未登记，detach 清不到 ⇒ 开面板后幽灵回焦弹键盘） */
+  const focusEdgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-350：插符号回焦抑制 reveal 标记与定时器 */
   const [quietFocus, setQuietFocus] = useState(false)
   const quietTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -167,6 +177,13 @@ export function useCaret(): Caret {
       setBlurEdge(false)
     }
   }, [])
+
+  const clearInsertDeliverTimer = () => {
+    if (insertDeliverTimerRef.current) {
+      clearTimeout(insertDeliverTimerRef.current)
+      insertDeliverTimerRef.current = null
+    }
+  }
 
   const applyShot = useCallback((pos: number, len?: number, quiet = false) => {
     let p = Math.round(pos)
@@ -236,6 +253,11 @@ export function useCaret(): Caret {
 
   /** D-225 原路径（插入符号 / OCR 回填 / 安卓微调）：无任何 blurEdge 分支 */
   const focusAt = useCallback((pos: number, value?: string) => {
+    clearInsertDeliverTimer()
+    if (focusEdgeTimerRef.current) {
+      clearTimeout(focusEdgeTimerRef.current)
+      focusEdgeTimerRef.current = null
+    }
     clearBlurEdge()
     const p = Math.max(0, Math.round(pos))
     live.current = p
@@ -248,7 +270,8 @@ export function useCaret(): Caret {
     if (focusedRef.current) {
       setFocused(false)
       focusedRef.current = false
-      setTimeout(() => {
+      focusEdgeTimerRef.current = setTimeout(() => {
+        focusEdgeTimerRef.current = null
         setFocused(true)
         focusedRef.current = true
       }, 20)
@@ -267,6 +290,7 @@ export function useCaret(): Caret {
 
   /** D-350：插符号定位（平台分支只在本 hook 内，组件与页面零平台判断） */
   const insertAt = useCallback((pos: number, value: string) => {
+    clearInsertDeliverTimer()
     clearBlurEdge()
     const len = value.length
     const p = Math.max(0, Math.min(len, Math.round(pos)))
@@ -325,7 +349,10 @@ export function useCaret(): Caret {
     if (focusedRef.current) {
       setFocused(false)
       focusedRef.current = false
-      setTimeout(deliver, 20)
+      insertDeliverTimerRef.current = setTimeout(() => {
+        insertDeliverTimerRef.current = null
+        deliver()
+      }, 20)
     } else {
       deliver()
     }
@@ -385,8 +412,11 @@ export function useCaret(): Caret {
       const pos = p0 < 0 ? len : Math.min(p0, len)
       const next = Math.max(0, Math.min(len, pos + dir))
       if (next === pos) return
-      // D-350（治 BUG-03）：安卓微调改走 insertAt —— 已聚焦不再经 focusAt 的 false→true 边沿，键盘不收放
-      insertAt(next, value)
+      // D-351（思傅 12-28 拍板「键盘态恢复可动光标」）：安卓原生已聚焦只写 cursor 会被忽略
+      // （D-350 的 insertAt 导致「键盘不闪但光标一动不动」），键盘展开态恢复 D-241 `focusAt`
+      // 聚焦边沿保证光标真移动；零键盘动作的 ← → 由符号面板停靠态 `nudgeInPanel` 提供。
+      releaseCursor()
+      focusAt(next, value)
       return
     }
 
@@ -439,13 +469,18 @@ export function useCaret(): Caret {
       live.current = nudgeTargetRef.current
       scheduleNudgeRefocus()
     }, NUDGE_BLUR_WAIT_MS)
-  }, [clearBlurEdge, insertAt, scheduleNudgeRefocus])
+  }, [clearBlurEdge, focusAt, scheduleNudgeRefocus])
 
   const refocus = useCallback(() => {
     clearBlurEdge()
+    if (refocusTimerRef.current) {
+      clearTimeout(refocusTimerRef.current)
+      refocusTimerRef.current = null
+    }
     setFocused(false)
     focusedRef.current = false
-    setTimeout(() => {
+    refocusTimerRef.current = setTimeout(() => {
+      refocusTimerRef.current = null
       setFocused(true)
       focusedRef.current = true
     }, 90)
@@ -504,11 +539,52 @@ export function useCaret(): Caret {
     return Math.min(p, len)
   }, [])
 
-  useEffect(() => () => {
-    if (releaseTimerRef.current) clearTimeout(releaseTimerRef.current)
-    if (quietTimerRef.current) clearTimeout(quietTimerRef.current)
+  const clearAllTimers = useCallback(() => {
+    if (releaseTimerRef.current) {
+      clearTimeout(releaseTimerRef.current)
+      releaseTimerRef.current = null
+    }
+    if (quietTimerRef.current) {
+      clearTimeout(quietTimerRef.current)
+      quietTimerRef.current = null
+    }
+    clearInsertDeliverTimer()
     clearNudgeTimers()
+    if (focusEdgeTimerRef.current) {
+      clearTimeout(focusEdgeTimerRef.current)
+      focusEdgeTimerRef.current = null
+    }
+    if (refocusTimerRef.current) {
+      clearTimeout(refocusTimerRef.current)
+      refocusTimerRef.current = null
+    }
   }, [])
+
+  const detach = useCallback((pos?: number) => {
+    clearAllTimers()
+    nudgeSessionRef.current = false
+    nudgeBaseReadyRef.current = false
+    nudgeBaseFromBlurRef.current = false
+    nudgeDirsRef.current = []
+    nudgeGraceUntilRef.current = 0
+    blurEdgeRef.current = false
+    nudgeSelRef.current = -1
+    shotRef.current = -1
+    focusedRef.current = false
+    if (typeof pos === 'number' && Number.isFinite(pos) && pos >= 0) {
+      live.current = Math.round(pos)
+    }
+    setBlurEdge(false)
+    setNudgeSel(-1)
+    setShot(-1)
+    setFocused(false)
+    setQuietFocus(false)
+  }, [clearAllTimers])
+
+  useEffect(() => () => {
+    clearAllTimers()
+    nudgeSessionRef.current = false
+  }, [clearAllTimers])
 
   return {
     cursor: shot,
@@ -525,5 +601,6 @@ export function useCaret(): Caret {
     refocus,
     blur,
     position,
+    detach,
   }
 }

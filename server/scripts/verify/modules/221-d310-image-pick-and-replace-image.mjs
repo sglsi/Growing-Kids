@@ -251,8 +251,9 @@ m.test('B1 旧门禁同步：M220/M145/M143/M152/M51/M55/M98/M120/M197/M18/M118/
       `${label} 须同步 D-310 并指向 image-pick / replace-image`)
   }
   c.ok(mod('18-frontend-gates.mjs').includes('D-310'), 'M18 修复（downloadFile header）须登记 D-310')
-  c.ok(mod('118-save-keeps-unanchored-figures.mjs').includes('onInsert') &&
-    /<MathSymbolBar\\b/.test(mod('118-save-keeps-unanchored-figures.mjs')), 'M118 A5 须按带属性实例匹配 MathSymbolBar')
+  c.ok(mod('118-save-keeps-unanchored-figures.mjs').includes('qSymbolDock') &&
+    mod('118-save-keeps-unanchored-figures.mjs').includes('showConfirmBar'),
+    'M118 A5 须检查两分支题干 qSymbolDock 符号能力接线（D-351）')
   const m52 = mod('52-library-folders-and-preview.mjs')
   c.ok(m52.includes('D-156') && m52.includes('folder-tree'), 'M52 A2/A7 须按 D-156 物理删除与 D-274 共享 lib 断言')
   c.ok(mod('53-recognize-seq-crop.mjs').includes('FramedInput'), 'M53 A13 须按 D-307 FramedInput 断言')

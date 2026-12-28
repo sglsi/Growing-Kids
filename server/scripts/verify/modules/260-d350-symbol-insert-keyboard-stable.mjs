@@ -285,19 +285,22 @@ m.test('A4 iOS insertAt：回焦批同发 cursor + nudgeSel + focus:true，400ms
   }
 })
 
-m.test('A5 安卓已聚焦 ← → nudge（BUG-03）：全程 focus:true 无 false 边沿、位置逐格准确', async (c) => {
+m.test('A5 安卓键盘态 ← → nudge（D-351 拍板恢复 focusAt 真动光标；零键盘微调在面板态）：cursor 逐格变且回焦', async (c) => {
   const h = createCaretHarness('android')
   try {
     h.out().focusAt(5, TEXT)
     h.advance(400)
-    for (const dir of [1, 1, -1, 1]) {
-      h.out().nudge(dir, TEXT)
-      for (const step of [5, 15, 10]) {
-        h.advance(step)
-        c.eq(h.out().focus, true, '安卓微调连点推进中 focus 不允许变 false（BUG-03）')
-      }
-      c.eq(h.out().nudgeSel, -1, '安卓 nudge 仍不得下发 selection')
-    }
+    // 位置 5 → 右移到 6 → 再右移到 7：安卓已聚焦只写 cursor 原生忽略（D-350 一动不动根因），恢复 focusAt 边沿
+    h.out().nudge(1, TEXT)
+    c.eq(h.out().cursor, 6, '安卓键盘态点 → 后 cursor 必须立即变为 6（不再被 insertAt 同值忽略）')
+    h.advance(30)
+    c.eq(h.out().focus, true, '安卓键盘态 nudge 边沿后必须回到 focus:true（键盘态允许一次聚焦回弹）')
+    h.advance(400)
+    c.eq(h.out().cursor, -1, 'cursor 400ms 后须撤为 -1（D-225）')
+    h.out().nudge(1, TEXT)
+    c.eq(h.out().cursor, 7, '连续第二次 → 须落到 7')
+    c.eq(h.out().nudgeSel, -1, '安卓 nudge 仍不得下发 selection')
+    c.eq(h.out().blurEdge, false, '安卓 nudge 不得走 iOS 的 blurEdge 通道')
   } finally {
     h.cleanup()
   }
@@ -382,22 +385,13 @@ m.test('C2 Textarea 壳：blur 延迟清键盘高、quietFocus 跳过 reveal、�
   c.ok(!/IS_IOS|PLATFORM|platform\s*===/.test(ta), 'ui/textarea 不许出现平台分支（D-226）')
 })
 
-m.test('C3 五处输入框与 AnswerSolutionEditor 全接线（holdKeyboard / quietFocus / keepSelector）', (c) => {
-  const detail = bare('src/pages/detail/index.tsx')
-  const memory = bare('src/pages/memory/edit.tsx')
+m.test('C3 AnswerSolutionEditor 改接 D-351 symbolDock 桥接（页内不再渲染 MathSymbolBar）', (c) => {
   const sol = bare('src/components/answer-solution-editor.tsx')
-  const count = (s, sub) => s.split(sub).length - 1
-  c.eq(count(detail, 'quietFocus={qCaret.quietFocus}'), 2, '详情页题干 2 处须接 quietFocus')
-  c.eq(count(detail, 'holdKeyboard={qSymOpen}'), 2, '详情页题干 2 处须接 holdKeyboard={qSymOpen}')
-  c.eq(count(detail, "keepSelector: '#question-sym-bar'"), 2, '详情页题干 2 处 revealBox 须带符号栏 keepSelector')
-  c.eq(count(detail, 'quietFocus={aCaret.quietFocus}'), 2, '详情页答案 2 处须接 quietFocus')
-  c.eq(count(detail, 'holdKeyboard={aSymOpen}'), 2, '详情页答案 2 处须接 holdKeyboard={aSymOpen}')
-  c.eq(count(detail, "keepSelector: '#answer-sym-bar'"), 2, '详情页答案 2 处 revealBox 须带符号栏 keepSelector')
-  c.ok(memory.includes('holdKeyboard={contentSymOpen}') && memory.includes('quietFocus={contentCaret.quietFocus}') && memory.includes("keepSelector: '#memory-sym-bar'"), '记忆页内容框三件套须齐')
-  c.ok(sol.includes('id="answer-sym-bar"') && sol.includes('onOpenChange={onSymbolOpenChange}'), 'AnswerSolutionEditor 内符号栏须给 id 与展开回调')
-  c.ok(sol.includes('holdKeyboard={holdKeyboard}') && sol.includes('quietFocus={quietFocus}'), 'AnswerSolutionEditor 须把 holdKeyboard/quietFocus 透传给 Textarea')
   const bar = bare('src/components/math-symbol-bar.tsx')
-  c.ok(bar.includes('onOpenChange?.(next)') && bar.includes('<View id={id} className="mb-2">'), '符号栏须上报展开状态并挂根 id')
+  c.ok(!sol.includes('<MathSymbolBar'), 'AnswerSolutionEditor 内不再放文档流 MathSymbolBar（D-351 单一符号入口）')
+  c.ok(sol.includes('showConfirmBar={symbolDock ? symbolDock.showConfirmBar : true}'), 'AnswerSolutionEditor 须透传 symbolDock.showConfirmBar')
+  c.ok(sol.includes('symbolDock?.onDockBlur(c)') && sol.includes('symbolDock?.onDockFocus(e)'), 'AnswerSolutionEditor 须把 onBlur/onFocus 桥接给 symbolDock')
+  c.ok(bar.includes('export function SymbolGridContent(') && bar.includes('onOpenChange?.(next)'), 'SymbolGridContent 具名导出与旧 MathSymbolBar 兼容保留')
 })
 
 export default m

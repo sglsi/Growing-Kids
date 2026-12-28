@@ -80,6 +80,12 @@ export interface KeyboardAvoid {
    * 前者是 `reveal` 算出 0（kb 当 0 用），后者是滚到内容末尾再也滚不动。
    */
   reportKeyboardHeight: (height: number) => void
+  /**
+   * D-351：底部「非键盘但占同样底部空间」的面板高度（如停靠符号面板高度）。
+   * 与真实键盘高取 `max` 计算 `bottomPadding` ⇒ 从键盘切到面板（或切回）时
+   * 底部留白与 `maxScroll` 保持不变，文本框不被原生钳回去、不上下跳。
+   */
+  reportBottomOverlay: (height: number) => void
   /** 主动把 ScrollView 滚到指定位置（删除列表项后原位补偿用） */
   scrollTo: (top: number) => void
 }
@@ -135,6 +141,8 @@ interface KeyboardChange {
 export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   const [scrollTop, setScrollTop] = useState(0)
   const [keyboardHeight, setKeyboardHeight] = useState(0)
+  /** D-351：停靠面板等底部占位高度（与 keyboardHeight 取 max 决定留白） */
+  const [bottomOverlay, setBottomOverlay] = useState(0)
   /** 用户/我们最后一次已知的滚动位置（受控值不一定等于真实值，以事件为准） */
   const scrollTopRef = useRef(0)
   const kbRef = useRef(0)
@@ -310,9 +318,10 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    * 代价只是滚到底时多出一片空白（只在键盘弹起期间），比「框被键盘盖住」可接受得多。
    */
   const bottomPadding = (() => {
-    if (keyboardHeight <= 0) return basePadding
+    const occupied = Math.max(keyboardHeight, bottomOverlay)
+    if (occupied <= 0) return basePadding
     const winH = baseWinRef.current
-    return winH > 0 ? Math.max(basePadding + keyboardHeight, winH) : basePadding + keyboardHeight
+    return winH > 0 ? Math.max(basePadding + occupied, winH) : basePadding + occupied
   })()
 
   /**
@@ -321,6 +330,11 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    * 现在框高只由内容决定，塞不下靠 `reveal` 滚 —— iOS 与安卓同一条路。
    */
 
+  const reportBottomOverlay = useCallback((height: number) => {
+    const v = Math.max(0, Math.round(Number(height) || 0))
+    setBottomOverlay((prev) => (prev === v ? prev : v))
+  }, [])
+
   return {
     scrollTop,
     onScroll,
@@ -328,6 +342,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     bottomPadding,
     reveal,
     reportKeyboardHeight,
+    reportBottomOverlay,
     scrollTo,
   }
 }

@@ -8,9 +8,9 @@ import {
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
-import MathSymbolBar from '@/components/math-symbol-bar'
+import SymbolDockLayer from '@/components/symbol-dock'
 import { useCaret } from '@/utils/use-caret'
-import { useSymbolInsert, useCaretNudge } from '@/lib/use-symbol-insert'
+import { useSymbolDock } from '@/lib/use-symbol-dock'
 import { Label } from '@/components/ui/label'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 import { hideLoadingSafe } from '@/lib/loading'
@@ -189,23 +189,6 @@ export default function MemoryEditPage() {
    */
   /** 内容框的光标庇护所（D-225）：与详情页同一套（`utils/use-caret`） */
   const contentCaret = useCaret()
-  /**
-   * 数学符号插入（D-225）：与详情页**同一个模块**。
-   *
-   * 思傅 2026-12-06：「记忆页面中的文本框输入功能需**完全使用**题目详情页面中的相关功能」。
-   * 原来记忆页没有符号输入，是两套能力；现在两页共用 `lib/use-symbol-insert`，
-   * 行为（插入位置 / 插完是否聚焦 / 光标落点）完全一致。
-   */
-  const insertContentSymbol = useSymbolInsert({
-    caret: contentCaret,
-    read: () => contentRef.current,
-    write: (next) => {
-      contentRef.current = next
-      setContent(next)
-    },
-  })
-  /** D-241（方案 2）：记忆页内容框的 ← → 光标微调，与详情页同一个 hook */
-  const nudgeContentCaret = useCaretNudge({ caret: contentCaret, read: () => contentRef.current })
   const isEdit = false as never
   // 兼容旧代码（下方 hooks 不要使用 isEdit）
   void isEdit
@@ -217,8 +200,6 @@ export default function MemoryEditPage() {
   // ---------- 表单状态 ----------
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
-  // D-350：符号面板展开期间给内容框开官方 hold-keyboard（点符号按钮键盘不收）
-  const [contentSymOpen, setContentSymOpen] = useState(false)
   /**
    * 输入中的实时文本（思傅 2026-10-31 第十轮，见 工程教训录 L29）
    *
@@ -227,6 +208,16 @@ export default function MemoryEditPage() {
    * 它就按 value 重建文本、光标落末尾。实时文本放 ref，失焦/保存时再同步。
    */
   const contentRef = useRef('')
+  /** D-351：数学符号与系统键盘交替停靠（与详情页同一套 useSymbolDock） */
+  const contentSymbolDock = useSymbolDock({
+    caret: contentCaret,
+    read: () => contentRef.current,
+    write: (next) => {
+      contentRef.current = next
+      setContent(next)
+    },
+    kb,
+  })
   // 思傅 2026-11-17：分类/学科界面整体移除。新建固定 category='life'、不写 subject_id；
   // 编辑时不传 category 字段（保留服务端原值），避免历史分类被偷偷改成 life。
   const [mood, setMood] = useState<MemoryMood | ''>('')
@@ -757,6 +748,7 @@ export default function MemoryEditPage() {
      * 滑动手势会落回原生 textarea，iOS 随 blur 收键盘 —— 同组件、不同状态的直接来源。
      * `enhanced` / `scrollAnchoring` 由 KeyboardScrollView 统一提供，页面⛔ 不再另传。
      */
+    <>
     <KeyboardScrollView kb={kb} className={`h-full bg-background ${fontClass}`}>
       {/* 时间 + 分类 + 心情 */}
       <View className="px-4 pt-4">
@@ -857,42 +849,26 @@ export default function MemoryEditPage() {
           ⚠️ `autoHeight` 时 `height` 不生效，只能给 `minHeight`（组件会把同一个值写给内层）。
           ⛔ 不要再改成固定高度（门禁 M159 会扫所有调用点）。
         */}
-        {/*
-          🔴 D-225：页内符号栏放在**框的上方**（与详情页同位置、同一组件、同一份数据）。
-
-          为什么不是「和键盘切换的面板」：思傅 2026-12-06 已判定那套等于白设计 ——
-          系统键盘由微信绘制，我们无法把自己的视图放进同一个容器，两者只能互相覆盖。
-          符号栏留在页面里，点击它只是普通页面点击，且和框一起被顶到键盘上方，随时可见。
-        */}
-        <MathSymbolBar id="memory-sym-bar" onInsert={insertContentSymbol} onMoveCaret={nudgeContentCaret} onOpenChange={setContentSymOpen} />
+        {/* D-351：页内旧符号栏已移除，符号入口移到键盘正上方的固定栏；展开面板时占键盘层 */}
         <View id="memory-content-box">
         <Textarea
           autoHeight
           value={content}
           placeholder="写下今天的小发现 / 心得 / 感悟"
           maxlength={2000}
-          /**
-           * 光标三件套 + 键盘避让（D-225）：与详情页题干框**逐字同款**。
-           *
-           * - `cursor` / `focus`：程序化插入后由 `useCaret.focusAt()` 同批下发一次，
-           *   `CARET_RELEASE_MS` 后自动撤掉 ⇒ 用户手指点击永远走原生定位。
-           * - `select-*`、`focus:false` 一概不用（D-218）。
-           * ⛔ 页面不要再自己调 `kb.reveal` —— 会滚两下。
-           */
           cursor={contentCaret.cursor}
           focus={contentCaret.focus}
           blurEdge={contentCaret.blurEdge} nudgeSel={contentCaret.nudgeSel}
-          holdKeyboard={contentSymOpen}
-          quietFocus={contentCaret.quietFocus}
-          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight, keepSelector: '#memory-sym-bar' }}
+          showConfirmBar={contentSymbolDock.textareaBridge.showConfirmBar}
+          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => {
             setContent(e.detail.value)
             contentRef.current = e.detail.value
             contentCaret.track(e.detail.cursor, e.detail.value)
           }}
-          onBlur={(e) => contentCaret.blur((e.detail as { cursor?: number } | undefined)?.cursor)}
-          onFocus={(e) => contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor)}
+          onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; contentCaret.blur(c); contentSymbolDock.textareaBridge.onDockBlur(c) }}
+          onFocus={(e) => { contentSymbolDock.textareaBridge.onDockFocus(e); contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor) }}
           className="bg-muted rounded-xl p-3 text-sm"
           style={{ minHeight: 160 }}
         />
@@ -1002,6 +978,8 @@ export default function MemoryEditPage() {
         </Button>
       </View>
     </KeyboardScrollView>
+    <SymbolDockLayer dock={contentSymbolDock} />
+    </>
   )
 }
 

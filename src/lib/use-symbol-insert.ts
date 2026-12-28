@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 import type { Caret } from '@/utils/use-caret'
+import { parseSymbolSnippet } from '@/utils/symbol-dock-core'
 
 /**
  * 数学符号插入的**唯一实现**（D-225 共用模块；**D-350 改为不主动收键盘**）。
@@ -47,14 +48,7 @@ export const SYMBOL_INSERT_DELAY_MS = 60
  * 改用 U+0001（SOH 控制字符）：用户键盘打不出来、不会与任何数学符号冲突；
  * 同时换成全局替换，多个停留位都清掉、光标落在第一个。
  */
-export const CURSOR_MARK = '\u0001'
-
-/** 把模板片段拆成「真正插入的纯文本」+「光标相对落点」；无标记时落在末尾 */
-export function parseSymbolSnippet(snippet: string): { plain: string; caretOffset: number } {
-  const marker = snippet.indexOf(CURSOR_MARK)
-  const plain = snippet.split(CURSOR_MARK).join('')
-  return { plain, caretOffset: marker >= 0 ? marker : plain.length }
-}
+export { CURSOR_MARK, parseSymbolSnippet } from '@/utils/symbol-dock-core'
 
 export interface SymbolInsertOptions {
   /** 光标庇护所（`useCaret()`） */

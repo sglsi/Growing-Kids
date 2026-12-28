@@ -195,12 +195,19 @@ m.test('D3 滚动容器：留白必须写在内容容器，⛔ 不许写到 Scro
     '内容高度变化时不得抢走用户当前滚动位置')
 })
 
-m.test('D4 符号输入：仍是共用模块，不收键盘、插入后定位光标', (c) => {
-  c.ok(fs.existsSync(path.join(ROOT, INSERT)), '符号插入必须仍是共用模块（详情页与记忆页同一份）')
+m.test('D4 符号输入：D-351 共用 useSymbolDock 交替停靠，面板内连插零键盘动作', (c) => {
+  c.ok(fs.existsSync(path.join(ROOT, INSERT)), '旧符号插入兼容模块保留（answer-editor 等旧调用方仍在用）')
   const insert = stripComments(read(INSERT))
-  c.ok(!/hideKeyboard/.test(insert), 'D-350：插符号连点场景 ⛔ 不得调 hideKeyboard（软键盘隐藏再显示打断连续输入并引发跳动）')
-  c.ok(/caret\.insertAt\(/.test(insert), 'D-350：插入后必须走共享 `caret.insertAt` 定位（安卓已聚焦不走 false 边沿；iOS 同批 cursor+selection+focus）')
-  c.ok(fs.existsSync(path.join(ROOT, DOCK)) === false, '⛔ 「与键盘切换」的面板文件必须保持删除（等于白设计）')
+  c.ok(!/hideKeyboard/.test(insert), '插符号连点场景 ⛔ 不得调 hideKeyboard')
+  const dockLib = 'src/lib/use-symbol-dock.ts'
+  c.ok(fs.existsSync(path.join(ROOT, dockLib)), 'D-351 共用停靠模块 use-symbol-dock.ts 必须存在（详情页与记忆页同一份）')
+  const dockSrc = stripComments(read(dockLib))
+  const insBody = dockSrc.slice(dockSrc.indexOf('const insertSymbol = useCallback'), dockSrc.indexOf('const nudgeInPanel'))
+  c.ok(!/hideKeyboard|focusAt|insertAt|setTimeout/.test(insBody), 'D-351 面板态 insertSymbol 不得收键盘、重聚焦或设回焦定时器')
+  for (const f of [DETAIL, MEMORY]) {
+    c.ok(stripComments(read(f)).includes('useSymbolDock'), `${f} 必须接入共用 useSymbolDock`)
+  }
+  c.ok(fs.existsSync(path.join(ROOT, DOCK)) === false, '⛔ D-223 旧双入口 math-symbol-dock.tsx 必须保持删除（现行 SymbolDockLayer 为 D-351 思傅拍板方案）')
   c.ok(/CARET_RELEASE_MS/.test(read(CARET)), '`cursor` 必须「用过即撤」（否则下一次点击被旧值顶掉）')
 })
 

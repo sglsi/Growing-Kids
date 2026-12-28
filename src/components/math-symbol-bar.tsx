@@ -179,12 +179,19 @@ interface Props {
   onOpenChange?: (open: boolean) => void
 }
 
-export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onTogglePreview, id, onOpenChange }: Props) {
-  const [open, setOpen] = useState(false)
+/**
+ * 符号页签 + 网格的**唯一渲染实现**（D-351 抽成具名导出，供旧页内 MathSymbolBar 与
+ * 底部停靠 SymbolDock 共用，⛔ 不许再抄第二份页签/网格/「我常用」逻辑）。
+ *
+ * 「我常用」去重（D-351）：`rankSymbolUsage` 已按 label 去重；此处 `key` 与 label 一一对应。
+ */
+export function SymbolGridContent({ onInsertChip, gridHeight = 108 }: {
+  onInsertChip: (chip: Chip) => void
+  gridHeight?: number | string
+}) {
   /**
    * 页签用「标签」而不是下标定位（P-063 P3）。
-   * 用下标的话，中途插了几个符号让「我常用」突然出现，当前页会整体往后错一位，
-   * 面板内容当场换页——用户只看到「我点的符号，插进去的是别的」。
+   * 用下标的话，中途插了几个符号让「我常用」突然出现，当前页会整体往后错一位。
    */
   const [pageKey, setPageKey] = useState('常用符号')
   const [usage, setUsage] = useState<SymbolUseRecord[]>(() => readSymbolUsage())
@@ -192,9 +199,8 @@ export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onToggle
   /** 插过 1 个不同符号就置顶「我常用」（D-172）；一个都没插过时页签与顺序完全同旧版 */
   const fav = rankSymbolUsage(usage)
   /**
-   * D-240：历史频次记录里存的是**当时的 insert 字符串**。老用户本地可能还留着
-   * 用 `|` 当光标标记的旧模板（分数/绝对值/幂）——直接照抄会插出错的竖线。
-   * 频次排序照旧，但 insert 一律取当前符号表的最新值（按 label 对齐）。
+   * D-240：历史频次记录里存的是当时的 insert 字符串。老用户本地可能留着旧光标标记，
+   * 插入内容一律按 label 取当前符号表的最新值；label 本身已由 normalizeSymbolUsage 去重。
    */
   const latestInsert = new Map(SYMBOL_PAGES.flatMap((g) => g.chips).map((c) => [c.label, c.insert]))
   const pages: Group[] = fav.length
@@ -205,14 +211,73 @@ export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onToggle
     : SYMBOL_PAGES
   const active = pages.find((g) => g.label === pageKey) || pages[0]
 
-  /** 插入 + 记一次频次（先插入：光标庇护所的时序不能被打断） */
+  /** 插入 + 记一次频次（先插入：位置更新先发生，再刷新频次） */
   const handleInsert = (c: Chip) => {
-    onInsert(c.insert)
+    onInsertChip(c)
     setUsage(recordSymbolUse(c.label, c.insert))
   }
 
   const chip = 'flex-shrink-0 px-[10px] h-8 rounded-lg border border-border bg-white flex items-center justify-center'
   const tab = 'flex-shrink-0 px-[10px] h-7 rounded-lg flex items-center justify-center'
+
+  return (
+    <>
+      <ScrollView scrollX className="w-full whitespace-nowrap">
+        <View className="flex flex-row gap-[6px] mb-2">
+          {pages.map((g) => {
+            const on = g.label === active.label
+            return (
+              <View
+                key={g.label}
+                className={tab}
+                style={{
+                  backgroundColor: on ? BRAND : '#fff',
+                  borderWidth: 1,
+                  borderStyle: 'solid',
+                  borderColor: on ? BRAND : '#e5e0d8',
+                }}
+                onClick={() => setPageKey(g.label)}
+              >
+                <Text className="block text-xs" style={{ color: on ? BRAND_FOREGROUND : '#8a7f72' }}>
+                  {g.label}
+                </Text>
+              </View>
+            )
+          })}
+        </View>
+      </ScrollView>
+
+      {active.wrap ? (
+        <ScrollView scrollY style={{ height: gridHeight }} className="w-full">
+          <View className="flex flex-row flex-wrap gap-[6px]">
+            {active.chips.map((c) => (
+              <View
+                key={c.label}
+                className="px-[10px] h-8 rounded-lg border border-border bg-white flex items-center justify-center"
+                onClick={() => handleInsert(c)}
+              >
+                <Text className="block text-xs text-foreground">{c.label}</Text>
+              </View>
+            ))}
+          </View>
+        </ScrollView>
+      ) : (
+        <ScrollView scrollX className="w-full whitespace-nowrap">
+          <View className="flex flex-row gap-[6px]">
+            {active.chips.map((c) => (
+              <View key={c.label} className={chip} onClick={() => handleInsert(c)}>
+                <Text className="block text-xs text-foreground">{c.label}</Text>
+              </View>
+            ))}
+          </View>
+        </ScrollView>
+      )}
+    </>
+  )
+}
+
+export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onTogglePreview, id, onOpenChange }: Props) {
+  const [open, setOpen] = useState(false)
   const nudge = 'w-8 h-8 rounded-lg border border-border bg-white flex items-center justify-center'
 
   return (
@@ -274,60 +339,7 @@ export default function MathSymbolBar({ onInsert, onMoveCaret, preview, onToggle
 
       {open && (
         <View className="mt-2 rounded-xl border border-border bg-muted p-2">
-          {/* 页签行：四个组一次只显示一组（思傅 2026-10-23） */}
-          <ScrollView scrollX className="w-full whitespace-nowrap">
-            <View className="flex flex-row gap-[6px] mb-2">
-              {pages.map((g) => {
-                const on = g.label === active.label
-                return (
-                  <View
-                    key={g.label}
-                    className={tab}
-                    style={{
-                      backgroundColor: on ? BRAND : '#fff',
-                      borderWidth: 1,
-                      borderStyle: 'solid',
-                      borderColor: on ? BRAND : '#e5e0d8',
-                    }}
-                    onClick={() => setPageKey(g.label)}
-                  >
-                    <Text className="block text-xs" style={{ color: on ? BRAND_FOREGROUND : '#8a7f72' }}>
-                      {g.label}
-                    </Text>
-                  </View>
-                )
-              })}
-            </View>
-          </ScrollView>
-
-          {/* 当前页内容 */}
-          {active.wrap ? (
-            /* 网格页（四页统一，D-240 起公式模板也走这里）：
-               最多展示三行（3×32px 芯片 + 2×6px 间距 = 108px），超出上下滑动。 */
-            <ScrollView scrollY style={{ height: 108 }} className="w-full">
-              <View className="flex flex-row flex-wrap gap-[6px]">
-                {active.chips.map((c) => (
-                  <View
-                    key={c.label}
-                    className="px-[10px] h-8 rounded-lg border border-border bg-white flex items-center justify-center"
-                    onClick={() => handleInsert(c)}
-                  >
-                    <Text className="block text-xs text-foreground">{c.label}</Text>
-                  </View>
-                ))}
-              </View>
-            </ScrollView>
-          ) : (
-            <ScrollView scrollX className="w-full whitespace-nowrap">
-              <View className="flex flex-row gap-[6px]">
-                {active.chips.map((c) => (
-                  <View key={c.label} className={chip} onClick={() => handleInsert(c)}>
-                    <Text className="block text-xs text-foreground">{c.label}</Text>
-                  </View>
-                ))}
-              </View>
-            </ScrollView>
-          )}
+          <SymbolGridContent onInsertChip={(c) => onInsert(c.insert)} gridHeight={108} />
         </View>
       )}
     </View>

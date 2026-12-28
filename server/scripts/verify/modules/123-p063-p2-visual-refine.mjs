@@ -102,7 +102,7 @@ m.test('A4 ui:check 新增三条视觉护栏，且当前真跑零违规', async 
 
 m.test('A5 不动已锁契约：编辑器/切图/删除语义未被本轮触碰', async (c) => {
   const detail = read('src/pages/detail/index.tsx')
-  c.ok(/MathSymbolBar/.test(detail), '题干编辑器符号栏须仍在（D-164 不回退）')
+  c.ok(/SymbolDockLayer/.test(detail) && /qSymbolDock/.test(detail), '题干编辑器符号能力须仍在（D-164 不回退；D-351 升级为底部交替停靠 SymbolDockLayer）')
   c.ok(/questionRichHtml\('', /.test(detail), '配图区只渲染图、不重复 OCR 文字（D-164）')
   // D-155 的边界是「程序不得自动往题干写 [图N]」，不是「永远不许出现」：
   // 用户点「插入图」由 attachInlineFigure 显式加锚点（D-075），那是用户主动行为，必须保留。

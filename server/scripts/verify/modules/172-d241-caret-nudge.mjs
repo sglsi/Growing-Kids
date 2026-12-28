@@ -70,20 +70,25 @@ m.test('D-241：符号栏 ← → 两端都有，且只在提供回调时显示'
   c.ok(/Math\.max|pos\s*\+\s*direction/.test(bar) === false, '⛔ 符号栏不许自己算位置，只发方向')
 })
 
-m.test('D-241：题干/答案/记忆三处输入框全部接到同一个 hook', async (c) => {
-  const qNudge = /useCaretNudge\(\{ caret: qCaret, read: \(\) => qDraftRef\.current \}\)/.test(detail)
-  const aNudge = /useCaretNudge\(\{ caret: aCaret, read: \(\) => aDraftRef\.current \}\)/.test(detail)
-  const mNudge = /useCaretNudge\(\{ caret: contentCaret, read: \(\) => contentRef\.current \}\)/.test(memory)
-  c.ok(qNudge, '详情页题干未创建 nudgeQuestionCaret')
-  c.ok(aNudge, '详情页答案未创建 nudgeAnswerCaret')
-  c.ok(mNudge, '记忆页内容框未创建 nudgeContentCaret')
-  const questionBars = (detail.match(/<MathSymbolBar id="question-sym-bar" onInsert=\{insertQuestionSymbol\} onMoveCaret=\{nudgeQuestionCaret\} onOpenChange=\{setQSymOpen\} \/>/g) || []).length
-  c.ok(questionBars === 2, `详情页题干两个分支应都接微调键与 D-350 符号栏接线，实得 ${questionBars}`)
-  const answerEditors = (detail.match(/onInsert=\{insertAnswerSymbol\}\s+onMoveCaret=\{nudgeAnswerCaret\}/g) || []).length
-  c.ok(answerEditors === 2, `答案编辑框两个分支应都接微调键，实得 ${answerEditors}`)
-  c.ok(/<MathSymbolBar id="memory-sym-bar" onInsert=\{insertContentSymbol\} onMoveCaret=\{nudgeContentCaret\} onOpenChange=\{setContentSymOpen\} \/>/.test(memory), '记忆页符号栏未接微调键与 D-350 接线')
-  c.ok(/onMoveCaret/.test(solution), '答案合并编辑框未透传 onMoveCaret')
-  c.ok(/<MathSymbolBar id="answer-sym-bar" onInsert=\{onInsert\} onMoveCaret=\{onMoveCaret\} onOpenChange=\{onSymbolOpenChange\} \/>/.test(solution), '答案合并编辑框的符号栏未透传')
+m.test('D-241/D-351：题干/答案/记忆全部接入 useSymbolDock（键盘态 caret.nudge + 面板态零键盘 nudgeInPanel）', async (c) => {
+  const dockHook = bare('src/lib/use-symbol-dock.ts')
+  const dockLayer = bare('src/components/symbol-dock.tsx')
+  c.ok(dockHook.includes('caretRef.current.nudge(dir, readRef.current())'), '键盘态微调 keyboardNudge 须委托 caret.nudge')
+  const panelNudge = dockHook.slice(dockHook.indexOf('const nudgeInPanel = useCallback'), dockHook.indexOf('const keyboardNudge'))
+  c.ok(panelNudge.includes('nudgeDockPos('), '面板态 ← → 须走 nudgeDockPos 纯位置推进')
+  c.ok(!/write\(|onDirty|hideKeyboard|focusAt|insertAt|setTimeout/.test(panelNudge), '⛔ 面板态 nudgeInPanel 不得改文本、标脏、收键盘、聚焦或设定时器')
+
+  c.ok(/qSymbolDock = useSymbolDock\(\{[\s\S]{0,200}caret: qCaret/.test(detail), '详情页题干未创建 qSymbolDock')
+  c.ok(/aSymbolDock = useSymbolDock\(\{[\s\S]{0,200}caret: aCaret/.test(detail), '详情页答案未创建 aSymbolDock')
+  c.ok(/contentSymbolDock = useSymbolDock\(\{[\s\S]{0,200}caret: contentCaret/.test(memory), '记忆页内容框未创建 contentSymbolDock')
+  c.ok((detail.match(/<SymbolDockLayer dock=\{qSymbolDock\} \/>/g) || []).length === 2, '详情页两分支须挂 qSymbolDock 的 SymbolDockLayer')
+  c.ok((detail.match(/symbolDock=\{aSymbolDock\.textareaBridge\}/g) || []).length === 2, '答案合并编辑框两分支须接 aSymbolDock.textareaBridge')
+  c.ok(memory.includes('<SymbolDockLayer dock={contentSymbolDock} />'), '记忆页须挂 contentSymbolDock 的 SymbolDockLayer')
+  c.ok(dockLayer.includes('dock.keyboardNudge(-1)') && dockLayer.includes('dock.keyboardNudge(1)'), '键盘态固定栏须接 keyboardNudge ±1')
+  c.ok(dockLayer.includes('dock.nudgeInPanel(-1)') && dockLayer.includes('dock.nudgeInPanel(1)'), '符号面板须接 nudgeInPanel ±1')
+  for (const f of ['src/lib/use-symbol-dock.ts', 'src/components/symbol-dock.tsx', SOLUTION, DETAIL, MEMORY]) {
+    c.ok(!/IS_IOS|PLATFORM|isIOS/.test(bare(f)), `${f} 出现平台分支（D-226 明令禁止）`)
+  }
 })
 
 export default m
