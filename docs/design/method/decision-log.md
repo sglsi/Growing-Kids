@@ -11970,3 +11970,8 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - 版本核对：`ocr-engine/requirements.txt` 要求 `rapidocr-onnxruntime>=1.4`、`onnxruntime>=1.17`，本机评测 venv 实装 **rapidocr-onnxruntime 1.2.3**（低于下限）、onnxruntime 1.31.0、opencv-python 5.0.0.93（cv2 4.10.0）、模型 `ch_PP-OCRv3_det/rec_infer.onnx`；而生产侧车 `main3.py` 走 PP-OCRv5（paddleocr 体系）。基线 `baseline.json` 生成于 2026-10-28，其 `engine_note` 未记录精确 venv/模型版本。
   - **结论**：`arith-clean` 漏 `÷` 与 `vertical-sum` 竖式退化在**纯引擎原图**即复现，与 Day 1/Day 2 业务代码、图像预处理链路（D-255/258/265/267 等）无关；差异来自本机评测引擎（RapidOCR 1.2.3 / PP-OCRv3）与 10-28 基线生成环境的版本/模型不一致，属**评测环境基线漂移**，非产品识别回归。⛔ 严禁用 `ocr:gt --update-baseline` 掩盖；若要让 `ocr:gt` 重新可作准出门禁，须在匹配 10-28 基线的引擎环境重跑，或经思傅拍板后重建基线（本轮未做）。
 - **诚实边界**：Day 2 本轮只完成 AI 侧可自主项（QA24-BUG-01 修复 + OCR-GT 归因 + 全量回归）。**G2 传首个体验版、CI 三绿（需 push 授权）、E3 真机交叉与云测 Monkey 首跑**均依赖思傅侧 3 个 A 类测试号、脱敏素材、体验版后台切换与放行授权，待回执后推进；当前本地领先 `origin/main` 仍为 D-350/351 的 4 个 commit（未 push），本轮改动同样只本地 commit、不 push。
+
+### D-352 补记（2026-12-29）：思傅放行 push + 远端 CI 三绿实证
+- 思傅「放行 push，先跑 CI 三绿」：D-350/351/352 共 5 个本地 commit（`657d1ef`→`5fb8483`→`f8ed575`→`5ccf2ff`→`c8ffee0`）经 SSH 可靠通道 `git push origin main`（`03f8cc0..c8ffee0`）推送成功，本地与 `origin/main` 对齐（0 领先）。
+- 远端 CI **Run `52335286111` `success`**（commit `c8ffee0`，约 2m）：静态门禁+前端纯函数 1m17s、静态锁（M18+M163–M173）27s、接口契约（M01–M08+M15 自起隔离栈含 D-6 精简子集）1m7s，三作业全绿；仅 Node.js 20 deprecated 提示，无失败/告警阻断。
+- 生产 `dist` 未动；`project.config.json` 的 `urlCheck=true` 未提交改动与执行表 `~$` 锁文件保持不动。持续报告升 **v1.6**（速览/Day 2 章节/Git-CI 台账/阶段门/更新日志同步）。G2 出包（正式 `GK_PRIVACY_CHECK=1` 构建 + `--prepare` + 正式 `release-check` + 首个体验版）、E3 真机交叉与云测 Monkey 仍待思傅侧测试号/素材/真机验收回执。
