@@ -43,6 +43,15 @@ const GROUP_OF: Map<string, ReadonlyArray<string>> = (() => {
 export const MAX_OR_CLAUSES = 60
 /** 默认最多展开的变体数（字段多时会按子句上限自动再收紧） */
 export const DEFAULT_MAX_VARIANTS = 8
+/**
+ * QA24-BUG-01：清理后关键词的最大长度（按 Unicode 码点计）。
+ * 根因：超长关键词（如 5000 字）经「字段 × 变体」展开会把 PostgREST `.or()` 查询串
+ * 撑爆，导致 `GET /api/timeline?keyword=` 返回 500。清理后按码点截断到 200，
+ * 既覆盖用户可能输入的任意正常检索词，又把 or 串长度控制在解析安全范围内。
+ */
+export const MAX_KEYWORD_LENGTH = 200
+/** QA24-BUG-01：单条 `.or()` 过滤串的字符预算（长词 × 多形近字变体 × 多字段时按此收紧变体数） */
+export const MAX_OR_FILTER_CHARS = 6000
 
 /**
  * 清理用户输入的关键词：
@@ -62,6 +71,12 @@ export function sanitizeSearchKeyword(raw: string | undefined | null): string {
     .trim()
   // 只输入标点/% 时清理后全是通配符：若照发 `%` 会匹配全表，按空关键词处理
   if (!cleaned || /^%+$/.test(cleaned)) return ''
+  // QA24-BUG-01：按码点截断，避免代理对/emoji 被从中间劈开；截断后去尾空白并再判一次全通配符
+  const chars = Array.from(cleaned)
+  if (chars.length > MAX_KEYWORD_LENGTH) {
+    const capped = chars.slice(0, MAX_KEYWORD_LENGTH).join('').trim()
+    return !capped || /^%+$/.test(capped) ? '' : capped
+  }
   return cleaned
 }
 
@@ -146,10 +161,20 @@ export function buildKeywordOrFilter(
 ): string | undefined {
   if (!fields.length) return undefined
   const maxClauses = Math.max(1, Math.floor(opts.maxClauses ?? MAX_OR_CLAUSES))
-  const variantCap = Math.min(
+  let variantCap = Math.min(
     Math.max(1, Math.floor(opts.maxVariants ?? DEFAULT_MAX_VARIANTS)),
     Math.max(1, Math.floor(maxClauses / fields.length)),
   )
+  // QA24-BUG-01：即使关键词已截断到 200 字，若同时含大量形近字，10 字段 × 多变体仍可能
+  // 把 or 串撑到 PostgREST 解析上限。按「每变体约 200 字 + 字段前缀」估算并收紧变体数。
+  const baseLen = sanitizeSearchKeyword(raw).length
+  if (baseLen > 0) {
+    // 每条子句 = `${field}.ilike.%${variant}%`，前缀约 field.length + 9 字符
+    const fieldOverhead = fields.reduce((sum, f) => sum + f.length + 9, 0)
+    const perVariantChars = fieldOverhead + fields.length * baseLen
+    const byChars = Math.max(1, Math.floor(MAX_OR_FILTER_CHARS / perVariantChars))
+    variantCap = Math.min(variantCap, byChars)
+  }
   const variants = expandSearchKeywordVariants(raw, variantCap)
   if (!variants.length) return undefined
   const clauses: string[] = []

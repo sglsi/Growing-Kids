@@ -66,6 +66,15 @@ m.test('A1 纯函数：清理空白 / 语法字符安全化 / 空关键词不生
   c.eq(h.buildKeywordOrFilter(['title', 'content->>question'], '   '), undefined, '纯空白关键词返回 undefined')
   c.eq(h.buildKeywordOrFilter(['title'], ',,,'), undefined, '仅语法字符清理后为空也返回 undefined')
   c.eq(h.buildKeywordOrFilter([], '一次函数'), undefined, '无字段返回 undefined')
+  // QA24-BUG-01：超长关键词按码点截断到 MAX_KEYWORD_LENGTH，杜绝 PostgREST or 串撑爆 500
+  c.eq(h.MAX_KEYWORD_LENGTH, 200, '关键词长度上限须为 200')
+  const huge = 'a'.repeat(5000)
+  c.eq(Array.from(h.sanitizeSearchKeyword(huge)).length, 200, '5000 字关键词须截断到 200 码点')
+  c.ok(h.buildKeywordOrFilter(['title'], huge).length <= 200 + 'title.ilike.%'.length + 2, 'or 串须受截断长度约束')
+  const cjk = '一次函数'.repeat(100)
+  c.eq(Array.from(h.sanitizeSearchKeyword(cjk)).length, 200, '中文超长关键词按码点截断，不劈开字符')
+  const emoji = '😀'.repeat(300)
+  c.eq(Array.from(h.sanitizeSearchKeyword(emoji)).length, 200, 'emoji 代理对按码点截断不产生孤立代理')
 })
 
 m.test('A2 形近字变体：一次函数 → 覆盖 —次函数 / －次函数 / -次函数 等 OCR 误识', async (c) => {
@@ -106,6 +115,10 @@ m.test('A3 or 过滤串：字段 × 变体、子句合法、总数封顶、覆�
     'content->>question_label', 'content->>ocr_text', 'content->>raw_ocr_text', 'content->>error_analysis', 'content->>stem',
   ]
   c.ok(h.buildKeywordOrFilter(ten, '一次函数').split(',').length <= 60, '10 字段场景子句数仍 ≤ 60')
+  // 极端：200 字全是形近字（密集变体）× 10 字段，也须受总长度预算约束（QA24-BUG-01）
+  const dense = '一次十0x'.repeat(30)
+  const denseFilter = h.buildKeywordOrFilter(ten, dense)
+  c.ok(denseFilter.length <= 6000, `密集形近字 10 字段 or 串 ${denseFilter.length} 须 ≤ 6000，防撑爆 PostgREST`)
 })
 
 m.test('B1 源接线：timeline / library / memory 三处共用归一化，字段补全', (c) => {

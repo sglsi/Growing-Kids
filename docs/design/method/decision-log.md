@@ -11952,3 +11952,21 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - ② 键盘展开态「← →」按思傅拍板走 `focusAt`（安卓为让光标真移动）或 `caret.nudge`（iOS D-344 会话），**键盘态下连点 ← → 仍可能伴随键盘收放/边沿**；要做到连点微调零键盘动作，用户应点「Ω 数学符号」进入面板态后再用面板内的 ← →。
   - ③ 键盘态固定栏用普通 `View` `position:fixed`（非 `<keyboard-accessory>` 原生附件），在原生 `<textarea>` 聚焦与键盘动画期间其 `bottom` 贴键盘位置的精确度、以及点固定栏按钮引发的短暂原生 blur/回焦闪烁程度，需真机观察。
   - ④ `useSymbolInsert` / `insertAt` / `MathSymbolBar` 默认导出仅为兼容保留（`answer-editor.tsx` 独立模式与旧引用），详情页与记忆页已不再使用。BUG-03（安卓 ← → 键盘闪）在「键盘态 ← →」按拍板恢复边沿后会有边沿，面板态 ← → 零边沿；状态以真机验收为准。
+
+## D-352（2026-12-29）：Day 2 实施——QA24-BUG-01 超长关键词 500 根治（`sanitizeSearchKeyword` 码点截断 + `buildKeywordOrFilter` 长度预算）+ `OCR-GT-D1-DRIFT` 归因定案
+
+- **触发**：思傅「先继续进行 D2 的实施」。按 `GK-QA-24` Day 2 规划，AI 侧可自主推进的两项：① 集中修 `QA24-BUG-01`（Day 1 唯一保留红灯，M253 3/4）；② `OCR-GT-D1-DRIFT` 归因（Day 1 遗留观察项）。G2 传体验版、CI 三绿 push、E3 真机交叉与云测 Monkey 依赖思傅侧测试号/素材/授权，不在本轮擅自执行。
+- **QA24-BUG-01 根因**：`GET /api/timeline?keyword=` 传 5000 字时返回 500。`server/src/shared/search-keyword.ts` 的 `sanitizeSearchKeyword` 无长度上限，`expandSearchKeywordVariants` 对超长词展开后由 `buildKeywordOrFilter` 按「10 字段 × 变体」拼 PostgREST `.or()` 串，把 URL/查询串撑爆解析失败（Day 1 M253 第 3 条 `5000 字` 精确红灯）。
+- **改动（`server/src/shared/search-keyword.ts`，纯函数零依赖）**：
+  - 新增 `MAX_KEYWORD_LENGTH=200`：`sanitizeSearchKeyword` 清理后按 `Array.from` 码点截断到 200（避免劈开代理对/emoji），截断后 `trim()` 并再判一次 `/^%+$/`（全通配符按空关键词）。保留 D-334 形近字展开、语法字符安全化、空词返回 `undefined` 全部既有契约。
+  - 新增 `MAX_OR_FILTER_CHARS=6000`：`buildKeywordOrFilter` 在原 `variantCap = min(maxVariants, maxClauses/fields.length)` 基础上，按真实字段前缀开销 `sum(field.length + 9)` 与 `fields.length * baseLen` 估算每变体字符数，再收紧 `variantCap`，杜绝「200 字密集形近字 × 10 字段 × 多变体」仍撑爆 PostgREST 的边缘场景。短词（如「一次函数」）不受影响。
+- **门禁与负样本**：
+  - M243 A1 补 6 条纯函数断言（`MAX_KEYWORD_LENGTH=200`、5000 字/中文/emoji 截断到 200、or 串长度受约束）；A3 补密集形近字 10 字段 `or 串 ≤ 6000`。
+  - 负样本（内存注入去掉截断块）：M243 A1 精确变红「5000 字关键词须截断到 200 码点｜期望=200 实际=5000」。
+  - **E1 隔离栈全量回归 152/152 PASS**（基线 115 + M251–M259 37，含 M253 4/4 复绿、耗时约 17s），`pnpm build:server` 编译通过；`tsc`/`ui:check`/`method:check` 全过；M243 5/5。
+  - 残留审计：`--audit` 全量 18 模块仅 `blob_objects +6`（基线模块 M05 上传测试的对象存储临时文件，非业务表）；Day 1 口径 M251–M259 单跑仍「非零表=0、存储文件增量=4」，与 Day 1 收口一致，无新增残留。
+- **`OCR-GT-D1-DRIFT` 归因定案（不改 `baseline.json`、不改 OCR 代码）**：
+  - 对照实验：本机 `D:/AI/gk-ocr-env/.venv-py/Scripts/python.exe` 用纯 RapidOCR（**无任何业务图像预处理**）直读 GT 原图 —— `arith-clean` 得 `96  ８ = 12`（`÷` 漏识、`8` 识成全角 `８`，复现 `arith-clean` CER 0.054），而由它退化而来的 `arith-soft`（降对比度）与 `arith-skew`（旋转 3°）反而都正确得 `96 ÷ 8 = 12`；`vertical-sum` 纯引擎也得 `用竖式计算 | 3 7 | 15`（丢 `+` 与 `-----` 行，即 `R-算法-07` 已知缺陷）。
+  - 版本核对：`ocr-engine/requirements.txt` 要求 `rapidocr-onnxruntime>=1.4`、`onnxruntime>=1.17`，本机评测 venv 实装 **rapidocr-onnxruntime 1.2.3**（低于下限）、onnxruntime 1.31.0、opencv-python 5.0.0.93（cv2 4.10.0）、模型 `ch_PP-OCRv3_det/rec_infer.onnx`；而生产侧车 `main3.py` 走 PP-OCRv5（paddleocr 体系）。基线 `baseline.json` 生成于 2026-10-28，其 `engine_note` 未记录精确 venv/模型版本。
+  - **结论**：`arith-clean` 漏 `÷` 与 `vertical-sum` 竖式退化在**纯引擎原图**即复现，与 Day 1/Day 2 业务代码、图像预处理链路（D-255/258/265/267 等）无关；差异来自本机评测引擎（RapidOCR 1.2.3 / PP-OCRv3）与 10-28 基线生成环境的版本/模型不一致，属**评测环境基线漂移**，非产品识别回归。⛔ 严禁用 `ocr:gt --update-baseline` 掩盖；若要让 `ocr:gt` 重新可作准出门禁，须在匹配 10-28 基线的引擎环境重跑，或经思傅拍板后重建基线（本轮未做）。
+- **诚实边界**：Day 2 本轮只完成 AI 侧可自主项（QA24-BUG-01 修复 + OCR-GT 归因 + 全量回归）。**G2 传首个体验版、CI 三绿（需 push 授权）、E3 真机交叉与云测 Monkey 首跑**均依赖思傅侧 3 个 A 类测试号、脱敏素材、体验版后台切换与放行授权，待回执后推进；当前本地领先 `origin/main` 仍为 D-350/351 的 4 个 commit（未 push），本轮改动同样只本地 commit、不 push。
