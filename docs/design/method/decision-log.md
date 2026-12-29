@@ -12316,3 +12316,37 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
     3. **安卓系统键盘中段编辑不再自动滚动**是有意口径变更：用户点击时该行本在视口内，旧比例估算的盲滚反而造成跳屏；若思傅希望中段编辑也强制防遮挡/居中，需要更可靠的锚点（如原生 `cursor` 回调实测坐标），另立决策；
     4. 末尾轻推余量 44px 约一行；平板与 iOS 的系统键盘回车行为本轮未实测（iOS 原无跳屏反馈）；
     5. `revealBoxReveal` 的 360ms 触点居中仍依赖真实手指触点（无触点不盲滚，D-354 既有口径）。
+
+---
+
+## D-360 iOS 点 Ω 仍无面板（固定栏在 tap 前被卸载）+ 安卓系统键盘回车仍跳（改用文本差值判末尾，`lineChange` 不再 `setLockMin`）（2026-12-29）
+
+- **背景（思傅对 D-359 `2026.12.29.7` 的两机复测反馈）**：原话「**iOS下故障依旧；安卓手机上故障也依旧；两个机子的角标均正常**」。角标正常说明包已更新，故障在 D-359 两条修复均未命中真因。
+- **重定位根因**：
+  1. **iOS**：D-359 只把 `setFocused(false)` 延后 300ms，但固定栏可见条件 `accessoryVisible: !open && focused && kb.keyboardHeight > 0` 仍依赖**实时**键盘高。点输入框外按钮时原生 textarea 先失焦 → 系统键盘收起 → `onKeyboardHeightChange(0)` 让 `kb.keyboardHeight` 归 0 → 固定栏在 tap 送达前就被 React 卸载；同时 `accessoryBottom = kb.keyboardHeight` 归 0 还会跳位。延迟 `focused` 根本覆盖不到这条卸载路径。另 iOS 键盘弹起时点击输入框外按钮首次常被系统吞掉（tap 晚于 blur/收键盘）。
+  2. **安卓**：D-359 的「只在光标位于文本末尾防遮挡」仍用入参 `detail.cursor` 判末尾（`p >= curText.length - 1`），而中间编辑时 `bindinput.detail.cursor` **不可信/可能缺失**（`caret-decision.ts` 顶部历史已实证）。中段回车一旦被报成末尾，就用长文本框**底边**（离光标几百 px）算位移 → `scrollBy` 大位移 → 文本框跳、光标甩出可视区。
+  3. **`ui/Textarea` `handleLineChange`**：聚焦期每次回车/自动折行都 `setLockMin((prev) => (prev == null || h > prev ? h : prev))` → 组件重渲染 → Taro setData 改包裹层样式 → 聚焦中的原生 textarea 重新布局（与文件头「打字链路里一次 setState 都没有」自相矛盾），是安卓系统键盘回车跳屏的第二来源。
+- **决策与实现**：
+  - `src/lib/use-symbol-dock.ts`（LF）：
+    - 新增 `const [accessoryHold, setAccessoryHold] = useState(false)`；键盘态普通失焦（`onDockBlur` 非 repositioning/open 分支，`blurEchoGraceUntilRef` 窗口内仍 return）：`focusedRef.current = false` 后 `setAccessoryHold(true)`，`blurHideTimerRef.current = setTimeout(() => { setAccessoryHold(false); if (!focusedRef.current) setFocused(false) }, ACCESSORY_BLUR_HOLD_MS)`。
+    - 返回对象：`accessoryVisible: !open && focused && (kb.keyboardHeight > 0 || accessoryHold)`，`accessoryBottom: kb.keyboardHeight > 0 ? kb.keyboardHeight : lastKbHRef.current`。
+    - `openSymbols` 开头 `if (openRef.current) return`（幂等：touchstart+click 双触发只执行一次）；`openSymbols/onDockFocus/backToKeyboard/closePanel/finishKeyboard` 与 repositioning/open 分支均 `setAccessoryHold(false)`。
+    - 新增 `lastInputTextRef`（上次输入文本基准）：`openSymbols/onDockFocus/backToKeyboard/closePanel` 同步为当前文本；`onDockInputImpl(cursor?, value?)` 重写为**纯文本差值**：`void cursor`（不再参与判断）；`curText` 取实参或 `readRef`；无变化/变短/键盘高 0/程序护栏内/open 直接 return；公共前缀 + 公共后缀得 `editEnd = curText.length - suffix`，`if (editEnd !== curText.length) return`（中间编辑一律不滚）；仅「变长且严格末尾增长」+ `TYPING_GUARD_THROTTLE_MS=180` 节流后，16ms 定时器内量 `activeMeasureSelectorRef` 真实 `rect.bottom`（缺省 `top+height`）→ `computeTypingKeepVisibleDelta` → `scrollBy(dy)`。
+  - `src/components/symbol-dock.tsx`（LF）：键盘态「Ω 数学符号」「完成」两键加 `onTouchStart={dock.openSymbols}` / `onTouchStart={dock.finishKeyboard}`（手指按下即触发，早于 iOS blur/键盘收起/tap 派发），`onClick` 保留兜底；`position:'fixed'` 仍 2 处；零平台串。
+  - `src/components/ui/textarea.tsx`：`handleLineChange` 改为只 `seenHRef.current = h`（不再 `setLockMin`）；`handleFocus` 的 `if (seenHRef.current > 0) setLockMin(seenHRef.current)`、异步量高 `setLockMin((prev) => (prev == null || h > prev ? h : prev))`（只升不降）、`handleBlur` 的 `setLockMin(null)`/`seenHRef.current = 0` 保留。**口径变更**：D-207/D-355 以来「`ui/textarea.tsx` 0 改动」在 D-360 解除，仅此一处按 D-360 改动。
+- **验证（2026-12-29）**：
+  - 新增 **M267**（`267-d360-ios-bar-hold-and-android-enter-diff.mjs`，**4/4**）：
+    - A1 源码契约（`accessoryHold` state、`accessoryVisible`/`accessoryBottom` 新表达式、普通失焦置 hold 且定时器到期同时释放、`openSymbols` 幂等且清 hold、两键 `onTouchStart`+`onClick`、`position:'fixed'` 2 处、文本差值 `lastInputTextRef` + `editEnd !== curText.length` + 变长才滚 + 无 `cursor` 参与 + `rect.bottom`、`handleLineChange` 只 `seenHRef.current = h` 且无 `setLockMin(`）；
+    - B1 iOS（键盘高归 0 后固定栏仍可见、`accessoryBottom` 黏 340、100/250ms 仍在、300ms 后隐藏；blur→键盘 0→80ms 后 `openSymbols` 面板打开、固定栏互斥隐藏、`hideKeyboard` 只 +1、重复调用幂等、500ms 面板保持）；
+    - B2 安卓文本差值（中段插入 `X` 0 滚；中段 `\n` 即使 cursor 谎报末尾 0 滚；文本未变 0 滚；末尾追加 `'Z'` 按 `bottom=470` 推 68；末尾删除不滚；末尾回车按 `bottom=492` 推 90）；
+    - B3 中段替换不滚；回填后聚焦同步基准（无变化 0 滚）；回填后末尾追加按 `bottom=500` 推 98。
+  - 同步断言：M266 B3 改为文本差值口径（中段 `X`/中段 `\n`/文本未变 0 滚，末尾推 68，末尾回车推 90）；M158 C4 改为「`handleLineChange` 只 `seenHRef.current = h`、无 `if (focusRef.current) setLockMin`」；M162 B5 改为「聚焦量高 `setLockMin((prev)=>…)` 只升不降 + `handleLineChange` 无 `setLockMin(`」。
+  - **18 模块 149/149 PASS**（M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262 M263 M264 M265 M266 M267）；`tsc --noEmit --skipLibCheck`、ESLint（含 `ui/textarea.tsx`）、`ui:check`、`method:check`、`preset:check` 全过。
+  - **负样本变异 6/6 全抓出**（`.tmp/neg-d360.mjs`）：`accessoryVisible` 退回只看 `kb.keyboardHeight > 0` → M267 A1/B1 红；`accessoryBottom` 退回 `kb.keyboardHeight` → A1/B1 红；普通失焦立刻 `setFocused(false)` → A1/B1 红；去掉 `onTouchStart={dock.openSymbols}` → A1 红；末尾判定改回 `if ((cursor as number) < curText.length) return` → A1/B2 红；`handleLineChange` 恢复 `setLockMin` 增长 → M267 A1/M158 C/M162 B5 红。
+- **提交、构建与诚实边界**：
+  - 代码与门禁 commit **`9bc471a`**，**未 push**（`origin/main` 仍停在 `874b153`；含 v1.14 文档 commit 本地共 **16 个 commit** 待放行）；开发版 **`2026.12.29.8`** 已上传，包体 **1,602,822 B**，角标 **`12-29 22:51 · 9bc471a`**；`release-check --dev` 14 通过/2 已知警告/0 阻断。后端与生产 `dist` 未改，`project.config.json`、`~$` 锁文件未碰。
+  - **诚实边界（⛔ 未真机验收前不说「已解决」）**：
+    1. iOS 侧改为按下瞬间（`onTouchStart`）触发 + 固定栏粘 300ms；若真机上连按仍偶发失败（例如系统连 touchstart 也不派发），需考虑原生按钮/`cover-view` 或改成「点 Ω 先收键盘再于下一拍打开面板」等其它路径，请反馈是「完全无反应」还是「第一次无反应第二次才出」以便定向；
+    2. 安卓中段编辑不自动滚仍是有意口径（点中行本在视口内，旧比例估算盲滚才是跳屏来源）；如需中段强制居中须更可靠锚点（如原生 cursor 回调坐标）；
+    3. 末尾轻推余量仍 44px≈一行；平板与 iOS 的系统键盘回车行为未实测；
+    4. `ui/textarea.tsx` 本轮按 D-360 改动 `handleLineChange`（只删增长地板分支，受控值/只压包裹层/失焦清空等红线保留），原「0 改动」口径不再沿用。
