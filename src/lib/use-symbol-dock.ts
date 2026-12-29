@@ -11,7 +11,7 @@ import {
   nudgeDockPos,
   DEFAULT_DOCK_PANEL_HEIGHT,
 } from '@/utils/symbol-dock-core'
-import { computeCaretCenterDelta, computeTypingKeepVisibleDelta } from './scroll-reveal'
+import { computeCaretCenterDelta, computeTypingKeepVisibleDelta, estimateCaretLine } from './scroll-reveal'
 import type { KeyboardAvoid } from './use-keyboard-avoid'
 
 /**
@@ -74,6 +74,8 @@ export interface SymbolDockTextareaBridge {
   onDockTap: (e: unknown) => void
   onDockTouchEnd: (e: unknown) => void
   onDockInput: (cursor?: number, value?: string) => void
+  /** D-361：原生 onLineChange 上报（取实测行高 = height / lineCount，供非末尾编辑估算光标行） */
+  onDockLineChange: (e: unknown) => void
 }
 
 /** D-358：面板态高频编辑的实时快照（唯一真相源＝页面草稿 ref，渲染只订阅这份快照） */
@@ -127,7 +129,7 @@ export interface UseSymbolDockOptions {
   onDirty?: () => void
   kb: Pick<
     KeyboardAvoid,
-    'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy'
+    'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy' | 'holdScroll'
   >
 }
 
@@ -197,6 +199,16 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const lastInputTextRef = useRef<string | null>(null)
   /** 本次聚焦框的测量选择器（由 ui/Textarea 调 revealBoxReveal 时传进来的 measureSelector 记录） */
   const activeMeasureSelectorRef = useRef('')
+  /**
+   * D-361：原生 onLineChange 上报的当前行度量（height / lineCount）。
+   * 只用来得到**实测单行高**（自适应不同机型/字体大小/大字模式）；带 12..48px 护栏，
+   * 异常值（被 minHeight 撑住/缺失）不覆盖，保留上一次有效值。
+   */
+  const nativeLineRef = useRef<{ height: number; lineCount: number; lineHeight: number }>({
+    height: 0,
+    lineCount: 0,
+    lineHeight: 0,
+  })
   const idRef = useRef<symbol>(Symbol('symbol-dock'))
 
   const nudgeSupported = useMemo(() => supportsNudgeKeys(), [])
@@ -394,6 +406,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     focusedRef.current = false
     setAccessoryHold(false)
     kbRef.current.cancelReveal?.()
+    // D-361：先锁住当前滚动位 —— 面板打开会替换 ScrollView 子节点，iOS 原生可能把 offset 打回 0
+    kbRef.current.holdScroll?.()
     const cur = readRef.current()
     lastInputTextRef.current = cur
     const start = clampDockPos(caretRef.current.position(cur.length), cur.length)
@@ -473,6 +487,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
   const backToKeyboard = useCallback(() => {
     flushPanelSync()
+    // D-361：面板 ⇄ 原生输入框替换子树前同样锁住滚动位（切回系统键盘时不跳回顶端）
+    kbRef.current.holdScroll?.()
     clearOverlayTimer()
     clearRepositionTimer()
     clearBlurHideTimer()
@@ -681,17 +697,28 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     }
   }, [])
 
+  /** D-361：接收原生 onLineChange，缓存实测单行高（height / lineCount） */
+  const onDockLineChange = useCallback((e: unknown) => {
+    const d = (e as { detail?: { height?: number; lineCount?: number } } | null)?.detail
+    const h = Number(d?.height)
+    const lc = Number(d?.lineCount)
+    if (!(h > 0) || !(lc > 0)) return
+    const lh = h / lc
+    if (!(lh >= 12 && lh <= 48)) return
+    nativeLineRef.current = { height: h, lineCount: lc, lineHeight: lh }
+  }, [])
+
   /**
-   * 打字时防遮挡（越界才轻推，不每字居中；只用可信的盒底锚点，⛔ 不再按字符占比估光标 Y）。
+   * 打字防遮挡（越界才轻推，不每字居中；⛔ 不用 detail.cursor、⛔ 不按字符占比盲估）。
    *
-   * D-360（思傅 2026-12-29 复测：安卓系统键盘按回车仍跳、光标不在可视区）：
-   * D-359 的「光标位于文本末尾」判定仍信了入参 `cursor`（来自 `bindinput.detail.cursor`）。
-   * 本仓历史已实证**中间编辑时 `detail.cursor` 不可信/可能缺失**（见 `caret-decision.ts`）：
-   * 一旦它报成末尾或 undefined，中段回车会被当成末尾，拿输入框**底边**（长框可能离光标几百 px）
-   * 去算位移，一次滚动就把光标行甩出屏幕 —— 这就是「文本框跳、光标不在可视区」。
-   * 现在改成**只看文本差值**：上一次文本→这一次文本，公共前缀后若后缀还有内容，说明编辑点在中间，
-   * 一律不滚；只有新文本严格由旧文本在**末尾增长**而来（`editEnd === curText.length` 且变长）才轻推。
-   * `cursor` 参数保留只为接口兼容，⛔ 不再参与任何滚动判断。
+   * D-360（只处理末尾）：用文本差值判断编辑是否发生在文本末尾（`editEnd === curText.length`），
+   * 只有末尾增长才用**真实盒底**（末行＝光标行）算滚动；中间编辑一律不滚。
+   * D-361 修订（思傅 2026-12-29 复测：安卓系统键盘在正文中下部按回车「越往下越不正常」）：
+   * 中间编辑不再直接放弃（那样光标行落到键盘下也不滚）——
+   *  - 末尾增长：仍用真实盒底（可信锚点，D-360 口径不变）；
+   *  - 非末尾插入：用「`onLineChange` 实测行高 + 内容宽度折行」的 `estimateCaretLine` 估算光标行，
+   *    结果夹在盒底内；拿不到实测行高/宽度时不猜、一像素不滚。
+   * `cursor` 参数保留只为接口兼容，⛔ 不参与任何滚动判断（中间编辑时 `detail.cursor` 不可信/可缺失）。
    */
   const onDockInputImpl = useCallback((cursor?: number, value?: string) => {
     void cursor
@@ -702,7 +729,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     if (Date.now() < programmaticGuardUntilRef.current) return
     if (kbRef.current.keyboardHeight <= 0) return
     if (prevText === null || curText === prevText) return
-    // 只有「变长且增长发生在文本末尾」才可能把光标行推到键盘后面
+    // 只有变长（输入 / 回车）才可能把光标行推到键盘后面；删除只让文本变短
     if (curText.length <= prevText.length) return
     const minLen = Math.min(prevText.length, curText.length)
     let prefix = 0
@@ -713,15 +740,16 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       suffix < curText.length - prefix &&
       prevText.charCodeAt(prevText.length - 1 - suffix) === curText.charCodeAt(curText.length - 1 - suffix)
     ) suffix++
+    // editEnd = 新文本里「刚插入内容之后」的下标（由文本差值得到的编辑后锚点，不用 detail.cursor）
     const editEnd = curText.length - suffix
-    if (editEnd !== curText.length) return
+    const appendAtEnd = editEnd === curText.length
     const now = Date.now()
     if (now - lastTypingRunRef.current < TYPING_GUARD_THROTTLE_MS) return
     lastTypingRunRef.current = now
     const sel = activeMeasureSelectorRef.current
     if (!sel) return
     clearTimer(typingTimerRef)
-    typingTimerRef.current = setTimeout(() => {
+    const run = (retried: boolean) => {
       typingTimerRef.current = null
       if (openRef.current || Date.now() < programmaticGuardUntilRef.current) return
       const kbH = kbRef.current.keyboardHeight
@@ -729,10 +757,27 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       Taro.createSelectorQuery()
         .select(sel)
         .boundingClientRect((r) => {
-          const rect = r as { top?: number; bottom?: number; height?: number } | null
+          const rect = r as { top?: number; bottom?: number; height?: number; width?: number } | null
           if (!rect || typeof rect.top !== 'number' || typeof rect.height !== 'number') return
-          // 光标在文本末尾：所在行贴近盒底，caretY 用量到的真实盒底（量不到 bottom 才退回 top+height）
-          const caretY = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
+          const boxBottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
+          /**
+           * D-361：末尾增长 ⇒ 光标在最后一行，真实盒底是可信锚点（D-360 口径不变）。
+           * 非末尾插入（正文中间/中下部按回车等）⇒ 盒底与光标行无关，改用「实测行高 +
+           * 内容宽度折行」估算光标所在行（estimateCaretLine），并夹在盒底以内；
+           * 拿不到宽度或实测行高时不猜（一像素不滚）；onLineChange 可能晚一拍到达，重试一次。
+           */
+          let caretY = boxBottom
+          if (!appendAtEnd) {
+            const lineH = nativeLineRef.current.lineHeight
+            const width = typeof rect.width === 'number' && rect.width > 0 ? rect.width : 0
+            if (!(lineH > 0) || !(width > 0)) {
+              if (!retried) typingTimerRef.current = setTimeout(() => run(true), 48)
+              return
+            }
+            const est = estimateCaretLine({ text: curText, caret: editEnd, width, lineHeight: lineH })
+            if (!est) return
+            caretY = Math.min(boxBottom, rect.top + (est.line + 1) * lineH)
+          }
           const { winH, windowShrunk } = getWindowMetrics(kbH)
           const dy = computeTypingKeepVisibleDelta({
             caretY,
@@ -745,7 +790,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
           if (dy !== 0) kbRef.current.scrollBy(dy)
         })
         .exec()
-    }, 16)
+    }
+    typingTimerRef.current = setTimeout(() => run(false), 16)
   }, [getWindowMetrics])
 
   const revealBoxReveal = useCallback((
@@ -804,7 +850,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     onDockTap,
     onDockTouchEnd: onDockTap,
     onDockInput: onDockInputImpl,
-  }), [onDockFocus, onDockBlur, onDockTap, onDockInputImpl])
+    onDockLineChange,
+  }), [onDockFocus, onDockBlur, onDockTap, onDockInputImpl, onDockLineChange])
 
   const ctx = formatCursorContext(read(), pos)
 

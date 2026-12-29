@@ -1164,6 +1164,7 @@ export default function DetailPage() {
                     //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                     //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
                     onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                    onLineChange={(e) => qSymbolDock.textareaBridge.onDockLineChange(e)}
                     // 失焦/聚焦补记光标：手指点选位置没有 input 事件，只有 blur/focus 的
                     // detail 带 cursor（否则符号会插到上一次打字的位置，思傅 2026-10-29）
                     // ⚠️ 2026-12-03 实测更正：微信 WebView 的 **focus 事件 detail 只有
@@ -1533,6 +1534,7 @@ export default function DetailPage() {
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
                   onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                  onLineChange={(e) => qSymbolDock.textareaBridge.onDockLineChange(e)}
                   onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; setQContent(qDraftRef.current); qCaret.blur(c); qSymbolDock.textareaBridge.onDockBlur(c) }}
                   onFocus={(e) => { if (!qSymbolDock.textareaBridge.onDockFocus(e)) return; const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
                 />

@@ -6,6 +6,27 @@ import { computeRevealScroll } from './scroll-reveal'
 const WAIT_KEYBOARD_MS = 320
 
 /**
+ * 🔴 D-361：滚动容器选择器 / 滚动位置保持参数。
+ *
+ * 面板开合（`<Textarea>` ⇄ `<DockPanelEditor>` 替换子树）或收键盘时，原生 `scroll-view`
+ * 会把内部 offset 打回 0（D-081/D-289 已记录：受控 ScrollView 在 children 变化时 native scrollTop 归零；
+ * iOS 上收键盘/替换子树后「界面跳到最顶端」即此）。`holdScroll` 在看守窗口内用原生
+ * `scrollOffset()` 闭环校验并把被打回的位置写回来（双帧写，值相同也能触发 roll-top 下发）。
+ */
+export const KB_SCROLL_ID = 'kb-scroll'
+export const KB_SCROLL_SELECTOR = `#${KB_SCROLL_ID}`
+/** 看守窗口时长（覆盖 iOS 键盘收起动画 250~300ms 之后的迟到重置） */
+export const SCROLL_HOLD_WATCH_MS = 700
+/** 校验间隔 */
+export const SCROLL_HOLD_TICK_MS = 80
+/** 双帧写回的间隔（Taro 受控 scrollTop：值相同不下发） */
+export const SCROLL_HOLD_WRITE_GAP_MS = 40
+/** 视为「仍在目标位」的容差 px */
+export const SCROLL_HOLD_TOLERANCE_PX = 2
+/** 最多写回次数（防死循环 / 不与原生钳制抢） */
+export const SCROLL_HOLD_MAX_WRITES = 6
+
+/**
  * 键盘避让（2026-11-02 思傅反馈：题目详情页「答案与解题过程」在最下端，
  * 手机弹出输入法后文本框被盖住，看不清也改不了）。
  *
@@ -95,6 +116,17 @@ export interface KeyboardAvoid {
    * 用户在窗口内切去符号面板 / 失焦时调用，⛔ 防止旧定时器到点把已切走的位置又滚一遍。
    */
   cancelReveal: () => void
+  /**
+   * D-361：锁定当前滚动位。
+   *
+   * 调用时机：会让 `ScrollView` 子节点替换的操作（打开/关闭数学符号面板、切回系统键盘）**之前**。
+   * 行为：快照 `scrollTopRef`，随后 `SCROLL_HOLD_WATCH_MS` 内每 `SCROLL_HOLD_TICK_MS` 用原生
+   * `scrollOffset()` 校验；发现被原生打回/偏移超过 2px 就用「双帧写」（目标-1 → 目标）写回。
+   * 用户触摸滚动时由 `KeyboardScrollView` 调 `cancelScrollHold()` 立即让步。
+   */
+  holdScroll: () => void
+  /** D-361：取消尚未结束的滚动位保持（用户触摸滚动 / 组件卸载时调用） */
+  cancelScrollHold: () => void
 }
 
 export interface RevealOptions {
@@ -171,6 +203,13 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    * 「窗口是不是已经被键盘吃了」——比猜平台行为可靠。
    */
   const baseWinRef = useRef(0)
+  /** D-361：滚动位置保持（holdScroll）的状态：序号 / 目标 / 已写次数 / 定时器 */
+  const scrollHoldRef = useRef<{
+    seq: number
+    target: number
+    writes: number
+    timer: ReturnType<typeof setTimeout> | null
+  }>({ seq: 0, target: 0, writes: 0, timer: null })
 
   useEffect(() => {
     const onChange = (res: KeyboardChange) => {
@@ -196,6 +235,12 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
       if (revealTimerRef.current) {
         clearTimeout(revealTimerRef.current)
         revealTimerRef.current = null
+      }
+      const holdState = scrollHoldRef.current
+      holdState.seq += 1
+      if (holdState.timer) {
+        clearTimeout(holdState.timer)
+        holdState.timer = null
       }
     }
   }, [])
@@ -346,6 +391,99 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     setScrollTop(next)
   }, [])
 
+  /** D-361：取消未结束的滚动位保持（用户触摸滚动 / 组件卸载 / 下一轮 holdScroll 覆盖） */
+  const cancelScrollHold = useCallback(() => {
+    const st = scrollHoldRef.current
+    st.seq += 1
+    if (st.timer) {
+      clearTimeout(st.timer)
+      st.timer = null
+    }
+  }, [])
+
+  /**
+   * D-361：面板开关等「子节点替换」之前的滚动位锁定。
+   * 见文件顶部 `KB_SCROLL_SELECTOR` 注释；⛔ 不响应手势、用户一触摸即让步。
+   */
+  const holdScroll = useCallback(() => {
+    const st = scrollHoldRef.current
+    if (st.timer) {
+      clearTimeout(st.timer)
+      st.timer = null
+    }
+    st.seq += 1
+    const seq = st.seq
+    const target = Math.max(0, Math.round(scrollTopRef.current))
+    st.target = target
+    st.writes = 0
+    const until = Date.now() + SCROLL_HOLD_WATCH_MS
+
+    const writeTarget = () => {
+      if (st.seq !== seq || st.writes >= SCROLL_HOLD_MAX_WRITES) return
+      st.writes += 1
+      programmaticScrollUntilRef.current = Date.now() + 300
+      scrollTopRef.current = target
+      // 双帧：值相同 Taro 不下发 scroll-top；目标 0 也先跳 1 再回 0
+      setScrollTop(target <= 0 ? 1 : target - 1)
+      st.timer = setTimeout(() => {
+        st.timer = null
+        if (st.seq !== seq) return
+        programmaticScrollUntilRef.current = Date.now() + 300
+        scrollTopRef.current = target
+        setScrollTop(target)
+        st.timer = setTimeout(tick, SCROLL_HOLD_WRITE_GAP_MS + 40)
+      }, SCROLL_HOLD_WRITE_GAP_MS)
+    }
+
+    const tick = () => {
+      st.timer = null
+      if (st.seq !== seq) return
+      if (Date.now() > until) return
+      const factory = (Taro as unknown as { createSelectorQuery?: () => unknown }).createSelectorQuery
+      if (typeof factory !== 'function') return
+      let rawQ: unknown
+      try {
+        rawQ = factory()
+      } catch {
+        return
+      }
+      const q = rawQ as {
+        select?: (s: string) => unknown
+        exec?: (cb: (res: unknown[]) => void) => void
+      } | null
+      if (!q || typeof q.select !== 'function' || typeof q.exec !== 'function') return
+      let nodeRaw: unknown
+      try {
+        nodeRaw = q.select(KB_SCROLL_SELECTOR)
+      } catch {
+        return
+      }
+      const node = nodeRaw as { scrollOffset?: () => unknown } | null
+      if (!node || typeof node.scrollOffset !== 'function') return
+      try {
+        node.scrollOffset()
+        q.exec((res: unknown[]) => {
+          if (st.seq !== seq) return
+          const raw = Number((res?.[0] as { scrollTop?: number } | null | undefined)?.scrollTop)
+          const actual = Number.isFinite(raw) ? raw : NaN
+          if (!Number.isFinite(actual)) {
+            if (Date.now() <= until) st.timer = setTimeout(tick, SCROLL_HOLD_TICK_MS)
+            return
+          }
+          if (Math.abs(actual - target) > SCROLL_HOLD_TOLERANCE_PX) {
+            writeTarget()
+            return
+          }
+          scrollTopRef.current = target
+          if (Date.now() < until) st.timer = setTimeout(tick, SCROLL_HOLD_TICK_MS)
+        })
+      } catch {
+        /* 查询不支持：放弃校验（保持现状，不盲写） */
+      }
+    }
+    st.timer = setTimeout(tick, 0)
+  }, [])
+
   /**
    * 内容区底部留白。
    *
@@ -390,5 +528,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     scrollTo,
     scrollBy,
     cancelReveal,
+    holdScroll,
+    cancelScrollHold,
   }
 }

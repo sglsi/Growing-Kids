@@ -885,6 +885,8 @@ export default function MemoryEditPage() {
               contentCaret.track(e.detail.cursor, e.detail.value)
               contentSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
             }}
+            // D-361：把原生 onLineChange 交给符号停靠（取实测行高，用于非末尾编辑估算光标行）
+            onLineChange={(e) => contentSymbolDock.textareaBridge.onDockLineChange(e)}
             onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; contentCaret.blur(c); contentSymbolDock.textareaBridge.onDockBlur(c) }}
             onFocus={(e) => { if (!contentSymbolDock.textareaBridge.onDockFocus(e)) return; contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor) }}
             className="bg-muted rounded-xl p-3 text-sm"
