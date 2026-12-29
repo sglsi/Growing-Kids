@@ -12171,3 +12171,58 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   2. 打开数学符号面板时点输入框调光标仍会短暂弹起系统键盘再被 `hideKeyboard` 收回，这是面板保留「点框定位」的既有代价；
   3. 面板内嵌覆盖层与原生 textarea 的字体/内边距若在个别机型有细微偏差，以底部「光标处」预览条为精确基准；iOS 若原生组件层级不允许普通 view 覆盖，框内可能看不到绿线，届时需按真机反馈决定是否改用纯只读镜像视图；
   4. 安卓平板「跳页面开头/结尾」本轮除保留被动 focus 防护外未新增滚动钳制，需真机确认是否仍复现。
+---
+
+## D-357 面板态改自绘文本视图：去掉镜像叠层、光标进入排版流、逐字可点定位（2026-12-29）
+
+- **背景（思傅仅测安卓手机后对 D-356 `2026.12.29.4` 的反馈）**：
+  1. 镜像层与真实输入层位置不一致：当前只能看到镜像层，操作也只能在镜像层上完成，但点击镜像层的位置与实际输入层位置存在较大误差；光标也没有在镜像层上显示，所以不知道实际输入位置在哪里；
+  2. 镜像层边缘四周能看到底下输入层中的部分文字；并质疑这种「覆盖层」模式能否适配各种不同品牌和型号的手机、平板。
+
+- **判定：镜像叠加方案根本不可行，放弃而不是调参数**：
+  - 原生 `<textarea>` 的字体度量、行高、内边距、折行点由微信与各厂商系统/WebView 决定；上面再盖一份独立排版的 `<View>/<Text>`，两份排版不可能逐行像素一致 —— 行尾累积偏移导致点击落点误差大、边缘漏字、光标线错位/看不见，且机型差异越大越明显。这是架构问题，不是 left/right/top 数值能修好的。
+  - D-357 落地思傅拍板的方案：**面板打开时原生 `<Textarea>` 让位给自绘文本视图 `DockPanelEditor`**（同一时刻只渲染一份文字、没有任何层叠）；关闭面板或切回系统键盘时按 `open` 条件立刻换回原生 `<Textarea>`。
+
+- **实现**：
+  - 新增 `src/utils/panel-text-layout.ts`（纯函数、可单测）：
+    - `buildPanelLines(text)`：按 `\n` / `\r\n` / `\r` 切行，行内按 Unicode 码点切字符 token（代理对不拆）、记录每个 token 在原文本中的 UTF-16 `start/end`；空格转不换行空格 `\u00A0`、制表符展开为 4 个不换行空格（防折叠失位）；空行保留；
+    - `panelCaretSlot(lines, pos)`：把锚点映射到「第几行、该行第几个字符 token 之前」（换行符下标归本行末，换行后首字符下标归下一行首；代理对中间锚点吸附到 token 边界）；
+    - `panelTapBoundary(tapX, left, width, start, end)`：按触点横坐标相对该字符矩形中线决定落字符前/后（只做水平比较，不受纵向滚动影响；拿不到坐标/宽度兜底落字符前）。
+  - 新增 `src/components/dock-panel-editor.tsx`：
+    - 外壳沿用 `ui/Textarea` 同一串壳类名（`flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2` + 调用方 `className`/`style`，`cn` 合并），内层 `w-full text-base text-foreground`、`lineHeight: 1.5`、`minHeight` 同原生口径，进入面板时框体位置与高度尽量连续；
+    - 每行一个 `w-full flex flex-row flex-wrap items-center` 容器（折行交给排版引擎，⛔ 不做任何字符索引→像素坐标反算）；每个字符一个 `<Text id={uid-start}>` token，点击时 `stopPropagation` 并用 `Taro.createSelectorQuery().select('#'+id).boundingClientRect` 量该字符矩形、按 `panelTapBoundary` 回调 `onSelectPos`；点行尾空白落该行 `line.end`；
+    - 光标是排版流里的真实元素：品牌色 `BRAND_TEXT`、`width: '4rpx'`、`height: '40rpx'` 的色条，插在 `panelCaretSlot` 指定的字符 token 之前（行末则在全部 token 之后）—— 与文字同属一个 flex 排版流，必然对齐、必然可见；
+    - 空文本时显示与原生一致的 `placeholder`（`text-muted-foreground`），光标仍在开头；
+    - 组件**不持有文本 state、不创建定时器、不做聚焦/键盘动作**，纯展示 + `onSelectPos` 回调。
+  - `src/lib/use-symbol-dock.ts`：
+    - `SymbolDockController` 新增 `selectPanelPos(pos)`：仅面板态生效，`clampDockPos` 夹取后 `setPos` + `caret.track`（点字选锚点纯状态更新，零原生下发）；
+    - 面板态 `insertSymbol` / `deleteInPanel` / `nudgeInPanel` / `newlineInPanel` 全部改为「改页面文本 state + 更新锚点 + `caret.track`」，**删除对 `caret.request(cursor)` 的调用**（原生 Textarea 在面板态已卸载，不再需要驱动 `trustPage`，也不再向原生下发任何 cursor/focus/定时器）；
+    - 保留 D-356 的键盘栏只留 Ω/完成、D-355 的无触点被动 focus 防护（`onDockFocus` 返回 false + 三处 `onFocus` 提前 return）与 `taro-attr-guard`（`cursor` 移除回落 `-1`、`focus` 移除转布尔 false）。
+  - 三处输入框调用点改成条件渲染（面板态 `DockPanelEditor`，否则原生 `Textarea`，不再用 `relative` 包裹层）：
+    - `src/pages/detail/index.tsx` 题干 2 处：`{qSymbolDock.open ? <DockPanelEditor .../> : <Textarea .../>}`（传 `text={qSymbolDock.panelText}`、`pos`、`onSelectPos={qSymbolDock.selectPanelPos}`、`placeholder`、同 `className`/`style`）；
+    - `src/components/answer-solution-editor.tsx`：`{symbolDock?.open ? <DockPanelEditor .../> : <Textarea .../>}`；
+    - `src/pages/memory/edit.tsx`：`{contentSymbolDock.open ? <DockPanelEditor .../> : <Textarea .../>}`；
+    - 删除 `src/components/dock-caret-overlay.tsx`（旧镜像覆盖层组件）。
+  - 已删除 D-355/D-356 的覆盖层路径与 `panelBoxRect` 等遗留引用。
+
+- **验证（2026-12-29）**：
+  - 新增 **M264**（`264-d357-panel-text-editor.mjs`，6 条）：A1 `buildPanelLines`（`\n`/`\r\n` 切行、空格/制表符不换行、emoji 代理对不拆、空行保留）；A2 `panelCaretSlot`（换行前后归属、emoji 中间吸附、越界夹取、空文本）；A3 `panelTapBoundary`（左/右半区、坐标缺失兜底）；B1 `DockPanelEditor` 组件契约（单一层无 fixed/absolute/pointerEvents、不嵌 Textarea、光标品牌色 4rpx×40rpx、text-base+1.5、字符 token 点击查矩形 + stopPropagation、行尾落点、零定时器零 state 零聚焦零键盘、与 `ui/Textarea` 同壳类名）；B2 三处条件替换与旧覆盖层文件删除；B3 `useSymbolDock` 契约（暴露 `selectPanelPos`、`panelText: read()`、面板编辑函数零 request/定时器/聚焦/键盘、openSymbols 顺序不变）。
+  - 同步更新 **M261**（面板插入断言由「cursor === pos」改为「不向原生下发 cursor、cursor 恒 -1、focus 恒 false」）、**M262**（面板回车同理）、**M263**（B2 重写为「原生 Textarea 让位自绘视图：编辑只改页面文本 state、panelText 实时同步、caret 零动作、selectPanelPos 夹取」；B3 重写为自绘视图契约与三处替换/旧文件删除；C1 源码锁改为面板函数只 `track` 不许 `request`/定时器/聚焦并锁 `selectPanelPos`）。
+  - **联合回归 15 模块 133/133 PASS**（M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262 M263 M264，21.2s）；`tsc --noEmit --skipLibCheck`、ESLint、`ui:check`、`method:check`、`preset:check` 全过；`ui/textarea.tsx` 仍 0 改动。
+  - **负样本变异 7/7 全部精确抓出**（内存拦截 `fs.readFileSync`、CRLF 归一、不动磁盘）：
+    - V1 面板 insertSymbol 又调 `caret.request` → M263 B2 红；
+    - V2 `panelCaretSlot` 边界 off-by-one（`< p` 改 `<= p`）→ M264 A2 红；
+    - V3 空格不转不换行空格 → M264 A1 红；
+    - V4 点字符不做左右半区判定（永远落字符前）→ M264 A3 红；
+    - V5 自绘视图又加 `position: 'absolute'` → M264 B1 红；
+    - V6 `selectPanelPos` 去掉夹取 → M264 B3 红；
+    - V7 详情页去掉面板态条件替换 → M264 B2 红。
+
+- **提交、构建与诚实边界**：
+  - 代码与门禁 commit **`616a696`**，**未 push**（`origin/main` 仍停在 `874b153`）；开发版 **`2026.12.29.5`** 已上传，包体 **1,599,221 B**，版本角标 **`12-29 13:36 · 616a696`**。后端与生产 `dist` 未改，`project.config.json`、`$` 锁文件未碰。
+  - **诚实边界（⛔ 思傅未真机验收前不说「已解决」）**：
+    1. 面板态自绘视图与原生 Textarea 的字体/行高/内边距在个别机型上可能有细微差异，进出面板瞬间文字折行/框体高度可能轻微变化（已用相同壳类名、`text-base`、行高 1.5 对齐，仍以真机为准）；
+    2. 自绘视图按字符 token 渲染（长文本节点较多），超长文本（千字以上）打开面板/插入时的渲染性能需真机验证；
+    3. 面板态不再支持长按选词/复制等原生交互（面板用于插符号、删除、回车、←→ 与点字定位；需要原生选词时点「⌨ 系统键盘」切回）；
+    4. 思傅只测了安卓手机；**安卓平板与 iOS 尚未测 `2026.12.29.5`**。D-356 的 iOS「点击文本框光标落开头」在面板外仍是原生 textarea 行为，本轮只在面板态去掉了原生输入框参与（面板内操作不再触发任何原生焦点/键盘），需 iOS 真机确认面板内按钮是否恢复可用；
+    5. 面板态点文字定位由自绘 token 直接命中字符（±半字），不再短暂弹起系统键盘（相对旧「点框调光标会弹一下键盘」是改善，但需真机确认手感）。
