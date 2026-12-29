@@ -83,3 +83,40 @@ export function clampDockPanelHeight(h: number): number {
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_DOCK_PANEL_HEIGHT
   return Math.max(220, Math.min(440, Math.round(n)))
 }
+
+/** D-353：删除光标前一个码点（不劈开 emoji 代理对），返回新文本与新光标位置 */
+export function deleteBefore(text: string, pos: number): { next: string; caretPos: number } {
+  const safe = clampDockPos(pos, text.length)
+  if (safe <= 0) return { next: text, caretPos: 0 }
+  let start = safe - 1
+  const code = text.charCodeAt(start)
+  if (code >= 0xdc00 && code <= 0xdfff && start > 0) {
+    const hi = text.charCodeAt(start - 1)
+    if (hi >= 0xd800 && hi <= 0xdbff) start -= 1
+  }
+  return { next: text.slice(0, start) + text.slice(safe), caretPos: start }
+}
+
+export type KeyboardEditOp = 'left' | 'right' | 'delete'
+
+/**
+ * D-353：键盘态固定栏 ← / → / 删除 的有序操作批次结算（纯函数）。
+ * 用真实失焦位置 `basePos`（`blur.detail.cursor`）作基准，按点击先后顺序依次移动或删除，
+ * 连点多次合并成一次结算 ⇒ 只回焦一次、顺序不乱、边界夹取准确。
+ */
+export function applyKeyboardOps(text: string, basePos: number, ops: KeyboardEditOp[]): { next: string; caretPos: number } {
+  let cur = text
+  let p = clampDockPos(basePos, cur.length)
+  for (const op of ops) {
+    if (op === 'left') {
+      p = nudgeDockPos(p, -1, cur.length)
+    } else if (op === 'right') {
+      p = nudgeDockPos(p, 1, cur.length)
+    } else {
+      const r = deleteBefore(cur, p)
+      cur = r.next
+      p = r.caretPos
+    }
+  }
+  return { next: cur, caretPos: p }
+}

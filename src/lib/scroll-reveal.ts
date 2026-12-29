@@ -110,3 +110,52 @@ export function computeRevealScroll(input: RevealScrollInput): number {
   if (!Number.isFinite(desired) || desired <= 0) return 0
   return Math.round(Math.min(desired, Math.max(0, top)))
 }
+
+export interface CaretVisibilityInput {
+  /** 光标行当前在视口中的大致纵坐标（px；点击点 clientY 或按位置估算） */
+  caretY: number
+  /** 输入框包裹层当前视口 top（用于夹取「文本框可视区域」上沿） */
+  boxTop: number
+  /** 可用视口高（不含键盘） */
+  windowHeight: number
+  /** 当前真实键盘高度（0 = 未弹起；0 时不做键盘居中，防盲滚） */
+  keyboardHeight: number
+  /** 键盘正上方固定栏高度（键盘态默认 46px） */
+  accessoryHeight?: number
+  /** 屏幕顶部安全边界（避开自定义导航栏，默认 0） */
+  topSafe?: number
+}
+
+/**
+ * D-353 定位居中（思傅拍板「定位时居中，打字时防遮挡」）：
+ * 把光标所在行移到「键盘上方可视文本区」的垂直正中，返回滚动增量（>0 向下滚，<0 向上滚）。
+ * 若可视区太矮或拿不到真实键盘高则返回 0（宁可不滚也不盲滚）。
+ */
+export function computeCaretCenterDelta(input: CaretVisibilityInput): number {
+  const { caretY, boxTop, windowHeight, keyboardHeight } = input
+  if (!Number.isFinite(windowHeight) || windowHeight <= 0 || !(keyboardHeight > 0)) return 0
+  if (!Number.isFinite(caretY) || !Number.isFinite(boxTop)) return 0
+  const accessory = Math.max(0, input.accessoryHeight || 0)
+  const visibleEnd = windowHeight - keyboardHeight - accessory - 8
+  const visibleStart = Math.max(input.topSafe ?? 0, Math.min(boxTop, visibleEnd))
+  if (!(visibleEnd - visibleStart >= 48)) return 0
+  const centerY = (visibleStart + visibleEnd) / 2
+  const dy = Math.round(caretY - centerY)
+  return Math.abs(dy) < 12 ? 0 : dy
+}
+
+/**
+ * D-353 打字防遮挡：连续打字/插符号时不每字都滚，只在光标行快碰到键盘上沿或可视区上沿时才轻推回安全区。
+ */
+export function computeTypingKeepVisibleDelta(input: CaretVisibilityInput): number {
+  const { caretY, boxTop, windowHeight, keyboardHeight } = input
+  if (!Number.isFinite(windowHeight) || windowHeight <= 0 || !(keyboardHeight > 0)) return 0
+  if (!Number.isFinite(caretY) || !Number.isFinite(boxTop)) return 0
+  const accessory = Math.max(0, input.accessoryHeight || 0)
+  const visibleEnd = windowHeight - keyboardHeight - accessory - 8
+  const visibleStart = Math.max(input.topSafe ?? 0, Math.min(boxTop, visibleEnd))
+  if (!(visibleEnd - visibleStart >= 48)) return 0
+  if (caretY > visibleEnd - 24) return Math.round(caretY - (visibleEnd - 72))
+  if (caretY < visibleStart + 16) return Math.round(caretY - (visibleStart + 72))
+  return 0
+}

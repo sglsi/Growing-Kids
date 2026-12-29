@@ -389,8 +389,8 @@ m.test('C3 AnswerSolutionEditor 改接 D-351 symbolDock 桥接（页内不再渲
   const sol = bare('src/components/answer-solution-editor.tsx')
   const bar = bare('src/components/math-symbol-bar.tsx')
   c.ok(!sol.includes('<MathSymbolBar'), 'AnswerSolutionEditor 内不再放文档流 MathSymbolBar（D-351 单一符号入口）')
-  c.ok(sol.includes('showConfirmBar={symbolDock ? symbolDock.showConfirmBar : true}'), 'AnswerSolutionEditor 须透传 symbolDock.showConfirmBar')
-  c.ok(sol.includes('symbolDock?.onDockBlur(c)') && sol.includes('symbolDock?.onDockFocus(e)'), 'AnswerSolutionEditor 须把 onBlur/onFocus 桥接给 symbolDock')
+  c.ok(sol.includes('showConfirmBar={symbolDock ? symbolDock.textareaBridge.showConfirmBar : true}'), 'AnswerSolutionEditor 须透传 symbolDock.textareaBridge.showConfirmBar')
+  c.ok(sol.includes('symbolDock?.textareaBridge.onDockBlur(c)') && sol.includes('symbolDock?.textareaBridge.onDockFocus(e)'), 'AnswerSolutionEditor 须把 onBlur/onFocus 桥接给 symbolDock')
   c.ok(bar.includes('export function SymbolGridContent(') && bar.includes('onOpenChange?.(next)'), 'SymbolGridContent 具名导出与旧 MathSymbolBar 兼容保留')
 })
 

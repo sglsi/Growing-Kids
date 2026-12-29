@@ -2,7 +2,7 @@ import { View, Text } from '@tarojs/components'
 import { SymbolGridContent } from '@/components/math-symbol-bar'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT } from '@/lib/theme'
 import { getSafeAreaInsets } from '@/lib/safe-area'
-import type { SymbolDockController } from '@/lib/use-symbol-dock'
+import { DOCK_ACCESSORY_HEIGHT, type SymbolDockController } from '@/lib/use-symbol-dock'
 
 /**
  * 数学符号停靠层（D-351，思傅 2026-12-28 方案拍板）。
@@ -63,9 +63,9 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
           </View>
         </View>
 
-        {/* 底部动作行：切回系统键盘 / ← → 连续挪 / 收起 */}
+        {/* 底部动作行：切回系统键盘 / ← →（仅 iOS，D-353）/ ⌫ 删除（两端都有）/ 收起 */}
         <View
-          className="flex flex-row items-center justify-between px-3"
+          className="flex flex-row items-center justify-between px-2"
           style={{
             height: actionRowH,
             paddingBottom: safeBottom,
@@ -74,7 +74,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
           }}
         >
           <View
-            className="flex flex-row items-center px-3 h-10 rounded-xl"
+            className="flex flex-row items-center px-2 h-10 rounded-xl flex-shrink-0"
             style={{ backgroundColor: BRAND }}
             onClick={dock.backToKeyboard}
             aria-label="切换到系统键盘"
@@ -82,29 +82,39 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
             <Text className="text-sm font-medium" style={{ color: BRAND_FOREGROUND }}>⌨ 系统键盘</Text>
           </View>
 
-          <View className="flex flex-row items-center gap-2">
+          <View className="flex flex-row items-center gap-1">
+            {dock.panelNudgeSupported ? (
+              <>
+                <View
+                  className="w-10 h-10 rounded-lg border border-border bg-muted flex items-center justify-center"
+                  onClick={() => dock.nudgeInPanel(-1)}
+                  aria-label="光标左移一个字符"
+                >
+                  <Text className="text-sm font-semibold text-foreground">←</Text>
+                </View>
+                <View
+                  className="w-10 h-10 rounded-lg border border-border bg-muted flex items-center justify-center"
+                  onClick={() => dock.nudgeInPanel(1)}
+                  aria-label="光标右移一个字符"
+                >
+                  <Text className="text-sm font-semibold text-foreground">→</Text>
+                </View>
+              </>
+            ) : null}
             <View
-              className="w-12 h-10 rounded-lg border border-border bg-muted flex items-center justify-center"
-              onClick={() => dock.nudgeInPanel(-1)}
-              aria-label="光标左移一个字符"
+              className="px-2 h-10 rounded-lg border border-border bg-muted flex items-center justify-center"
+              onClick={dock.deleteInPanel}
+              aria-label="删除光标前一个字符"
             >
-              <Text className="text-sm font-semibold text-foreground">←</Text>
+              <Text className="text-sm font-medium text-foreground">⌫ 删除</Text>
             </View>
             <View
-              className="w-12 h-10 rounded-lg border border-border bg-muted flex items-center justify-center"
-              onClick={() => dock.nudgeInPanel(1)}
-              aria-label="光标右移一个字符"
+              className="flex flex-row items-center px-2 h-10 rounded-xl border border-border bg-white"
+              onClick={dock.closePanel}
+              aria-label="收起符号面板"
             >
-              <Text className="text-sm font-semibold text-foreground">→</Text>
+              <Text className="text-sm" style={{ color: BRAND_TEXT }}>收起</Text>
             </View>
-          </View>
-
-          <View
-            className="flex flex-row items-center px-3 h-10 rounded-xl border border-border bg-white"
-            onClick={dock.closePanel}
-            aria-label="收起符号面板"
-          >
-            <Text className="text-sm" style={{ color: BRAND_TEXT }}>收起</Text>
           </View>
         </View>
       </View>
@@ -113,7 +123,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
 
   if (!dock.accessoryVisible) return null
 
-  // 键盘态：紧贴系统键盘上沿的工具栏（原蓝框「完成」位置，Ω 数学符号与 ← → 与它并排）
+  // 键盘态：紧贴系统键盘上沿的工具栏（D-353：安卓 Ω/删除/完成；iOS 在此基础上多 ← →）
   return (
     <View
       style={{
@@ -121,40 +131,51 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
         left: 0,
         right: 0,
         bottom: dock.accessoryBottom,
-        height: 46,
+        height: DOCK_ACCESSORY_HEIGHT,
         zIndex: 1200,
         backgroundColor: '#ffffff',
         borderTop: '1px solid #e5e0d8',
       }}
-      className="flex flex-row items-center justify-between px-3"
+      className="flex flex-row items-center justify-between px-2"
     >
-      <View className="flex flex-row items-center gap-2">
+      <View className="flex flex-row items-center gap-1">
         <View
-          className="flex flex-row items-center px-3 h-9 rounded-xl"
+          className="flex flex-row items-center px-2 h-9 rounded-xl"
           style={{ backgroundColor: BRAND }}
           onClick={dock.openSymbols}
           aria-label="打开数学符号面板"
         >
           <Text className="text-sm font-medium" style={{ color: BRAND_FOREGROUND }}>Ω 数学符号</Text>
         </View>
+        {dock.keyboardNudgeSupported ? (
+          <>
+            <View
+              className="w-9 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
+              onClick={() => dock.keyboardNudge(-1)}
+              aria-label="光标左移一个字符"
+            >
+              <Text className="text-sm text-foreground">←</Text>
+            </View>
+            <View
+              className="w-9 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
+              onClick={() => dock.keyboardNudge(1)}
+              aria-label="光标右移一个字符"
+            >
+              <Text className="text-sm text-foreground">→</Text>
+            </View>
+          </>
+        ) : null}
         <View
-          className="w-10 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-          onClick={() => dock.keyboardNudge(-1)}
-          aria-label="光标左移一个字符"
+          className="px-2 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
+          onClick={dock.keyboardDelete}
+          aria-label="键盘态删除光标前一个字符"
         >
-          <Text className="text-sm text-foreground">←</Text>
-        </View>
-        <View
-          className="w-10 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-          onClick={() => dock.keyboardNudge(1)}
-          aria-label="光标右移一个字符"
-        >
-          <Text className="text-sm text-foreground">→</Text>
+          <Text className="text-sm text-foreground">⌫ 删除</Text>
         </View>
       </View>
 
       <View
-        className="flex flex-row items-center px-4 h-9 rounded-xl"
+        className="flex flex-row items-center px-3 h-9 rounded-xl"
         style={{ backgroundColor: 'rgba(16, 185, 129, 0.12)' }}
         onClick={dock.finishKeyboard}
         aria-label="完成并收起键盘"

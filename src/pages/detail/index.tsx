@@ -1141,11 +1141,12 @@ export default function DetailPage() {
                   blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
                   showConfirmBar={qSymbolDock.textareaBridge.showConfirmBar}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                  revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+                  revealBox={{ selector: '#question-box', reveal: qSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+                  onClick={(e) => qSymbolDock.textareaBridge.onDockTap(e)}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
-                  onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                  onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
                   // 失焦/聚焦补记光标：手指点选位置没有 input 事件，只有 blur/focus 的
                   // detail 带 cursor（否则符号会插到上一次打字的位置，思傅 2026-10-29）
                   // ⚠️ 2026-12-03 实测更正：微信 WebView 的 **focus 事件 detail 只有
@@ -1221,7 +1222,7 @@ export default function DetailPage() {
             cursor={aCaret.cursor}
             focus={aCaret.focus}
             blurEdge={aCaret.blurEdge} nudgeSel={aCaret.nudgeSel}
-            symbolDock={aSymbolDock.textareaBridge}
+            symbolDock={aSymbolDock}
             // ⚠️ 同上：实时同步 state，别藏 ref
             onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
             onCaret={(c) => aCaret.track(c)}
@@ -1494,11 +1495,12 @@ export default function DetailPage() {
                 blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
                 showConfirmBar={qSymbolDock.textareaBridge.showConfirmBar}
                   // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
-                revealBox={{ selector: '#question-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+                revealBox={{ selector: '#question-box', reveal: qSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+                onClick={(e) => qSymbolDock.textareaBridge.onDockTap(e)}
                   // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                 //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                 //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
-                onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
                 onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; setQContent(qDraftRef.current); qCaret.blur(c); qSymbolDock.textareaBridge.onDockBlur(c) }}
                 onFocus={(e) => { qSymbolDock.textareaBridge.onDockFocus(e); const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
               />
@@ -1679,7 +1681,7 @@ export default function DetailPage() {
             cursor={aCaret.cursor}
             focus={aCaret.focus}
             blurEdge={aCaret.blurEdge} nudgeSel={aCaret.nudgeSel}
-            symbolDock={aSymbolDock.textareaBridge}
+            symbolDock={aSymbolDock}
             // ⚠️ 同上：实时同步 state，别藏 ref
             onInput={(v, c) => { setAnswerDraft(v); aDraftRef.current = v; aCaret.track(c, v); dirtyRef.current = true }}
             onCaret={(c) => aCaret.track(c)}

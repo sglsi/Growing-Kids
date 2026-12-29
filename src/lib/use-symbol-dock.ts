@@ -1,80 +1,84 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Taro from '@tarojs/taro'
 import type { Caret } from '@/utils/use-caret'
+import { supportsNudgeKeys } from '@/utils/use-caret'
 import {
+  applyKeyboardOps,
   applySnippetAt,
   clampDockPanelHeight,
   clampDockPos,
+  deleteBefore,
   formatCursorContext,
   nudgeDockPos,
   DEFAULT_DOCK_PANEL_HEIGHT,
 } from '@/utils/symbol-dock-core'
+import type { KeyboardEditOp } from '@/utils/symbol-dock-core'
+import { computeCaretCenterDelta, computeTypingKeepVisibleDelta } from './scroll-reveal'
 import type { KeyboardAvoid } from './use-keyboard-avoid'
 
 /**
- * 数学符号「交替停靠」状态机（D-351，思傅 2026-12-28 拍板）。
+ * 数学符号「交替停靠」状态机（D-351 架构，D-353 按思傅 2026-12-29 真机反馈与拍板修订）。
  *
- * 布局与切换：
- * ```
- * 系统键盘态（输入框聚焦）          符号面板态（点 Ω 数学符号后）
- * ┌──────────────────────┐        ┌──────────────────────┐
- * │ 文本框（获得更多高度）  │        │ 文本框（位置不动、高度不动）│
- * ├──────────────────────┤        ├──────────────────────┤
- * │ Ω 数学符号  ←  →  完成 │  点 Ω  │ 页签 + 符号网格         │
- * ├──────────────────────┤  ───▶  │ 光标预览：…前文 ▏后文…   │
- * │ 系统键盘（约 320px）   │        │ [⌨ 系统键盘][←][→][收起]│
- * └──────────────────────┘        └──────────────────────┘
- * ```
- *
- * 🔴 核心纪律（门禁 M261 锁死）：
- * 1. **面板态插入与 ← → 零定时器、零聚焦、零键盘 API、零 cursor 属性下发、零 reveal**：
- *    输入框保持失焦，文本由 `write(next)` 纯更新，位置由本 hook 的 `posRef` 唯一持有。
- *    ⇒ 从结构上不可能触发微信 iOS「失焦重聚焦后光标回开头/末尾」的累积缺陷；
- *    ⇒ 也不存在安卓「已聚焦只写 cursor 被忽略导致光标不动」。
- * 2. **交替使用、绝不叠加**：面板打开时系统键盘收起；任何输入框原生聚焦（用户点文本框）
- *    或本机其它符号面板打开时，所有已打开面板立即关闭。绝不再现 D-225「软键盘盖住数学符号」。
- * 3. **底部占用不塌**：进/出面板切换时先用 `kb.reportBottomOverlay` 保持底部留白等于面板高
- *    （面板高 = 最近真实键盘高），与 `keyboardHeight` 取 max ⇒ 切換时 `maxScroll` 不变、文本框不跳。
- * 4. 平台分支零（两端同一套停靠逻辑；键盘展开态 ← → 走 `caret.nudge`，平台差异只在 `use-caret.ts`）。
+ * D-353 四项拍板落地：
+ * 1. **面板开着时点文本框调光标**：面板保持打开，立即收回刚弹起的键盘（`hideKeyboard`），
+ *    用原生 `blur.detail.cursor` 真实光标位置更新面板锚点，用户接着在面板插符号。
+ * 2. **键盘态固定栏**：安卓 = `Ω 数学符号` + `⌫ 删除` + `完成`；iOS 在此基础上增加 `←` `→`。
+ *    - 键盘态 ← / → / 删除 走「有序操作队列 + 等真实 blur cursor 结算（90ms 兜底）+ 单次回焦」，
+ *      连点合并、位置链式精确，不再走 D-344 的 280ms `blurEdge` 慢边沿（真机实测键盘直接消失）；
+ *      桥接期用 `bridgeKbH` 保持固定栏与底部留白高度稳定，固定栏不闪没、不跳。
+ *    - 安卓取消 ← →（`supportsNudgeKeys()` 只在 `use-caret.ts` 读平台）。
+ * 3. **符号面板动作行**：`⌨ 系统键盘`、`⌫ 删除`（两端都有）、iOS 额外 `←` `→`、`收起`。
+ * 4. **光标可见性**：定位时居中（点击文本框把光标行滚到键盘上方可视文本区正中），打字时防遮挡（越界才轻推）。
+ *    程序回焦窗口内与面板态绝不自动滚动；`useKeyboardAvoid.cancelReveal` + `KeyboardScrollView` 内部同步
+ *    `localTop` 共同根治「点 Ω 键盘收起后界面跳回顶部」。
  */
 
-/** 传给 `<Textarea>`（或 `AnswerSolutionEditor`）的桥接 props */
+/** 键盘态固定栏高度（px），与 `symbol-dock.tsx` 渲染高度一致 */
+export const DOCK_ACCESSORY_HEIGHT = 46
+/** 键盘态操作等待原生 blur 携带真实 cursor 的窗口（官方：blur 晚于 tap 约几十 ms） */
+export const KEYBOARD_OPS_BLUR_WAIT_MS = 90
+/** 面板态点文本框调整光标后，等待 blur 兜底的时长 */
+export const REPOSITION_BLUR_WAIT_MS = 450
+/** 定位居中滚动等待键盘动画结束的延迟 */
+export const KEYBOARD_CENTER_DELAY_MS = 360
+/** 打字防遮挡节流间隔 */
+const TYPING_GUARD_THROTTLE_MS = 180
+/** 程序回焦后抑制自动滚动与忽略迟到 blur 回声的窗口 */
+const PROGRAMMATIC_GUARD_MS = 600
+const BLUR_ECHO_GRACE_MS = 350
+
+/** 传给 `<Textarea>` 的桥接 props（挂在 ui/textarea 已有透传 props 上，不改 ui/textarea） */
 export interface SymbolDockTextareaBridge {
-  /** 键盘态由本方案的固定底栏自带「完成」，关掉原生 showConfirmBar 避免双「完成」栏挤占可见区 */
   showConfirmBar: false
   onDockFocus: (e: unknown) => void
   onDockBlur: (cursor?: number) => void
+  onDockTap: (e: unknown) => void
+  onDockInput: (cursor?: number, value?: string) => void
 }
 
 export interface SymbolDockController {
-  /** 符号面板停靠展开中（输入框应处于失焦态） */
   open: boolean
-  /** 键盘态固定栏是否可见（输入框聚焦、键盘高 >0、面板未开） */
   accessoryVisible: boolean
-  /** 键盘态固定栏的 bottom（贴着系统键盘上沿） */
   accessoryBottom: number
-  /** 停靠面板高度（= 最近真实键盘高，夹在 [220,440]） */
   panelHeight: number
-  /** 面板态当前光标锚点位置 */
   pos: number
-  /** 光标前上下文预览文本（末尾可能带 …） */
   contextBefore: string
-  /** 光标后上下文预览文本 */
   contextAfter: string
-  /** 面板态插入符号（同步、纯文本、不重聚焦） */
+  /** 键盘态固定栏是否显示 ← →（iOS true / 安卓 false；平台判定收口于 use-caret） */
+  keyboardNudgeSupported: boolean
+  /** 面板内是否显示 ← →（同上） */
+  panelNudgeSupported: boolean
   insertSymbol: (snippet: string) => void
-  /** 面板态 ← →（同步、纯位置锚点推进、不动键盘） */
+  deleteInPanel: () => void
   nudgeInPanel: (dir: -1 | 1) => void
-  /** 键盘态 ← →（委托 caret.nudge：iOS 走 D-344 会话，安卓走 focusAt 确保光标真移动） */
   keyboardNudge: (dir: -1 | 1) => void
-  /** 打开符号面板并收起系统键盘（每次切换用户主动触发一次收键盘） */
+  keyboardDelete: () => void
   openSymbols: () => void
-  /** 面板切回系统键盘：立即关面板、一次性失焦→聚焦落到 pos（同批 value+cursor） */
   backToKeyboard: () => void
-  /** 仅收起符号面板、不再弹键盘（输入框维持失焦） */
   closePanel: () => void
-  /** 键盘态「完成」：收起系统键盘（用户主动点完成，收键盘是预期行为） */
   finishKeyboard: () => void
+  /** 交给 `revealBox.reveal`（由 ui/Textarea 在 handleFocus 时自动调用）的受控滚动入口 */
+  revealBoxReveal: (selector: string, opts?: { keyboardHeight?: number; caretRatio?: number; keepSelector?: string }) => void
   textareaBridge: SymbolDockTextareaBridge
 }
 
@@ -83,14 +87,18 @@ export interface UseSymbolDockOptions {
   read: () => string
   write: (next: string) => void
   onDirty?: () => void
-  kb: Pick<KeyboardAvoid, 'keyboardHeight' | 'reportBottomOverlay'>
+  kb: Pick<
+    KeyboardAvoid,
+    'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy'
+  >
 }
 
 /** 切回键盘后保留底部 overlay 的桥接窗口（等真实 keyboardHeight 接上再归零） */
 export const DOCK_TO_KEYBOARD_BRIDGE_MS = 450
 
-/** 本页/全小程序同一时刻最多一个停靠面板展开（模块级注册表，保证不出现两个面板并存） */
 const openDockClosers = new Map<symbol, () => void>()
+/** 各 dock 是否正开着面板（供「聚焦其它输入框时关闭本面板」判断） */
+const openDockStates = new Map<symbol, () => boolean>()
 
 function closeAllDockPanels(except?: symbol): void {
   for (const [key, close] of Array.from(openDockClosers.entries())) {
@@ -106,15 +114,39 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const [focused, setFocused] = useState(false)
   const [pos, setPos] = useState(0)
   const posRef = useRef(0)
-  /** 用户是否已在面板内插入或点过 ← →：一旦发生，迟到的 blur cursor 不再覆盖锚点 */
+  /** 本次面板会话是否已在面板内编辑过（防「打开面板那次 blur」迟到覆盖锚点） */
   const editedRef = useRef(false)
+  /** 面板开着时用户点文本框调光标：正在等这次聚焦收回键盘后的 blur cursor */
+  const repositioningRef = useRef(false)
   const lastKbHRef = useRef(0)
+  const [bridgeKbH, setBridgeKbH] = useState(0)
+  const bridgeKbHRef = useRef(0)
   const overlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const bridgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const repositionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deliverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const centerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastTypingRunRef = useRef(0)
+  const opsRef = useRef<KeyboardEditOp[]>([])
+  /** 程序回焦后禁止自动居中滚动的时间截止点 */
+  const programmaticGuardUntilRef = useRef(0)
+  /** 程序回焦后忽略迟到 blur 回声（防 fixed 栏闪没）的时间截止点 */
+  const blurEchoGraceUntilRef = useRef(0)
+  /** 记录最近一次点击文本框的视口 clientY（仅用于滚动居中，⛔ 不换算字符索引） */
+  const tapYRef = useRef(0)
+  const tapAtRef = useRef(0)
   const idRef = useRef<symbol>(Symbol('symbol-dock'))
 
-  // 最新回调用 ref 持有，保证注册表回调与 bridge 闭包不读到旧 render
+  const nudgeSupported = useMemo(() => supportsNudgeKeys(), [])
+
   const readRef = useRef(read)
   readRef.current = read
+  const writeRef = useRef(write)
+  writeRef.current = write
+  const onDirtyRef = useRef(onDirty)
+  onDirtyRef.current = onDirty
   const kbRef = useRef(kb)
   kbRef.current = kb
   const caretRef = useRef(caret)
@@ -124,12 +156,18 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     if (kb.keyboardHeight > 0) lastKbHRef.current = kb.keyboardHeight
   }, [kb.keyboardHeight])
 
-  const clearOverlayTimer = () => {
-    if (overlayTimerRef.current) {
-      clearTimeout(overlayTimerRef.current)
-      overlayTimerRef.current = null
+  const clearTimer = (ref: React.MutableRefObject<ReturnType<typeof setTimeout> | null>) => {
+    if (ref.current) {
+      clearTimeout(ref.current)
+      ref.current = null
     }
   }
+
+  const clearOverlayTimer = () => clearTimer(overlayTimerRef)
+  const clearBridgeTimer = () => clearTimer(bridgeTimerRef)
+  const clearRepositionTimer = () => clearTimer(repositionTimerRef)
+  const clearSettleTimer = () => clearTimer(settleTimerRef)
+  const clearCenterTimer = () => clearTimer(centerTimerRef)
 
   const getPanelHeight = useCallback(() => {
     const base = lastKbHRef.current > 0 ? lastKbHRef.current : kbRef.current.keyboardHeight
@@ -138,43 +176,141 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const panelHeightRef = useRef(getPanelHeight())
   panelHeightRef.current = getPanelHeight()
 
-  /** 全局互斥关闭（其它面板打开或任意输入框原生聚焦时调用）：关面板、释放底部占位、不回焦 */
+  const releaseBridgeOverlay = useCallback(() => {
+    bridgeKbHRef.current = 0
+    setBridgeKbH(0)
+    if (openRef.current) kbRef.current.reportBottomOverlay(panelHeightRef.current)
+    else kbRef.current.reportBottomOverlay(0)
+  }, [])
+
+  /** 键盘态操作期间保持底部占位与固定栏高度稳定（真实键盘高短暂归 0 时由 overlay 撑住） */
+  const holdBridgeOverlay = useCallback((holdMs = 900) => {
+    const h = Math.max(lastKbHRef.current, kbRef.current.keyboardHeight, DEFAULT_DOCK_PANEL_HEIGHT)
+    bridgeKbHRef.current = h
+    setBridgeKbH(h)
+    kbRef.current.reportBottomOverlay(h)
+    clearBridgeTimer()
+    bridgeTimerRef.current = setTimeout(() => {
+      bridgeTimerRef.current = null
+      releaseBridgeOverlay()
+    }, holdMs)
+  }, [releaseBridgeOverlay])
+
+  /**
+   * 键盘态操作批次结算：用真实 blur cursor（或兜底位置）顺序执行 ops，20ms 跨 render 边沿单次回焦。
+   *
+   * 为什么不能同批直接 `focusAt`：原生 blur 回调里页面 `caret.blur` 与随后 `focusAt` 的 `setFocused(true)`
+   * 若落在同一个 React 批里，最终 focus 值与上次 render 的 true 相同 ⇒ React bailout / Taro 对比 prevProps
+   * 都是 true ⇒ **不下发 focus:true，原生收不到重新聚焦指令、键盘回不来**。
+   * 先让失焦态 render 落地（focus prop 撤下），20ms 后再下发一次 `focusAt` ⇒ 必跨一次真实属性边沿。
+   */
+  const settleKeyboardOps = useCallback((blurCursor?: number) => {
+    clearSettleTimer()
+    clearTimer(deliverTimerRef)
+    const ops = opsRef.current.splice(0)
+    if (!ops.length) return
+    const text = readRef.current()
+    const base = typeof blurCursor === 'number' && blurCursor >= 0
+      ? clampDockPos(blurCursor, text.length)
+      : clampDockPos(caretRef.current.position(text.length), text.length)
+    const { next, caretPos } = applyKeyboardOps(text, base, ops)
+    programmaticGuardUntilRef.current = Date.now() + PROGRAMMATIC_GUARD_MS
+    blurEchoGraceUntilRef.current = Date.now() + BLUR_ECHO_GRACE_MS
+    if (next !== text) {
+      writeRef.current(next)
+      onDirtyRef.current?.()
+    }
+    caretRef.current.track(undefined, next)
+    caretRef.current.track(caretPos)
+    holdBridgeOverlay(900)
+    deliverTimerRef.current = setTimeout(() => {
+      deliverTimerRef.current = null
+      if (openRef.current) return
+      // 若 20ms 内用户又按了按钮且尚未结算，先把剩余队列并入这一次回焦（连点合并）
+      if (opsRef.current.length) {
+        const cur2 = readRef.current()
+        const b2 = clampDockPos(posRef.current >= 0 ? caretRef.current.position(cur2.length) : caretPos, cur2.length)
+        const r2 = applyKeyboardOps(cur2, b2, opsRef.current.splice(0))
+        if (r2.next !== cur2) {
+          writeRef.current(r2.next)
+          onDirtyRef.current?.()
+        }
+        caretRef.current.track(undefined, r2.next)
+        caretRef.current.track(r2.caretPos)
+        posRef.current = r2.caretPos
+        caretRef.current.focusAt(r2.caretPos, r2.next)
+        return
+      }
+      posRef.current = caretPos
+      caretRef.current.focusAt(caretPos, readRef.current())
+    }, 20)
+  }, [holdBridgeOverlay])
+
+  const enqueueKeyboardOp = useCallback((op: KeyboardEditOp) => {
+    if (openRef.current) return
+    opsRef.current.push(op)
+    holdBridgeOverlay(1000)
+    if (!settleTimerRef.current) {
+      settleTimerRef.current = setTimeout(() => {
+        settleTimerRef.current = null
+        settleKeyboardOps(undefined)
+      }, KEYBOARD_OPS_BLUR_WAIT_MS)
+    }
+  }, [holdBridgeOverlay, settleKeyboardOps])
+
+  /** 全局互斥关闭（其它面板打开时）：只关自己面板并释放自己的占位，不动聚焦 */
   const closeForGlobalSwitch = useCallback(() => {
     clearOverlayTimer()
+    clearRepositionTimer()
+    repositioningRef.current = false
     if (!openRef.current) return
     openRef.current = false
     setOpen(false)
-    kbRef.current.reportBottomOverlay(0)
+    kbRef.current.reportBottomOverlay(bridgeKbHRef.current)
   }, [])
 
   useEffect(() => {
     const id = idRef.current
     openDockClosers.set(id, closeForGlobalSwitch)
+    openDockStates.set(id, () => openRef.current)
     return () => {
       openDockClosers.delete(id)
+      openDockStates.delete(id)
       clearOverlayTimer()
+      clearBridgeTimer()
+      clearRepositionTimer()
+      clearSettleTimer()
+      clearTimer(deliverTimerRef)
+      clearCenterTimer()
+      clearTimer(typingTimerRef)
     }
   }, [closeForGlobalSwitch])
 
   const openSymbols = useCallback(() => {
     clearOverlayTimer()
+    clearTimer(deliverTimerRef)
+    clearSettleTimer()
+    opsRef.current = []
+    clearRepositionTimer()
+    clearCenterTimer()
+    kbRef.current.cancelReveal?.()
     const cur = readRef.current()
     const start = clampDockPos(caretRef.current.position(cur.length), cur.length)
-    // 先关掉其它已展开面板（同一事件批内随后重设 overlay，底部占位不会闪掉）
     closeAllDockPanels(idRef.current)
     posRef.current = start
     editedRef.current = false
+    repositioningRef.current = false
     setPos(start)
     openRef.current = true
     setOpen(true)
-    // D-223 顺序纪律：先上报底部面板高度占位 → 再脱离聚焦并收键盘 ⇒ 留白一像素不掉
+    setFocused(false)
+    programmaticGuardUntilRef.current = 0
+    // 先上报底部面板占位 → 再脱离程序聚焦并收键盘 ⇒ 留白不掉、文本框位置不动
     kbRef.current.reportBottomOverlay(panelHeightRef.current)
     caretRef.current.detach(start)
     try {
       Taro.hideKeyboard({})
-    } catch {
-      /* hideKeyboard 失败时输入框也已 detach，下次 blur 会同步 */
-    }
+    } catch { /* 忽略 */ }
   }, [])
 
   const insertSymbol = useCallback((snippet: string) => {
@@ -184,12 +320,26 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const { next, caretPos } = applySnippetAt(cur, posRef.current, snippet)
     posRef.current = caretPos
     setPos(caretPos)
-    write(next)
-    onDirty?.()
-    // 只同步 useCaret 内部的 live/prevValue ref（value 分支再纯位置分支），不触发任何 setState 到 focus/cursor
+    writeRef.current(next)
+    onDirtyRef.current?.()
     caretRef.current.track(undefined, next)
     caretRef.current.track(caretPos)
-  }, [onDirty, write])
+  }, [])
+
+  const deleteInPanel = useCallback(() => {
+    if (!openRef.current) return
+    editedRef.current = true
+    const cur = readRef.current()
+    const { next, caretPos } = deleteBefore(cur, posRef.current)
+    posRef.current = caretPos
+    setPos(caretPos)
+    if (next !== cur) {
+      writeRef.current(next)
+      onDirtyRef.current?.()
+    }
+    caretRef.current.track(undefined, next)
+    caretRef.current.track(caretPos)
+  }, [])
 
   const nudgeInPanel = useCallback((dir: -1 | 1) => {
     if (!openRef.current) return
@@ -203,36 +353,57 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [])
 
   const keyboardNudge = useCallback((dir: -1 | 1) => {
-    caretRef.current.nudge(dir, readRef.current())
-  }, [])
+    enqueueKeyboardOp(dir < 0 ? 'left' : 'right')
+  }, [enqueueKeyboardOp])
+
+  const keyboardDelete = useCallback(() => {
+    enqueueKeyboardOp('delete')
+  }, [enqueueKeyboardOp])
 
   const backToKeyboard = useCallback(() => {
+    clearTimer(deliverTimerRef)
+    clearSettleTimer()
     clearOverlayTimer()
+    clearRepositionTimer()
+    repositioningRef.current = false
+    clearCenterTimer()
     const target = clampDockPos(posRef.current, readRef.current().length)
     openRef.current = false
     setOpen(false)
-    // 底部占位保留到真实键盘高度接上（450ms 兜底释放），避免 maxScroll 收缩拽动文本框
     kbRef.current.reportBottomOverlay(panelHeightRef.current)
+    programmaticGuardUntilRef.current = Date.now() + PROGRAMMATIC_GUARD_MS
     overlayTimerRef.current = setTimeout(() => {
       overlayTimerRef.current = null
-      kbRef.current.reportBottomOverlay(0)
+      if (!openRef.current) kbRef.current.reportBottomOverlay(0)
     }, DOCK_TO_KEYBOARD_BRIDGE_MS)
-    // 此刻输入框已失焦 ⇒ focusAt 走纯 false→true 单次聚焦，同批 value + cursor（D-225 用过即撤）
     caretRef.current.focusAt(target, readRef.current())
   }, [])
 
   const closePanel = useCallback(() => {
+    clearTimer(deliverTimerRef)
+    clearSettleTimer()
     clearOverlayTimer()
+    clearRepositionTimer()
+    repositioningRef.current = false
     openRef.current = false
     setOpen(false)
     kbRef.current.reportBottomOverlay(0)
     caretRef.current.detach(posRef.current)
+    setFocused(false)
   }, [])
 
   const finishKeyboard = useCallback(() => {
     closeAllDockPanels()
+    clearTimer(deliverTimerRef)
+    clearSettleTimer()
+    opsRef.current = []
     clearOverlayTimer()
+    clearRepositionTimer()
+    repositioningRef.current = false
+    kbRef.current.cancelReveal?.()
+    clearCenterTimer()
     kbRef.current.reportBottomOverlay(0)
+    setFocused(false)
     try {
       Taro.hideKeyboard({})
     } catch { /* 忽略 */ }
@@ -242,44 +413,214 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const h = Math.round(Number((e as { detail?: { height?: number } })?.detail?.height) || 0)
     if (h > 0) lastKbHRef.current = h
     setFocused(true)
-    // 用户直接点了文本框（原生聚焦、键盘要来）：关闭所有符号面板（含自己），绝不与键盘同屏
-    closeAllDockPanels()
-    caretRef.current.detach()
+
+    if (openRef.current) {
+      // 面板开着时点文本框调光标（思傅拍板：面板保持打开，只更新位置）：
+      // ⛔ 不关面板、不调 detach（detach 的 setFocused(false) 会把刚聚焦的输入框再失焦掉）；
+      // 立即把刚弹起的键盘收回，等 blur.detail.cursor 精确回写锚点。
+      repositioningRef.current = true
+      clearCenterTimer()
+      clearRepositionTimer()
+      kbRef.current.cancelReveal?.()
+      kbRef.current.reportBottomOverlay(panelHeightRef.current)
+      try {
+        Taro.hideKeyboard({})
+      } catch { /* 忽略 */ }
+      repositionTimerRef.current = setTimeout(() => {
+        repositionTimerRef.current = null
+        if (!repositioningRef.current) return
+        repositioningRef.current = false
+        try { Taro.hideKeyboard({}) } catch { /* 忽略 */ }
+      }, REPOSITION_BLUR_WAIT_MS)
+      return
+    }
+
+    // 键盘态聚焦（含点了另一个输入框）：若本页有其它输入框的符号面板开着，先关掉它们，杜绝键盘盖面板
+    for (const [key, close] of Array.from(openDockClosers.entries())) {
+      if (key !== idRef.current && openDockStates.get(key)?.()) {
+        try { close() } catch { /* 忽略 */ }
+      }
+    }
+
+    // 同步 caret 内部 focus 状态，但绝不向原生强发 focus:false
+    if (Date.now() < programmaticGuardUntilRef.current) {
+      caretRef.current.adoptFocus?.({ keepPosition: true })
+    } else {
+      caretRef.current.adoptFocus?.({ keepPosition: false })
+    }
   }, [])
 
   const onDockBlur = useCallback((cursor?: number) => {
-    setFocused(false)
-    if (openRef.current && !editedRef.current && typeof cursor === 'number' && cursor >= 0) {
-      // 面板刚打开、用户还没开始插/挪时，blur.detail.cursor 是失焦前真实光标 ⇒ 精确锚定
-      const real = clampDockPos(cursor, readRef.current().length)
-      posRef.current = real
-      setPos(real)
+    // ① 键盘态固定栏操作正在等这次 blur 的真实光标：立即结算并回焦，固定栏保持显示不闪
+    if (settleTimerRef.current) {
+      settleKeyboardOps(cursor)
+      return
     }
+
+    // ② 面板开着时点文本框调光标：用 blur 带回的真实光标更新锚点，面板保持打开
+    if (repositioningRef.current) {
+      clearRepositionTimer()
+      repositioningRef.current = false
+      if (typeof cursor === 'number' && cursor >= 0) {
+        const real = clampDockPos(cursor, readRef.current().length)
+        posRef.current = real
+        setPos(real)
+      }
+      kbRef.current.reportBottomOverlay(panelHeightRef.current)
+      setFocused(false)
+      return
+    }
+
+    if (openRef.current) {
+      setFocused(false)
+      if (!editedRef.current && typeof cursor === 'number' && cursor >= 0) {
+        const real = clampDockPos(cursor, readRef.current().length)
+        posRef.current = real
+        setPos(real)
+      }
+      return
+    }
+
+    // ③ 键盘态普通失焦：回焦余波内的迟到 blur 回声忽略，防固定栏闪没
+    if (Date.now() < blurEchoGraceUntilRef.current) return
+    setFocused(false)
+    kbRef.current.cancelReveal?.()
+    clearCenterTimer()
+  }, [settleKeyboardOps])
+
+  const onDockTap = useCallback((e: unknown) => {
+    const ev = e as {
+      changedTouches?: Array<{ clientY?: number }>
+      touches?: Array<{ clientY?: number }>
+      detail?: { y?: number }
+      clientY?: number
+    } | null
+    const raw =
+      ev?.changedTouches?.[0]?.clientY ??
+      ev?.touches?.[0]?.clientY ??
+      ev?.detail?.y ??
+      ev?.clientY
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      tapYRef.current = raw
+      tapAtRef.current = Date.now()
+    }
+  }, [])
+
+  // 本次聚焦框的测量选择器（由 ui/Textarea 调 revealBoxReveal 时传进来的 measureSelector 记录）
+  const activeMeasureSelectorRef = useRef('')
+
+  /** 打字时防遮挡（越界才轻推，不每字居中；测量本次聚焦框的真实位置） */
+  const onDockInputImpl = useCallback((cursor?: number, value?: string) => {
+    if (openRef.current) return
+    if (Date.now() < programmaticGuardUntilRef.current) return
+    if (kbRef.current.keyboardHeight <= 0) return
+    const now = Date.now()
+    if (now - lastTypingRunRef.current < TYPING_GUARD_THROTTLE_MS) return
+    lastTypingRunRef.current = now
+    const sel = activeMeasureSelectorRef.current
+    if (!sel) return
+    const curText = typeof value === 'string' ? value : readRef.current()
+    const p = typeof cursor === 'number' && cursor >= 0 ? cursor : curText.length
+    clearTimer(typingTimerRef)
+    typingTimerRef.current = setTimeout(() => {
+      typingTimerRef.current = null
+      if (openRef.current || Date.now() < programmaticGuardUntilRef.current) return
+      const kbH = kbRef.current.keyboardHeight
+      if (kbH <= 0) return
+      Taro.createSelectorQuery()
+        .select(sel)
+        .boundingClientRect((r) => {
+          const rect = r as { top?: number; height?: number } | null
+          if (!rect || typeof rect.top !== 'number' || typeof rect.height !== 'number') return
+          const ratio = curText.length > 0 ? Math.min(1, Math.max(0, p / curText.length)) : 0
+          const caretY = rect.top + ratio * rect.height
+          const info = Taro.getWindowInfo?.()
+          const winH = info?.windowHeight || 0
+          const dy = computeTypingKeepVisibleDelta({
+            caretY,
+            boxTop: rect.top,
+            windowHeight: winH,
+            keyboardHeight: kbH,
+            accessoryHeight: DOCK_ACCESSORY_HEIGHT,
+          })
+          if (dy !== 0) kbRef.current.scrollBy(dy)
+        })
+        .exec()
+    }, 16)
+  }, [])
+
+  const revealBoxReveal = useCallback((
+    selector: string,
+    revealOpts?: { keyboardHeight?: number },
+  ) => {
+    activeMeasureSelectorRef.current = selector
+    // 面板态（含点文本框调光标的瞬间）与程序回焦窗口：绝不自动滚
+    if (openRef.current || repositioningRef.current) return
+    if (Date.now() < programmaticGuardUntilRef.current) return
+
+    clearCenterTimer()
+    centerTimerRef.current = setTimeout(() => {
+      centerTimerRef.current = null
+      if (openRef.current || repositioningRef.current) return
+      if (Date.now() < programmaticGuardUntilRef.current) return
+      const kbH = Math.max(kbRef.current.keyboardHeight, Number(revealOpts?.keyboardHeight) || 0)
+      if (kbH <= 0) return
+      Taro.createSelectorQuery()
+        .select(selector)
+        .boundingClientRect((r) => {
+          const rect = r as { top?: number; bottom?: number; height?: number } | null
+          if (!rect || typeof rect.top !== 'number' || typeof rect.bottom !== 'number') return
+          const info = Taro.getWindowInfo?.()
+          const winH = info?.windowHeight || 0
+          // 光标行当前 y：优先用本次点击 clientY（夹在框上下沿内防坐标系偏差），拿不到则按位置比例估算
+          let caretY = rect.top + Math.max(0, rect.height || 0) / 2
+          if (Date.now() - tapAtRef.current < 1500 && Number.isFinite(tapYRef.current)) {
+            caretY = Math.min(rect.bottom, Math.max(rect.top, tapYRef.current))
+          }
+          const dy = computeCaretCenterDelta({
+            caretY,
+            boxTop: rect.top,
+            windowHeight: winH,
+            keyboardHeight: kbH,
+            accessoryHeight: DOCK_ACCESSORY_HEIGHT,
+          })
+          if (dy !== 0) kbRef.current.scrollBy(dy)
+        })
+        .exec()
+    }, KEYBOARD_CENTER_DELAY_MS)
   }, [])
 
   const textareaBridge = useMemo<SymbolDockTextareaBridge>(() => ({
     showConfirmBar: false,
     onDockFocus,
     onDockBlur,
-  }), [onDockFocus, onDockBlur])
+    onDockTap,
+    onDockInput: onDockInputImpl,
+  }), [onDockFocus, onDockBlur, onDockTap, onDockInputImpl])
 
   const ctx = formatCursorContext(read(), pos)
+  const accessoryBottom = Math.max(kb.keyboardHeight, bridgeKbH)
 
   return {
     open,
-    accessoryVisible: focused && !open && kb.keyboardHeight > 0,
-    accessoryBottom: kb.keyboardHeight,
+    accessoryVisible: !open && (focused || bridgeKbH > 0) && accessoryBottom > 0,
+    accessoryBottom,
     panelHeight: panelHeightRef.current,
     pos: ctx.pos,
     contextBefore: ctx.before,
     contextAfter: ctx.after,
+    keyboardNudgeSupported: nudgeSupported,
+    panelNudgeSupported: nudgeSupported,
     insertSymbol,
+    deleteInPanel,
     nudgeInPanel,
     keyboardNudge,
+    keyboardDelete,
     openSymbols,
     backToKeyboard,
     closePanel,
     finishKeyboard,
+    revealBoxReveal,
     textareaBridge,
   }
 }

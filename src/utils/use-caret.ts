@@ -31,6 +31,16 @@ export const NUDGE_BLUR_WAIT_MS = 160
 export const NUDGE_POST_GRACE_MS = 500
 
 /**
+ * D-353（思傅 2026-12-29 真机拍板）：是否展示 ← → 光标微调键。
+ * - iOS 需要 ← → 解决连续英文字母内无法插入字符的问题，故键盘态固定栏与符号面板内均保留；
+ * - 安卓原生手指点选光标正常、且键盘态 ← → 实测引发失焦/键盘异常，安卓取消 ← →，原位置放「⌫ 删除」。
+ * 平台判定只放在本文件（hook 层），组件与 `useSymbolDock` 只读本布尔值。
+ */
+export function supportsNudgeKeys(): boolean {
+  return isIOS()
+}
+
+/**
  * 输入框光标的「庇护所」（思傅 2026-10-26 起；2026-10-31 第十一轮重写）
  *
  * ## 定性（在微信开发者工具里实测得出，不是推理）
@@ -104,6 +114,14 @@ export interface Caret {
    * 落到失焦态且撤掉 `cursor/selection`——**绝不留下任何能稍后把键盘弹回来的定时器**。
    */
   detach: (pos?: number) => void
+  /**
+   * D-353：原生 `bindfocus` 到达时同步内部聚焦状态。
+   * - ⛔ 绝不把 `focused` 设 false（旧 `detach()` 在用户点击聚焦时下发 focus:false，把键盘强收）；
+   * - 清掉进行中的微调 blurEdge 与未到期回焦定时器（防旧边沿稍后把刚聚焦的框又拉一遍）；
+   * - `keepPosition: true` 用于程序回焦后的 focus 回声：保留刚下发的 cursor 与其 400ms 自动撤除定时器；
+   *   默认 false（用户手动点击聚焦）：撤掉残留 cursor/selection，保证下次定位从干净状态开始。
+   */
+  adoptFocus: (opts?: { keepPosition?: boolean }) => void
 }
 
 /** D-346：按方向序列从基准位逐步夹取（边界处无效按键不累计，回焦前重锚定也按同一序列重放） */
@@ -581,6 +599,22 @@ export function useCaret(): Caret {
     setQuietFocus(false)
   }, [clearAllTimers])
 
+  const adoptFocus = useCallback((opts?: { keepPosition?: boolean }) => {
+    clearBlurEdge()
+    clearInsertDeliverTimer()
+    if (focusEdgeTimerRef.current) {
+      clearTimeout(focusEdgeTimerRef.current)
+      focusEdgeTimerRef.current = null
+    }
+    if (refocusTimerRef.current) {
+      clearTimeout(refocusTimerRef.current)
+      refocusTimerRef.current = null
+    }
+    focusedRef.current = true
+    setFocused(true)
+    if (opts?.keepPosition !== true) releaseCursor()
+  }, [clearBlurEdge, releaseCursor])
+
   useEffect(() => () => {
     clearAllTimers()
     nudgeSessionRef.current = false
@@ -602,5 +636,6 @@ export function useCaret(): Caret {
     blur,
     position,
     detach,
+    adoptFocus,
   }
 }

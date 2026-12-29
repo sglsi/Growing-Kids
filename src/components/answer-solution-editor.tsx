@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { View, Text } from '@tarojs/components'
 import { Card } from '@/components/ui/card'
 import { Textarea, type TextareaRevealBox } from '@/components/ui/textarea'
-import type { SymbolDockTextareaBridge } from '@/lib/use-symbol-dock'
+import type { SymbolDockController } from '@/lib/use-symbol-dock'
 import MathText from '@/components/math-text'
 import { readableToLatex } from '@/utils/latex'
 import { BRAND_TEXT } from '@/lib/theme'
@@ -77,7 +77,7 @@ interface Props {
    */
   onCollapse?: () => void
   /** D-351：数学符号与系统键盘交替停靠桥接（固定底栏 + 键盘位停靠面板，页内不再放符号栏） */
-  symbolDock?: SymbolDockTextareaBridge
+  symbolDock?: SymbolDockController
 }
 
 export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, nudgeSel, onInput, onCaret, onBlurCaret, onBoxFocus, onCollapse, revealBox, symbolDock }: Props) {
@@ -114,18 +114,22 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
           focus={focus}
           blurEdge={blurEdge}
           nudgeSel={nudgeSel}
-          showConfirmBar={symbolDock ? symbolDock.showConfirmBar : true}
-          revealBox={revealBox}
-          onInput={(e) => onInput(e.detail.value, e.detail.cursor)}
+          showConfirmBar={symbolDock ? symbolDock.textareaBridge.showConfirmBar : true}
+          revealBox={revealBox && symbolDock ? { ...revealBox, reveal: symbolDock.revealBoxReveal } : revealBox}
+          onClick={(e) => symbolDock?.textareaBridge.onDockTap(e)}
+          onInput={(e) => {
+            onInput(e.detail.value, e.detail.cursor)
+            symbolDock?.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
+          }}
           // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，
           // 重新聚焦才落在用户离开处）；聚焦只补记位置（手指点选换位没有输入事件）
           onBlur={(e) => {
             const c = (e.detail as { cursor?: number } | undefined)?.cursor
             onBlurCaret?.(c)
-            symbolDock?.onDockBlur(c)
+            symbolDock?.textareaBridge.onDockBlur(c)
           }}
           onFocus={(e) => {
-            symbolDock?.onDockFocus(e)
+            symbolDock?.textareaBridge.onDockFocus(e)
             const c = (e.detail as { cursor?: number } | undefined)?.cursor
             onCaret?.(c)
             onBoxFocus?.(c)

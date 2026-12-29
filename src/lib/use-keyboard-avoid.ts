@@ -88,6 +88,13 @@ export interface KeyboardAvoid {
   reportBottomOverlay: (height: number) => void
   /** 主动把 ScrollView 滚到指定位置（删除列表项后原位补偿用） */
   scrollTo: (top: number) => void
+  /** D-353：按增量滚动（以实时 scrollTopRef 为基准，⛔ 不用落后于手指滚动的 scrollTop state） */
+  scrollBy: (dy: number) => void
+  /**
+   * D-353：取消尚未执行的延迟 `reveal`（320ms 等键盘动画窗口）。
+   * 用户在窗口内切去符号面板 / 失焦时调用，⛔ 防止旧定时器到点把已切走的位置又滚一遍。
+   */
+  cancelReveal: () => void
 }
 
 export interface RevealOptions {
@@ -143,6 +150,8 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   const [keyboardHeight, setKeyboardHeight] = useState(0)
   /** D-351：停靠面板等底部占位高度（与 keyboardHeight 取 max 决定留白） */
   const [bottomOverlay, setBottomOverlay] = useState(0)
+  /** D-353：reveal 内 320ms 延迟定时器登记（旧版未登记，切面板后迟到执行拽动页面） */
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** 用户/我们最后一次已知的滚动位置（受控值不一定等于真实值，以事件为准） */
   const scrollTopRef = useRef(0)
   const kbRef = useRef(0)
@@ -180,6 +189,10 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     }
     return () => {
       Taro.offKeyboardHeightChange?.(onChange)
+      if (revealTimerRef.current) {
+        clearTimeout(revealTimerRef.current)
+        revealTimerRef.current = null
+      }
     }
   }, [])
 
@@ -201,9 +214,18 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     scrollTopRef.current = e?.detail?.scrollTop || 0
   }, [])
 
+  const cancelReveal = useCallback(() => {
+    if (revealTimerRef.current) {
+      clearTimeout(revealTimerRef.current)
+      revealTimerRef.current = null
+    }
+  }, [])
+
   const reveal = useCallback((selector: string, opts?: RevealOptions) => {
     // 键盘动画结束后再量：太早量到的是「键盘还没起来」的位置，算出来的位移是 0
-    setTimeout(() => {
+    cancelReveal()
+    revealTimerRef.current = setTimeout(() => {
+      revealTimerRef.current = null
       const query = Taro.createSelectorQuery()
       query.select(selector).boundingClientRect()
       if (opts?.keepSelector) query.select(opts.keepSelector).boundingClientRect()
@@ -296,10 +318,17 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
         setScrollTop(next)
       })
     }, WAIT_KEYBOARD_MS)
-  }, [])
+  }, [cancelReveal])
 
   const scrollTo = useCallback((top: number) => {
     const next = Math.max(0, top)
+    scrollTopRef.current = next
+    setScrollTop(next)
+  }, [])
+
+  const scrollBy = useCallback((dy: number) => {
+    const next = Math.max(0, scrollTopRef.current + dy)
+    if (next === scrollTopRef.current) return
     scrollTopRef.current = next
     setScrollTop(next)
   }, [])
@@ -332,8 +361,10 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
 
   const reportBottomOverlay = useCallback((height: number) => {
     const v = Math.max(0, Math.round(Number(height) || 0))
+    // 打开底部面板占位时，之前未执行的键盘 reveal 已无意义，直接取消防拽走
+    if (v > 0) cancelReveal()
     setBottomOverlay((prev) => (prev === v ? prev : v))
-  }, [])
+  }, [cancelReveal])
 
   return {
     scrollTop,
@@ -344,5 +375,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     reportKeyboardHeight,
     reportBottomOverlay,
     scrollTo,
+    scrollBy,
+    cancelReveal,
   }
 }

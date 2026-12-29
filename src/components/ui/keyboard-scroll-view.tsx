@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { ScrollView, View } from '@tarojs/components'
 import type { KeyboardAvoid } from '@/lib/use-keyboard-avoid'
 
@@ -55,6 +56,33 @@ export function KeyboardScrollView({
   children,
   ...rest
 }: KeyboardScrollViewProps) {
+  /**
+   * 🔴 D-353（治真机「切符号面板键盘收起，界面直接跳回顶部」）：
+   * 旧版直接把受控 `scrollTop={kb.scrollTop}` 下发，而 `kb.scrollTop`（state）只在程序滚动时更新、
+   * 用户手指滚动只更新了 ref 不更新 state ⇒ 该 prop 长期停在 0（或旧值）！一旦面板开关/底部留白变化
+   * 触发重渲染与原生布局重算，原生把 `scroll-top` 重新应用为 0 ⇒ 页面瞬间跳回顶部。
+   *
+   * 这里在 `KeyboardScrollView` **子组件内部**维护与真实滚动位置同步的 `localTop`：
+   * - 用户 `onScroll` 时同步 `localTop`（setState 在本组件内消化，⛔ 不会每帧重渲染整个详情页）；
+   * - 程序主动滚动（`kb.scrollTop` 变化）时跟随更新；
+   * 受控 prop 因此永远等于当前真实位置，原生重放属性时位置纹丝不动。
+   */
+  const [localTop, setLocalTop] = useState(kb.scrollTop)
+  const programmaticTopRef = useRef(kb.scrollTop)
+  useEffect(() => {
+    if (kb.scrollTop !== programmaticTopRef.current) {
+      programmaticTopRef.current = kb.scrollTop
+      setLocalTop(kb.scrollTop)
+    }
+  }, [kb.scrollTop])
+
+  const handleScroll = (e: { detail?: { scrollTop?: number } }) => {
+    kb.onScroll(e)
+    const v = e?.detail?.scrollTop || 0
+    programmaticTopRef.current = v
+    setLocalTop((prev) => (prev === v ? prev : v))
+  }
+
   return (
     <ScrollView
       /**
@@ -72,9 +100,9 @@ export function KeyboardScrollView({
       scrollAnchoring
       {...rest}
       className={className}
-      /* 受控滚动放在 `{...rest}` 之后：这两个值只归 kb，调用方传什么都覆盖不掉 */
-      scrollTop={kb.scrollTop}
-      onScroll={kb.onScroll as never}
+      /* 受控滚动放在 `{...rest}` 之后：localTop 始终同步真实位置（D-353） */
+      scrollTop={localTop}
+      onScroll={handleScroll as never}
     >
       {/**
        * 🔴 留白必须落在**这一层**（内容容器）。

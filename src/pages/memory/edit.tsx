@@ -860,12 +860,14 @@ export default function MemoryEditPage() {
           focus={contentCaret.focus}
           blurEdge={contentCaret.blurEdge} nudgeSel={contentCaret.nudgeSel}
           showConfirmBar={contentSymbolDock.textareaBridge.showConfirmBar}
-          revealBox={{ selector: '#memory-content-box', reveal: kb.reveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+          revealBox={{ selector: '#memory-content-box', reveal: contentSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+          onClick={(e) => contentSymbolDock.textareaBridge.onDockTap(e)}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => {
             setContent(e.detail.value)
             contentRef.current = e.detail.value
             contentCaret.track(e.detail.cursor, e.detail.value)
+            contentSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
           }}
           onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; contentCaret.blur(c); contentSymbolDock.textareaBridge.onDockBlur(c) }}
           onFocus={(e) => { contentSymbolDock.textareaBridge.onDockFocus(e); contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor) }}

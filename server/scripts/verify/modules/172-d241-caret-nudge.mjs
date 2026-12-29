@@ -73,7 +73,9 @@ m.test('D-241：符号栏 ← → 两端都有，且只在提供回调时显示'
 m.test('D-241/D-351：题干/答案/记忆全部接入 useSymbolDock（键盘态 caret.nudge + 面板态零键盘 nudgeInPanel）', async (c) => {
   const dockHook = bare('src/lib/use-symbol-dock.ts')
   const dockLayer = bare('src/components/symbol-dock.tsx')
-  c.ok(dockHook.includes('caretRef.current.nudge(dir, readRef.current())'), '键盘态微调 keyboardNudge 须委托 caret.nudge')
+  // D-353（思傅 2026-12-29 真机拍板）：键盘态 ← → 不再走 D-344 blurEdge 慢边沿（实测键盘直接消失），
+  // 改由 dock 统一有序操作队列（blur cursor 结算 + 单次回焦）；安卓取消 ← →（supportsNudgeKeys 收口于 use-caret）
+  c.ok(dockHook.includes('keyboardNudge = useCallback') && dockHook.includes('enqueueKeyboardOp('), '键盘态微调 keyboardNudge 须走统一操作队列 enqueueKeyboardOp')
   const panelNudge = dockHook.slice(dockHook.indexOf('const nudgeInPanel = useCallback'), dockHook.indexOf('const keyboardNudge'))
   c.ok(panelNudge.includes('nudgeDockPos('), '面板态 ← → 须走 nudgeDockPos 纯位置推进')
   c.ok(!/write\(|onDirty|hideKeyboard|focusAt|insertAt|setTimeout/.test(panelNudge), '⛔ 面板态 nudgeInPanel 不得改文本、标脏、收键盘、聚焦或设定时器')
@@ -82,9 +84,11 @@ m.test('D-241/D-351：题干/答案/记忆全部接入 useSymbolDock（键盘态
   c.ok(/aSymbolDock = useSymbolDock\(\{[\s\S]{0,200}caret: aCaret/.test(detail), '详情页答案未创建 aSymbolDock')
   c.ok(/contentSymbolDock = useSymbolDock\(\{[\s\S]{0,200}caret: contentCaret/.test(memory), '记忆页内容框未创建 contentSymbolDock')
   c.ok((detail.match(/<SymbolDockLayer dock=\{qSymbolDock\} \/>/g) || []).length === 2, '详情页两分支须挂 qSymbolDock 的 SymbolDockLayer')
-  c.ok((detail.match(/symbolDock=\{aSymbolDock\.textareaBridge\}/g) || []).length === 2, '答案合并编辑框两分支须接 aSymbolDock.textareaBridge')
+  c.ok((detail.match(/symbolDock=\{aSymbolDock\}/g) || []).length === 2, '答案合并编辑框两分支须接 aSymbolDock')
   c.ok(memory.includes('<SymbolDockLayer dock={contentSymbolDock} />'), '记忆页须挂 contentSymbolDock 的 SymbolDockLayer')
   c.ok(dockLayer.includes('dock.keyboardNudge(-1)') && dockLayer.includes('dock.keyboardNudge(1)'), '键盘态固定栏须接 keyboardNudge ±1')
+  c.ok(dockLayer.includes('dock.keyboardNudgeSupported ?') && dockLayer.includes('dock.panelNudgeSupported ?'), '← → 按钮须按 keyboardNudgeSupported / panelNudgeSupported 条件渲染（安卓不显示）')
+  c.ok(dockLayer.includes('dock.keyboardDelete') && dockLayer.includes('dock.deleteInPanel'), '键盘态固定栏与面板内均须接 ⌫ 删除')
   c.ok(dockLayer.includes('dock.nudgeInPanel(-1)') && dockLayer.includes('dock.nudgeInPanel(1)'), '符号面板须接 nudgeInPanel ±1')
   for (const f of ['src/lib/use-symbol-dock.ts', 'src/components/symbol-dock.tsx', SOLUTION, DETAIL, MEMORY]) {
     c.ok(!/IS_IOS|PLATFORM|isIOS/.test(bare(f)), `${f} 出现平台分支（D-226 明令禁止）`)

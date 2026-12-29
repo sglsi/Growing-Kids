@@ -137,7 +137,14 @@ function createRuntime(pageFactory) {
       guard++
     } while (dirty && guard < 30)
   }
-  flush()
+  try {
+    flush()
+  } catch (err) {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+    Date.now = origNow
+    throw err
+  }
 
   // 动态代理：每次读取都从最新 output 取值；任意层级方法（含 textareaBridge.onDockFocus）调用后自动 flush
   const wrapDynamic = (getObj) => new Proxy({}, {
@@ -196,7 +203,17 @@ function createDockWorld(platform) {
     onKeyboardHeightChange: (cb) => kbListeners.add(cb),
     offKeyboardHeightChange: (cb) => kbListeners.delete(cb),
     createSelectorQuery: () => {
-      const q = { select: () => q, boundingClientRect: () => q, exec: (cb) => cb([{ top: 100, bottom: 300, height: 200 }]) }
+      let single = null
+      const q = {
+        select: () => q,
+        boundingClientRect: (cb) => { if (typeof cb === 'function') single = cb; return q },
+        exec: (cb) => {
+          const rows = [{ top: 100, bottom: 300, height: 200 }]
+          if (single) { single(rows[0]); single = null }
+          if (typeof cb === 'function') cb(rows)
+          return rows
+        },
+      }
       return q
     },
   }
@@ -216,6 +233,8 @@ function createDockWorld(platform) {
       react: React,
       '@tarojs/taro': { default: taroMock },
       './use-keyboard-avoid': kbMod,
+      './scroll-reveal': loadTs(read('src/lib/scroll-reveal.ts'), {}),
+      '@/utils/use-caret': uc,
       '@/utils/symbol-dock-core': core,
     })
     return () => {
@@ -229,10 +248,14 @@ function createDockWorld(platform) {
         aDirty: 0,
         overlays: [],
         lastOverlay: 0,
+        scrollByCalls: [],
       })
       const kbBridge = {
         get keyboardHeight() { return kb.keyboardHeight },
         reportBottomOverlay: (h) => { state.lastOverlay = h; state.overlays.push(h); kb.reportBottomOverlay(h) },
+        reportKeyboardHeight: (h) => kb.reportKeyboardHeight(h),
+        cancelReveal: () => kb.cancelReveal(),
+        scrollBy: (dy) => { state.scrollByCalls.push(dy); kb.scrollBy(dy) },
       }
       const q = dockMod.useSymbolDock({
         caret: qCaret,
@@ -256,6 +279,7 @@ function createDockWorld(platform) {
     state: () => shared,
     emitKeyboard: (h) => { kbListeners.forEach((cb) => cb({ height: h })); rt.flush() },
     hideKeyboardCalls: () => hideKeyboardCalls,
+    scrollByCalls: () => (shared ? shared.scrollByCalls : []),
   }
 }
 
@@ -396,7 +420,7 @@ m.test('B1 iOS 面板态连插 50 次 + 穿插 ← →：全程零聚焦、零 c
   }
 })
 
-m.test('B2 安卓面板态连插 30 次同样零焦点动作；键盘态 keyboardNudge 恢复 focusAt 光标真移动', (c) => {
+m.test('B2 安卓面板态连插 30 次零焦点动作；安卓取消 ← →（支持位为 false），键盘态删除走真实 blur cursor 单次回焦', (c) => {
   const w = createDockWorld('android')
   try {
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
@@ -416,20 +440,21 @@ m.test('B2 安卓面板态连插 30 次同样零焦点动作；键盘态 keyboar
     w.advance(30)
     c.eq(w.get().qCaret.focus, true, '回焦后 focus 保持 true')
 
-    // 键盘态安卓 ← →：不再走 D-350 只写 cursor 的 insertAt，而是 focusAt 边沿，位置逐格推进
-    w.get().qCaret.track(4, w.state().qText)
-    w.advance(500) // 等上一次 cursor 释放完
-    const beforeCursor = w.get().qCaret.cursor
-    w.get().q.keyboardNudge(1)
-    const afterCursor = w.get().qCaret.cursor
-    c.eq(afterCursor, 5, '安卓键盘态 track(4) 后点 → 光标精确落在 5（区别于上次释放态）')
-    c.ok(beforeCursor === -1 || beforeCursor !== afterCursor, '键盘态 nudge 确实下发了新位置')
-    w.advance(40)
-    c.eq(w.get().qCaret.focus, true, '安卓键盘态 nudge 最终回到 focus:true')
-    c.eq(w.get().state.qDirty, 30, '面板 30 次插入标脏恰好 30 次；键盘/面板 nudge 均不改文本不标脏')
-    const dirtyAfterIns = w.get().state.qDirty
-    w.get().q.nudgeInPanel(1) // 面板已关，nudgeInPanel 应空转
-    c.eq(w.get().state.qDirty, dirtyAfterIns, '面板已关时 nudgeInPanel 不改任何状态')
+    c.eq(w.get().q.keyboardNudgeSupported, false, 'D-353 拍板：安卓取消 ← →（keyboardNudgeSupported=false）')
+    c.eq(w.get().q.panelNudgeSupported, false, 'D-353 拍板：安卓面板内也不显示 ← →（panelNudgeSupported=false）')
+    w.advance(500) // 等上一次 cursor 释放完，模拟原生 blur 态
+    const beforeDel = w.state().qText
+    w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
+    w.get().q.keyboardDelete()
+    // 点固定栏按钮引发原生 blur（blur cursor = 4，晚于 tap 到达）
+    w.get().q.textareaBridge.onDockBlur(4)
+    w.get().qCaret.blur(4)
+    c.eq(w.get().qCaret.blurEdge, false, '键盘态删除全程 blurEdge=false（绝不强发 focus:false）')
+    w.advance(30)
+    c.eq(w.get().qCaret.focus, true, '键盘态删除在真实 blur 后单次回焦恢复键盘')
+    c.eq(w.get().state.qText.length, beforeDel.length - 1, '键盘态删除精确删掉 1 个字符')
+    c.eq(w.get().state.qText, beforeDel.slice(0, 3) + beforeDel.slice(4), '删除位置严格在真实 blur cursor=4 的前一个字符')
+    c.eq(w.get().qCaret.cursor, 3, '删除后光标定位在 3（4-1）')
   } finally {
     w.cleanup()
   }
@@ -455,22 +480,36 @@ m.test('B3 迟到 blur 锚定与已编辑保护：blur.detail.cursor 精确接�
   }
 })
 
-m.test('B4 面板互斥与「点击文本框直接切回系统键盘」：任意时刻全页最多一个面板展开', (c) => {
+m.test('B4 面板开着点本框文本框：面板保持打开+收回键盘+blur cursor 精确更新锚点；点其它输入框才关面板', (c) => {
   const w = createDockWorld('ios')
   try {
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 330 } })
     w.get().kb.reportKeyboardHeight(330)
     w.get().q.openSymbols()
     c.eq(w.get().q.open, true, 'q 面板已打开')
+    // 两个 dock 分开操作（q/a 是不同 useSymbolDock 实例，a 不隶属于 q）
     w.get().a.openSymbols()
     c.eq(w.get().a.open, true, 'a 面板打开')
-    c.eq(w.get().q.open, false, 'q 面板被自动关闭（题干与答案符号面板绝不并存）')
+    c.eq(w.get().q.open, false, 'q 面板被互斥关闭（题干与答案面板绝不并存）')
 
-    // 用户在 a 面板展开时直接点题干原生文本框（原生 focus 先到）：所有面板立即关闭，键盘不受遮挡
+    // D-353 新拍板：面板开着时点【本框】文本框调整光标 → 面板不关，键盘被收回，锚点更新为 blur 的真实 cursor
+    w.get().a.insertSymbol('先') // editedRef=true 也不能影响后续点文本框重定位
+    const beforeRepositionLen = w.state().aText.length
+    const hideBefore = w.hideKeyboardCalls()
+    w.get().a.textareaBridge.onDockFocus({ detail: { height: 330 } })
+    c.eq(w.get().a.open, true, '面板开着点本框文本框：面板保持打开不关闭')
+    c.eq(w.hideKeyboardCalls(), hideBefore + 1, '面板开着点本框文本框：立即调用一次 hideKeyboard 收回刚弹起的键盘')
+    c.eq(w.get().state.lastOverlay, w.get().q.panelHeight, '底部 overlay 保持面板高度不塌留白')
+    w.get().a.textareaBridge.onDockBlur(2)
+    c.eq(w.get().a.pos, 2, 'blur 带回真实 cursor=2 精确更新面板锚点（即使此前已插过符号）')
+    c.eq(w.get().a.open, true, '更新锚点后 a 面板仍然打开')
+    w.get().a.insertSymbol('×')
+    c.eq(w.state().aText.indexOf('×'), 2, '继续插符号精确插在用户点选的锚点 2')
+    c.eq(w.scrollByCalls().length, 0, '面板态点文本框重定位全程不触发自动滚动')
+
+    // 点【另一个】输入框（题干 q 原生聚焦）→ 关闭 a 的面板，保证键盘绝不盖面板
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 330 } })
-    c.eq(w.get().a.open, false, '任意输入框原生聚焦后 a 面板立即关闭（杜绝 D-223 键盘盖面板）')
-    c.eq(w.get().q.open, false, '题干面板也保持关闭')
-    c.eq(w.get().state.lastOverlay, 0, '互斥关闭后底部 overlay 释放为 0')
+    c.eq(w.get().a.open, false, '另一个输入框获得原生焦点时本面板关闭（杜绝 D-223 键盘盖面板）')
   } finally {
     w.cleanup()
   }
@@ -479,11 +518,11 @@ m.test('B4 面板互斥与「点击文本框直接切回系统键盘」：任意
 m.test('B5 从 iOS 微调/插入的未完成定时器窗口进入面板：detach 清掉全部残留，绝不把键盘再弹回来', (c) => {
   const w = createDockWorld('ios')
   try {
-    // 先发起一次 iOS 键盘态 ← nudge（内部有 160ms blur 兜底 + 280ms 回焦定时器）
+    // 键盘态 ← 走统一队列（不再开启 blurEdge）；并预置旧的 focusAt 20ms 回焦定时器验证清理
     w.get().qCaret.track(6, w.state().qText)
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 320 } })
     w.get().q.keyboardNudge(1)
-    c.eq(w.get().qCaret.blurEdge, true, '前置：iOS 微调已开启 blurEdge 边沿等待回焦')
+    c.eq(w.get().qCaret.blurEdge, false, 'D-353：键盘态点 ← → 全程 blurEdge=false（不再主动下发 focus:false 收键盘）')
     // 同时预置 focusAt 已聚焦分支的 20ms 回焦定时器（先到聚焦，再在已聚焦态 focusAt 触发 20ms 回焦）：
     w.get().qCaret.focusAt(6, w.state().qText)
     w.get().qCaret.focusAt(7, w.state().qText)
@@ -544,7 +583,11 @@ m.test('C1 核心状态机源码纪律：insertSymbol/nudgeInPanel 零定时器�
   c.ok(!/setTimeout|setInterval|focusAt|insertAt|hideKeyboard|reveal|Taro\./.test(np), '⛔ nudgeInPanel 不得含定时器/聚焦/键盘/reveal')
   const os = src.slice(src.indexOf('const openSymbols = useCallback'), src.indexOf('const insertSymbol'))
   c.ok(os.indexOf('reportBottomOverlay(') >= 0 && os.indexOf('reportBottomOverlay(') < os.indexOf('.detach(') && os.indexOf('.detach(') < os.indexOf('hideKeyboard'), 'openSymbols 必须先 reportBottomOverlay 占位 → 再 detach → 最后 hideKeyboard（D-223 留白守恒顺序）')
-  c.ok(!/isIOS|platform\s*===|getSystemInfoSync/.test(src), 'use-symbol-dock.ts 零平台分支（两端同一路径）')
+  c.ok(!/\bisIOS\b|platform\s*===|getSystemInfoSync/.test(src), 'use-symbol-dock.ts 零平台分支（平台差异统一由 use-caret.supportsNudgeKeys 提供）')
+  const insDel = src.slice(src.indexOf('const deleteInPanel = useCallback'), src.indexOf('const nudgeInPanel'))
+  c.ok(insDel.includes('deleteBefore(') && !/setTimeout|focusAt|hideKeyboard/.test(insDel), '面板内 deleteInPanel 为纯位置/文本删除，无定时器/聚焦/键盘 API')
+  const kbNudge = src.slice(src.indexOf('const keyboardNudge = useCallback'), src.indexOf('const backToKeyboard'))
+  c.ok(!/blurEdge|\.nudge\(/.test(kbNudge) && kbNudge.includes('enqueueKeyboardOp'), '键盘态 keyboardNudge/keyboardDelete 走统一队列，不再调旧 caret.nudge/blurEdge')
   const ca = bare('src/utils/use-caret.ts')
   const det = ca.slice(ca.indexOf('const detach = useCallback'), ca.indexOf('useEffect(() => () =>'))
   c.ok(det.includes('clearAllTimers()') && det.includes('nudgeSessionRef.current = false'), 'detach 必须清全部定时器与微调会话')
@@ -566,9 +609,11 @@ m.test('C2 详情页 5 处接线：无文档流旧符号栏、固定层挂在 Ke
   c.eq(/useSymbolInsert|useCaretNudge/.test(detail + memory), false, '详情页与记忆页不得再用旧 useSymbolInsert/useCaretNudge')
   c.eq(/keepSelector|holdKeyboard=/.test(detail + memory + sol), false, 'D-351 页面不再传 keepSelector / holdKeyboard（无页内符号栏要保）')
   c.eq(count(detail, 'showConfirmBar={qSymbolDock.textareaBridge.showConfirmBar}'), 2, '详情页题干 2 处关闭原生 showConfirmBar')
-  c.eq(count(detail, 'symbolDock={aSymbolDock.textareaBridge}'), 2, '详情页答案 2 处接 aSymbolDock.textareaBridge')
+  c.eq(count(detail, 'symbolDock={aSymbolDock}'), 2, '详情页答案 2 处接 aSymbolDock 完整控制器（含 revealBoxReveal / 删除 / 键盘态队列）')
+  c.eq(count(detail, 'reveal: qSymbolDock.revealBoxReveal'), 2, '详情页题干 2 处 revealBox.reveal 改接 dock 受控滚动（定位居中/面板态不滚）')
+  c.ok(memory.includes('reveal: contentSymbolDock.revealBoxReveal') && memory.includes('contentSymbolDock.textareaBridge.onDockTap'), '记忆页接受控滚动与点击坐标记录')
   c.ok(memory.includes('showConfirmBar={contentSymbolDock.textareaBridge.showConfirmBar}'), '记忆页关闭原生 showConfirmBar')
-  c.ok(sol.includes('symbolDock?.onDockFocus(e)') && sol.includes('symbolDock?.onDockBlur(c)'), 'AnswerSolutionEditor 桥接 focus/blur')
+  c.ok(sol.includes('symbolDock?.textareaBridge.onDockFocus(e)') && sol.includes('symbolDock?.textareaBridge.onDockBlur(c)'), 'AnswerSolutionEditor 桥接 focus/blur')
 
   // SymbolDockLayer 必须位于 KeyboardScrollView 闭合标签之后（不在其内部滚动内容里）
   const segs = detail.split('</KeyboardScrollView>')
@@ -578,7 +623,7 @@ m.test('C2 详情页 5 处接线：无文档流旧符号栏、固定层挂在 Ke
   c.ok(memAfter.includes('<SymbolDockLayer dock={contentSymbolDock} />'), '记忆页 SymbolDockLayer 位于 KeyboardScrollView 外')
 
   // 旧 native showConfirmBar 位置上的完成栏由 dock 提供（原生 bar 关掉才不会双栏）
-  c.ok(sol.includes('showConfirmBar={symbolDock ? symbolDock.showConfirmBar : true}'), 'AnswerSolutionEditor 透传 showConfirmBar')
+  c.ok(sol.includes('showConfirmBar={symbolDock ? symbolDock.textareaBridge.showConfirmBar : true}'), 'AnswerSolutionEditor 透传 showConfirmBar')
 })
 
 m.test('C3 SymbolDockLayer 布局与样式契约：两层 fixed、占键盘位/高、无 text-xs、网格复用单一 SymbolGridContent', (c) => {
@@ -586,7 +631,7 @@ m.test('C3 SymbolDockLayer 布局与样式契约：两层 fixed、占键盘位/�
   c.eq((layer.match(/position:\s*'fixed'/g) || []).length, 2, '键盘态工具栏与停靠面板均为 position:fixed（共 2 处）')
   c.ok(layer.includes('bottom: dock.accessoryBottom') && layer.includes('bottom: 0') && layer.includes('height: dock.panelHeight'), '固定栏 bottom=键盘高，面板 bottom:0 且 height=panelHeight')
   c.ok(layer.includes('<SymbolGridContent onInsertChip={(c) => dock.insertSymbol(c.insert)}'), '面板复用唯一 SymbolGridContent 并按芯片调 insertSymbol')
-  for (const label of ['Ω 数学符号', '完成', '⌨ 系统键盘', '收起', '光标处 ']) {
+  for (const label of ['Ω 数学符号', '完成', '⌨ 系统键盘', '收起', '光标处 ', '⌫ 删除']) {
     c.ok(layer.includes(label), `停靠层须包含文案「${label}」`)
   }
   c.eq(layer.includes('text-xs') || layer.includes('text-['), false, 'SymbolDockLayer 新文件禁 text-xs 与任意值字号')
