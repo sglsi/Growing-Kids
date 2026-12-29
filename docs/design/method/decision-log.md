@@ -12085,3 +12085,62 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   2. 键盘态「回车」与删除/←→ 一样走「原生 blur → 20ms 单次 `focusAt` 回焦」，靠真实 blur cursor 锚定确保 `
 ` 落在正确位置且光标在换行后，键盘可能有轻微收放，需真机观察；
   3. **iOS 键盘栏**本轮按此前拍板保留了 `← →` 并在其基础上加 `回车`（因此 iOS 不是四键，而是 Ω/←/→/删除/回车/完成；安卓才是严格四键均布）。若思傅希望 iOS 也只要四键或调整箭头位置，告知即可改。iOS 端本轮 `adoptFocus` 同样不再强发 `focus:true`，理论上对 iOS 首点光标也有正面作用，但未在 iOS 真机复测前不作结论。
+---
+
+## D-355 符号停靠三端真机反馈收口：Taro 属性移除空串兜底、面板内光标覆盖与文本同步、平板被动焦点防跳（2026-12-29）
+
+- **背景（思傅对 D-354 `2026.12.29.2` 真机反馈，未通过验收）**：
+  1. 使用系统键盘时能显示光标位置，但使用数学符号键盘时光标不在输入框中显示；
+  2. 安卓手机文本框位置显示正常，但在**安卓平板**中：系统键盘正常，切数学符号键盘时页面会跳到详情页（非文本框）末尾、偶尔跳到开头，且数学符号面板有时消失有时不消失；
+  3. **iOS**：在文本框中点击时光标落在**文本框开始位置**；点击「数学符号、回车、删除和 ← →」后键盘都收起、操作不能进行且光标不显示位置。
+  （此前 D-354 已改善的安卓滑动拉锯与首点光标跳末尾问题，思傅未再反馈复现，作为已收敛项继续回归保护。）
+
+- **根因证据链（源码实证，非猜测）**：
+  1. **Taro `removeAttribute` 固定下发 `value: ''`（核心底层根因）**：读 `@tarojs/runtime/dist/runtime.esm.js` 实证 `removeAttribute` 先 `delete this.props[qualifiedName]`，再构造 `{ path, value: '' }` 经 `modifyRmAttrPayload` 后 `enqueueUpdate`。而 `ui/Textarea` 为防强发 `focus:false`/`cursor:-1` 采用条件展开省略 key（触发 `removeAttribute`），叠加 `useCaret` 的 `CARET_RELEASE_MS=400`（程序 `focusAt` 后 400ms 必把 `shot` 清回 `-1` 从而移除 `cursor` key）与 `blur`/`detach` 移除属性 ⇒ **每次程序定位后 400ms 都向原生发一次 `cursor: ''`**。iOS 将空串 `cursor` 解析为 `0` ⇒ **光标被拨到文本开始位置**；`focus` 移除时的 `focus: ''` 非标准布尔值，破坏原生布尔边沿状态机（导致后续 `focus:true` 不再触发回焦或状态错乱，点固定栏/面板按钮后键盘收起且回不来）。另外 `onRemoveAttribute` hook 返回 `true` 可完全跳过 `delete` 与 payload 下发；`modifyRmAttrPayload` 在 `delete` 之后执行，改 `payload.value` 不会被覆盖（只能改 `value` 不能靠改 `path` 拦截）；`hooks.call` 返回值会被后续返回非 `undefined` 的 tap 覆盖，故项目由单一模块注册且回调显式返回布尔值。
+  2. **iOS 面板态「插符号文本不进框 / 光标不显示」**：原生 `<textarea>` 失焦时不绘制系统光标，而符号面板态又绝不能 `focus:true`（会弹回系统键盘、破坏交替停靠）；且若 iOS 原生 blur 丢失或 `focus:''` 令原生状态紊乱，`ui/Textarea` 内部 `focusRef.current` 卡 `true` 且 `cursorProp` 为 `null` ⇒ `trustPage = !focusRef.current || cursorChanged` 为 `false` ⇒ 页面 `write(next)` 已改 `value`，但 `displayValue = latestRef.current ?? value` 仍显示旧文本（底部预览条读页面 `read()` 在变，造成「预览变了但文本框没插进去」的假象）。
+  3. **安卓平板「跳详情页末尾/偶尔开头 + 面板有时消失」**：跳末尾（答案框在下）与跳开头（题干框在上）交替出现，且伴随面板互斥关闭，指向切面板收键盘时发生**无用户手指触点的被动 `bindfocus`**（平板系统焦点自动转移或 `focus:''` 原生解析异常触发另一输入框聚焦）。原 `onDockFocus` 无条件执行「关闭其它面板 + 页面 `onFocus` 回调里的 `revealQuestionBox(c)`/`onBoxFocus(c)` 滚动」，既关了当前符号面板又把页面滚到被被动聚焦的输入框位置（末尾或开头）。
+  4. **键盘态按钮落点与回焦竞态**：旧队列在 90ms 兜底定时器先 `write(next)`、20ms 后才 `focusAt` 回焦，拆成两次独立 render/setData；`blurEdge`/迟到 blur 回声与 400ms `cursor:''` 释放叠加，在 iOS 上导致光标偏移或键盘收后不回。
+
+- **修复方案（只在前端与 hook 层实施，`ui/textarea.tsx` 继续 0 改动）**：
+  - **新建 `src/lib/taro-attr-guard.ts` 并在 `src/app.tsx` 启动时调用 `installTaroAttrGuard()`**（模块级幂等标志只装一次，纯函数 `shouldInterruptRemoveAttr`/`normalizeRemoveAttrValue` 独立可测）：
+    - `hooks.tap('onRemoveAttribute', ...)`：对 `cursor`（大小写与连字符归一后）返回 `true` **完全拦截移除**，使原生属性保留上一次数值而**永收不到 `cursor: ''`**；返回 `true` 同时保留 `this.props.cursor`，且 Taro React `getUpdatePayload` 按 React `oldProps/newProps` 对比，下次下发新数值 `cursor` 时 `oldProps.cursor` 为 undefined 必然重新下发真实数值，不影响后续定位；
+    - `hooks.tap('modifyRmAttrPayload', ...)`：对 `focus` 与 `hold-keyboard` 移除时把 `payload.value` 从 `''` 改为布尔 `false`（保证原生布尔属性边沿干净）。
+  - **面板态输入框内光标可见 + 文本必同步（`use-symbol-dock.ts` + 新建 `src/components/dock-caret-overlay.tsx` + `symbol-dock.tsx`）**：
+    - 面板态插符号 `insertSymbol`、删除 `deleteInPanel`、微调 `nudgeInPanel` 与重定位锚点更新统一改调 **`caret.request(pos, text)`**（内部设 `shot=pos`、不动 `focus`）：使下发给 `<Textarea>` 的 `cursorProp` 非空且变化 ⇒ `cursorChanged=true` ⇒ `trustPage=true`，强制页面最新文本立即刷入原生输入框，同时 `focus` 保持 `false` 不弹系统键盘；
+    - 新增**触摸穿透只读光标覆盖层 `DockCaretOverlay`**：面板打开时用 `boundingClientRect` 量取输入框位置与可见高度（`panelBoxRect`，在面板打开后 80ms 与键盘收起稳定后 360ms 各量一次，不写滚动），以 `position:'fixed'`、`zIndex:1150`、`pointerEvents:'none'`、`bg-background`、相同 `text-base` 字号与 `lineHeight:1.5` 渲染完整文本并在 `panelText` 的 `pos` 处插入品牌色 `▏`（`#0b7a55`），由原生文本排版折行决定光标视觉位置，**不做字符索引→像素坐标反算**（守 D-218/D-225/M172 红线）。面板底部原「光标处 …▏…」预览条保留作双保险；`symbol-dock.tsx` 中 `position: 'fixed'` 字面量仍保持 2 处。
+  - **平板防跳首/尾与防面板消失（`use-symbol-dock.ts` + 三处 `onFocus` 接线）**：
+    - `boxTouchAtRef` 记录文本框真实触点（`onDockTap`/`onDockTouchEnd` 更新）；
+    - `onDockFocus` 非本面板分支检查全局 `openDockStates`：若**有其它输入框的符号面板正开着**，且本输入框 **600ms 内无真实触点**，判定为被动聚焦——只 `setFocused(false)`、`kb.cancelReveal()` 并 `Taro.hideKeyboard({})` 收回被动弹起的键盘，**不关闭任何面板、不改底部占位高度**，并**返回 `false`**；
+    - `onDockFocus` 其余正常分支（面板开着重定位、真实触点切换另一框互斥关面板并 `adoptFocus`）返回 `true`；
+    - 详情页题干 2 处、答案 `AnswerSolutionEditor`、记忆页内容框的 `onFocus` 检查返回值，为 `false` 时**立即提前 return**，不执行 `track` 与 `revealQuestionBox`/`onBoxFocus` 滚动，彻底切断被动聚焦引发的首/尾跳屏。用户手指真实点击另一输入框（600ms 内有触点）时返回 `true` 并正常互斥关原面板。
+  - **键盘态两阶段队列与同批单次回焦（`use-symbol-dock.ts` + `use-caret.ts`）**：
+    - `KEYBOARD_OPS_BLUR_WAIT_MS` 由 90ms 调为 **300ms**（官方 Tip：textarea 的 `blur` 晚于页面 `tap`，给足 iOS 真实 blur 窗口），`BLUR_ECHO_GRACE_MS` 调为 **700ms**；`keyboardOpRefocusDelayMs()` 统一放 `use-caret.ts` 导出（iOS 180ms 避开收键盘动画、安卓 30ms，`use-symbol-dock.ts` 继续零平台字符串）；
+    - 两阶段 `kbOpPhaseRef`（`'idle'|'waitBlur'|'settled'`）：点击键盘态 `删除/回车/←/→` 只入队 `opsRef` 进入 `waitBlur`；收到真实 `onDockBlur(cursor)` 时用 `applyKeyboardOps` 纯函数算出 `{ next, caretPos }` 存入 `pendingResultRef` 并置 `settled`，**此时绝不提前 `write`**；随后 deliver 定时器（`fromBlur` 时用 `keyboardOpRefocusDelayMs()`）内合并 deliver 前追加的剩余操作，在**同一同步执行块**先 `writeRef.current(finalNext)` 再回焦——`caret` 未聚焦时调新增的 **`caret.refocusOnce(finalPos, finalNext)`**（内部 `applyShot(p, len, true)` 同批带 `cursor` 与 `focus:true` 并设内部 `focused` state 为 true，**绝不先 `setFocused(false)` 再 `setFocused(true)` 造双 render 边沿**），已聚焦时 `focusAt`；React 合并为一次 render、一次 setData 同批携带 `{ value, cursor, focus: true }`；
+    - `useCaret` 新增 **`holdBlurGrace(ms)`**：在 `settleKeyboardOps` 时调用，使真实页面 `onBlur` 中先执行的 `qCaret.blur(c)` 以及回焦后 700ms 内迟到的 blur 回声都不会把刚回焦的键盘打掉；`focusAt`/`refocusOnce` 后的内部 `shot` 释放只清 `caret` 内部 state，经 D-355 守卫拦截后不再向原生发送空串 `cursor`。
+
+- **门禁与负样本（2026-12-29 实测）**：
+  - 新增 **M263**（`263-d355-taro-cursor-guard-and-ios-recovery.mjs`，6 条用例）：
+    - A1 接真实 `@tarojs/shared` `hooks` 测 `installTaroAttrGuard` 幂等安装与 `createNativeAttrRecorder`（忠实复刻 Taro `getUpdatePayload` + `removeAttribute` 序列化），断言首次正常 `cursor:2` 下发后，释放阶段 `sentLog` 中不再出现任何 `cursor` 键、`focus` 移除均发布尔 `false`；
+    - B1 iOS 键盘态手动聚焦后连点删除/回车/← →，验证 `waitBlur` 期间不改文本、deliver 前不提前 `write`、deliver 后文本与 cursor 精确且 `focus===true`，跨过 400ms `shot` 释放断言原生 recorder 未收到非数值 `cursor`/`focus`，迟到 blur 回声被 `holdBlurGrace` 拦下；
+    - B2 忠实复刻 `ui/Textarea` 的 `cursorProp/cursorChanged/trustPage/latestRef/displayValue` 公式，模拟 iOS 最坏场景（面板开着但 blur 事件丢失、`innerFocusRef` 卡 `true`），连续插 `√`/`(`、回车、删除、左移、插 `≤` 每步断言模拟器 `displayValue` 等于页面最新文本且 `focus===false`；
+    - B3 `panelBoxRect` 量取、`panelText` 随插符号实时刷新与 `backToKeyboard` 卸载覆盖层数据；
+    - B4 平板被动焦点保护：答案面板开着时题干无触点被动 `onDockFocus` 返回 `false`、不关面板、不改底部占位、主动 `hideKeyboard` 收回键盘；有触点点击另一框返回 `true` 正常互斥关面板；反向题干面板开着时答案框（对应详情页末尾）被动 focus 同样返回 `false` 不关面板；
+    - C1 源码契约锁（`app.tsx` 安装守卫、`use-symbol-dock.ts` 零平台字符串、`settleKeyboardOps` 首个 `write` 在 deliver 定时器之后、面板操作走 `request`、覆盖层 `pointerEvents:'none'` 与 `text-base`、三处页面/组件 `onFocus` 被动 return 守卫、详情页 2 处计数锁、`ui/textarea.tsx` state 仍只有 `lockMin`）。
+  - 同步更新 M261（模块加载与 render 闭包对齐、`cursor` 断言随面板 `request` 更新、B4 补触点后互斥断言）、M262（适配 `keyboardOpRefocusDelayMs` mock 与 300ms blur 窗口推进时间）；修正 M263 自身 harness「外层每次 `flush` 重跑 `loadTs` 导致 `openDockStates` 模块级 Map 重建」问题，对齐 M261「工厂执行一次返回内部 render 函数」结构。
+  - **联合回归 14 模块 127/127 PASS**（M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262 M263，27.8s）；`tsc --noEmit --skipLibCheck`、ESLint（全部改动文件）、`ui:check`、`method:check`（H1/H2/H3）、`preset:check` 全过。
+  - **负样本变异 7/7 全部精确抓出**（内存拦截 `fs.readFileSync`、CRLF 归一、不动磁盘）：
+    - V1 `shouldInterruptRemoveAttr` 恒返回 false（恢复下发 `cursor:''`）→ M263 A1 变红；
+    - V2 `focus` 移除不改布尔 `false` → M263 A1 变红；
+    - V3 面板 `insertSymbol` 退回 `track` 不用 `request` → M263 B2（`trustPage` 文本同步）变红；
+    - V4 `settleKeyboardOps` 在 deliver 定时器外提前 `write` → M263 B1 变红；
+    - V5 `useCaret.blur` 忽略 `externalBlurGraceUntilRef` → M263 B1 迟到 blur 断言变红；
+    - V6 `onDockFocus` 被动保护条件改 `false` → M263 B4 变红；
+    - V7 去掉详情页 `onFocus` 提前 return 守卫 → M263 C1（2 处计数锁）变红。
+
+- **提交、构建与诚实边界**：
+  - 代码与门禁 commit **`fb39a7d`**，**未 push**（`origin/main` 停在 `874b153`；连同 D-353/D-354 及 v1.9 文档 commit，本地共 6 个 commit 待思傅放行 push）；开发版 **`2026.12.29.3`** 已上传，包体 **1,602,295 B**，版本角标 **`12-29 11:37 · fb39a7d`**。后端与生产 `dist` 未改，`project.config.json`、`~$` 锁文件未碰。
+  - **诚实边界（⛔ 未真机验收前不说「已解决」）**：
+    1. `DockCaretOverlay` 是不弹键盘前提下的视觉光标覆盖层：虽以相同 `text-base` 字号与 `lineHeight:1.5` 交由原生排版折行，但真机上若与原生 textarea 存在细微内边距差异，或超长文本光标所在行超出覆盖层 `maxHeight` 被裁剪，观感位置可能有细微偏差，需真机核对（底部「光标处」预览条始终可读）；
+    2. 键盘态固定栏 `← →/删除/回车` 在点击按钮瞬间原生仍会先触发一次 blur，随后经真实 `blur.detail.cursor` 结算并在 iOS 180ms / 安卓 30ms 同批单次回焦，键盘**可能有一次轻微收放**；本轮目标是「操作一定生效、落点精确、键盘能回来、光标不再跳 0」，不承诺键盘态按钮「零收放」（若需键盘态按钮也完全不收键盘，须另评估 `holdKeyboard`，但社区实测安卓无效且 M261 C2 明确禁用，故未采用）；
+    3. 平板被动焦点判定依赖「600ms 内该输入框有无真实触点」区分系统焦点乱跳与用户主动点击另一框，需平板真机验证系统被动 `bindfocus` 场景；
+    4. iOS 首次点击文本框的光标落点：本轮通过拦截 `cursor:''` 与 `focus:''` 消除了「定位后 400ms 光标被拨到 0」及布尔边沿紊乱；若 iOS 原生「程序 `focus` 边沿默认落文本开头」与手动点击走同一路径，需真机看首点是否已落在手指位置，未真机前不作「iOS 首点必准」的承诺。
