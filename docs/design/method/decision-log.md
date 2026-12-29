@@ -12271,3 +12271,48 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
     2. 每次编辑仍会产生一次 `useSyncExternalStore` 驱动的面板小块 setData（逐字 token 文案更新，已减少节点 key 重建与网格重渲染）；极长文本（千字以上）或低端机若仍觉滞后，需按真机机型/文本长度继续压缩（如按行批量渲染）；
     3. 页面 state 在连续操作期间最多滞后 600ms（停顿时合并补；收起/切回键盘/互斥关闭立即补）；`handleSave` 读草稿 ref 不受影响，若用户在其他未拦截入口直接依赖页面 state（如未保存提示、字数统计之类），在 600ms 内可能短暂看到旧 state，属本轮接受的折中；
     4. 面板态不支持长按选词/复制（D-357 既有边界，切回系统键盘即可）。
+
+---
+
+## D-359 iOS 点键盘栏「Ω 数学符号」面板不出现 + 切回系统键盘两阶段回焦 + 安卓系统键盘按回车不跳屏（2026-12-29）
+
+- **背景（思傅对 D-358 `2026.12.29.6` 的安卓手机真机反馈）**：
+  1. 用数学符号面板（自绘文本视图）多次测试「**感觉功能差不多了**」；
+  2. 新问题：**系统键盘（不是本程序数学符号面板）的回车键按下去后文本框会跳**，光标所在位置不能聚集到屏幕可视区域中（平板未测试）；**iOS 上没有此现象**；
+  3. **iOS 上点击「Ω 数学符号」按钮不能调出（数学符号）输入键盘/面板**，所以其他功能未能测试。
+  4. 连续删除显示滞后（D-358）本轮未再提及，视为待 `2026.12.29.7` 顺带回执。
+
+- **根因**：
+  1. **iOS 点固定栏按钮必然先失焦**：点输入框外的按钮时，原生 textarea 先触发 `blur`，iOS 之后才派发 `tap`。旧 `onDockBlur` 在普通失焦分支立即 `setFocused(false)` 卸载键盘态固定栏，随后的 tap 落在已移除节点上不触发 ⇒ 面板打不开（安卓 tap 先于 blur，所以面板一直有反应）。
+  2. **面板切回系统键盘是原生节点重新挂载**：面板态页面按 `open` 条件用 `DockPanelEditor` 替代原生 `<Textarea>`，`backToKeyboard` 里 `setOpen(false)` 后原生节点才重新创建；旧实现同一批 render 就带 `focus:true` 创建原生节点，iOS 首帧不弹键盘。
+  3. **打字防遮挡用比例估算光标 Y 失真**：`onDockInputImpl` 旧实现 `caretY = rect.top + (cursor/len) * rect.height`。题目/答案文本普遍带换行与长短行，字符占比与真实排版行位置能差数行；中段编辑按比例轻推会把页面推走；按回车多出一行时比例项突变、越过 `visibleEnd-24` 阈值就一次推回 72px 余量（实测跳 48~70px）。iOS 无此问题系其原生回车/滚动与安卓表现不同。
+
+- **决策与实现**：
+  - `src/lib/use-symbol-dock.ts`（LF）：
+    - 新增导出 `ACCESSORY_BLUR_HOLD_MS = 300`、`DOCK_FOCUS_AFTER_MOUNT_MS = 120`；模块级 `keyboardRestoreCancels = new Map<symbol, () => void>()`。
+    - 新增 `focusedRef`（真实聚焦态）、`blurHideTimerRef`、`focusAfterMountTimerRef` 及清理 helper；effect 注册 `keyboardRestoreCancels.set(id, clearFocusAfterMountTimer)`，卸载删除并清两类定时器。
+    - `onDockBlur` 键盘态普通失焦（非 repositioning/open 态；回焦余波 `blurEchoGraceUntilRef` 窗口内仍直接 return）：`focusedRef.current = false` 后**不再同步 `setFocused(false)`**，而是 `blurHideTimerRef.current = setTimeout(() => { if (!focusedRef.current) setFocused(false) }, ACCESSORY_BLUR_HOLD_MS)`，让 iOS 的 tap 在按钮还存在时派发；`repositioning`/`open` 分支与 `openSymbols`/`closePanel`/`finishKeyboard`/重新聚焦都会立即 `clearBlurHideTimer()`。
+    - `onDockFocus` 入口：`focusedRef.current = true`、清两类定时器，并遍历 `keyboardRestoreCancels` 取消**其它** dock 待执行的回焦（`key !== idRef.current`），`setFocused(true)` 等其余逻辑不变。
+    - `backToKeyboard`：先 `setOpen(false) + setFocused(false)` 让页面挂载原生 `<Textarea>`，保留 `reportBottomOverlay`/程序回焦护栏/桥接定时器，并以 `DOCK_FOCUS_AFTER_MOUNT_MS=120` 定时器延后执行 `const latest = readRef.current(); const target = clampDockPos(posRef.current, latest.length); caretRef.current.focusAt(target, latest)`（`focus` 属性 false→true 边沿）；定时器内 `if (openRef.current) return`。窗口内重开面板 / 收起 / 手动聚焦 / 其它 dock 聚焦均取消该定时器。
+    - `onDockInputImpl` 重写：`if (p < curText.length - 1) return`（只在光标位于文本末尾＝末行、盒底可信时做防遮挡；中段编辑一律不自动滚），保留 180ms 节流；`caretY = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height`；仍调 `computeTypingKeepVisibleDelta`，`dy !== 0` 才 `kbRef.current.scrollBy(dy)`。
+  - `src/lib/scroll-reveal.ts`（CRLF 保留）：新增导出 `TYPING_KEEP_GAP = 44`，`computeTypingKeepVisibleDelta` 上/下回推余量均由 72 改 44。
+  - 未改：`ui/textarea.tsx` 0 改动；`symbol-dock.tsx` 未改（`position:'fixed'` 仍 2 处）；`use-symbol-dock.ts` 零平台字符串、`adoptFocus` 不 `setFocused(true)`。
+
+- **验证（2026-12-29）**：
+  - 新增 **M266**（`266-d359-ios-bar-tap-and-system-enter-scroll.mjs`，**5/5**）：
+    - A1 源码契约（导出常量、键盘态普通失焦用定时器延后隐藏且第一处 `setFocused(false)` 在定时器之后、到期按 `focusedRef` 判定；`backToKeyboard` 延后 `focusAt` 且 `if (openRef.current) return`；`keyboardRestoreCancels` 跨 dock 取消、`openSymbols`/`closePanel`/`finishKeyboard` 清定时器；`onDockInputImpl` 仅末尾生效、无 `ratio`/`p / curText.length`、用 `rect.bottom`；`TYPING_KEEP_GAP = 44` 且上下边沿都用它）；
+    - A2 纯函数（`caretY 383→21`、`110→−34`、`250→0`、`TYPING_KEEP_GAP===44`）；
+    - B1 iOS 固定栏失焦保留窗口（blur 后立即仍在、100ms/250ms 仍在、300ms 后隐藏；blur 后 80ms 派发 tap 面板打开、全屏只调一次 `hideKeyboard`、500ms 后不被迟到定时器关掉；重新聚焦后旧隐藏定时器已取消且 `caret.focus` 仍 false）；
+    - B2 切回系统键盘两阶段回焦（`backToKeyboard` 后立即 `open=false`/`focus=false`/`cursor=-1`，60ms 仍 false，越过 120ms 后 `focus=true` 且 `cursor=期望锚点`，400ms 后 `cursor=-1`、`focus` 保持 true；重开面板/手动聚焦/收起三条取消路径 `focus` 保持 false）；
+    - B3 系统键盘编辑（中段输入与中段回车 0 次滚动；末尾输入按真实 `bottom=470` 推 68 到 402；越过节流后末尾再回车按新 `bottom=492` 推 90）。
+  - 同步 **M261 B2**、**M262 B2** 旧断言（`backToKeyboard` 后先 `focus===false`，`advance(150)` 后 `focus===true`）；**17 模块 145/145 PASS**（M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262 M263 M264 M265 M266）；`tsc --noEmit --skipLibCheck`、ESLint、`ui:check`、`method:check`、`preset:check` 全过。
+  - **负样本变异 5/5 全抓出**（`.tmp/neg-d359.mjs`，改后还原并 `diff` 校验）：失焦同步 `setFocused(false)` → A1/B1 红；`backToKeyboard` 同步 `focusAt` → A1/B2 红；`onDockFocus` 不取消其它 dock 回焦 → A1 红；恢复比例估算并去掉末尾限定 → A1/B3 红；`TYPING_KEEP_GAP` 改回 72 → A1/A2/B3 红。
+
+- **提交、构建与诚实边界**：
+  - 代码与门禁 commit **`d8baf25`**，**未 push**（`origin/main` 仍停在 `874b153`；连同 D-353～D-359 与 v1.7～v1.13 文档 commit 本地共 **14 个 commit** 待思傅放行）；开发版 **`2026.12.29.7`** 已上传，包体 **1,602,300 B**，版本角标 **`12-29 21:26 · d8baf25`**；`release-check --dev` 14 通过 / 2 已知警告 / 0 阻断。后端与生产 `dist` 未改，`project.config.json`、`~$` 锁文件未碰。
+  - **诚实边界（⛔ 思傅未真机验收前不说「已解决」）**：
+    1. 300ms 延迟隐藏只在「失焦后点击落在固定栏按钮」路径生效；若真机 iOS 失焦到 tap 派发超过 300ms，或点了固定栏外区域（应正常 300ms 后隐藏），行为需按 C3i 实测反馈再调；
+    2. 切回系统键盘的回焦依赖 120ms 后原生 `<Textarea>` 已挂载完成；若真机机型慢于 120ms 可能仍不弹键盘，届时可调 `DOCK_FOCUS_AFTER_MOUNT_MS` 或改由挂载回调触发；
+    3. **安卓系统键盘中段编辑不再自动滚动**是有意口径变更：用户点击时该行本在视口内，旧比例估算的盲滚反而造成跳屏；若思傅希望中段编辑也强制防遮挡/居中，需要更可靠的锚点（如原生 `cursor` 回调实测坐标），另立决策；
+    4. 末尾轻推余量 44px 约一行；平板与 iOS 的系统键盘回车行为本轮未实测（iOS 原无跳屏反馈）；
+    5. `revealBoxReveal` 的 360ms 触点居中仍依赖真实手指触点（无触点不盲滚，D-354 既有口径）。
