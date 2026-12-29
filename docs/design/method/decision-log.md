@@ -12028,3 +12028,60 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   2. **面板开着点本框调光标**：键盘会先短暂弹起、随即便由 `hideKeyboard` 在约 0.2s 内收回（思傅拍板接受的行为），重锚定依赖原生 `blur.detail.cursor` 回包；若真机个别场景 blur 不返回 `cursor`（或 450ms 兜底先触发），锚点退回上次 `pos`，需真机多测几轮。
   3. **定位居中坐标口径**：`caretY` 优先取手指点击的 `clientY`（夹在框上下沿内），键盘弹起后若原生或微信自身造成输入框位移，360ms 后量到的 `rect` 与点击时刻 `clientY` 可能略有偏差；打字防遮挡作为二次兜底。全程只算屏幕滚动像素，不反算字符光标索引。
   4. 本轮只上传开发版供思傅验收；正式 G2 候选包（`GK_PRIVACY_CHECK=1` 构建 + `--prepare` + 正式 `release:check`）、push 与 mp 切体验版仍待思傅指令与测试号/素材回执。
+## D-354（2026-12-29）：安卓 D-353 真机反馈收口——滑动回拽消除、首点光标跳末尾根治、新增「回车」键与四键均布
+
+- **触发（思傅 2026-12-29 10:16 对开发版 `2026.12.29.1`（D-353）安卓真机实测反馈）**：
+  1. 题目详情页上下滑动时，页面虽按滑动方向移动，但有明显的上下来回跳/被往回拽的感觉（「像有一种力量在阻止页面运动」）；
+  2. 点击文本框后界面来回上下闪，光标不停在手指点击处而落在**文本框结尾**，同时界面显示位置跑到**文本框开始位置**；只有**第二次点击**才能把光标放到想要的位置；
+  3. 新增要求：加一个**回车键**，键盘态固定栏按「**数学符号、删除、回车、完成**」四键**均匀分布**。
+- **根因复盘（代码级实证）**：
+  - **滑动回拽（D-353 `KeyboardScrollView` 引入的闭环拉锯）**：D-353 为防重放跳顶，在 `handleScroll` 里每次都 `setLocalTop(v)` 并给 `<ScrollView scrollTop={localTop}>` 下发。安卓 `<scroll-view>` 的 `bindscroll` 回调值比原生当前手势位置滞后，React 每帧把滞后坐标重新作为 `scroll-top` 属性发回原生 ⇒ 原生不断执行「程序滚动到旧坐标」，与手指拖动/惯性形成拉锯。这不是原生本身卡，而是受控属性写回太勤。
+  - **首次点击光标跳末尾、第二次才正常**：D-353 在 `useCaret.adoptFocus()` 里调了 `setFocused(true)`。手动点击聚焦前 `caret.focus` 为 false（`ui/Textarea` 不向原生传 `focus` 属性）；手指点击时原生已聚焦、光标本已由系统放在点击处，但 `adoptFocus` 使 `caret.focus` 变为 true ⇒ 下一次 React 渲染**给 `<TaroTextarea>` 新增了 `focus={true}` 属性** ⇒ 微信把它当成一次**程序主动聚焦**处理，而程序聚焦未指定 `cursor` 时默认把光标放到**文本末尾**！第二次点击时 `focus` prop 已是 true、`adoptFocus` 的 `setFocused(true)` 与 `releaseCursor` 均不再产生状态变化 ⇒ 属性零变化、不再干扰原生 ⇒ 光标正常。这是「首次坏、第二次好」的精确解释。
+  - **界面来回闪与视图落在文本框开始位置**：① `revealBoxReveal` 在拿不到触点 Y 时兜底用「框垂直中点 `rect.top + height/2`」当光标位置去居中，长框会被整框拉到屏幕中央，把视图拽离点击行；② `computeCaretCenterDelta` / `computeTypingKeepVisibleDelta` 直接 `windowHeight - keyboardHeight` 计算可视底，未像 `useKeyboardAvoid.reveal` 那样识别「安卓 `windowHeight` 已被键盘压缩（`winShrunk`）」——若窗口高度已不含键盘再减一次键盘高，`visibleEnd` 会被算到屏幕顶部 80~100px 处，把光标行往框首方向猛拽；③ 程序轻推后打字防遮挡计时器立即接手计算可能产生反向回推；④ 只依赖 `<Textarea onClick>` 提取 `clientY`（`bindtap` 晚于 `bindfocus`，且原生组件事件冒泡存在差异）。
+
+### 改动明细
+- `src/components/ui/keyboard-scroll-view.tsx`（彻底去掉滚动写回闭环）：
+  - `handleScroll` 体内**只有 `kb.onScroll(e)`，零 `setState`** ⇒ 手指滑动全程 0 次 KSV 重渲染、0 次 `scroll-top` 属性下发；
+  - 改用 `commandTop` state，仅在 `useEffect([kb.scrollTop])` 中同步（`kb.scrollTop` 只由程序指令 `reveal`/`scrollBy`/`scrollTo` 修改）；面板开关、底部留白、框高地板等引起的重渲染 `commandTop` 值不变 ⇒ Taro diff 跳过 `scrollTop` ⇒ 原生不重放旧值（也不跳顶）。
+- `src/lib/use-keyboard-avoid.ts`：
+  - 新增 `lastUserScrollAtRef` 与 `programmaticScrollUntilRef`（程序下发 `scroll-top` 后 300ms 内的 `onScroll` 视为程序回声，不计入用户滚动）；
+  - `onKeyboardHeightChange` 的 `setKeyboardHeight` 改函数式同值不更新（减少重复重渲染）；
+  - `scrollBy` 与 `reveal` 在距用户手指滚动 **<400ms** 内不执行（绝不跟正在滑屏的手指抢滚动）；程序滚动下发时登记 300ms 回声保护窗。
+- `src/utils/use-caret.ts`（`adoptFocus` 红线修订）：**删除 `setFocused(true)`**。手动 `bindfocus` 只把内部 `focusedRef.current = true`（供 `nudge`/`insertAt` 等内部判断读 ref），⛔ 绝不改变下发给 `<Textarea>` 的 `focus` state（保持 false 时原生属性零变化、不触发微信程序聚焦）；清理残留 `blurEdge`/插入/回焦定时器逻辑保留，`keepPosition !== true` 时 `releaseCursor()`（`shot` 已为 -1 则无 setState）。程序回焦的 `focusAt` 路径不受影响（由 `focusAt` 自己设置 `focused` 并在 400ms 后撤 `cursor`）。
+- 触点与防盲滚（`src/lib/use-symbol-dock.ts`）：
+  - `textareaBridge` 新增 `onDockTouchEnd`（映射 `onDockTap`），在详情页题干 2 处、答案 `AnswerSolutionEditor` 内 `<Textarea>`、记忆页内容框同时挂上 `onTouchEnd`：`touchend` 携带抬起手指的 `changedTouches[0].clientY` 且**先于 `bindfocus` 触发**，聚焦重渲染发生前触点坐标已可靠落库；
+  - 新增 `centerTapPendingRef` 与 `clearCenterTimer()` 联动清标记；`revealBoxReveal` **先快照 `pendingTap`/`tapAge` 再 `clearCenterTimer()`（原子消费）**：⛔ 没有 2 秒内的真实手指触点（如程序回焦回声、自动聚焦）直接 return，**绝不拿框中点盲滚**；消费后立即清标记，每次手指点按最多居中一次；
+  - 居中计算时 `caretY` 取触点 `clientY`（夹在 `[0, winH]`），不再用「框中点」替代；居中执行 `scrollBy` 时清掉 `typingTimerRef` 并设 `programmaticGuardUntilRef` +450ms，屏蔽打字防遮挡立即反向回推。
+- 窗口压缩防双重相减（`src/lib/scroll-reveal.ts` + `use-symbol-dock.ts`）：
+  - `CaretVisibilityInput` 新增可选 `windowShrunk?: boolean`；为 true 时 `visibleEnd = windowHeight - accessory - 8`（不再减键盘高，默认 false 保持原纯函数真值表不变）；
+  - hook 内 `baseWindowHeightRef`（挂载时与键盘收起态记录最大窗口高作基准）配合 `getWindowMetrics(kbH)` 判定 `windowShrunk = base > 0 && curWinH < base - 40`，居中与打字防遮挡统一走该口径。
+- 「回车」键与键盘栏布局：
+  - `src/utils/symbol-dock-core.ts`：`KeyboardEditOp` 增加 `'newline'`；`applyKeyboardOps` 中 `'newline'` 在位置 `p` 插入 `'\n'` 并令 `p += 1`（光标停在换行符后）。
+  - `useSymbolDock` 新增 `keyboardNewline()`（键盘态入队 `'newline'`，与删除/←→ 共用 90ms 真实 blur cursor 锚定、20ms 跨 render 单次 `focusAt` 与 `bridgeKbH` 桥接）与 `newlineInPanel()`（面板态复用纯文本 `insertSymbol('\n')`，零定时器/零聚焦/零键盘动作；`insertSymbol` 本身不记「我常用」频次，不会污染常用统计）。
+  - `src/components/symbol-dock.tsx`：
+    - 键盘态合并回**单一 `position: fixed` 外层**（全文件仍只有面板+键盘栏 2 处 fixed，过 M261 C3）；外层 `px-2 gap-2`。
+    - **安卓分支**（`!keyboardNudgeSupported`）：`Ω 数学符号` / `删除` / `回车` / `完成` 四个按钮全部 `flex-1 h-9`，作为同一 flex 行直接子元素等宽均匀分布（文字 `whitespace-nowrap` 防折行；删除标签写 `删除`、四键等宽）。
+    - **iOS 分支**（`keyboardNudgeSupported`）：保留 `Ω 数学符号`、紧凑 `←` `→`（`w-7`），新增 `回车`（`keyboardNewline`），与 `删除`、`完成` 同排（`gap-1`）。面板底部动作行也在 `删除` 前加了 `回车`（`newlineInPanel`），方便面板内输入多行文本不用切键盘。
+
+### 门禁与负样本（2026-12-29 实测）
+- 同步/扩展 **M262（现 9 条）**：
+  - A1 补 `'newline'` 与普通操作混排纯函数断言；A2 补 `windowShrunk=true` 与对照组（证明窗口高 440 已不含键盘时以可视底 386、中心 193 计算，对照组误减键盘高会把 `visibleEnd` 压到 86 产生 dy=+150 往上拽）；
+  - B4 增加 `onTouchEnd` 真实触点模拟（并顺手抓出了 `revealBoxReveal` 先清标记后读快照导致恒不滚动的实现笔误，已修正为「先快照后原子清除」）；
+  - **新增 B6**：手动首次 `bindfocus` 后断言 `qCaret.focus` **仍为 false**、`cursor=-1`、`blurEdge=false`；键盘态 `keyboardNewline()` 在 `blur cursor=5` 插入换行后 20ms 单次回焦 `cursor===6` 且 `focus===true`；面板态 `newlineInPanel()` 插入换行且 `focus=false`；跨过 600ms 程序守卫窗后**无新鲜触点的 `revealBoxReveal` 调用 `scrollBy` 为 0**；
+  - C1 锁 KSV `commandTop`、禁 `localTop`/`setLocalTop`、提取 `handleScroll` 函数体正则禁任何 `setXxx(`；锁 `adoptFocus` 函数体内不含 `setFocused(true)`；锁 `keyboardNewline`/`newlineInPanel` 接线与四键 `flex-1`。
+- **联合回归 13 模块 121/121 PASS**（M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262，20.3s）；`tsc --noEmit --skipLibCheck`、ESLint（改动文件含缩进归一）、`ui:check`、`method:check`（H1/H2/H3）、`preset:check` 全过；`ui/textarea.tsx` 一行未改。
+- **负样本变异 5/5 全部被精确抓出**（内存拦截 `fs.readFileSync`，统一 CRLF→LF 匹配，不动磁盘）：
+  - M354_1 KSV `handleScroll` 加回 `setCommandTop` 写回（M262 C1 变红）；
+  - M354_2 `adoptFocus` 加回 `setFocused(true)`（M262 **B6 行为断言 + C1 源码断言同时变红**）；
+  - M354_3 去掉新鲜触点守卫（M262 B6 无触点不盲滚断言变红——修正了测试原先误在程序守卫窗内检验导致测不到该守卫的盲区）；
+  - M354_4 `computeCaretCenterDelta` 忽略 `windowShrunk` 二次扣键盘高（M262 A2 变红）；
+  - M354_5 `applyKeyboardOps` 删除 `'newline'` 分支（M262 A1 + B6 同时变红）。
+
+### 构建、提交与诚实边界
+- 代码 commit **`60c5e38`**（11 文件），**未 push**（`origin/main` 仍在 `874b153`，连同 D-353 的 `81a7ab7`/`58fa798` 本地共领先多个 commit，均待思傅放行 push 指令）；v1.8 报告与 D-354 台账另做本地文档 commit。`project.config.json`、`~$` 锁文件、`.workbuddy` 未动。
+- 开发版 **`2026.12.29.2`** 已上传：包体 **1,598,510 B**，版本角标 **`12-29 10:26 · 60c5e38`**。后端与生产 `dist` 未改。
+- **诚实边界（⛔ 未真机验收前不说「已解决」）**：
+  1. 本轮代码级根因与仿真、负样本证据链完整（尤其「`focus` prop 由无到 true 触发安卓程序聚焦落末尾」与「`onScroll` 回写 `scroll-top` 拉锯」均为确定性因果），但安卓真机滚动手感与首点光标落点仍需思傅实测确认；
+  2. 键盘态「回车」与删除/←→ 一样走「原生 blur → 20ms 单次 `focusAt` 回焦」，靠真实 blur cursor 锚定确保 `
+` 落在正确位置且光标在换行后，键盘可能有轻微收放，需真机观察；
+  3. **iOS 键盘栏**本轮按此前拍板保留了 `← →` 并在其基础上加 `回车`（因此 iOS 不是四键，而是 Ω/←/→/删除/回车/完成；安卓才是严格四键均布）。若思傅希望 iOS 也只要四键或调整箭头位置，告知即可改。iOS 端本轮 `adoptFocus` 同样不再强发 `focus:true`，理论上对 iOS 首点光标也有正面作用，但未在 iOS 真机复测前不作结论。
