@@ -18,7 +18,7 @@ import WrongqOcrPanel from '@/components/wrongq-ocr-panel'
 import AnswerEditor from '@/components/answer-editor'
 import AnswerSolutionEditor from '@/components/answer-solution-editor'
 import SymbolDockLayer from '@/components/symbol-dock'
-import DockCaretOverlay from '@/components/dock-caret-overlay'
+import DockPanelEditor from '@/components/dock-panel-editor'
 import { useSymbolDock } from '@/lib/use-symbol-dock'
 import { latexToReadable, readableToLatex } from '@/utils/latex'
 import { splitAnswerSolution, joinAnswerSolution } from '@/utils/answer-merge'
@@ -1128,7 +1128,16 @@ export default function DetailPage() {
                 <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
               </View>
               <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
-                <View style={{ position: 'relative' }}>
+                {qSymbolDock.open ? (
+                  <DockPanelEditor
+                    className="border-0 ring-0 focus-within:ring-0 rounded-xl"
+                    style={{ minHeight: 96 }}
+                    text={qSymbolDock.panelText}
+                    pos={qSymbolDock.pos}
+                    onSelectPos={qSymbolDock.selectPanelPos}
+                    placeholder="题目内容（可点「识别」从图片提取）"
+                  />
+                ) : (
                   <Textarea
                     className="border-0 ring-0 focus-within:ring-0 rounded-xl"
                     // autoHeight + 同一个 minHeight 写给内层：框随内容长高（长按选文字不用在
@@ -1161,8 +1170,8 @@ export default function DetailPage() {
                     onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; setQContent(qDraftRef.current); qCaret.blur(c); qSymbolDock.textareaBridge.onDockBlur(c) }}
                     onFocus={(e) => { if (!qSymbolDock.textareaBridge.onDockFocus(e)) return; const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
                   />
-                  {qSymbolDock.open ? <DockCaretOverlay text={qSymbolDock.panelText} pos={qSymbolDock.pos} /> : null}
-                </View>
+                )}
+
               </Card>
             </>
           ) : (
@@ -1488,7 +1497,16 @@ export default function DetailPage() {
               <View className="block text-sm" style={{ color: BRAND_TEXT }} onClick={() => setQTextOpen(false)}>收起</View>
             </View>
             <Card className="rounded-2xl border-border p-4 mb-4" id="question-box">
-              <View style={{ position: 'relative' }}>
+              {qSymbolDock.open ? (
+                <DockPanelEditor
+                  className="border-0 ring-0 focus-within:ring-0 rounded-xl"
+                  style={{ minHeight: 128 }}
+                  text={qSymbolDock.panelText}
+                  pos={qSymbolDock.pos}
+                  onSelectPos={qSymbolDock.selectPanelPos}
+                  placeholder="题目内容（点上方图片的「识别」可直接提取）"
+                />
+              ) : (
                 <Textarea
                   className="border-0 ring-0 focus-within:ring-0 rounded-xl"
                   autoHeight
@@ -1511,8 +1529,8 @@ export default function DetailPage() {
                   onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; setQContent(qDraftRef.current); qCaret.blur(c); qSymbolDock.textareaBridge.onDockBlur(c) }}
                   onFocus={(e) => { if (!qSymbolDock.textareaBridge.onDockFocus(e)) return; const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
                 />
-                {qSymbolDock.open ? <DockCaretOverlay text={qSymbolDock.panelText} pos={qSymbolDock.pos} /> : null}
-              </View>
+              )}
+
             </Card>
           </>
         ) : (

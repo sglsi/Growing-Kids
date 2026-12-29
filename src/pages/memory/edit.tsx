@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import SymbolDockLayer from '@/components/symbol-dock'
-import DockCaretOverlay from '@/components/dock-caret-overlay'
+import DockPanelEditor from '@/components/dock-panel-editor'
 import { useCaret } from '@/utils/use-caret'
 import { useSymbolDock } from '@/lib/use-symbol-dock'
 import { Label } from '@/components/ui/label'
@@ -852,7 +852,16 @@ export default function MemoryEditPage() {
         */}
         {/* D-351：页内旧符号栏已移除，符号入口移到键盘正上方的固定栏；展开面板时占键盘层 */}
         <View id="memory-content-box">
-        <View style={{ position: 'relative' }}>
+        {contentSymbolDock.open ? (
+          <DockPanelEditor
+            className="bg-muted rounded-xl p-3 text-sm"
+            style={{ minHeight: 160 }}
+            text={contentSymbolDock.panelText}
+            pos={contentSymbolDock.pos}
+            onSelectPos={contentSymbolDock.selectPanelPos}
+            placeholder="写下今天的小发现 / 心得 / 感悟"
+          />
+        ) : (
           <Textarea
             autoHeight
             value={content}
@@ -877,8 +886,8 @@ export default function MemoryEditPage() {
             className="bg-muted rounded-xl p-3 text-sm"
             style={{ minHeight: 160 }}
           />
-          {contentSymbolDock.open ? <DockCaretOverlay text={contentSymbolDock.panelText} pos={contentSymbolDock.pos} /> : null}
-        </View>
+        )}
+
         </View>
       </View>
 

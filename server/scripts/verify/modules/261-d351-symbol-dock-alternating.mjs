@@ -403,7 +403,8 @@ m.test('B1 iOS 面板态连插 50 次 + 穿插 ← →：全程零聚焦、零 c
       c.eq(w.state().qText, expectText, `第 ${i + 1} 次插入文本精确（长文本中段）`)
       c.eq(w.get().q.pos, expectPos, `第 ${i + 1} 次插入后光标锚点精确`)
       c.eq(w.get().qCaret.focus, false, `第 ${i + 1} 次插入后 caret.focus 必须仍为 false（不重聚焦！）`)
-      c.ok(w.get().qCaret.cursor === w.get().q.pos && w.get().qCaret.focus === false, 'D-355：面板态 cursor 同步当前锚点（触发 trustPage 把文本刷进原生），focus 恒 false 不弹键盘')
+      c.eq(w.get().qCaret.cursor, -1, 'D-357：面板态原生 Textarea 已让位自绘视图，插入不再下发 cursor 属性')
+      c.eq(w.get().qCaret.focus, false, 'D-357：面板插入 focus 恒 false（不聚焦不弹键盘）')
       c.eq(w.get().qCaret.nudgeSel, -1, '面板态 nudgeSel 恒为 -1')
       c.eq(w.get().qCaret.blurEdge, false, '面板态 blurEdge 恒为 false')
       c.ok(expectText.includes(w.get().q.contextBefore.slice(-4).replace(/…/g, '')), '预览前文与实际插入文本相符')
@@ -431,7 +432,8 @@ m.test('B2 安卓面板态连插 30 次零焦点动作；安卓取消 ← →（
       w.get().q.insertSymbol('△')
       w.advance(30)
       c.eq(w.get().qCaret.focus, false, '安卓面板态插入不得触碰 focus')
-      c.ok(w.get().qCaret.cursor === w.get().q.pos && w.get().qCaret.focus === false, '安卓面板态 cursor 同步当前锚点驱动 trustPage，focus 恒 false 不弹键盘')
+      c.eq(w.get().qCaret.cursor, -1, 'D-357：安卓面板态插入同样不碰原生 cursor（原生输入框已让位自绘视图）')
+      c.eq(w.get().qCaret.focus, false, '安卓面板态 focus 恒 false 不弹键盘')
     }
     w.get().q.backToKeyboard()
     // 切回键盘：失焦 → 一次聚焦到锚点

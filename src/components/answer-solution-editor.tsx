@@ -4,7 +4,7 @@ import { Card } from '@/components/ui/card'
 import { Textarea, type TextareaRevealBox } from '@/components/ui/textarea'
 import type { SymbolDockController } from '@/lib/use-symbol-dock'
 import MathText from '@/components/math-text'
-import DockCaretOverlay from '@/components/dock-caret-overlay'
+import DockPanelEditor from '@/components/dock-panel-editor'
 import { readableToLatex } from '@/utils/latex'
 import { BRAND_TEXT } from '@/lib/theme'
 
@@ -101,7 +101,16 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
       </View>
 
       <Card className="rounded-2xl border-border p-4 mb-2">
-        <View style={{ position: 'relative' }}>
+        {symbolDock?.open ? (
+          <DockPanelEditor
+            className="border-0 ring-0 focus-within:ring-0 rounded-xl"
+            style={{ minHeight: 128 }}
+            text={symbolDock.panelText}
+            pos={symbolDock.pos}
+            onSelectPos={symbolDock.selectPanelPos}
+            placeholder="先写答案，另起一行写「解析：」再写解题过程（长度不限，1/2、√3、x² 等写法都认）"
+          />
+        ) : (
           <Textarea
             className="border-0 ring-0 focus-within:ring-0 rounded-xl"
             // autoHeight：答案/解题过程动辄几十行，固定 128px 高度意味着长按选一段文字时
@@ -138,8 +147,8 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
               onBoxFocus?.(c)
             }}
           />
-          {symbolDock?.open ? <DockCaretOverlay text={symbolDock.panelText} pos={symbolDock.pos} /> : null}
-        </View>
+        )}
+
         <Text className="block text-xs text-muted-foreground mt-2">
           「解析：」之后的内容会单独存为解题过程，导出 Word/PDF 时分「正确答案」「解析」两段；不写这一行就整段当答案。
         </Text>

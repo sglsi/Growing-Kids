@@ -5,8 +5,8 @@
 //    focus/hold-keyboard 移除发布尔 false。
 // 2. 系统键盘态固定栏只保留「Ω 数学符号」「完成」；删除/回车/←→ 全部在数学符号面板里做——
 //    面板打开时键盘已收起、输入框不聚焦，编辑是纯文本更新，不触发系统键盘收放/框架跳动。
-// 3. 面板态输入框内光标层改为输入框自身相对定位包裹内的 inline absolute 覆盖（不再 fixed 悬挂遮挡），
-//    随页面滚动；面板插删/回车/微调仍以 request 同步锚点驱动 trustPage 使文本立即进框。
+// 3. D-357 起面板态原生 Textarea 让位给自绘文本视图（单一层、无叠层）：面板编辑只改页面文本 state，
+//    不向原生下发 cursor/focus（原 D-355/D-356 的覆盖层与 request 同步已随真机反馈废除）。
 // 4. 平板无触点被动 focus 不关当前面板、只收键盘（保留 D-355 保护）。
 
 import fs from 'fs'
@@ -317,51 +317,44 @@ m.test('B1 键盘态固定栏不再有编辑键（无删除/回车/←→ 入口
   }
 })
 
-m.test('B2 面板态（blur 事件缺失时 focusRef 卡 true 最坏场景）：文本仍经 trustPage 刷进输入框且 focus 恒 false', (c) => {
+m.test('B2 D-357 面板态原生 Textarea 让位自绘视图：编辑只改页面文本 state，panelText 实时同步，原生 caret 零动作', (c) => {
   const w = createDockWorld('ios')
   try {
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 340 } })
     w.get().kb.reportKeyboardHeight(340)
-    let innerFocusRef = true
-    let latestRef = w.get().state.qText
-    let lastCursorProp = null
-    let displayValue = latestRef
-    const taRender = (value, cursor) => {
-      // 与 ui/textarea.tsx 完全同口径的公式（不能改产品，这里忠实复刻验证）：
-      const cursorProp = typeof cursor === 'number' && cursor >= 0 ? cursor : null
-      const cursorChanged = cursorProp !== null && cursorProp !== lastCursorProp
-      lastCursorProp = cursorProp
-      const trustPage = !innerFocusRef || cursorChanged
-      if (typeof value === 'string' && (latestRef === null || trustPage)) latestRef = value
-      displayValue = latestRef ?? value
-      return displayValue
-    }
-
     w.get().q.openSymbols()
-    // 故意不派发 blur（模拟 iOS 原生 blur 丢失/迟到 → innerFocusRef 仍为 true 的最坏情况）
-    c.eq(w.get().q.open, true, '面板已打开')
+    c.eq(w.get().q.open, true, '面板已打开（页面据此把原生 Textarea 换成自绘视图）')
     w.advance(400)
 
     const ops = [
-      () => w.get().q.insertSymbol('√'),
-      () => w.get().q.insertSymbol('('),
-      () => w.get().q.newlineInPanel(),
-      () => w.get().q.deleteInPanel(),
-      () => w.get().q.nudgeInPanel(-1),
-      () => w.get().q.insertSymbol('≤'),
+      ['√', () => w.get().q.insertSymbol('√')],
+      ['(', () => w.get().q.insertSymbol('(')],
+      ['回车', () => w.get().q.newlineInPanel()],
+      ['删除', () => w.get().q.deleteInPanel()],
+      ['←', () => w.get().q.nudgeInPanel(-1)],
     ]
-    for (let i = 0; i < ops.length; i++) {
-      ops[i]()
-      const dv = taRender(w.get().q.panelText, w.get().qCaret.cursor)
-      c.eq(dv, w.get().state.qText, `面板操作第 ${i + 1} 步：即使原生 blur 未到（trustPage 仅靠 cursorChanged），文本仍同步到输入框`)
-      c.eq(w.get().qCaret.focus, false, `第 ${i + 1} 步：focus 恒 false 不弹系统键盘`)
+    for (const [name, op] of ops) {
+      op()
+      c.eq(w.get().q.panelText, w.get().state.qText, `面板操作「${name}」后 panelText 与页面文本 state 完全一致（自绘视图唯一真相源）`)
+      c.eq(w.get().qCaret.focus, false, `面板操作「${name}」后 focus 恒 false（不弹键盘）`)
+      c.eq(w.get().qCaret.cursor, -1, `面板操作「${name}」后不向原生下发 cursor`)
     }
+
+    w.get().q.insertSymbol('abc')
+    w.get().q.selectPanelPos(2)
+    c.eq(w.get().q.pos, 2, 'D-357 selectPanelPos 更新锚点到 2')
+    w.get().q.selectPanelPos(99999)
+    c.eq(w.get().q.pos, w.get().state.qText.length, 'selectPanelPos 越界夹取到文本长度')
+    w.get().q.selectPanelPos(-5)
+    c.eq(w.get().q.pos, 0, 'selectPanelPos 负数夹取到 0')
+    c.eq(w.get().qCaret.focus, false, '点字定位后 focus 仍 false（自绘视图不弹系统键盘）')
+    c.eq(w.get().qCaret.cursor, -1, '点字定位也不向原生下发 cursor')
   } finally {
     w.cleanup()
   }
 })
 
-m.test('B3 输入框内嵌光标覆盖层：inline absolute 随内容滚动（非 fixed）、panelText 实时刷新、切回键盘卸载', (c) => {
+m.test('B3 D-357 面板态自绘文本视图：无叠层、唯一文本源、三处调用点条件替换、旧覆盖层文件已删除', (c) => {
   const w = createDockWorld('android')
   try {
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 320 } })
@@ -372,29 +365,31 @@ m.test('B3 输入框内嵌光标覆盖层：inline absolute 随内容滚动（�
     w.get().q.insertSymbol('π')
     c.eq(w.get().q.panelText.indexOf('π'), p0, 'panelText 实时包含新插符号且位置在锚点 p0')
     w.get().q.backToKeyboard()
-    c.eq(w.get().q.open, false, '切回键盘后面板关闭，覆盖层随 open=false 卸载')
-    c.eq(w.get().q.panelBoxRect, undefined, '不再有 panelBoxRect 固定定位数据（D-355 方案已删除）')
+    c.eq(w.get().q.open, false, '切回键盘后面板关闭，页面按 open 条件换回原生 Textarea')
   } finally {
     w.cleanup()
   }
 
-  const ov = bare('src/components/dock-caret-overlay.tsx')
-  c.ok(ov.includes("position: 'absolute'"), '覆盖层必须 absolute（相对输入框包裹层）')
-  c.ok(!ov.includes("position: 'fixed'"), '⛔ 覆盖层绝不能 fixed（D-355 真机反馈：不随页面滚动、悬空遮挡下方界面）')
-  c.ok(ov.includes("pointerEvents: 'none'") && ov.includes('text-base'), '覆盖层触摸穿透且字号与内层一致')
-  c.ok(ov.includes('zIndex: 10') && !ov.includes('maxHeight'), '无全局 maxHeight 裁剪，层级只在输入框包裹内')
+  c.ok(!fs.existsSync(path.join(ROOT, 'src/components/dock-caret-overlay.tsx')), 'D-357：旧镜像覆盖层组件已删除（不再有叠层）')
+  const ed = bare('src/components/dock-panel-editor.tsx')
+  c.ok(ed.includes('buildPanelLines') && ed.includes('panelCaretSlot') && ed.includes('panelTapBoundary'), '自绘文本视图用面板排版纯函数渲染行/字符 token 与光标槽位')
+  c.ok(!/position:\s*'(fixed|absolute)'/.test(ed) && !ed.includes('pointerEvents'), '自绘视图不是叠在原生上的覆盖层（无 fixed/absolute/pointerEvents）')
+  c.ok(ed.includes('BRAND_TEXT') && ed.includes("width: '4rpx'"), '光标是排版流里的真实色条')
+  c.ok(!/setTimeout|setInterval|focus\(|focusAt|hideKeyboard|useState\(/.test(ed), '自绘视图零定时器/零聚焦/零键盘动作、不持有文本 state')
 
   const layer = bare('src/components/symbol-dock.tsx')
-  c.ok(!layer.includes('<DockCaretOverlay') && !layer.includes('panelBoxRect'), 'SymbolDockLayer 不再挂 fixed 覆盖层/不再消费 panelBoxRect')
+  c.ok(!layer.includes('DockPanelEditor') && !layer.includes('panelBoxRect'), '自绘文本视图只替换页面输入框，不在 SymbolDockLayer 里渲染')
 
   const detail = bare('src/pages/detail/index.tsx')
   const sol = bare('src/components/answer-solution-editor.tsx')
   const memory = bare('src/pages/memory/edit.tsx')
-  c.eq((detail.match(/<DockCaretOverlay text=\{qSymbolDock\.panelText\}/g) || []).length, 2, '详情页题干两处 Textarea 都内嵌挂载光标覆盖层')
-  c.ok(sol.includes('<DockCaretOverlay text={symbolDock.panelText}'), '答案编辑器内嵌挂载光标覆盖层')
-  c.ok(memory.includes('<DockCaretOverlay text={contentSymbolDock.panelText}'), '记忆页内容框内嵌挂载光标覆盖层')
-  c.eq((detail.match(/style=\{\{ position: 'relative' \}\}/g) || []).length, 2, '详情页两处 Textarea 包裹层为相对定位')
-  c.ok(sol.includes("style={{ position: 'relative' }}") && memory.includes("style={{ position: 'relative' }}"), '答案/记忆输入框包裹层同样相对定位')
+  c.eq((detail.match(/<DockPanelEditor/g) || []).length, 2, '详情页题干两处输入框在面板态都条件换成自绘文本视图')
+  c.eq((detail.match(/qSymbolDock\.open \? \(\s*<DockPanelEditor[\s\S]*?\) : \(\s*<Textarea/g) || []).length, 2, '详情页两处均为 open 时 DockPanelEditor、否则原生 Textarea')
+  c.ok(sol.includes('symbolDock?.open ? (') && sol.includes('<DockPanelEditor') && sol.includes('text={symbolDock.panelText}') && sol.includes('onSelectPos={symbolDock.selectPanelPos}'), '答案编辑器面板态换成 DockPanelEditor 并接锚点回调')
+  c.ok(memory.includes('contentSymbolDock.open ? (') && memory.includes('text={contentSymbolDock.panelText}') && memory.includes('onSelectPos={contentSymbolDock.selectPanelPos}'), '记忆页内容框面板态换成 DockPanelEditor 并接锚点回调')
+  c.ok(![detail, sol, memory].join('\n').includes('DockCaretOverlay'), '三处调用点不再引用旧覆盖层')
+  c.ok(![detail, sol, memory].join('\n').includes("style={{ position: 'relative' }}"), '不再用相对定位包裹层叠覆盖层')
+  c.eq((detail.match(/<Textarea/g) || []).length >= 2, true, '原生 Textarea 仍保留在非面板分支中')
 })
 
 m.test('B4 平板防跳末/防面板消失：无触点被动 focus 不关面板只收键盘；有真实触点切换另一框才关面板', (c) => {
@@ -428,7 +423,7 @@ m.test('B4 平板防跳末/防面板消失：无触点被动 focus 不关面板�
   }
 })
 
-m.test('C1 源码契约锁：app.tsx 安装守卫、面板 request 同步文本、键盘栏只留 Ω/完成、无键盘态编辑队列、ui/textarea 未改', (c) => {
+m.test('C1 源码契约锁：app.tsx 安装守卫、面板纯文本编辑不走原生属性、键盘栏只留 Ω/完成、无键盘态编辑队列、ui/textarea 未改', (c) => {
   const app = bare('src/app.tsx')
   c.ok(app.includes('installTaroAttrGuard()') && app.includes('@/lib/taro-attr-guard'), 'app.tsx 必须调用 installTaroAttrGuard()')
 
@@ -436,11 +431,13 @@ m.test('C1 源码契约锁：app.tsx 安装守卫、面板 request 同步文本�
   c.ok(!/\bisIOS\b|platform\s*===|getSystemInfoSync/.test(src), 'use-symbol-dock.ts 保持零平台分支字符串')
   c.ok(!/keyboardDelete|keyboardNewline|keyboardNudge|settleKeyboardOps|enqueueKeyboardOp/.test(src), 'D-356：⛔ 键盘态编辑队列/入口整体移除（防键盘收放）')
   const ins = src.slice(src.indexOf('const insertSymbol = useCallback'), src.indexOf('const deleteInPanel'))
-  c.ok(ins.includes('caretRef.current.request(') && !/setTimeout|focusAt|hideKeyboard/.test(ins), '面板态 insertSymbol 用 request 同步锚点且零定时器零聚焦')
+  c.ok(ins.includes('caretRef.current.track(') && !/\.request\(|setTimeout|focusAt|hideKeyboard/.test(ins), 'D-357：面板态 insertSymbol 只 track + write（原生 Textarea 已让位，不下发 cursor/零定时器零聚焦）')
   const del = src.slice(src.indexOf('const deleteInPanel = useCallback'), src.indexOf('const nudgeInPanel'))
-  c.ok(del.includes('request(') && !/setTimeout|focusAt|hideKeyboard/.test(del), 'deleteInPanel 同样同步锚点 request 且零聚焦')
-  const np = src.slice(src.indexOf('const nudgeInPanel = useCallback'), src.indexOf('const newlineInPanel'))
-  c.ok(np.includes('.request(') && !/setTimeout|focusAt|hideKeyboard|Taro\./.test(np), 'nudgeInPanel 纯文本锚点微调，零聚焦零键盘')
+  c.ok(del.includes('.track(') && !/\.request\(|setTimeout|focusAt|hideKeyboard/.test(del), 'D-357：deleteInPanel 纯文本更新零聚焦零键盘')
+  const np = src.slice(src.indexOf('const nudgeInPanel = useCallback'), src.indexOf('const selectPanelPos'))
+  c.ok(np.includes('.track(') && !/\.request\(|setTimeout|focusAt|hideKeyboard|Taro\./.test(np), 'D-357：nudgeInPanel 纯文本锚点微调零聚焦零键盘')
+  const sp = src.slice(src.indexOf('const selectPanelPos = useCallback'), src.indexOf('const backToKeyboard'))
+  c.ok(sp.includes('clampDockPos') && sp.includes('caretRef.current.track(') && !/\.request\(|setTimeout|focusAt|hideKeyboard|Taro\./.test(sp), 'D-357：selectPanelPos 夹取锚点并 track，零聚焦零键盘')
   const os = src.slice(src.indexOf('const openSymbols = useCallback'), src.indexOf('const insertSymbol'))
   c.ok(os.indexOf('reportBottomOverlay(') >= 0 && os.indexOf('reportBottomOverlay(') < os.indexOf('.detach(') && os.indexOf('.detach(') < os.indexOf('hideKeyboard'), 'openSymbols 必须先 reportBottomOverlay 占位 → 再 detach → 最后 hideKeyboard')
 

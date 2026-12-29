@@ -430,7 +430,7 @@ m.test('B6 D-354：手动首次 bindfocus 不新增下发 focus:true（防原生
     w.get().q.newlineInPanel()
     c.ok(w.state().text.includes('\n') && w.get().q.pos >= 0, '面板态回车正常插入换行并推进锚点')
     c.eq(w.get().qCaret.focus, false, '面板态回车不弹系统键盘（focus 保持 false）')
-    c.eq(w.get().qCaret.cursor, w.get().q.pos, 'D-356：面板态回车 cursor 同步锚点驱动 trustPage（移除时回落 -1 不发空串）')
+    c.eq(w.get().qCaret.cursor, -1, 'D-357：面板态回车只改纯文本状态，不向原生下发 cursor（原生 Textarea 已让位自绘视图）')
 
     // 无触点调用 revealBoxReveal（非用户手指点击聚焦）：绝不盲滚
     w.get().q.backToKeyboard()

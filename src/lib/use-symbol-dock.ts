@@ -23,8 +23,12 @@ import type { KeyboardAvoid } from './use-keyboard-avoid'
  * - 因此**键盘态固定栏只保留 `Ω 数学符号` 与 `完成`**，不再放删除/回车/←→；
  *   所有编辑动作（符号、删除、回车、←→、收起、切回系统键盘）只在数学符号面板里做：
  *   面板打开时系统键盘已经收起、输入框不聚焦，编辑是纯文本状态更新，不碰聚焦/键盘，零闪烁。
- * - 面板态输入框内光标指示改为**输入框内嵌覆盖层**（`DockCaretOverlay` 放在输入框自己的
- *   相对定位包裹层里、随页面滚动），⛔ 不再使用 fixed 覆盖层（D-355 在安卓上悬空遮挡界面）。
+ * - D-357（思傅 2026-12-29 Android 真机反馈 + 拍板）：盖在原生输入框上的镜像覆盖层与原生
+ *   排版必然对不齐（边缘漏字、点击误差大、光标线不显示），且无法适配多品牌机型 ⇒
+ *   面板态**原生输入框让位给自绘文本视图 `DockPanelEditor`**（同一时刻只有一份文字、无叠层，
+ *   光标是排版流里的真实色条，字符 token 可点定位）；面板打开期间不再向原生下发任何属性、
+ *   面板内编辑是纯文本状态更新（`insertSymbol/deleteInPanel/newlineInPanel/nudgeInPanel/selectPanelPos`
+ *   只改 pos 与文本，零聚焦零键盘动作），关闭面板/切回系统键盘由页面立刻换回原生 `<Textarea>`。
  */
 
 /** 键盘态固定栏高度（px），与 `symbol-dock.tsx` 渲染高度一致 */
@@ -57,7 +61,7 @@ export interface SymbolDockController {
   pos: number
   contextBefore: string
   contextAfter: string
-  /** 当前完整文本（供输入框内嵌光标覆盖层全文对齐渲染） */
+  /** 当前完整文本（供面板态自绘文本视图 `DockPanelEditor` 渲染） */
   panelText: string
   /** 面板内是否显示 ← →（iOS true / 安卓 false；平台判定收口于 use-caret） */
   panelNudgeSupported: boolean
@@ -65,6 +69,8 @@ export interface SymbolDockController {
   deleteInPanel: () => void
   newlineInPanel: () => void
   nudgeInPanel: (dir: -1 | 1) => void
+  /** D-357：面板态自绘文本视图里点字符 token 选锚点（纯状态更新，零聚焦/零键盘动作） */
+  selectPanelPos: (pos: number) => void
   openSymbols: () => void
   backToKeyboard: () => void
   closePanel: () => void
@@ -244,11 +250,9 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [])
 
   /**
-   * 面板态文本同步：
-   * - 面板打开时输入框已经失焦（键盘收起），`write(next)` 直接更新页面文本；
-   * - 同时 `caret.request(caretPos, next)` 让下发的 `cursor` 发生变化（`focus` 保持 false 不弹键盘），
-   *   驱动 `ui/Textarea` 的 `trustPage`（失焦本应已 true，这里兜底防 iOS 原生 blur 丢失时文本不进框）；
-   * - 用过的 `cursor` 400ms 后撤除时由 `taro-attr-guard` 回落为 `-1`（不会残留旧定位值）。
+   * 面板态插入（D-357）：面板打开期间原生 `<Textarea>` 已让位给 `DockPanelEditor`，
+   * 页面文本 state 是唯一真相源 ⇒ 只做 `write(next)` + 更新锚点 + `caret.track`，
+   * 不下发原生 `cursor`/`focus`、不创建任何定时器（零聚焦零键盘动作）。
    */
   const insertSymbol = useCallback((snippet: string) => {
     if (!openRef.current) return
@@ -259,7 +263,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     setPos(caretPos)
     writeRef.current(next)
     onDirtyRef.current?.()
-    caretRef.current.request(caretPos, next)
+    caretRef.current.track(caretPos, next)
   }, [])
 
   const deleteInPanel = useCallback(() => {
@@ -273,7 +277,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       writeRef.current(next)
       onDirtyRef.current?.()
     }
-    caretRef.current.request(caretPos, cur === next ? undefined : next)
+    caretRef.current.track(caretPos, next)
   }, [])
 
   const nudgeInPanel = useCallback((dir: -1 | 1) => {
@@ -283,8 +287,18 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const next = nudgeDockPos(posRef.current, dir, cur.length)
     posRef.current = next
     setPos(next)
-    caretRef.current.request(next, cur)
-    caretRef.current.track(next)
+    caretRef.current.track(next, cur)
+  }, [])
+
+  /** D-357：面板态自绘文本视图点字选锚点（同上零聚焦零键盘动作） */
+  const selectPanelPos = useCallback((rawPos: number) => {
+    if (!openRef.current) return
+    editedRef.current = true
+    const cur = readRef.current()
+    const next = clampDockPos(Math.round(Number.isFinite(rawPos) ? rawPos : 0), cur.length)
+    posRef.current = next
+    setPos(next)
+    caretRef.current.track(next, cur)
   }, [])
 
   /** 面板态「回车」：纯文本插入 \n，全程零定时器/聚焦/键盘动作 */
@@ -559,6 +573,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     deleteInPanel,
     newlineInPanel,
     nudgeInPanel,
+    selectPanelPos,
     openSymbols,
     backToKeyboard,
     closePanel,
