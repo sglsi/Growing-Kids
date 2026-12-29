@@ -11975,3 +11975,56 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - 思傅「放行 push，先跑 CI 三绿」：D-350/351/352 共 5 个本地 commit（`657d1ef`→`5fb8483`→`f8ed575`→`5ccf2ff`→`c8ffee0`）经 SSH 可靠通道 `git push origin main`（`03f8cc0..c8ffee0`）推送成功，本地与 `origin/main` 对齐（0 领先）。
 - 远端 CI **Run `52335286111` `success`**（commit `c8ffee0`，约 2m）：静态门禁+前端纯函数 1m17s、静态锁（M18+M163–M173）27s、接口契约（M01–M08+M15 自起隔离栈含 D-6 精简子集）1m7s，三作业全绿；仅 Node.js 20 deprecated 提示，无失败/告警阻断。
 - 生产 `dist` 未动；`project.config.json` 的 `urlCheck=true` 未提交改动与执行表 `~$` 锁文件保持不动。持续报告升 **v1.6**（速览/Day 2 章节/Git-CI 台账/阶段门/更新日志同步）。G2 出包（正式 `GK_PRIVACY_CHECK=1` 构建 + `--prepare` + 正式 `release-check` + 首个体验版）、E3 真机交叉与云测 Monkey 仍待思傅侧测试号/素材/真机验收回执。
+## D-353（2026-12-29）：符号停靠真机反馈收口——跳顶根治、面板开着点本框只更新锚点、删除键、安卓去 ← →、定位居中/打字防遮挡
+
+- **触发（思傅对开发版 `2026.12.28.2` D-351 的 iOS / 安卓真机实测反馈）**：
+  1. iOS：点「数学符号」和「← →」后键盘都收起，且界面直接回到**当前界面的顶部**，多轮测试依旧；
+  2. 安卓：初期现象与 iOS 相同，多轮测试后当前大部分情况变正常；
+  3. 「点文本框 → 点数学符号 → 输入相关数学符号 → 点 ← →」此时正常、偶尔不正常；「点文本框 → 点数学符号 → 点 ← →」正常；
+  4. 「点文本框 → 点数学符号 → 输入符号 → 在文本框中调整光标位置 → 继续输入符号」有时正常、有时软键盘消失退出输入状态；
+  5. 「点文本框 → 点 ← →」不正常，软键盘直接消失。
+  - 思傅改造要求：引入 ← → 主要为解决 **iOS 光标难以插入连续英文字母中间**的问题，**安卓可取消 ← →**；输入数学符号时在 ← → 所在位置**增加字符删除键**（原先只能输入不能删，错了得切键盘删）；增加**光标位置正常显示在文本框可视输入界面中间**的能力（原先点文本框某位置后软键盘遮住光标，盲输）。
+- **思傅三项拍板原话（AskUserQuestion）**：
+  - 面板开着时点文本框调光标 → 选「**面板保持打开，只更新位置**」：键盘短暂弹一下立即收回（约 0.2s），用原生 blur 带回的真实光标位置更新面板锚点，面板不关、直接继续插符号。
+  - 键盘态固定栏与删除键 → 思傅自定义：「**安卓固定栏留Ω、完成和删除键，iOS在此基础上再增加← →**」。面板内 ← → 同步按平台支持位：iOS 显示 `←` `→` `⌫ 删除`，安卓只显示 `⌫ 删除`。
+  - 光标居中时机 → 选「**定位时居中，打字时防遮挡**」：手指点文本框定位/切回键盘时把光标行滚到键盘上方可视区正中；连续打字时只在快被遮挡时才自动轻推。
+
+### 根因复盘（对应上述 5 组现象）
+- **跳顶根因（`KeyboardScrollView` 受控 `scrollTop` 陈旧重放）**：原组件直接下发 `scrollTop={kb.scrollTop}`，而 `useKeyboardAvoid` 的 `onScroll` 只更新 `scrollTopRef`、不更新 `scrollTop` state ⇒ state 长期停在 0 或上次程序滚动的旧值；面板开关、底部 `bottomOverlay` 变化或 `lockMin` 变化触发重渲染/布局重算时，原生把 `scroll-top` 重放为旧 state（0）→ **界面直接回到顶部**。另外 `useKeyboardAvoid.reveal` 的延时 `setTimeout` 未登记 ref，切面板后迟到的 `reveal` 仍可能按键盘高度已变的坐标口径滚动页面。
+- **键盘态点 ← → 键盘消失/收键盘根因**：① 点 fixed `View` 固定栏按钮本身引发原生 textarea `blur`；② D-351 键盘态 `keyboardNudge` 在 iOS 委托 `caret.nudge`（内部 `blurEdge=true` 强发一次 `focus:false` 再延时回焦），在安卓走 `caret.nudge`/`focusAt` 且无操作队列，多次连点各自起定时器互相覆盖；③ 原生 blur 到达 JS 的时序与程序 `focusAt` 存在竞态——正好解释「安卓初期必现、多轮后偶发」「先插符号再 ← → 正常、直接 ← → 就退」的顺序差异。点「Ω 数学符号」键盘收起换成符号面板本身是 D-351 交替停靠的预期互斥行为（本次保留），真正异常的是跳顶与状态错乱。
+- **面板开着点文本框调光标偶发退出输入根因**：旧 `onDockFocus` 无条件关闭全部面板（`reportBottomOverlay(0)` 使底部占位在软键盘尚未弹起前先塌掉），并调用 `caret.detach()`（内部 `setFocused(false)` 把刚聚焦输入框的 focus 属性抹掉干扰原生）。此外，若在同一批原生 blur 回调里先 `caret.blur`（`setFocused(false)`）再同步 `focusAt`（`setFocused(true)`），最终 `focus` 值与上次 render 相同 ⇒ React bailout / Taro 对比 `prevProps` 无变化 ⇒ 不下发 `focus:true`，原生收不到回焦指令。
+
+### 改动明细
+- `src/components/ui/keyboard-scroll-view.tsx`：内部维护 `localTop` state + `programmaticTopRef`，`onScroll` 同步真实 `scrollTop` 到 `localTop`（setState 在子组件内消化，不引起整页每帧重渲染），仅当外部 `kb.scrollTop` 变化时才跟随；`<ScrollView scrollTop={localTop}>`。内层 `paddingBottom: kb.bottomPadding` 未动（保 M162 D3）。
+- `src/lib/use-keyboard-avoid.ts`：新增 `revealTimerRef` 登记 `reveal` 延时定时器，新增 `cancelReveal()` 与 `scrollBy(dy)`（基于实时 `scrollTopRef` 累加）；`reportBottomOverlay(v>0)` 时自动 `cancelReveal()`，卸载清理定时器。
+- `src/utils/use-caret.ts`：新增导出 `supportsNudgeKeys()`（内部调 `isIOS()`，iOS true / 安卓 false，平台判定只在 hook 层）与 `caret.adoptFocus(opts?: { keepPosition?: boolean })`（同步内部 `focusedRef`/`setFocused(true)`、清 `blurEdge` 与未执行插入/回焦定时器、保留 `releaseTimerRef` 用过即撤 cursor；`keepPosition !== true` 时撤 `shot/nudgeSel`；**绝不发 `focus:false` 边沿**）。旧 `nudge`/`blurEdge` 保留兼容旧调用。
+- `src/utils/symbol-dock-core.ts`：新增 `deleteBefore(text, pos)`（识别 `0xdc00~0xdfff` 低代理 + `0xd800~0xdbff` 高代理整体回退两格，不劈开 emoji，pos=0 空操作）与类型 `KeyboardEditOp = 'left'|'right'|'delete'`、`applyKeyboardOps(text, basePos, ops)`（严格按点击顺序结算并夹取位置）。
+- `src/lib/scroll-reveal.ts`（纯函数新增，原 `computeRevealScroll` 未动）：
+  - `computeCaretCenterDelta`：可视区间 `[visibleStart, visibleEnd]`（`visibleEnd = windowHeight - keyboardHeight - accessory - 8`，区间 <48px 或无键盘高返回 0），光标 `caretY` 偏离中点 ≥12px 才返回居中位移；
+  - `computeTypingKeepVisibleDelta`：仅当 `caretY > visibleEnd - 24` 或 `< visibleStart + 16`（快被键盘/顶边遮挡）才返回轻推位移，推至距边沿 72px 处。
+- `src/lib/use-symbol-dock.ts`（整体重写，文件内零 `isIOS`/`platform ===`/`getSystemInfoSync`/`blurEdge`）：
+  - **键盘态操作队列（`opsRef`）**：`keyboardNudge(±1)` / `keyboardDelete()` 只入队 `'left'|'right'|'delete'` 并启动 `holdBridgeOverlay`（用 `bridgeKbH` 撑住 `accessoryBottom` 与 `reportBottomOverlay`，`accessoryVisible` 改为 `!open && (focused || bridgeKbH > 0) && accessoryBottom > 0`）；等待 90ms 原生 blur 窗口：blur 先到立即 `settleKeyboardOps(blur.detail.cursor)` 用真实光标基准结算，90ms 兜底才用 `caret.position(len)`。结算后设 `programmaticGuardUntil`（600ms）与 `blurEchoGraceUntil`（350ms，忽略迟到 blur 回声保持 `focused`），并在 **20ms `deliverTimerRef`（跨 render 形成真实 focus=false→true 属性边沿）里只调一次 `caret.focusAt(targetPos, text)`**；20ms 内再次连点合并进同一批次；全程 `blurEdge` 恒 false。
+  - **`onDockFocus` 分场景**：
+    - 面板开着点**本框**文本框：`repositioningRef=true`、`cancelReveal`、`reportBottomOverlay(panelHeight)` 保持占位、立即 `Taro.hideKeyboard({})` 收回键盘，设 450ms 兜底再确认收键盘；**不关面板、不调 detach**。`onDockBlur(cursor)` 走重定位分支：用真实 `cursor` 精确更新 `pos`（即便之前已插过符号也更新）并 `setFocused(false)`，面板保持打开。
+    - 键盘态聚焦（含点了**另一个**输入框）：先遍历 `openDockClosers`/`openDockStates` 关闭其它打开着的面板（杜绝键盘盖面板），再 `caret.adoptFocus({ keepPosition: Date.now() < programmaticGuardUntil })`。
+  - `onDockTap` 只提取点击屏幕坐标 `clientY` 存入 `tapYRef/tapAtRef`（1.5s 有效）；`revealBoxReveal(selector, revealOpts)` 接管 `revealBox.reveal`：面板开着/重定位中/程序回焦窗口内直接 return；否则登记 **360ms `centerTimerRef`** 量框 `boundingClientRect` 与 `windowHeight`（`Taro.getWindowInfo?.()`），`caretY` 优先取夹在框上下沿内的点击 `clientY`，调 `computeCaretCenterDelta` 非 0 则 `kb.scrollBy(dy)`；内层定时器再查一次 `openRef.current` 守卫。打字防遮挡 `onDockInput`（180ms 节流）按 `cursor/len` 估算 `caretY` 调 `computeTypingKeepVisibleDelta`，仅越界才 `scrollBy`。**⛔ 点击坐标绝不换算成字符索引**（守 D-218/D-225 与 M172 禁 `caretIndexFromPoint` 红线）。
+  - `openSymbols` 先清全部残留定时器/ops 并 `kb.cancelReveal?.()`，保持「先 `reportBottomOverlay(panelHeight)` → 后 `caret.detach(start)` → 再 `Taro.hideKeyboard({})`」顺序；`backToKeyboard`/`closePanel`/`finishKeyboard` 同样清理居中与结算定时器。`textareaBridge` 扩展为 `{ showConfirmBar: false, onDockFocus, onDockBlur, onDockTap, onDockInput }`。
+- `src/components/symbol-dock.tsx`：
+  - 键盘态固定栏（高 46，贴 `accessoryBottom`）：左 `Ω 数学符号`（`px-2`）+ `keyboardNudgeSupported ?` 才渲染的 `←` `→`（`w-9 h-9`）+ `⌫ 删除`（`keyboardDelete`），右侧 `完成`；安卓为 `Ω 数学符号 / ⌫ 删除 / 完成`，iOS 为 `Ω 数学符号 / ← / → / ⌫ 删除 / 完成`。全部 `text-sm`、整数 Tailwind 类（无小数类名），375px 小屏宽度预算 ≈334px 内。
+  - 面板底部动作行：左 `⌨ 系统键盘`，右组 `panelNudgeSupported ? (← →)` + `⌫ 删除`（`deleteInPanel`）+ `收起`。
+- 接线：`answer-solution-editor.tsx` 的 `symbolDock` prop 升级为完整 `SymbolDockController`，透传 `showConfirmBar`、`revealBox.reveal = symbolDock.revealBoxReveal`、`onClick`→`onDockTap`、`onInput`→`onDockInput`、`onBlur`/`onFocus`→`onDockBlur`/`onDockFocus`；详情页题干 2 处与答案 `AnswerSolutionEditor` 2 处（改传 `symbolDock={aSymbolDock}`）、记忆页内容框 1 处同步接线（`revealBox.reveal` 与 `onClick`/`onInput`）。已核对 `ui/textarea.tsx` `handleFocus` 只调一次 `revealBox.reveal`，页面 `revealQuestionBox`/`revealAnswerBox` 不再二次 `kb.reveal`（无双滚）；`ui/textarea.tsx` 本体 **0 行改动**（`React.useState` 仍只有 `lockMin` 一处）。
+
+### 门禁与负样本（2026-12-29 实测）
+- 同步 M172 第 5 条、M260 C3、M261（B2 改测安卓 `keyboardNudgeSupported=false` 与真实 blur cursor 删除单次回焦；B4 改测面板开着点本框保持打开、blur cursor 精确重锚定后继续插、点另一输入框才关面板；B5 改测键盘态操作后 `blurEdge===false`；修复 `createRuntime` 初始化异常假时钟泄漏与 `createSelectorQuery` mock）。
+- 新增 **M262（8 条，`server/scripts/verify/modules/262-d353-dock-real-device-feedback.mjs`）**：A1 `deleteBefore`/`applyKeyboardOps` 纯函数（含 emoji 代理对与交错顺序）；A2 居中/防遮挡纯函数真值表；B1 iOS 键盘态连点 6 次合并、真实 blur cursor=10（track 停在 8）精确锚定、单次回焦、bridge 期 `keyboardHeight=0` 时固定栏/底部不闪塌、迟到 blur 回声忽略、`blurEdge` 恒 false；B2 安卓 90ms 无 blur 兜底删除精确落位；B3 5 轮面板开着点本框重定位+插删循环面板始终开且零自动滚动/零 caret.focus；B4 点击居中 `scrollBy` 精确与切面板后迟到居中不触发；B5 pos=0 删除不标脏；C1 锁 KSV `localTop`、reveal 可取消、零平台分支、平台支持位真实调用 `uc.supportsNudgeKeys()`（不硬编码 mock）、删除键接线与 `ui/textarea.tsx` 单 state。
+- **联合回归 13 模块 120/120 PASS**：M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262（耗时 20.8s）；`tsc --noEmit --skipLibCheck`、ESLint（全部改动文件）、`pnpm ui:check`（0 违规）、`pnpm method:check`（H1/H2/H3）、`pnpm preset:check` 全部通过。
+- **负样本变异 6/6 全部被精确抓出**（内存注入拦截 `fs.readFileSync`，不动磁盘源码）：MUT1 KSV 退回 `scrollTop={kb.scrollTop}`（M262 C1 变红）；MUT2 键盘态结算条件忽略 `blurCursor` 改用旧 track（M262 B1 变红——用「track 停 8、blur cursor=10」区分）；MUT3 面板开着点本框改为关面板（M261 B4 + M262 B3 变红）；MUT4 重定位 blur 不读真实 cursor（M261 B4 + M262 B3 变红）；MUT5 居中定时器不随切面板清理且不查 `openRef`（M262 B4 变红）；MUT6 `supportsNudgeKeys` 在安卓泄露返回 true（M262 B2 变红）。
+
+### 构建、提交与诚实边界
+- 本地 commit **`81a7ab7`**（14 文件），**未 push**（思傅未对本轮授权 push，`origin/main` 仍在 `874b153`）；`project.config.json` 的 `urlCheck=true` 未提交改动、`.workbuddy` 未提交改动与 `~$` 锁文件保持不动。
+- 已构建并上传**开发版 `2026.12.29.1`**：包体 **1,595,516 B**，版本角标 **`12-29 09:10 · 81a7ab7`**（与 commit 一致）。未改后端、未动生产 `dist`、未切 mp 体验版。
+- **诚实边界（⛔ 未真机验收前不说「已解决」）**：
+  1. **键盘态 ← →（仅 iOS）与删除键（两端）仍无法完全避开原生 blur**：微信 `fixed View` 按钮点击会触发原生 textarea 失焦，本轮做法是「保持 `bridgeKbH` 不让栏/页面跳 + 用真实 blur cursor 精确结算 + 20ms 后单次跨 render 边沿回焦」。相比 D-351 已消除 `blurEdge` 强失焦、多定时器竞态和跳顶，但真机上键盘仍可能出现一次轻微收放/闪动，须真机确认可接受度；要做到完全零收放请进面板态操作（面板内插入/删除/←→ 全程零定时器、零聚焦动作）。
+  2. **面板开着点本框调光标**：键盘会先短暂弹起、随即便由 `hideKeyboard` 在约 0.2s 内收回（思傅拍板接受的行为），重锚定依赖原生 `blur.detail.cursor` 回包；若真机个别场景 blur 不返回 `cursor`（或 450ms 兜底先触发），锚点退回上次 `pos`，需真机多测几轮。
+  3. **定位居中坐标口径**：`caretY` 优先取手指点击的 `clientY`（夹在框上下沿内），键盘弹起后若原生或微信自身造成输入框位移，360ms 后量到的 `rect` 与点击时刻 `clientY` 可能略有偏差；打字防遮挡作为二次兜底。全程只算屏幕滚动像素，不反算字符光标索引。
+  4. 本轮只上传开发版供思傅验收；正式 G2 候选包（`GK_PRIVACY_CHECK=1` 构建 + `--prepare` + 正式 `release:check`）、push 与 mp 切体验版仍待思傅指令与测试号/素材回执。
