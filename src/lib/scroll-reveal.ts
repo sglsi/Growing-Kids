@@ -47,6 +47,15 @@ export const REVEAL_GAP = 16
  */
 export const REVEAL_CARET_GAP = 44
 
+/**
+ * D-359：打字防遮挡「越界后推回到距边沿多少 px」。
+ *
+ * 旧值 72（≈ 3 行）：光标刚越过阈值（visibleEnd − 24）就一口气推走 48~70px，
+ * 真机手感是「一按回车文本框就跳一段」。收到 44 后每次只回退约一行（越界 1px 时推 21px），
+ * 既保证光标行不会被键盘/固定栏挡住，也不再把整页猛推。
+ */
+export const TYPING_KEEP_GAP = 44
+
 export interface RevealScrollInput {
   /** 容器在视口里的上沿（`boundingClientRect().top`） */
   top: number
@@ -160,7 +169,7 @@ export function computeTypingKeepVisibleDelta(input: CaretVisibilityInput): numb
   const visibleEnd = windowHeight - (input.windowShrunk ? 0 : keyboardHeight) - accessory - 8
   const visibleStart = Math.max(input.topSafe ?? 0, Math.min(boxTop, visibleEnd))
   if (!(visibleEnd - visibleStart >= 48)) return 0
-  if (caretY > visibleEnd - 24) return Math.round(caretY - (visibleEnd - 72))
-  if (caretY < visibleStart + 16) return Math.round(caretY - (visibleStart + 72))
+  if (caretY > visibleEnd - 24) return Math.round(caretY - (visibleEnd - TYPING_KEEP_GAP))
+  if (caretY < visibleStart + 16) return Math.round(caretY - (visibleStart + TYPING_KEEP_GAP))
   return 0
 }

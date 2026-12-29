@@ -436,9 +436,11 @@ m.test('B2 安卓面板态连插 30 次零焦点动作；安卓取消 ← →（
       c.eq(w.get().qCaret.focus, false, '安卓面板态 focus 恒 false 不弹键盘')
     }
     w.get().q.backToKeyboard()
-    // 切回键盘：失焦 → 一次聚焦到锚点
+    // 切回键盘：先关面板让原生 Textarea 重新挂载，D-359 延后一拍再 focusAt（iOS 首帧焦点可行）
     c.eq(w.get().q.open, false, '切回键盘后面板立即关闭')
-    c.eq(w.get().qCaret.focus, true, '切回键盘执行一次 focusAt 恢复聚焦')
+    c.eq(w.get().qCaret.focus, false, 'D-359：切回键盘先挂载原生 Textarea，未在同一批 render 里带 focus:true')
+    w.advance(150)
+    c.eq(w.get().qCaret.focus, true, '等待挂载窗口后执行一次 focusAt 恢复聚焦')
     w.advance(30)
     c.eq(w.get().qCaret.focus, true, '回焦后 focus 保持 true')
 

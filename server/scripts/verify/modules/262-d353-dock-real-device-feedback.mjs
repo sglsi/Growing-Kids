@@ -321,7 +321,9 @@ m.test('B2 D-356 面板内连续编辑零键盘动作；仅切回系统键盘才
     c.eq(w.get().qCaret.focus, false, '面板内编辑全程 focus 恒 false（不弹系统键盘）')
     w.get().q.backToKeyboard()
     c.eq(w.get().q.open, false, '切回系统键盘后面板关闭')
-    c.eq(w.get().qCaret.focus, true, '切回系统键盘 focusAt 一次恢复聚焦')
+    c.eq(w.get().qCaret.focus, false, 'D-359：切回键盘先渲染挂载原生输入框，不同批下发 focus:true（iOS 首帧不弹键盘）')
+    w.advance(150)
+    c.eq(w.get().qCaret.focus, true, '挂载窗口后 focusAt 一次恢复聚焦')
   } catch (e) {
     c.ok(false, '抛出异常 ' + (e && e.message))
   } finally {

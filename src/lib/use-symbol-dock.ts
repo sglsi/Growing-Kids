@@ -43,6 +43,19 @@ const TYPING_GUARD_THROTTLE_MS = 180
 const PROGRAMMATIC_GUARD_MS = 600
 const BLUR_ECHO_GRACE_MS = 700
 /**
+ * D-359（思傅 2026-12-29 反馈：iOS 点键盘态固定栏「Ω 数学符号」只收起系统键盘、数学符号面板不出现）：
+ * 点固定栏按钮会让原生 textarea 先失焦。旧实现 onDockBlur 里立刻 setFocused(false) ⇒ 固定栏当场卸载，
+ * 随后到达的 tap 落在已被移除的节点上不再派发（iOS 先 blur 后 tap；安卓顺序相反所以一直正常），
+ * 于是按钮「点了没反应」。失焦后让固定栏多留一小段覆盖 tap 派发，再由定时器隐藏。
+ */
+export const ACCESSORY_BLUR_HOLD_MS = 300
+/**
+ * D-359：面板态点「⌨ 系统键盘」切回时，原生 `<Textarea>` 是重新挂载的（面板态它被 `DockPanelEditor` 取代）。
+ * 旧实现在关面板的同一次事件里立即 focusAt，原生节点首次渲染就带着 focus:true 创建，iOS 上键盘不弹。
+ * 改为先让页面按 `open=false` 把原生输入框挂上，等 `DOCK_FOCUS_AFTER_MOUNT_MS` 后再 focusAt（focus 属性 false→true）。
+ */
+export const DOCK_FOCUS_AFTER_MOUNT_MS = 120
+/**
  * D-358（思傅 2026-12-29 安卓真机反馈：连续点删除时界面显示比实际慢半拍 ⇒ 容易多删）：
  * 面板态每次编辑不再立刻 `setState` 整页（详情页/记忆页体量大，每点一次整页重渲染 +
  * 大量 setData 排在上一次后面 ⇒ 界面追不上手指）。改为：
@@ -124,6 +137,8 @@ export const DOCK_TO_KEYBOARD_BRIDGE_MS = 450
 const openDockClosers = new Map<symbol, () => void>()
 /** 各 dock 是否正开着面板（供「聚焦其它输入框时关闭本面板」判断） */
 const openDockStates = new Map<symbol, () => boolean>()
+/** D-359：待执行的「切回键盘后回焦」取消器（其它输入框一拿到焦点就取消，避免迟到回焦抢走焦点） */
+const keyboardRestoreCancels = new Map<symbol, () => void>()
 
 function closeAllDockPanels(except?: symbol): void {
   for (const [key, close] of Array.from(openDockClosers.entries())) {
@@ -143,6 +158,12 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const editedRef = useRef(false)
   /** 面板开着时用户点文本框调光标：正在等这次聚焦收回键盘后的 blur cursor */
   const repositioningRef = useRef(false)
+  /** D-359：真实聚焦态（与 state `focused` 分离：失焦后固定栏延迟隐藏，期间只由 ref 判定） */
+  const focusedRef = useRef(false)
+  /** D-359：失焦后延迟隐藏固定栏的定时器 */
+  const blurHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-359：切回系统键盘后等原生 Textarea 挂载完成再回焦的定时器 */
+  const focusAfterMountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastKbHRef = useRef(0)
   const overlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const repositionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -199,6 +220,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
   const clearOverlayTimer = () => clearTimer(overlayTimerRef)
   const clearRepositionTimer = () => clearTimer(repositionTimerRef)
+  const clearBlurHideTimer = () => clearTimer(blurHideTimerRef)
+  const clearFocusAfterMountTimer = () => clearTimer(focusAfterMountTimerRef)
   const clearCenterTimer = () => {
     clearTimer(centerTimerRef)
     centerTapPendingRef.current = false
@@ -314,6 +337,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     flushPanelSync()
     clearOverlayTimer()
     clearRepositionTimer()
+    clearFocusAfterMountTimer()
     repositioningRef.current = false
     if (!openRef.current) return
     openRef.current = false
@@ -332,14 +356,18 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const id = idRef.current
     openDockClosers.set(id, closeForGlobalSwitch)
     openDockStates.set(id, () => openRef.current)
+    keyboardRestoreCancels.set(id, clearFocusAfterMountTimer)
     return () => {
       openDockClosers.delete(id)
       openDockStates.delete(id)
+      keyboardRestoreCancels.delete(id)
       clearOverlayTimer()
       clearRepositionTimer()
       clearCenterTimer()
       clearTimer(typingTimerRef)
       clearPanelSyncTimer()
+      clearBlurHideTimer()
+      clearFocusAfterMountTimer()
     }
   }, [closeForGlobalSwitch])
 
@@ -347,6 +375,9 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearOverlayTimer()
     clearRepositionTimer()
     clearCenterTimer()
+    clearBlurHideTimer()
+    clearFocusAfterMountTimer()
+    focusedRef.current = false
     kbRef.current.cancelReveal?.()
     const cur = readRef.current()
     const start = clampDockPos(caretRef.current.position(cur.length), cur.length)
@@ -428,11 +459,14 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     flushPanelSync()
     clearOverlayTimer()
     clearRepositionTimer()
+    clearBlurHideTimer()
+    clearFocusAfterMountTimer()
     repositioningRef.current = false
+    focusedRef.current = false
     clearCenterTimer()
-    const target = clampDockPos(posRef.current, readRef.current().length)
     openRef.current = false
     setOpen(false)
+    setFocused(false)
     kbRef.current.reportBottomOverlay(panelHeightRef.current)
     programmaticGuardUntilRef.current = Date.now() + PROGRAMMATIC_GUARD_MS
     blurEchoGraceUntilRef.current = Date.now() + BLUR_ECHO_GRACE_MS
@@ -440,13 +474,26 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       overlayTimerRef.current = null
       if (!openRef.current) kbRef.current.reportBottomOverlay(0)
     }, DOCK_TO_KEYBOARD_BRIDGE_MS)
-    caretRef.current.focusAt(target, readRef.current())
+    /**
+     * D-359：先关面板让页面把原生 `<Textarea>` 重新挂载，下一拍再回焦（与 cursor 同批 focus:true）。
+     * 窗口内若又切回面板 / 点了「收起」/ 别的输入框拿到焦点，定时器会被清掉，绝不迟到抢焦点。
+     */
+    focusAfterMountTimerRef.current = setTimeout(() => {
+      focusAfterMountTimerRef.current = null
+      if (openRef.current) return
+      const latest = readRef.current()
+      const target = clampDockPos(posRef.current, latest.length)
+      caretRef.current.focusAt(target, latest)
+    }, DOCK_FOCUS_AFTER_MOUNT_MS)
   }, [flushPanelSync])
 
   const closePanel = useCallback(() => {
     flushPanelSync()
     clearOverlayTimer()
     clearRepositionTimer()
+    clearBlurHideTimer()
+    clearFocusAfterMountTimer()
+    focusedRef.current = false
     repositioningRef.current = false
     clearCenterTimer()
     openRef.current = false
@@ -460,6 +507,9 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     closeAllDockPanels()
     clearOverlayTimer()
     clearRepositionTimer()
+    clearBlurHideTimer()
+    clearFocusAfterMountTimer()
+    focusedRef.current = false
     repositioningRef.current = false
     kbRef.current.cancelReveal?.()
     clearCenterTimer()
@@ -473,6 +523,14 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const onDockFocus = useCallback((e: unknown) => {
     const h = Math.round(Number((e as { detail?: { height?: number } })?.detail?.height) || 0)
     if (h > 0) lastKbHRef.current = h
+    focusedRef.current = true
+    clearBlurHideTimer()
+    clearFocusAfterMountTimer()
+    for (const [key, cancel] of Array.from(keyboardRestoreCancels.entries())) {
+      if (key !== idRef.current) {
+        try { cancel() } catch { /* 单个取消失败不影响其余 */ }
+      }
+    }
     setFocused(true)
 
     if (openRef.current) {
@@ -538,11 +596,17 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         caretRef.current.request(real, readRef.current())
       }
       kbRef.current.reportBottomOverlay(panelHeightRef.current)
+      focusedRef.current = false
+      clearBlurHideTimer()
+      clearFocusAfterMountTimer()
       setFocused(false)
       return
     }
 
     if (openRef.current) {
+      focusedRef.current = false
+      clearBlurHideTimer()
+      clearFocusAfterMountTimer()
       setFocused(false)
       if (!editedRef.current && typeof cursor === 'number' && cursor >= 0) {
         const real = clampDockPos(cursor, readRef.current().length)
@@ -555,7 +619,14 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
     // 键盘态普通失焦：回焦余波内的迟到 blur 回声忽略，防固定栏闪没
     if (Date.now() < blurEchoGraceUntilRef.current) return
-    setFocused(false)
+    focusedRef.current = false
+    // D-359：不立刻 setFocused(false) —— 那会把键盘态固定栏在 tap 派发前就卸载掉（iOS 点按钮只收键盘、面板不出现）。
+    // 先留 ACCESSORY_BLUR_HOLD_MS 让按钮的 tap 正常派发（openSymbols/finishKeyboard 会立即清掉它并隐藏），到点再隐藏。
+    clearBlurHideTimer()
+    blurHideTimerRef.current = setTimeout(() => {
+      blurHideTimerRef.current = null
+      if (!focusedRef.current) setFocused(false)
+    }, ACCESSORY_BLUR_HOLD_MS)
     kbRef.current.cancelReveal?.()
     clearCenterTimer()
   }, [publishPanel])
@@ -580,18 +651,27 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     }
   }, [])
 
-  /** 打字时防遮挡（越界才轻推，不每字居中；测量本次聚焦框的真实位置） */
+  /** 打字时防遮挡（越界才轻推，不每字居中；只用可信的盒底锚点，⛔ 不再按字符占比估光标 Y） */
   const onDockInputImpl = useCallback((cursor?: number, value?: string) => {
     if (openRef.current) return
     if (Date.now() < programmaticGuardUntilRef.current) return
     if (kbRef.current.keyboardHeight <= 0) return
+    const curText = typeof value === 'string' ? value : readRef.current()
+    const p = typeof cursor === 'number' && cursor >= 0 ? cursor : curText.length
+    /**
+     * D-359（思傅 2026-12-29 安卓真机反馈：系统键盘按回车后文本框跳、光标不在可视区）：
+     * 旧实现用 `cursor / len` 比例估光标 Y（`rect.top + ratio * rect.height`）。题目/答案普遍带换行与
+     * 长短行，字符占比和排版行位置能差好几行：中段编辑按它轻推会把整页推走、光标甩出可视区；
+     * 按回车多出一行时比例项突然变大，越过阈值就一次跳 48~70px。
+     * 现在**只在光标位于文本末尾**（末行 ⇒ 盒底就是可信锚点，autoHeight 盒高＝内容高）时做防遮挡，
+     * 中段编辑一律不自动滚（用户点的行本就在视口内，不拿失真比例盲滚）。
+     */
+    if (p < curText.length - 1) return
     const now = Date.now()
     if (now - lastTypingRunRef.current < TYPING_GUARD_THROTTLE_MS) return
     lastTypingRunRef.current = now
     const sel = activeMeasureSelectorRef.current
     if (!sel) return
-    const curText = typeof value === 'string' ? value : readRef.current()
-    const p = typeof cursor === 'number' && cursor >= 0 ? cursor : curText.length
     clearTimer(typingTimerRef)
     typingTimerRef.current = setTimeout(() => {
       typingTimerRef.current = null
@@ -601,10 +681,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       Taro.createSelectorQuery()
         .select(sel)
         .boundingClientRect((r) => {
-          const rect = r as { top?: number; height?: number } | null
+          const rect = r as { top?: number; bottom?: number; height?: number } | null
           if (!rect || typeof rect.top !== 'number' || typeof rect.height !== 'number') return
-          const ratio = curText.length > 0 ? Math.min(1, Math.max(0, p / curText.length)) : 0
-          const caretY = rect.top + ratio * rect.height
+          // 光标在文本末尾：所在行贴近盒底，caretY 用量到的真实盒底（量不到 bottom 才退回 top+height）
+          const caretY = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
           const { winH, windowShrunk } = getWindowMetrics(kbH)
           const dy = computeTypingKeepVisibleDelta({
             caretY,
