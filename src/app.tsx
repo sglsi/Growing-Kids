@@ -1,5 +1,6 @@
 import { PropsWithChildren, useEffect } from 'react';
 import { hooks } from '@tarojs/shared';
+import { installTaroAttrGuard } from '@/lib/taro-attr-guard';
 import { LucideTaroProvider } from 'lucide-react-taro';
 import '@/app.css';
 import { ensureAuthToken } from '@/services/auth-bootstrap';
@@ -38,6 +39,10 @@ hooks.tap(
     }
   },
 );
+
+// D-355：Taro 4.1.9 属性移除默认下发空串（''）导致原生 textarea cursor 跳 0 / focus 状态机紊乱的兜底。
+// 实现与纯函数判定见 src/lib/taro-attr-guard.ts（幂等注册一次）。
+installTaroAttrGuard()
 
 const App = ({ children }: PropsWithChildren) => {
   // 启动即换身份令牌（严格令牌模式，见 OPS-18 R-技术-09）：

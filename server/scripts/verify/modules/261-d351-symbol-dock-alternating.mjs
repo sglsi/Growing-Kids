@@ -403,7 +403,7 @@ m.test('B1 iOS 面板态连插 50 次 + 穿插 ← →：全程零聚焦、零 c
       c.eq(w.state().qText, expectText, `第 ${i + 1} 次插入文本精确（长文本中段）`)
       c.eq(w.get().q.pos, expectPos, `第 ${i + 1} 次插入后光标锚点精确`)
       c.eq(w.get().qCaret.focus, false, `第 ${i + 1} 次插入后 caret.focus 必须仍为 false（不重聚焦！）`)
-      c.eq(w.get().qCaret.cursor, -1, '面板态 caret.cursor 属性恒为 -1（不下发原生）')
+      c.ok(w.get().qCaret.cursor === w.get().q.pos && w.get().qCaret.focus === false, 'D-355：面板态 cursor 同步当前锚点（触发 trustPage 把文本刷进原生），focus 恒 false 不弹键盘')
       c.eq(w.get().qCaret.nudgeSel, -1, '面板态 nudgeSel 恒为 -1')
       c.eq(w.get().qCaret.blurEdge, false, '面板态 blurEdge 恒为 false')
       c.ok(expectText.includes(w.get().q.contextBefore.slice(-4).replace(/…/g, '')), '预览前文与实际插入文本相符')
@@ -431,7 +431,7 @@ m.test('B2 安卓面板态连插 30 次零焦点动作；安卓取消 ← →（
       w.get().q.insertSymbol('△')
       w.advance(30)
       c.eq(w.get().qCaret.focus, false, '安卓面板态插入不得触碰 focus')
-      c.eq(w.get().qCaret.cursor, -1, '安卓面板态插入不得下发 cursor 属性')
+      c.ok(w.get().qCaret.cursor === w.get().q.pos && w.get().qCaret.focus === false, '安卓面板态 cursor 同步当前锚点驱动 trustPage，focus 恒 false 不弹键盘')
     }
     w.get().q.backToKeyboard()
     // 切回键盘：失焦 → 一次聚焦到锚点
@@ -447,10 +447,10 @@ m.test('B2 安卓面板态连插 30 次零焦点动作；安卓取消 ← →（
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
     w.get().q.keyboardDelete()
     // 点固定栏按钮引发原生 blur（blur cursor = 4，晚于 tap 到达）
-    w.get().q.textareaBridge.onDockBlur(4)
     w.get().qCaret.blur(4)
-    c.eq(w.get().qCaret.blurEdge, false, '键盘态删除全程 blurEdge=false（绝不强发 focus:false）')
-    w.advance(30)
+    w.get().q.textareaBridge.onDockBlur(4)
+    c.eq(w.get().qCaret.blurEdge, false, '键盘态删除全程 blurEdge=false（不强发 blurEdge）')
+    w.advance(80)
     c.eq(w.get().qCaret.focus, true, '键盘态删除在真实 blur 后单次回焦恢复键盘')
     c.eq(w.get().state.qText.length, beforeDel.length - 1, '键盘态删除精确删掉 1 个字符')
     c.eq(w.get().state.qText, beforeDel.slice(0, 3) + beforeDel.slice(4), '删除位置严格在真实 blur cursor=4 的前一个字符')
@@ -507,9 +507,14 @@ m.test('B4 面板开着点本框文本框：面板保持打开+收回键盘+blur
     c.eq(w.state().aText.indexOf('×'), 2, '继续插符号精确插在用户点选的锚点 2')
     c.eq(w.scrollByCalls().length, 0, '面板态点文本框重定位全程不触发自动滚动')
 
-    // 点【另一个】输入框（题干 q 原生聚焦）→ 关闭 a 的面板，保证键盘绝不盖面板
+    // 平板被动焦点（无触点）：不关面板、收回被动弹起的键盘
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 330 } })
-    c.eq(w.get().a.open, false, '另一个输入框获得原生焦点时本面板关闭（杜绝 D-223 键盘盖面板）')
+    c.eq(w.get().a.open, true, 'D-355：无真实手指触点的被动聚焦不关正在使用的符号面板（平板防跳防闪退）')
+    c.eq(w.get().q.open, false, '被动聚焦的输入框自身保持非打开态')
+    // 用户真实手指点【另一个】输入框（先 touchend 触点再 bindfocus）→ 关闭 a 的面板
+    w.get().q.textareaBridge.onDockTouchEnd({ changedTouches: [{ clientY: 180 }] })
+    w.get().q.textareaBridge.onDockFocus({ detail: { height: 330 } })
+    c.eq(w.get().a.open, false, '用户真实点击另一个输入框时本面板关闭（杜绝 D-223 键盘盖面板）')
   } finally {
     w.cleanup()
   }
@@ -589,7 +594,7 @@ m.test('C1 核心状态机源码纪律：insertSymbol/nudgeInPanel 零定时器�
   const kbNudge = src.slice(src.indexOf('const keyboardNudge = useCallback'), src.indexOf('const backToKeyboard'))
   c.ok(!/blurEdge|\.nudge\(/.test(kbNudge) && kbNudge.includes('enqueueKeyboardOp'), '键盘态 keyboardNudge/keyboardDelete 走统一队列，不再调旧 caret.nudge/blurEdge')
   const ca = bare('src/utils/use-caret.ts')
-  const det = ca.slice(ca.indexOf('const detach = useCallback'), ca.indexOf('useEffect(() => () =>'))
+  const det = ca.slice(ca.indexOf('const detach = useCallback'), ca.indexOf('const adoptFocus = useCallback'))
   c.ok(det.includes('clearAllTimers()') && det.includes('nudgeSessionRef.current = false'), 'detach 必须清全部定时器与微调会话')
   c.ok(!/setTimeout/.test(det), 'detach 自身不得再创建新定时器')
   const nudgeFn = ca.slice(ca.indexOf('const nudge = useCallback'), ca.indexOf('const refocus = useCallback'))

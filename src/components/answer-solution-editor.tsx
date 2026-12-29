@@ -130,7 +130,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
             symbolDock?.textareaBridge.onDockBlur(c)
           }}
           onFocus={(e) => {
-            symbolDock?.textareaBridge.onDockFocus(e)
+            if (symbolDock?.textareaBridge.onDockFocus(e) === false) return
             const c = (e.detail as { cursor?: number } | undefined)?.cursor
             onCaret?.(c)
             onBoxFocus?.(c)

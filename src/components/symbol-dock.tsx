@@ -1,5 +1,6 @@
 import { View, Text } from '@tarojs/components'
 import { SymbolGridContent } from '@/components/math-symbol-bar'
+import DockCaretOverlay from '@/components/dock-caret-overlay'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT } from '@/lib/theme'
 import { getSafeAreaInsets } from '@/lib/safe-area'
 import { DOCK_ACCESSORY_HEIGHT, type SymbolDockController } from '@/lib/use-symbol-dock'
@@ -29,6 +30,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
     const gridH = Math.max(72, dock.panelHeight - padTop - tabsH - previewH - actionRowH - 8)
 
     return (
+      <>
       <View
         style={{
           position: 'fixed',
@@ -125,6 +127,10 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
           </View>
         </View>
       </View>
+      {dock.panelBoxRect ? (
+        <DockCaretOverlay rect={dock.panelBoxRect} text={dock.panelText} pos={dock.pos} />
+      ) : null}
+    </>
     )
   }
 

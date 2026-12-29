@@ -871,7 +871,7 @@ export default function MemoryEditPage() {
             contentSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
           }}
           onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; contentCaret.blur(c); contentSymbolDock.textareaBridge.onDockBlur(c) }}
-          onFocus={(e) => { contentSymbolDock.textareaBridge.onDockFocus(e); contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor) }}
+          onFocus={(e) => { if (!contentSymbolDock.textareaBridge.onDockFocus(e)) return; contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor) }}
           className="bg-muted rounded-xl p-3 text-sm"
           style={{ minHeight: 160 }}
         />

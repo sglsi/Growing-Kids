@@ -205,7 +205,7 @@ function createWorld(platform, rectOverride) {
       '@tarojs/taro': { default: taroMock },
       './use-keyboard-avoid': kbMod,
       './scroll-reveal': sr,
-      '@/utils/use-caret': { supportsNudgeKeys: uc.supportsNudgeKeys },
+      '@/utils/use-caret': { supportsNudgeKeys: uc.supportsNudgeKeys, keyboardOpRefocusDelayMs: uc.keyboardOpRefocusDelayMs },
       '@/utils/symbol-dock-core': core,
     })
     return () => {
@@ -315,7 +315,7 @@ m.test('B1 键盘态 ← → / 删除：全程 blurEdge=false，操作批合并�
     c.eq(w.get().q.accessoryBottom, 340, '桥接期 accessoryBottom 保持 340 不上下跳')
     c.eq(w.state().lastOverlay, 340, '桥接期底部 overlay 保持 340，一屏留白不塌')
 
-    w.advance(30) // 20ms deliver 触发一次回焦
+    w.advance(300) // D-355：iOS 收键盘动画后单次回焦延迟（keyboardOpRefocusDelayMs=180ms）触发一次回焦
     // 真实链路：原生收到 focus:true 弹起键盘后回报键盘高度并触发 bindfocus
     w.emitKeyboard(340)
     w.nativeFocus(340, expect.caretPos)
@@ -343,9 +343,9 @@ m.test('B2 键盘态 90ms 无 blur 兜底（hold-keyboard 生效未失焦场景�
     c.eq(w.get().q.keyboardNudgeSupported, false, '安卓键盘态不显示 ← →')
     w.get().qCaret.track(6, w.state().text)
     w.get().q.keyboardDelete()
-    w.advance(20) // 90ms 内 blur 未到
+    w.advance(250) // 300ms 等 blur 窗口内 blur 未到：文本不提前半改
     c.eq(w.state().text, '0123456789abcdefghij', 'blur 未到前保持原文本')
-    w.advance(100) // 跨过 t=90 兜底结算 + t=110 的 20ms deliver（当前累计 t=120ms）
+    w.advance(100) // 跨过 t=300 兜底结算 + 30ms deliver
     c.eq(w.state().text, '012346789abcdefghij', '无 blur 兜底用 position=6 精确删去 index5 的字符 5 → 01234 + 6789…')
   } catch (e) {
     throw e
@@ -452,7 +452,7 @@ m.test('B6 D-354：手动首次 bindfocus 不新增下发 focus:true（防原生
     // 键盘态回车：入队后 blur cursor=5 结算，单次回焦，文本与 cursor 精确
     w.get().q.keyboardNewline()
     w.nativeBlur(5)
-    w.advance(30)
+    w.advance(100)
     c.eq(w.state().text, '01234\n56789abcdefghij', '键盘态回车在真实 blur cursor=5 处插入换行符')
     c.eq(w.get().qCaret.cursor, 6, '回车回焦后光标精确停在换行符之后（index 6），不在文本末尾也不在换行前')
     c.eq(w.get().qCaret.focus, true, '程序回焦 focus=true 正常恢复输入')
@@ -465,7 +465,7 @@ m.test('B6 D-354：手动首次 bindfocus 不新增下发 focus:true（防原生
     w.get().q.newlineInPanel()
     c.ok(w.state().text.includes('\n') && w.get().q.pos >= 0, '面板态回车正常插入换行并推进锚点')
     c.eq(w.get().qCaret.focus, false, '面板态回车不弹系统键盘（focus 保持 false）')
-    c.eq(w.get().qCaret.cursor, -1, '面板态回车不下发 cursor 属性')
+    c.eq(w.get().qCaret.cursor, w.get().q.pos, 'D-355：面板态回车 cursor 同步锚点驱动 trustPage（不发空串）')
 
     // 无触点调用 revealBoxReveal（非用户手指点击聚焦）：绝不盲滚
     w.get().q.backToKeyboard()

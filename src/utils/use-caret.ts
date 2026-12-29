@@ -41,6 +41,15 @@ export function supportsNudgeKeys(): boolean {
 }
 
 /**
+ * D-355：键盘态按钮（删除/回车/←→）在真实原生 blur 之后执行单次回焦前的等待毫秒数。
+ * iOS 原生收键盘动画约 250ms，blur 回调后过早发 focus:true 易被系统忽略；安卓收键盘快、窗口短即可。
+ * 平台判定收口在本文件，组件与 hook 使用方零平台分支。
+ */
+export function keyboardOpRefocusDelayMs(): number {
+  return isIOS() ? 180 : 30
+}
+
+/**
  * 输入框光标的「庇护所」（思傅 2026-10-26 起；2026-10-31 第十一轮重写）
  *
  * ## 定性（在微信开发者工具里实测得出，不是推理）
@@ -125,6 +134,10 @@ export interface Caret {
    *   默认 false（用户手动点击聚焦）：撤掉残留 cursor/selection（本身已是 -1 时不触发 setState）。
    */
   adoptFocus: (opts?: { keepPosition?: boolean }) => void
+  /** D-355：标记一段「回焦保护期」，期间迟到的原生 blur 回声在 caret.blur 入口直接忽略，不打回失焦 */
+  holdBlurGrace: (ms: number) => void
+  /** D-355：原生已确认失焦后的单次同批回焦（设 cursor + focus:true，不额外造 20ms false 边沿，供与 write 同批提交） */
+  refocusOnce: (pos: number, value?: string) => void
 }
 
 /** D-346：按方向序列从基准位逐步夹取（边界处无效按键不累计，回焦前重锚定也按同一序列重放） */
@@ -141,6 +154,8 @@ export function useCaret(): Caret {
   const [shot, setShot] = useState(-1)
   const [focused, setFocused] = useState(false)
   const focusedRef = useRef(false)
+  /** D-355：外部（符号停靠键盘态回焦）声明的迟到 blur 忽略截止点 */
+  const externalBlurGraceUntilRef = useRef(0)
 
   /** iOS 微调 focus:false 受控开关 */
   const [blurEdge, setBlurEdge] = useState(false)
@@ -544,7 +559,7 @@ export function useCaret(): Caret {
       return
     }
     // 回焦后余波内的迟到 blur 回声：忽略，绝不把状态打回失焦
-    if (Date.now() < nudgeGraceUntilRef.current) return
+    if (Date.now() < nudgeGraceUntilRef.current || Date.now() < externalBlurGraceUntilRef.current) return
 
     // ③ 正常非微调失焦：与 D-225 一致（只记 live.current、撤 cursor，不写 cursor 属性）
     clearBlurEdge()
@@ -617,6 +632,38 @@ export function useCaret(): Caret {
     if (opts?.keepPosition !== true) releaseCursor()
   }, [clearBlurEdge, releaseCursor])
 
+  const holdBlurGrace = useCallback((ms: number) => {
+    externalBlurGraceUntilRef.current = Date.now() + Math.max(0, ms)
+  }, [])
+
+  const refocusOnce = useCallback((pos: number, value?: string) => {
+    clearInsertDeliverTimer()
+    if (focusEdgeTimerRef.current) {
+      clearTimeout(focusEdgeTimerRef.current)
+      focusEdgeTimerRef.current = null
+    }
+    clearBlurEdge()
+    const len = typeof value === 'string' ? value.length : undefined
+    let p = Math.max(0, Math.round(pos))
+    if (len !== undefined) p = Math.min(p, len)
+    live.current = p
+    if (typeof value === 'string') prevValueRef.current = value
+    if (releaseTimerRef.current) {
+      clearTimeout(releaseTimerRef.current)
+      releaseTimerRef.current = null
+    }
+    applyShot(p, len, true)
+    focusedRef.current = true
+    setFocused(true)
+    releaseTimerRef.current = setTimeout(() => {
+      releaseTimerRef.current = null
+      if (shotRef.current === p) {
+        shotRef.current = -1
+        setShot(-1)
+      }
+    }, CARET_RELEASE_MS)
+  }, [applyShot, clearBlurEdge])
+
   useEffect(() => () => {
     clearAllTimers()
     nudgeSessionRef.current = false
@@ -639,5 +686,7 @@ export function useCaret(): Caret {
     position,
     detach,
     adoptFocus,
+    holdBlurGrace,
+    refocusOnce,
   }
 }
