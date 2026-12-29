@@ -117,6 +117,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
           showConfirmBar={symbolDock ? symbolDock.textareaBridge.showConfirmBar : true}
           revealBox={revealBox && symbolDock ? { ...revealBox, reveal: symbolDock.revealBoxReveal } : revealBox}
           onClick={(e) => symbolDock?.textareaBridge.onDockTap(e)}
+          onTouchEnd={(e) => symbolDock?.textareaBridge.onDockTouchEnd(e)}
           onInput={(e) => {
             onInput(e.detail.value, e.detail.cursor)
             symbolDock?.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)

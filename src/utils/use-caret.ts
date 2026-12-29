@@ -115,11 +115,14 @@ export interface Caret {
    */
   detach: (pos?: number) => void
   /**
-   * D-353：原生 `bindfocus` 到达时同步内部聚焦状态。
-   * - ⛔ 绝不把 `focused` 设 false（旧 `detach()` 在用户点击聚焦时下发 focus:false，把键盘强收）；
+   * D-353 / D-354 修订：原生 `bindfocus` 到达时同步内部聚焦状态。
+   * - 🔴 **绝不调 `setFocused(true)`**（D-354 安卓真机根因）：用户手指点框时原生已经聚焦、光标已由系统放在点击处；
+   *   若把 `focused` state 从 false 置 true，会让 `<Textarea>` 新增下发一次 `focus=true` 属性，被微信当成程序重新聚焦，
+   *   程序聚焦缺省光标落**文本末尾** ⇒ 首次点击光标跳结尾、第二次点击才正常。`focused` state 只在 `focusAt` 等
+   *   程序主动回焦时维护；手动聚焦只把内部 `focusedRef.current` 同步为 true，向原生下发的 `focus`/`cursor` 属性零变化。
    * - 清掉进行中的微调 blurEdge 与未到期回焦定时器（防旧边沿稍后把刚聚焦的框又拉一遍）；
    * - `keepPosition: true` 用于程序回焦后的 focus 回声：保留刚下发的 cursor 与其 400ms 自动撤除定时器；
-   *   默认 false（用户手动点击聚焦）：撤掉残留 cursor/selection，保证下次定位从干净状态开始。
+   *   默认 false（用户手动点击聚焦）：撤掉残留 cursor/selection（本身已是 -1 时不触发 setState）。
    */
   adoptFocus: (opts?: { keepPosition?: boolean }) => void
 }
@@ -611,7 +614,6 @@ export function useCaret(): Caret {
       refocusTimerRef.current = null
     }
     focusedRef.current = true
-    setFocused(true)
     if (opts?.keepPosition !== true) releaseCursor()
   }, [clearBlurEdge, releaseCursor])
 

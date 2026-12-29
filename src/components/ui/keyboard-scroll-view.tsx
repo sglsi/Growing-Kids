@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ScrollView, View } from '@tarojs/components'
 import type { KeyboardAvoid } from '@/lib/use-keyboard-avoid'
 
@@ -57,30 +57,23 @@ export function KeyboardScrollView({
   ...rest
 }: KeyboardScrollViewProps) {
   /**
-   * 🔴 D-353（治真机「切符号面板键盘收起，界面直接跳回顶部」）：
-   * 旧版直接把受控 `scrollTop={kb.scrollTop}` 下发，而 `kb.scrollTop`（state）只在程序滚动时更新、
-   * 用户手指滚动只更新了 ref 不更新 state ⇒ 该 prop 长期停在 0（或旧值）！一旦面板开关/底部留白变化
-   * 触发重渲染与原生布局重算，原生把 `scroll-top` 重新应用为 0 ⇒ 页面瞬间跳回顶部。
+   * 🔴 D-354（治安卓真机「上下滑页面像有力量往回拽、上下来回跳」，D-353 拉锯根因）：
+   * D-353 在每次 `onScroll` 里都 `setLocalTop` 并把 `localTop` 写回 `scrollTop` 属性 ⇒ 手指滑动的每一帧
+   * 都把原生刚上报（滞后 1～2 帧）的坐标重新作为「程序滚动指令」发回 `<scroll-view>`，原生不断往回设定位置，
+   * 与手指拖动/惯性滚动形成闭环拉锯。真机手感就是「朝方向走但一顿一顿往回拽」。
    *
-   * 这里在 `KeyboardScrollView` **子组件内部**维护与真实滚动位置同步的 `localTop`：
-   * - 用户 `onScroll` 时同步 `localTop`（setState 在本组件内消化，⛔ 不会每帧重渲染整个详情页）；
-   * - 程序主动滚动（`kb.scrollTop` 变化）时跟随更新；
-   * 受控 prop 因此永远等于当前真实位置，原生重放属性时位置纹丝不动。
+   * 正确做法（用户滚动与 `scroll-top` 属性彻底解耦）：
+   * - `onScroll` **只调 `kb.onScroll` 更新 ref，绝不 setState** ⇒ 手指滑动全程 0 次 React 重渲染、0 次 `scroll-top` 下发；
+   * - `commandTop` 只在 `kb.scrollTop`（仅由 `reveal`/`scrollBy`/`scrollTo` 程序指令修改）变化时同步；
+   * - 面板开关、留白、框高变化引起的普通重渲染 `commandTop` 值不变 ⇒ Taro diff 不下发 `scroll-top` ⇒ 原生不重放旧位置（不跳顶）。
    */
-  const [localTop, setLocalTop] = useState(kb.scrollTop)
-  const programmaticTopRef = useRef(kb.scrollTop)
+  const [commandTop, setCommandTop] = useState(kb.scrollTop)
   useEffect(() => {
-    if (kb.scrollTop !== programmaticTopRef.current) {
-      programmaticTopRef.current = kb.scrollTop
-      setLocalTop(kb.scrollTop)
-    }
+    setCommandTop((prev) => (prev === kb.scrollTop ? prev : kb.scrollTop))
   }, [kb.scrollTop])
 
   const handleScroll = (e: { detail?: { scrollTop?: number } }) => {
     kb.onScroll(e)
-    const v = e?.detail?.scrollTop || 0
-    programmaticTopRef.current = v
-    setLocalTop((prev) => (prev === v ? prev : v))
   }
 
   return (
@@ -100,8 +93,8 @@ export function KeyboardScrollView({
       scrollAnchoring
       {...rest}
       className={className}
-      /* 受控滚动放在 `{...rest}` 之后：localTop 始终同步真实位置（D-353） */
-      scrollTop={localTop}
+      /* 受控滚动放在 `{...rest}` 之后：commandTop 只随程序指令变化，手指滑动不写回（D-354） */
+      scrollTop={commandTop}
       onScroll={handleScroll as never}
     >
       {/**

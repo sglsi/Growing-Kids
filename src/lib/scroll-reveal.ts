@@ -124,6 +124,11 @@ export interface CaretVisibilityInput {
   accessoryHeight?: number
   /** 屏幕顶部安全边界（避开自定义导航栏，默认 0） */
   topSafe?: number
+  /**
+   * D-354：当前 `windowHeight` 是否已被键盘压缩（即 `windowHeight` 本身已不含键盘区域）。
+   * 为 true 时不再二次扣减 `keyboardHeight`，否则可见底会被算到屏幕顶部、把页面往框首猛拽。
+   */
+  windowShrunk?: boolean
 }
 
 /**
@@ -136,7 +141,7 @@ export function computeCaretCenterDelta(input: CaretVisibilityInput): number {
   if (!Number.isFinite(windowHeight) || windowHeight <= 0 || !(keyboardHeight > 0)) return 0
   if (!Number.isFinite(caretY) || !Number.isFinite(boxTop)) return 0
   const accessory = Math.max(0, input.accessoryHeight || 0)
-  const visibleEnd = windowHeight - keyboardHeight - accessory - 8
+  const visibleEnd = windowHeight - (input.windowShrunk ? 0 : keyboardHeight) - accessory - 8
   const visibleStart = Math.max(input.topSafe ?? 0, Math.min(boxTop, visibleEnd))
   if (!(visibleEnd - visibleStart >= 48)) return 0
   const centerY = (visibleStart + visibleEnd) / 2
@@ -152,7 +157,7 @@ export function computeTypingKeepVisibleDelta(input: CaretVisibilityInput): numb
   if (!Number.isFinite(windowHeight) || windowHeight <= 0 || !(keyboardHeight > 0)) return 0
   if (!Number.isFinite(caretY) || !Number.isFinite(boxTop)) return 0
   const accessory = Math.max(0, input.accessoryHeight || 0)
-  const visibleEnd = windowHeight - keyboardHeight - accessory - 8
+  const visibleEnd = windowHeight - (input.windowShrunk ? 0 : keyboardHeight) - accessory - 8
   const visibleStart = Math.max(input.topSafe ?? 0, Math.min(boxTop, visibleEnd))
   if (!(visibleEnd - visibleStart >= 48)) return 0
   if (caretY > visibleEnd - 24) return Math.round(caretY - (visibleEnd - 72))

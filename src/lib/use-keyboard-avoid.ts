@@ -154,6 +154,10 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** 用户/我们最后一次已知的滚动位置（受控值不一定等于真实值，以事件为准） */
   const scrollTopRef = useRef(0)
+  /** 最近一次「非程序滚动」的用户滚动时间（用于程序轻推避让手指拖动/惯性） */
+  const lastUserScrollAtRef = useRef(0)
+  /** 程序下发 scroll-top 后的回声保护窗（这段窗内的 onScroll 不算用户手指滚动） */
+  const programmaticScrollUntilRef = useRef(0)
   const kbRef = useRef(0)
   /**
    * 🔴 **键盘弹起前的 `windowHeight`**（D-221）。
@@ -172,7 +176,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     const onChange = (res: KeyboardChange) => {
       const h = Math.max(0, res?.height || 0)
       kbRef.current = h
-      setKeyboardHeight(h)
+      setKeyboardHeight((prev) => (prev === h ? prev : h))
     }
     // `onKeyboardHeightChange` 在 H5 端不存在，可选调用避免直接崩
     Taro.onKeyboardHeightChange?.(onChange)
@@ -212,6 +216,9 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
 
   const onScroll = useCallback((e: { detail?: { scrollTop?: number } }) => {
     scrollTopRef.current = e?.detail?.scrollTop || 0
+    if (Date.now() >= programmaticScrollUntilRef.current) {
+      lastUserScrollAtRef.current = Date.now()
+    }
   }, [])
 
   const cancelReveal = useCallback(() => {
@@ -313,7 +320,9 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
           appliedDy = Math.min(appliedDy, Math.max(0, Math.floor(symRect.bottom - REVEAL_KEEP_TOP_GAP)))
         }
         if (appliedDy <= 0) return
+        if (Date.now() - lastUserScrollAtRef.current < 400) return
         const next = scrollTopRef.current + appliedDy
+        programmaticScrollUntilRef.current = Date.now() + 300
         scrollTopRef.current = next
         setScrollTop(next)
       })
@@ -322,13 +331,17 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
 
   const scrollTo = useCallback((top: number) => {
     const next = Math.max(0, top)
+    programmaticScrollUntilRef.current = Date.now() + 300
     scrollTopRef.current = next
     setScrollTop(next)
   }, [])
 
   const scrollBy = useCallback((dy: number) => {
+    // 用户正在滑屏/惯性未停：不跟手指抢滚动（D-354）
+    if (Date.now() - lastUserScrollAtRef.current < 400) return
     const next = Math.max(0, scrollTopRef.current + dy)
     if (next === scrollTopRef.current) return
+    programmaticScrollUntilRef.current = Date.now() + 300
     scrollTopRef.current = next
     setScrollTop(next)
   }, [])

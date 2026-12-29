@@ -22,15 +22,15 @@ import type { KeyboardAvoid } from './use-keyboard-avoid'
  * D-353 四项拍板落地：
  * 1. **面板开着时点文本框调光标**：面板保持打开，立即收回刚弹起的键盘（`hideKeyboard`），
  *    用原生 `blur.detail.cursor` 真实光标位置更新面板锚点，用户接着在面板插符号。
- * 2. **键盘态固定栏**：安卓 = `Ω 数学符号` + `⌫ 删除` + `完成`；iOS 在此基础上增加 `←` `→`。
+ * 2. **键盘态固定栏**：安卓 = `Ω 数学符号` / `删除` / `回车` / `完成` 四键等宽均匀分布（D-354）；iOS 在此基础上保留 `←` `→`。
  *    - 键盘态 ← / → / 删除 走「有序操作队列 + 等真实 blur cursor 结算（90ms 兜底）+ 单次回焦」，
  *      连点合并、位置链式精确，不再走 D-344 的 280ms `blurEdge` 慢边沿（真机实测键盘直接消失）；
  *      桥接期用 `bridgeKbH` 保持固定栏与底部留白高度稳定，固定栏不闪没、不跳。
  *    - 安卓取消 ← →（`supportsNudgeKeys()` 只在 `use-caret.ts` 读平台）。
  * 3. **符号面板动作行**：`⌨ 系统键盘`、`⌫ 删除`（两端都有）、iOS 额外 `←` `→`、`收起`。
- * 4. **光标可见性**：定位时居中（点击文本框把光标行滚到键盘上方可视文本区正中），打字时防遮挡（越界才轻推）。
- *    程序回焦窗口内与面板态绝不自动滚动；`useKeyboardAvoid.cancelReveal` + `KeyboardScrollView` 内部同步
- *    `localTop` 共同根治「点 Ω 键盘收起后界面跳回顶部」。
+ * 4. **光标可见性**：定位时居中（仅在有真实手指触点 Y 时居中一次，⛔ 无触点不盲滚），打字时防遮挡（越界才轻推）。
+ *    程序回焦窗口内与面板态绝不自动滚动；`useKeyboardAvoid.cancelReveal` 防迟到 reveal 拽页；
+ *    D-354 起 `KeyboardScrollView` 在 `onScroll` 里零 setState（用户滑动绝不写回 `scroll-top`，根治滑动拉锯）。
  */
 
 /** 键盘态固定栏高度（px），与 `symbol-dock.tsx` 渲染高度一致 */
@@ -53,6 +53,7 @@ export interface SymbolDockTextareaBridge {
   onDockFocus: (e: unknown) => void
   onDockBlur: (cursor?: number) => void
   onDockTap: (e: unknown) => void
+  onDockTouchEnd: (e: unknown) => void
   onDockInput: (cursor?: number, value?: string) => void
 }
 
@@ -70,9 +71,11 @@ export interface SymbolDockController {
   panelNudgeSupported: boolean
   insertSymbol: (snippet: string) => void
   deleteInPanel: () => void
+  newlineInPanel: () => void
   nudgeInPanel: (dir: -1 | 1) => void
   keyboardNudge: (dir: -1 | 1) => void
   keyboardDelete: () => void
+  keyboardNewline: () => void
   openSymbols: () => void
   backToKeyboard: () => void
   closePanel: () => void
@@ -137,6 +140,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   /** 记录最近一次点击文本框的视口 clientY（仅用于滚动居中，⛔ 不换算字符索引） */
   const tapYRef = useRef(0)
   const tapAtRef = useRef(0)
+  /** 本次是否有尚未消费的真实手指触点（无触点绝不自动居中盲滚，D-354） */
+  const centerTapPendingRef = useRef(false)
+  /** 键盘弹起前的完整窗口高度基准（只增不减，识别 windowHeight 已被键盘压缩，D-354） */
+  const baseWindowHeightRef = useRef(0)
   const idRef = useRef<symbol>(Symbol('symbol-dock'))
 
   const nudgeSupported = useMemo(() => supportsNudgeKeys(), [])
@@ -167,7 +174,26 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const clearBridgeTimer = () => clearTimer(bridgeTimerRef)
   const clearRepositionTimer = () => clearTimer(repositionTimerRef)
   const clearSettleTimer = () => clearTimer(settleTimerRef)
-  const clearCenterTimer = () => clearTimer(centerTimerRef)
+  const clearCenterTimer = () => {
+    clearTimer(centerTimerRef)
+    centerTapPendingRef.current = false
+  }
+
+  /** 读取窗口高度并识别「windowHeight 已被键盘压缩」，防二次扣减键盘高把页面拽向框首 */
+  const getWindowMetrics = useCallback((kbH: number) => {
+    let curWinH = 0
+    try {
+      curWinH = Number(Taro.getWindowInfo?.()?.windowHeight) || 0
+    } catch { curWinH = 0 }
+    if (curWinH > baseWindowHeightRef.current && kbH <= 0) {
+      baseWindowHeightRef.current = curWinH
+    }
+    const base = baseWindowHeightRef.current > 0 ? baseWindowHeightRef.current : curWinH
+    return {
+      winH: curWinH,
+      windowShrunk: base > 0 && curWinH < base - 40,
+    }
+  }, [])
 
   const getPanelHeight = useCallback(() => {
     const base = lastKbHRef.current > 0 ? lastKbHRef.current : kbRef.current.keyboardHeight
@@ -270,6 +296,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [])
 
   useEffect(() => {
+    try {
+      const h = Number(Taro.getWindowInfo?.()?.windowHeight) || 0
+      if (h > baseWindowHeightRef.current) baseWindowHeightRef.current = h
+    } catch { /* 忽略 */ }
+  }, [])
+
+  useEffect(() => {
     const id = idRef.current
     openDockClosers.set(id, closeForGlobalSwitch)
     openDockStates.set(id, () => openRef.current)
@@ -359,6 +392,17 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const keyboardDelete = useCallback(() => {
     enqueueKeyboardOp('delete')
   }, [enqueueKeyboardOp])
+
+  /** 键盘态「回车」：入队 newline，与普通键盘操作共用真实 blur cursor 锚定与单次回焦 */
+  const keyboardNewline = useCallback(() => {
+    enqueueKeyboardOp('newline')
+  }, [enqueueKeyboardOp])
+
+  /** 面板态「回车」：纯文本插入 \n，全程零定时器/聚焦/键盘动作 */
+  const newlineInPanel = useCallback(() => {
+    if (!openRef.current) return
+    insertSymbol('\n')
+  }, [insertSymbol])
 
   const backToKeyboard = useCallback(() => {
     clearTimer(deliverTimerRef)
@@ -503,6 +547,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     if (typeof raw === 'number' && Number.isFinite(raw)) {
       tapYRef.current = raw
       tapAtRef.current = Date.now()
+      centerTapPendingRef.current = true
     }
   }, [])
 
@@ -534,20 +579,20 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
           if (!rect || typeof rect.top !== 'number' || typeof rect.height !== 'number') return
           const ratio = curText.length > 0 ? Math.min(1, Math.max(0, p / curText.length)) : 0
           const caretY = rect.top + ratio * rect.height
-          const info = Taro.getWindowInfo?.()
-          const winH = info?.windowHeight || 0
+          const { winH, windowShrunk } = getWindowMetrics(kbH)
           const dy = computeTypingKeepVisibleDelta({
             caretY,
             boxTop: rect.top,
             windowHeight: winH,
             keyboardHeight: kbH,
             accessoryHeight: DOCK_ACCESSORY_HEIGHT,
+            windowShrunk,
           })
           if (dy !== 0) kbRef.current.scrollBy(dy)
         })
         .exec()
     }, 16)
-  }, [])
+  }, [getWindowMetrics])
 
   const revealBoxReveal = useCallback((
     selector: string,
@@ -558,7 +603,12 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     if (openRef.current || repositioningRef.current) return
     if (Date.now() < programmaticGuardUntilRef.current) return
 
+    // 先取出触点快照，再由 clearCenterTimer 清掉待消费标记（消费原子化，防先清后读恒 false）
+    const pendingTap = centerTapPendingRef.current
+    const tapAge = Date.now() - tapAtRef.current
     clearCenterTimer()
+    // 只消费这一次真实手指触点；没有触点（如程序回焦、自动聚焦）绝不拿「框中点」盲滚
+    if (!pendingTap || tapAge > 2000) return
     centerTimerRef.current = setTimeout(() => {
       centerTimerRef.current = null
       if (openRef.current || repositioningRef.current) return
@@ -569,32 +619,36 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         .select(selector)
         .boundingClientRect((r) => {
           const rect = r as { top?: number; bottom?: number; height?: number } | null
-          if (!rect || typeof rect.top !== 'number' || typeof rect.bottom !== 'number') return
-          const info = Taro.getWindowInfo?.()
-          const winH = info?.windowHeight || 0
-          // 光标行当前 y：优先用本次点击 clientY（夹在框上下沿内防坐标系偏差），拿不到则按位置比例估算
-          let caretY = rect.top + Math.max(0, rect.height || 0) / 2
-          if (Date.now() - tapAtRef.current < 1500 && Number.isFinite(tapYRef.current)) {
-            caretY = Math.min(rect.bottom, Math.max(rect.top, tapYRef.current))
-          }
+          if (!rect || typeof rect.top !== 'number') return
+          const { winH, windowShrunk } = getWindowMetrics(kbH)
+          if (!winH) return
+          // 触点抬起时屏幕 Y（onTouchEnd 先于 bindfocus，期间未自动滚动时即所点那一行的当前屏幕位置）
+          const caretY = Math.min(Math.max(0, tapYRef.current), winH)
           const dy = computeCaretCenterDelta({
             caretY,
             boxTop: rect.top,
             windowHeight: winH,
             keyboardHeight: kbH,
             accessoryHeight: DOCK_ACCESSORY_HEIGHT,
+            windowShrunk,
           })
-          if (dy !== 0) kbRef.current.scrollBy(dy)
+          if (dy !== 0) {
+            // 居中轻推后 450ms 内屏蔽打字防遮挡回推，防「先推一下又推回来」的上下闪
+            clearTimer(typingTimerRef)
+            programmaticGuardUntilRef.current = Date.now() + 450
+            kbRef.current.scrollBy(dy)
+          }
         })
         .exec()
     }, KEYBOARD_CENTER_DELAY_MS)
-  }, [])
+  }, [getWindowMetrics])
 
   const textareaBridge = useMemo<SymbolDockTextareaBridge>(() => ({
     showConfirmBar: false,
     onDockFocus,
     onDockBlur,
     onDockTap,
+    onDockTouchEnd: onDockTap,
     onDockInput: onDockInputImpl,
   }), [onDockFocus, onDockBlur, onDockTap, onDockInputImpl])
 
@@ -613,9 +667,11 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     panelNudgeSupported: nudgeSupported,
     insertSymbol,
     deleteInPanel,
+    newlineInPanel,
     nudgeInPanel,
     keyboardNudge,
     keyboardDelete,
+    keyboardNewline,
     openSymbols,
     backToKeyboard,
     closePanel,

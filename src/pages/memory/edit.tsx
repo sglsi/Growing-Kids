@@ -862,6 +862,7 @@ export default function MemoryEditPage() {
           showConfirmBar={contentSymbolDock.textareaBridge.showConfirmBar}
           revealBox={{ selector: '#memory-content-box', reveal: contentSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
           onClick={(e) => contentSymbolDock.textareaBridge.onDockTap(e)}
+          onTouchEnd={(e) => contentSymbolDock.textareaBridge.onDockTouchEnd(e)}
           // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
           onInput={(e) => {
             setContent(e.detail.value)

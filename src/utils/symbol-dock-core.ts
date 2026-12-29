@@ -97,10 +97,10 @@ export function deleteBefore(text: string, pos: number): { next: string; caretPo
   return { next: text.slice(0, start) + text.slice(safe), caretPos: start }
 }
 
-export type KeyboardEditOp = 'left' | 'right' | 'delete'
+export type KeyboardEditOp = 'left' | 'right' | 'delete' | 'newline'
 
 /**
- * D-353：键盘态固定栏 ← / → / 删除 的有序操作批次结算（纯函数）。
+ * D-353 / D-354：键盘态固定栏 ← / → / 删除 / 回车 的有序操作批次结算（纯函数）。
  * 用真实失焦位置 `basePos`（`blur.detail.cursor`）作基准，按点击先后顺序依次移动或删除，
  * 连点多次合并成一次结算 ⇒ 只回焦一次、顺序不乱、边界夹取准确。
  */
@@ -112,6 +112,9 @@ export function applyKeyboardOps(text: string, basePos: number, ops: KeyboardEdi
       p = nudgeDockPos(p, -1, cur.length)
     } else if (op === 'right') {
       p = nudgeDockPos(p, 1, cur.length)
+    } else if (op === 'newline') {
+      cur = cur.slice(0, p) + '\n' + cur.slice(p)
+      p += 1
     } else {
       const r = deleteBefore(cur, p)
       cur = r.next

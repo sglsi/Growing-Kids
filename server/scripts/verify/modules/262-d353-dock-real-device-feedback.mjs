@@ -260,6 +260,7 @@ m.test('A1 纯函数：deleteBefore 码点安全 + applyKeyboardOps 顺序精确
   // 基准 3('d'前)：left→2('c'前)，delete 删 b→'acdef' p=1('c'前)，right→2('d'前)，delete 删 c→'adef' p=1
   c.eq(JSON.stringify(r), JSON.stringify({ next: 'adef', caretPos: 1 }), '交错 left/delete/right/delete 严格按点击顺序作用于基准位')
   c.eq(JSON.stringify(core.applyKeyboardOps('xy', 0, ['left', 'left', 'delete'])), JSON.stringify({ next: 'xy', caretPos: 0 }), '负向边界夹取不穿底')
+  c.eq(JSON.stringify(core.applyKeyboardOps('abcd', 2, ['newline', 'left', 'newline'])), JSON.stringify({ next: 'ab\n\ncd', caretPos: 3 }), '回车 newline 与左右移动按序结算，落点精确')
 })
 
 m.test('A2 纯函数：光标定位居中与打字防遮挡真值表', (c) => {
@@ -274,6 +275,10 @@ m.test('A2 纯函数：光标定位居中与打字防遮挡真值表', (c) => {
   c.eq(sr.computeTypingKeepVisibleDelta({ ...base, caretY: 250 }), 0, '打字时光标在安全区中央不滚动')
   const keepDy = sr.computeTypingKeepVisibleDelta({ ...base, caretY: 395 })
   c.ok(keepDy > 0 && 395 - keepDy <= 406 - 40, '打字快碰键盘上沿时轻推回安全区')
+  // D-354：windowHeight 已被键盘压缩到 440（已不含键盘），⛔ 不能再减一次 300（否则 visibleEnd 变成 86、把页面往框首拽）
+  const shrunk = { boxTop: 0, windowHeight: 440, keyboardHeight: 300, accessoryHeight: 46, windowShrunk: true, caretY: 193 }
+  c.eq(sr.computeCaretCenterDelta(shrunk), 0, 'windowShrunk=true 时以 440 为可视底（中心 193），不二次扣键盘高')
+  c.eq(sr.computeCaretCenterDelta({ ...shrunk, windowShrunk: false }), 150, '对照：未识别 windowShrunk 时误减键盘高会把光标行拽向顶部（dy=+150）')
 })
 
 m.test('B1 键盘态 ← → / 删除：全程 blurEdge=false，操作批合并单次回焦，桥接期固定栏不闪没', (c) => {
@@ -435,11 +440,52 @@ m.test('B5 面板内删除与文本长度边界：位置 0 删除不改文本也
   }
 })
 
+m.test('B6 D-354：手动首次 bindfocus 不新增下发 focus:true（防原生程序聚焦光标落末尾）；键盘/面板回车精确', (c) => {
+  const w = createWorld('android')
+  try {
+    c.eq(w.get().qCaret.focus, false, '前置：未聚焦时 qCaret.focus=false')
+    w.nativeFocus(340) // 模拟用户第一次手指点击文本框触发 bindfocus（不带 cursor）
+    c.eq(w.get().qCaret.focus, false, '🔴 手动 bindfocus 后 qCaret.focus 仍保持 false：绝不向 <Textarea> 多下发 focus:true 把光标甩到文本末尾')
+    c.eq(w.get().qCaret.cursor, -1, '手动聚焦后不下发 cursor 属性（光标 100% 由原生手指定位）')
+    c.eq(w.get().qCaret.blurEdge, false, 'blurEdge 恒 false')
+
+    // 键盘态回车：入队后 blur cursor=5 结算，单次回焦，文本与 cursor 精确
+    w.get().q.keyboardNewline()
+    w.nativeBlur(5)
+    w.advance(30)
+    c.eq(w.state().text, '01234\n56789abcdefghij', '键盘态回车在真实 blur cursor=5 处插入换行符')
+    c.eq(w.get().qCaret.cursor, 6, '回车回焦后光标精确停在换行符之后（index 6），不在文本末尾也不在换行前')
+    c.eq(w.get().qCaret.focus, true, '程序回焦 focus=true 正常恢复输入')
+
+    w.get().q.textareaBridge.onDockBlur(6)
+    w.advance(500)
+    // 面板态回车：纯插入零聚焦零定时器
+    w.get().q.openSymbols()
+    w.get().q.textareaBridge.onDockBlur(3)
+    w.get().q.newlineInPanel()
+    c.ok(w.state().text.includes('\n') && w.get().q.pos >= 0, '面板态回车正常插入换行并推进锚点')
+    c.eq(w.get().qCaret.focus, false, '面板态回车不弹系统键盘（focus 保持 false）')
+    c.eq(w.get().qCaret.cursor, -1, '面板态回车不下发 cursor 属性')
+
+    // 无触点调用 revealBoxReveal（非用户手指点击聚焦）：绝不盲滚
+    w.get().q.backToKeyboard()
+    w.advance(700) // 先跨过 600ms 程序回焦守卫窗口，确保下面独立检验「无触点不盲滚」守卫本身
+    w.state().scrollByCalls.length = 0
+    w.get().q.revealBoxReveal('#ta-measure', { keyboardHeight: 300 })
+    w.advance(500)
+    c.eq(w.state().scrollByCalls.length, 0, '无新鲜手指触点的 reveal 调用一像素都不盲滚（不把框中点往屏幕中间拽）')
+  } finally {
+    w.cleanup()
+  }
+})
+
 m.test('C1 源码与组件契约：ScrollView 不跳顶、reveal 可取消、平台分支只在 use-caret、ui/textarea state 白名单未破', (c) => {
   const ksv = bare('src/components/ui/keyboard-scroll-view.tsx')
-  c.ok(ksv.includes('scrollTop={localTop}') && ksv.includes('const handleScroll =') && ksv.includes('kb.onScroll(e)'),
-    'KeyboardScrollView 必须用内部同步 localTop（防受控 scrollTop 长期为 0 重放跳回顶部）')
-  c.ok(!ksv.includes('scrollTop={kb.scrollTop}'), '⛔ 禁止退回把未同步 state kb.scrollTop 直接下发给 ScrollView')
+  c.ok(ksv.includes('scrollTop={commandTop}') && ksv.includes('kb.onScroll(e)'), 'KeyboardScrollView 程序滚动走 commandTop，onScroll 回调接上 kb.onScroll')
+  c.ok(!ksv.includes('setLocalTop') && !ksv.includes('scrollTop={localTop}') && !ksv.includes('scrollTop={kb.scrollTop}'),
+    'D-354：⛔ 禁止在 onScroll 里 setState 回写 scroll-top（与手指滑动形成拉锯），也禁直绑陈旧 state')
+  const scrollHandlerBody = (ksv.split('const handleScroll =')[1] || '').split('\n  }')[0]
+  c.ok(!/\bset[A-Z]\w*\(/.test(scrollHandlerBody), 'D-354：handleScroll 函数体内⛔ 不得出现任何 setState 调用（手指滑动零重渲染）')
 
   const kbSrc = bare('src/lib/use-keyboard-avoid.ts')
   c.ok(kbSrc.includes('revealTimerRef') && /\bcancelReveal\b/.test(kbSrc) && kbSrc.includes('if (v > 0) cancelReveal()'),
@@ -450,11 +496,16 @@ m.test('C1 源码与组件契约：ScrollView 不跳顶、reveal 可取消、平
   const layer = bare('src/components/symbol-dock.tsx')
   c.ok(layer.includes('dock.keyboardNudgeSupported ?') && layer.includes('dock.panelNudgeSupported ?'), '← → 在键盘态与面板内均按支持位条件渲染（安卓取消）')
   c.ok(layer.includes('onClick={dock.keyboardDelete}') && layer.includes('onClick={dock.deleteInPanel}'), '键盘态与面板内删除键均已接线')
+  c.ok(layer.includes('onClick={dock.keyboardNewline}') && layer.includes('onClick={dock.newlineInPanel}'), '键盘态与面板内回车键均已接线（D-354）')
+  const androidBranch = (layer.split('</>\n      ) : (')[1] || layer.split(') : (')[1] || '')
+  c.ok((layer.match(/className="flex-1 h-9 /g) || []).length >= 4, '安卓键盘态 Ω/删除/回车/完成 四键 flex-1 等宽均匀分布')
   const ta = read('src/components/ui/textarea.tsx')
   const taStates = [...ta.matchAll(/const \[(\w+), set\w+\] = React\.useState/g)].map((x) => x[1])
   c.eq(JSON.stringify(taStates), JSON.stringify(['lockMin']), 'ui/textarea.tsx 的 useState 仍只有 lockMin 一处（M12/M162 纪律）')
   const uc = bare('src/utils/use-caret.ts')
   c.ok(uc.includes('export function supportsNudgeKeys('), 'supportsNudgeKeys 平台判定必须定义在 use-caret.ts')
+  const adoptBody = (uc.split('const adoptFocus = useCallback(')[1] || '').split('}, [')[0]
+  c.ok(!adoptBody.includes('setFocused(true)'), 'D-354：adoptFocus 内⛔ 不得 setFocused(true)（防手动 bindfocus 新增下发 focus:true 把光标顶到末尾）')
 })
 
 export default m
