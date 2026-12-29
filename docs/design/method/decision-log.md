@@ -12226,3 +12226,48 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
     3. 面板态不再支持长按选词/复制等原生交互（面板用于插符号、删除、回车、←→ 与点字定位；需要原生选词时点「⌨ 系统键盘」切回）；
     4. 思傅只测了安卓手机；**安卓平板与 iOS 尚未测 `2026.12.29.5`**。D-356 的 iOS「点击文本框光标落开头」在面板外仍是原生 textarea 行为，本轮只在面板态去掉了原生输入框参与（面板内操作不再触发任何原生焦点/键盘），需 iOS 真机确认面板内按钮是否恢复可用；
     5. 面板态点文字定位由自绘 token 直接命中字符（±半字），不再短暂弹起系统键盘（相对旧「点框调光标会弹一下键盘」是改善，但需真机确认手感）。
+
+---
+
+## D-358 面板态连续删除显示滞后：快照订阅即时刷新 + 页面 state 停顿合并 / 关面板补写 + token 稳定 key（2026-12-29）
+
+- **背景（思傅 2026-12-29 仅测安卓手机对 D-357 `2026.12.29.5` 的反馈）**：
+  1. 先确认 `2026.12.29.5` 的 D-357 自绘文本视图**基本效果可以**（单一层无叠层、光标可见、点字定位等均可用）；
+  2. 唯一新问题：**面板里连续点 `⌫ 删除` 时，界面显示的删除位置和字符比实际慢半拍**，按界面判断继续点容易**多删**；「回车或输入其他字符」应也存在同样倾向，但不影响实际操作，删除直接影响使用，问是否方便解决。
+
+- **根因**：D-357 面板态每次编辑（删除/插入/回车/←→）都同步调用 `setState` 更新页面 state（详情页体系与记忆页体量大）。React 每次要重渲染整页、Taro 再 diff+setData 下发；上一次整页渲染还没回来，用户的下一次点击已经到达，从**同步更新的草稿 ref** 又删掉一个字符 ⇒ 页面实际文本领先界面显示，连续点击时整页渲染排队、差距累积，用户看到「还没删到目标位置」于是继续按 ⇒ 多删。不是删除算法/位置算错，而是**显示通道被整页重渲染拖慢**。
+
+- **决策与实现**：
+  - **面板态编辑即时只走「草稿 ref + 面板快照 store」**（`src/lib/use-symbol-dock.ts`）：
+    - 新增导出 `PanelSnapshot { text, pos, before, after }` 与 `PANEL_STATE_SYNC_MS = 600`；
+    - `SymbolDockController` 新增 `subscribePanel(listener)`、`getPanelSnapshot()`；`UseSymbolDockOptions` 新增可选 `stage?: (next) => void`（面板态高频编辑只同步页面草稿 ref，不触发页面 setState）；
+    - `publishPanel(text, pos)` 用 `formatCursorContext` 生成新快照（值有变化才发布），拷贝监听集合后逐个通知；`getPanelSnapshot` 返回同一 ref 对象（满足 `useSyncExternalStore` 稳定快照要求）；
+    - 新增 `commitPanelText(next, caretPos)`：有 `stage` 时只 `stage(next)` + 置待同步标记 + 重置 600ms 停顿定时器；无 `stage` 退回旧行为 `setPos + write`；随后 `publishPanel(next, caretPos)` 即时通知；
+    - 新增 `commitPanelPos(text, nextPos)`：仅锚点变化（`nudgeInPanel`/`selectPanelPos`）同样只发布快照、页面 state 延后补；
+    - `insertSymbol/deleteInPanel/nudgeInPanel/selectPanelPos` 全部改走这两个入口（`newlineInPanel` 经 `insertSymbol`），逐次 `caret.track` 不变；
+    - `flushPanelSync()`：清定时器，有待同步标记时把最新草稿 `write(latest) + setPos(pos)` 补回页面 state；`schedulePanelSync()`：600ms 后执行同样合并补写（每次编辑重置计时，连续点击期间不触发整页渲染）；
+    - `backToKeyboard()`、`closePanel()`、`closeForGlobalSwitch()` 入口先 `flushPanelSync()`（再关面板），保证换回原生 `<Textarea>` 时 `value` 已是最新全文；`openSymbols()` 重新对齐快照并清待同步标记/定时器；卸载清理定时器；`onDockBlur` 重定位路径同步 `publishPanel`。
+  - **渲染端只重渲染面板小块**：
+    - `src/components/dock-panel-editor.tsx`：改为 `useSyncExternalStore(subscribe ?? NOOP_SUBSCRIBE, getSnapshot ?? readFallback, ...)` 驱动文本/光标；无订阅源时用 ref 缓存的 props 稳定快照兼容旧调用；逐字 token 的 `key`/`id` 从原文下标 `${uid}-${tok.start}` 改为「行号+行内序号」`key=c${ci}` / `id=${uid}-${line.index}-${ci}` —— 删除一个字符后原文下标整体左移，旧写法会让后面所有字符节点换 key 被销毁重建，新写法节点身份稳定只更新文本；
+    - `src/components/symbol-dock.tsx`：顶部 `useSyncExternalStore(dock.subscribePanel, dock.getPanelSnapshot)`；底部「光标处」预览条改读 `live.before/after`；符号网格元素用 `useMemo` 按 `[gridH, dock.insertSymbol]` 锁定引用（React 遇同一元素引用跳过整棵网格子树重渲染）；`position: 'fixed'` 仍 2 处。
+  - **三处页面接线**（`src/pages/detail/index.tsx` 题干/答案、`src/pages/memory/edit.tsx` 内容、`src/components/answer-solution-editor.tsx` 透传）：`useSymbolDock` 传 `stage: (next) => { 对应草稿 ref = next }`；`DockPanelEditor` 传 `subscribe={...subscribePanel}`、`getSnapshot={...getPanelSnapshot}`；`write` 保留（写 ref + 页面 setState），`handleSave` 仍读 ref 不受延迟同步影响。
+
+- **验证（2026-12-29）**：
+  - 新增 **M265**（`265-d358-panel-live-snapshot.mjs`，7 条）：
+    - A1 源码契约（常量 600、store/两入口 helper、面板编辑函数只走 `commitPanelText/commitPanelPos` 不直接 `setPos/write`、切回/收起/互斥关闭先 `flushPanelSync`、停顿定时器到期补写）；
+    - A2 三处接线（详情 2 处 + 答案 + 记忆的 `stage`、`subscribe/getSnapshot`）、`DockPanelEditor` 用 `useSyncExternalStore` 及缺省兜底、位置 key/id、`SymbolDockLayer` 订阅快照与 `useMemo` 网格、fixed 仍 2 处；
+    - B1 真实 hook harness（带 `stage`）连续 5 次删除：草稿立刻少 5 字、`stage` 5 次、页面 `write` **0 次**、订阅通知 5 次且快照文本/光标/前文逐次正确；推进 599ms 仍 0 次、600ms 合并补 1 次且页面文本与 `pos` 为最终值；
+    - B2 连续删除→回车→插符号重置 600ms 计时只合并写一次；切回系统键盘/收起面板立即 flush 且换回文本为最新全文；
+    - B3 另开另一输入框面板触发被动互斥关闭时，前一个面板未落盘草稿先 flush；
+    - B4 仅锚点变化（←→/点字越界/负数）只发布快照并夹取，页面 state 停顿后补；
+    - B5 未提供 `stage` 的旧调用退回 D-357 行为（每次直接 write+setPos，兼容旧用例）。
+  - 更新 **M264 B3**（`selectPanelPos` 契约由 `setPos` 改为 `commitPanelPos`）；**联合回归 16 模块 140/140 PASS**（M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262 M263 M264 M265，20.6s）；`tsc --noEmit --skipLibCheck`、ESLint、`ui:check`、`method:check`、`preset:check` 全过；`ui/textarea.tsx` 仍 0 改动。
+  - **负样本变异 7/7 全部精确抓出**（内存拦截 `fs.readFileSync`、CRLF 归一、不动磁盘）：V1 有 stage 仍同步 `setPos+write` → B1/B2/B3 红；V2 `backToKeyboard` 不 flush → A1/B2 红；V3 `closePanel` 不 flush → A1/B2 红；V4 `commitPanelText` 不 `publishPanel` → B1 红；V5 `schedulePanelSync` 不先清旧定时器 → B2 红；V6 `closeForGlobalSwitch` 不 flush → A1/B3 红；V7 token key 退回 `tok.start` → A2 红。
+
+- **提交、构建与诚实边界**：
+  - 代码与门禁 commit **`434c835`**，**未 push**（`origin/main` 仍停在 `874b153`；连同 D-353～D-357 与各文档 commit，含 v1.12 文档 commit 本地共 **12 个 commit** 待思傅放行）；开发版 **`2026.12.29.6`** 已上传，包体 **1,601,506 B**，版本角标 **`12-29 14:04 · 434c835`**；`release-check --dev` 14 通过 / 2 已知警告 / 0 阻断。后端与生产 `dist` 未改，`project.config.json`、`$` 锁文件未碰。
+  - **诚实边界（⛔ 思傅未真机复测前不说「已解决」）**：
+    1. 本轮只改面板编辑的渲染/状态同步路径，未改面板外观、点字定位、持久化/保存逻辑；iOS/安卓平板未测 `2026.12.29.6`（D-357 自绘视图的平板/iOS 验收仍待补）；
+    2. 每次编辑仍会产生一次 `useSyncExternalStore` 驱动的面板小块 setData（逐字 token 文案更新，已减少节点 key 重建与网格重渲染）；极长文本（千字以上）或低端机若仍觉滞后，需按真机机型/文本长度继续压缩（如按行批量渲染）；
+    3. 页面 state 在连续操作期间最多滞后 600ms（停顿时合并补；收起/切回键盘/互斥关闭立即补）；`handleSave` 读草稿 ref 不受影响，若用户在其他未拦截入口直接依赖页面 state（如未保存提示、字数统计之类），在 600ms 内可能短暂看到旧 state，属本轮接受的折中；
+    4. 面板态不支持长按选词/复制（D-357 既有边界，切回系统键盘即可）。
