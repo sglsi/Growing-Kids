@@ -280,7 +280,7 @@ m.test('A1 源码契约：固定栏失焦延迟隐藏、切回键盘延后回焦
 
   const inputStart = src.indexOf('const onDockInputImpl = useCallback')
   const input = src.slice(inputStart, src.indexOf('const revealBoxReveal = useCallback', inputStart))
-  c.ok(input.includes('if (p < curText.length - 1) return'), '打字防遮挡只在光标位于文本末尾时生效，中段编辑一律不自动滚')
+  // D-360 起末尾判定改为纯文本差值（detail.cursor 不可信），契约见 M267；这里只锁「无比例估算 + 用真实盒底」
   c.ok(!/ratio|p \/ curText\.length/.test(input), '⛔ 不再用 cursor/len 比例估算 caretY')
   c.ok(input.includes('rect.bottom'), '末尾光标以量到的真实盒底作为 caretY 锚点')
 
@@ -418,20 +418,22 @@ m.test('B3 系统键盘编辑：中段输入/中段回车零自动滚动；末�
     w.advance(400)
     c.eq(w.state().scrollByCalls.length, 0, '前置：focus 阶段无触点不盲滚')
 
-    // 中段输入（cursor=5 / len=20）
+    // 中段输入（在 index=5 处插入 X）：文本差值判为中间，不滚
+    w.state().text = w.state().text.slice(0, 5) + 'X' + w.state().text.slice(5)
     w.get().q.textareaBridge.onDockInput(5, w.state().text)
     w.advance(60)
     c.eq(w.state().scrollByCalls.length, 0, '中段打字不自动滚动（不再按字符占比盲估光标位置）')
 
-    // 中段按回车（文本多一个换行、盒高会长一行）
-    w.state().text = '01234\n56789abcdefghij'
-    w.get().q.textareaBridge.onDockInput(6, w.state().text)
+    // 中段按回车（在 X 后插入换行，文本多一行；故意把 cursor 传成末尾模拟 detail.cursor 失信）
+    w.state().text = w.state().text.slice(0, 6) + '\n' + w.state().text.slice(6)
+    w.get().q.textareaBridge.onDockInput(w.state().text.length, w.state().text)
     w.advance(60)
-    c.eq(w.state().scrollByCalls.length, 0, '中段按回车不跳屏（旧实现按比例越界会一次跳 48~70px）')
+    c.eq(w.state().scrollByCalls.length, 0, '中段按回车不跳屏（即使 cursor 报成末尾也按文本差值判为中间）')
 
-    // 末尾输入（cursor === len）
-    const endPos = w.state().text.length
-    w.get().q.textareaBridge.onDockInput(endPos, w.state().text)
+    // 末尾输入（文本末尾追加一个字符）
+    w.advance(200)
+    w.state().text += 'Z'
+    w.get().q.textareaBridge.onDockInput(w.state().text.length, w.state().text)
     w.advance(20)
     c.eq(w.state().scrollByCalls.length, 1, '末尾输入触发一次轻推')
     // visibleEnd = 800-300-46-8 = 446；目标 = visibleEnd-44 = 402；dy = 470-402 = 68（用 top+height 只会算 58）

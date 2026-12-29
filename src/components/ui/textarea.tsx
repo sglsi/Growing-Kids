@@ -334,8 +334,15 @@ const Textarea = React.forwardRef<
     (e: { detail?: { height?: number; lineCount?: number } } & Record<string, unknown>) => {
       const h = Math.round(Number(e?.detail?.height) || 0)
       if (h > 0) {
-        if (focusRef.current) setLockMin((prev) => (prev == null || h > prev ? h : prev))
-        else seenHRef.current = h
+        /**
+         * 🔴 D-360：聚焦期**不再在换行/回车时增长 `lockMin`**。
+         * 地板只在聚焦那一刻锁一次（删行时框不缩、下面内容不往上跳），
+         * `autoHeight` 本来就会让框随内容长高，无需再 setState。
+         * 之前在 `onLineChange` 里 `setLockMin` ⇒ 每次回车/自动折行都触发组件重渲染 + Taro setData 改
+         * 包裹层样式，安卓真机上聚焦中的原生 textarea 因此重新布局/跳动（本文件顶部「打字链路里一次
+         * setState 都没有」也被这条悄悄破坏了）。
+         */
+        seenHRef.current = h
       }
       onLineChange?.(e as never)
     },

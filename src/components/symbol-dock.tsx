@@ -148,6 +148,8 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
   // （删除/回车/←→）的按钮点一次就要重新聚焦一次 ⇒ 系统键盘必现收放、固定栏上跳。
   // 因此键盘态只保留切换入口「Ω 数学符号」与「完成」；删除/回车/←→/符号全部放在数学符号面板里
   // （面板打开时键盘已收起、输入框不聚焦，编辑是纯文本更新，零键盘收放、零闪烁）。
+  // D-360：两个按钮都加 `onTouchStart`（手指按下即触发，早于 iOS 的 blur/收键盘/tap 被吞），
+  // `onClick` 保留作桌面/安卓兜底；`openSymbols` 已做重复调用幂等。
   return (
     <View
       style={{
@@ -165,6 +167,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
       <View
         className="flex-1 h-9 rounded-xl flex flex-row items-center justify-center"
         style={{ backgroundColor: BRAND }}
+        onTouchStart={dock.openSymbols}
         onClick={dock.openSymbols}
         aria-label="打开数学符号面板"
       >
@@ -173,6 +176,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
       <View
         className="flex-1 h-9 rounded-xl flex items-center justify-center"
         style={{ backgroundColor: 'rgba(16, 185, 129, 0.12)' }}
+        onTouchStart={dock.finishKeyboard}
         onClick={dock.finishKeyboard}
         aria-label="完成并收起键盘"
       >

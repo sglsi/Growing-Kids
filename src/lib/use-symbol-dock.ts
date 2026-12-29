@@ -152,6 +152,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const [open, setOpen] = useState(false)
   const openRef = useRef(false)
   const [focused, setFocused] = useState(false)
+  /**
+   * D-360：失焦保留窗口内固定栏的「粘住」开关。
+   * 点固定栏按钮时原生失焦 → 键盘随即收起、`onKeyboardHeightChange(0)` 让 `kb.keyboardHeight` 变 0；
+   * 旧口径 `accessoryVisible` 依赖 `keyboardHeight > 0` ⇒ 固定栏在 tap 送达前就被卸载（延迟隐藏 focused 白做）。
+   * 失焦时置 true（配套 `ACCESSORY_BLUR_HOLD_MS` 定时器），重新聚焦/打开面板/收起/切键盘时清 false。
+   */
+  const [accessoryHold, setAccessoryHold] = useState(false)
   const [pos, setPos] = useState(0)
   const posRef = useRef(0)
   /** 本次面板会话是否已在面板内编辑过（防「打开面板那次 blur」迟到覆盖锚点） */
@@ -183,6 +190,11 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const baseWindowHeightRef = useRef(0)
   /** 最近一次手指触摸到本输入框的时间（区分用户主动点另一框 vs 平板系统焦点被动乱切） */
   const boxTouchAtRef = useRef(0)
+  /**
+   * D-360：上一次 `onDockInput` 收到的文本（判「编辑点是否在文本末尾」的唯一可信依据）。
+   * ⛔ 不用 `detail.cursor`：历史已实证中间编辑时报错位/缺失，用它当「末尾」会拿输入框底边盲滚。
+   */
+  const lastInputTextRef = useRef<string | null>(null)
   /** 本次聚焦框的测量选择器（由 ui/Textarea 调 revealBoxReveal 时传进来的 measureSelector 记录） */
   const activeMeasureSelectorRef = useRef('')
   const idRef = useRef<symbol>(Symbol('symbol-dock'))
@@ -372,14 +384,18 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [closeForGlobalSwitch])
 
   const openSymbols = useCallback(() => {
+    // D-360：点击手势在 touchstart 与 click 都会调用本函数（iOS 双保险），已打开时幂等返回
+    if (openRef.current) return
     clearOverlayTimer()
     clearRepositionTimer()
     clearCenterTimer()
     clearBlurHideTimer()
     clearFocusAfterMountTimer()
     focusedRef.current = false
+    setAccessoryHold(false)
     kbRef.current.cancelReveal?.()
     const cur = readRef.current()
+    lastInputTextRef.current = cur
     const start = clampDockPos(caretRef.current.position(cur.length), cur.length)
     closeAllDockPanels(idRef.current)
     posRef.current = start
@@ -463,6 +479,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearFocusAfterMountTimer()
     repositioningRef.current = false
     focusedRef.current = false
+    setAccessoryHold(false)
+    lastInputTextRef.current = readRef.current()
     clearCenterTimer()
     openRef.current = false
     setOpen(false)
@@ -494,6 +512,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearBlurHideTimer()
     clearFocusAfterMountTimer()
     focusedRef.current = false
+    setAccessoryHold(false)
+    lastInputTextRef.current = readRef.current()
     repositioningRef.current = false
     clearCenterTimer()
     openRef.current = false
@@ -510,6 +530,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearBlurHideTimer()
     clearFocusAfterMountTimer()
     focusedRef.current = false
+    setAccessoryHold(false)
     repositioningRef.current = false
     kbRef.current.cancelReveal?.()
     clearCenterTimer()
@@ -524,6 +545,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const h = Math.round(Number((e as { detail?: { height?: number } })?.detail?.height) || 0)
     if (h > 0) lastKbHRef.current = h
     focusedRef.current = true
+    setAccessoryHold(false)
+    lastInputTextRef.current = readRef.current()
     clearBlurHideTimer()
     clearFocusAfterMountTimer()
     for (const [key, cancel] of Array.from(keyboardRestoreCancels.entries())) {
@@ -597,6 +620,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       }
       kbRef.current.reportBottomOverlay(panelHeightRef.current)
       focusedRef.current = false
+      setAccessoryHold(false)
       clearBlurHideTimer()
       clearFocusAfterMountTimer()
       setFocused(false)
@@ -605,6 +629,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
     if (openRef.current) {
       focusedRef.current = false
+      setAccessoryHold(false)
       clearBlurHideTimer()
       clearFocusAfterMountTimer()
       setFocused(false)
@@ -620,11 +645,16 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     // 键盘态普通失焦：回焦余波内的迟到 blur 回声忽略，防固定栏闪没
     if (Date.now() < blurEchoGraceUntilRef.current) return
     focusedRef.current = false
-    // D-359：不立刻 setFocused(false) —— 那会把键盘态固定栏在 tap 派发前就卸载掉（iOS 点按钮只收键盘、面板不出现）。
-    // 先留 ACCESSORY_BLUR_HOLD_MS 让按钮的 tap 正常派发（openSymbols/finishKeyboard 会立即清掉它并隐藏），到点再隐藏。
+    /**
+     * D-360：点固定栏按钮会让原生先失焦、键盘随之收起 → `kb.keyboardHeight` 变 0。
+     * 旧口径 `accessoryVisible` 依赖 `keyboardHeight > 0` 会把固定栏当场卸载（tap 落空）。
+     * 这里用 `accessoryHold` 把固定栏按最后一次键盘高度粘住，给 tap 派发留够窗口，到期再隐藏。
+     */
+    setAccessoryHold(true)
     clearBlurHideTimer()
     blurHideTimerRef.current = setTimeout(() => {
       blurHideTimerRef.current = null
+      setAccessoryHold(false)
       if (!focusedRef.current) setFocused(false)
     }, ACCESSORY_BLUR_HOLD_MS)
     kbRef.current.cancelReveal?.()
@@ -651,22 +681,40 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     }
   }, [])
 
-  /** 打字时防遮挡（越界才轻推，不每字居中；只用可信的盒底锚点，⛔ 不再按字符占比估光标 Y） */
+  /**
+   * 打字时防遮挡（越界才轻推，不每字居中；只用可信的盒底锚点，⛔ 不再按字符占比估光标 Y）。
+   *
+   * D-360（思傅 2026-12-29 复测：安卓系统键盘按回车仍跳、光标不在可视区）：
+   * D-359 的「光标位于文本末尾」判定仍信了入参 `cursor`（来自 `bindinput.detail.cursor`）。
+   * 本仓历史已实证**中间编辑时 `detail.cursor` 不可信/可能缺失**（见 `caret-decision.ts`）：
+   * 一旦它报成末尾或 undefined，中段回车会被当成末尾，拿输入框**底边**（长框可能离光标几百 px）
+   * 去算位移，一次滚动就把光标行甩出屏幕 —— 这就是「文本框跳、光标不在可视区」。
+   * 现在改成**只看文本差值**：上一次文本→这一次文本，公共前缀后若后缀还有内容，说明编辑点在中间，
+   * 一律不滚；只有新文本严格由旧文本在**末尾增长**而来（`editEnd === curText.length` 且变长）才轻推。
+   * `cursor` 参数保留只为接口兼容，⛔ 不再参与任何滚动判断。
+   */
   const onDockInputImpl = useCallback((cursor?: number, value?: string) => {
+    void cursor
+    const curText = typeof value === 'string' ? value : readRef.current()
+    const prevText = lastInputTextRef.current
+    lastInputTextRef.current = curText
     if (openRef.current) return
     if (Date.now() < programmaticGuardUntilRef.current) return
     if (kbRef.current.keyboardHeight <= 0) return
-    const curText = typeof value === 'string' ? value : readRef.current()
-    const p = typeof cursor === 'number' && cursor >= 0 ? cursor : curText.length
-    /**
-     * D-359（思傅 2026-12-29 安卓真机反馈：系统键盘按回车后文本框跳、光标不在可视区）：
-     * 旧实现用 `cursor / len` 比例估光标 Y（`rect.top + ratio * rect.height`）。题目/答案普遍带换行与
-     * 长短行，字符占比和排版行位置能差好几行：中段编辑按它轻推会把整页推走、光标甩出可视区；
-     * 按回车多出一行时比例项突然变大，越过阈值就一次跳 48~70px。
-     * 现在**只在光标位于文本末尾**（末行 ⇒ 盒底就是可信锚点，autoHeight 盒高＝内容高）时做防遮挡，
-     * 中段编辑一律不自动滚（用户点的行本就在视口内，不拿失真比例盲滚）。
-     */
-    if (p < curText.length - 1) return
+    if (prevText === null || curText === prevText) return
+    // 只有「变长且增长发生在文本末尾」才可能把光标行推到键盘后面
+    if (curText.length <= prevText.length) return
+    const minLen = Math.min(prevText.length, curText.length)
+    let prefix = 0
+    while (prefix < minLen && prevText.charCodeAt(prefix) === curText.charCodeAt(prefix)) prefix++
+    let suffix = 0
+    while (
+      suffix < prevText.length - prefix &&
+      suffix < curText.length - prefix &&
+      prevText.charCodeAt(prevText.length - 1 - suffix) === curText.charCodeAt(curText.length - 1 - suffix)
+    ) suffix++
+    const editEnd = curText.length - suffix
+    if (editEnd !== curText.length) return
     const now = Date.now()
     if (now - lastTypingRunRef.current < TYPING_GUARD_THROTTLE_MS) return
     lastTypingRunRef.current = now
@@ -762,8 +810,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
   return {
     open,
-    accessoryVisible: !open && focused && kb.keyboardHeight > 0,
-    accessoryBottom: kb.keyboardHeight,
+    /**
+     * D-360：固定栏可见 = 未开面板 且（聚焦中且键盘高已知，或失焦保留窗口内按住）。
+     * 不再要求实时 `keyboardHeight > 0` —— 点按钮时失焦会让键盘高立刻归 0，否则按钮在 tap 前就被卸载。
+     */
+    accessoryVisible: !open && focused && (kb.keyboardHeight > 0 || accessoryHold),
+    // 失焦保留窗口内 keyboardHeight 已归 0：用最后一次真实键盘高粘住位置，停止栏位跳变
+    accessoryBottom: kb.keyboardHeight > 0 ? kb.keyboardHeight : lastKbHRef.current,
     panelHeight: panelHeightRef.current,
     pos: ctx.pos,
     contextBefore: ctx.before,

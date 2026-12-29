@@ -122,13 +122,18 @@ m.test('B4 ⛔ 不许接管光标 / 造聚焦边沿', (c) => {
     '`-1` 在微信里是「置于末尾」，⛔ 不许当成定位请求；cursor 只走页面这一条通道')
 })
 
-m.test('B5 高度地板仍在：只压包裹层、只升不降、失焦解除', (c) => {
+m.test('B5 高度地板仍在：只压包裹层、聚焦锁一次只升不降、失焦解除、lineChange 不再增长', (c) => {
   const code = stripComments(read(TA))
   c.ok(/applyHeightFloor\(\{ width: "100%" \}, lockMin\)/.test(code),
     '🔴 地板必须由 `applyHeightFloor` 并进**包裹层**（D-210：写原生节点会让平台重置选区）')
   c.ok(/<View id=\{boxIdRef\.current\} style=\{boxStyle\}>/.test(code), '包裹层必须带测量锚点 id')
-  c.ok(/if \(focusRef\.current\) setLockMin\(\(prev\) => \(prev == null \|\| h > prev \? h : prev\)\)/.test(code),
-    '地板只在聚焦期锁、且只升不降（删行时页面才不跳）')
+  c.ok(/if \(h > 0\) setLockMin\(\(prev\) => \(prev == null \|\| h > prev \? h : prev\)\)/.test(code),
+    '聚焦那一刻量高锁地板、且只升不降（删行时页面才不跳）')
+  // 🔴 D-360：lineChange 每次回车/折行 setLockMin 会触发重渲染 + Taro setData，聚焦中的原生 textarea 被重新布局
+  const lcStart = code.search(/const handleLineChange = (?:React\.)?useCallback/)
+  const lc = lcStart < 0 ? '' : code.slice(lcStart, code.indexOf('const handleBlur = ', lcStart))
+  c.ok(lc.length > 0 && !/setLockMin\(/.test(lc),
+    'D-360：⛔ handleLineChange 里不许再 setLockMin（打字/回车链路零 setState，地板只由聚焦那一刻锁）')
   c.ok(/setLockMin\(null\)/.test(code), '失焦必须解除地板')
   c.ok(/seenHRef\.current = 0/.test(code), '失焦必须清零历史高度（否则把上一题的高度背到下一题）')
 })

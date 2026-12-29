@@ -259,16 +259,20 @@ m.test('C 接线：三处长文本必须真把光标位置传进去', (c) => {
   c.ok(/const revealQuestionBox[\s\S]{0,400}setQTextOpen\(true\)/.test(detail), '聚焦题干必须 setQTextOpen(true)（删空不许收起）')
   c.ok(/const revealAnswerBox[\s\S]{0,400}setATextOpen\(true\)/.test(detail), '聚焦答案必须 setATextOpen(true)（删空不许收起）')
 
-  // C4 高度地板：lineChange 取值 + 聚焦门控 + 失焦清空
+  // C4 高度地板：lineChange 只记高度 + 聚焦时锁一次 + 失焦清空（D-360：打字/回车链路零 setState）
   c.ok(/onLineChange=\{handleLineChange/.test(ta), 'autoHeight 的高度地板必须来自 onLineChange')
-  c.ok(/if \(focusRef\.current\) setLockMin/.test(ta),
-    '只有聚焦期间才锁地板（未聚焦时高度该跟着内容走，切题/回填/清空都要能自己收拢）')
+  c.ok(/seenHRef\.current = h/.test(ta), 'lineChange 必须记录最新内容高度（供下次聚焦锁地板）')
+  c.ok(!/if \(focusRef\.current\) setLockMin/.test(ta),
+    'D-360：⛔ lineChange 里不许再按行增长 lockMin —— 每次回车/折行 setState 会让安卓聚焦中的原生 textarea 重新布局跳动（也违反「打字链路零 setState」）')
   /* 🔴 D-226：限高 + 框内滚动整段删除 —— 真机上它把框压成一行，安卓从无此问题 */
   c.ok(!/capH|cappedH|setCapped|LOCK_RELEASE_SLACK/.test(ta),
     '🔴 D-226：⛔ 不许再出现「按可见区反推框高」的限高机制（2026-12-06 真机：框被压成一行）')
   c.ok(!/IS_IOS|PLATFORM === "ios"/.test(ta),
     '🔴 D-226：⛔ 组件里不许再有平台特判 —— iOS 跑的就是安卓那条路')
-  c.ok(/prev == null \|\| h > prev \? h : prev/.test(ta), '地板只能升不能降（降了就回到「删一行缩一行」）')
+  const taLcStart = ta.search(/const handleLineChange = (?:React\.)?useCallback/)
+  const taLc = taLcStart < 0 ? '' : ta.slice(taLcStart, ta.indexOf('const handleBlur = ', taLcStart))
+  c.ok(taLc.length > 0 && !/setLockMin\(/.test(taLc) && !/h > prev/.test(taLc),
+    'D-360：⛔ handleLineChange 里不再有「只升不降」的逐行增长分支（地板只由 handleFocus 聚焦那一刻锁一次）')
   c.ok(/setLockMin\(null\)/.test(ta), '失焦必须解除地板，让框收拢回真实内容高度')
   c.ok(/seenHRef\.current = 0/.test(ta), '失焦必须清零历史高度，否则会把上一题的高度背到下一题')
   c.ok(/setLockMin\(seenHRef\.current\)/.test(ta), '聚焦时要先用已上报的高度立即锁住（不依赖异步查询）')
