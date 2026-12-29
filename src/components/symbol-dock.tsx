@@ -1,3 +1,4 @@
+import { useMemo, useSyncExternalStore } from 'react'
 import { View, Text } from '@tarojs/components'
 import { SymbolGridContent } from '@/components/math-symbol-bar'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT } from '@/lib/theme'
@@ -20,13 +21,23 @@ import { DOCK_ACCESSORY_HEIGHT, type SymbolDockController } from '@/lib/use-symb
  */
 export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }) {
   const safeBottom = getSafeAreaInsets().bottom
+  /**
+   * D-358：光标预览条改读面板实时快照（订阅 store）。
+   * 连续删除/输入时本组件只重渲染自己这一小块，不牵动整页；`grid` 用 useMemo 锁定
+   * 元素引用，React 遇到同一元素引用会跳过整个符号网格子树（几十个芯片不跟着重渲染）。
+   */
+  const live = useSyncExternalStore(dock.subscribePanel, dock.getPanelSnapshot)
+  const padTop = 8
+  const tabsH = 36 // h-7(28) + mb-2(8)
+  const previewH = 32
+  const actionRowH = 48 + safeBottom
+  const gridH = Math.max(72, dock.panelHeight - padTop - tabsH - previewH - actionRowH - 8)
+  const grid = useMemo(
+    () => <SymbolGridContent onInsertChip={(c) => dock.insertSymbol(c.insert)} gridHeight={gridH} />,
+    [gridH, dock.insertSymbol],
+  )
 
   if (dock.open) {
-    const padTop = 8
-    const tabsH = 36 // h-7(28) + mb-2(8)
-    const previewH = 32
-    const actionRowH = 48 + safeBottom
-    const gridH = Math.max(72, dock.panelHeight - padTop - tabsH - previewH - actionRowH - 8)
 
     return (
       <>
@@ -44,7 +55,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
       >
         {/* 页签 + 符号网格（复用 math-symbol-bar 的唯一网格实现，单一符号源） */}
         <View style={{ paddingTop: padTop, paddingLeft: 8, paddingRight: 8, paddingBottom: 8 }}>
-          <SymbolGridContent onInsertChip={(c) => dock.insertSymbol(c.insert)} gridHeight={gridH} />
+          {grid}
         </View>
 
         {/* 光标位置实时预览（替代面板期看不见的原生光标，D-225「看不见插到哪」对策） */}
@@ -58,9 +69,9 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
         >
           <Text className="text-sm text-muted-foreground flex-shrink-0">光标处 </Text>
           <View className="flex-1 overflow-hidden whitespace-nowrap ml-1">
-            <Text className="text-sm text-foreground">{dock.contextBefore}</Text>
+            <Text className="text-sm text-foreground">{live.before}</Text>
             <Text className="text-sm font-bold" style={{ color: BRAND_TEXT }}>▏</Text>
-            <Text className="text-sm text-muted-foreground">{dock.contextAfter}</Text>
+            <Text className="text-sm text-muted-foreground">{live.after}</Text>
           </View>
         </View>
 

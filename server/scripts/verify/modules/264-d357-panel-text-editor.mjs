@@ -159,7 +159,7 @@ m.test('B3 useSymbolDock 契约：暴露 selectPanelPos（纯状态、零原生�
   const np = src.slice(src.indexOf('const nudgeInPanel = useCallback'), src.indexOf('const selectPanelPos'))
   c.ok(np.includes('.track(') && !/\.request\(|setTimeout|focusAt|hideKeyboard|Taro\./.test(np), 'nudgeInPanel：零原生属性/零定时器/零聚焦')
   const sp = src.slice(src.indexOf('const selectPanelPos = useCallback'), src.indexOf('const backToKeyboard'))
-  c.ok(sp.includes('if (!openRef.current) return') && sp.includes('clampDockPos') && sp.includes('setPos(') && sp.includes('caretRef.current.track('), 'selectPanelPos：仅面板态生效、夹取锚点、setPos + track')
+  c.ok(sp.includes('if (!openRef.current) return') && sp.includes('clampDockPos') && sp.includes('commitPanelPos(') && sp.includes('caretRef.current.track('), 'selectPanelPos：仅面板态生效、夹取锚点、commitPanelPos（D-358 快照+延后同步）+ track')
   c.ok(!/\.request\(|setTimeout|focusAt|hideKeyboard|Taro\./.test(sp), 'selectPanelPos：零原生下发/零定时器/零聚焦/零键盘')
   c.ok(src.indexOf('selectPanelPos,') > 0, 'hook 返回对象必须包含 selectPanelPos')
   const os = src.slice(src.indexOf('const openSymbols = useCallback'), src.indexOf('const insertSymbol'))

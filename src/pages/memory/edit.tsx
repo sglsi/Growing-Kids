@@ -213,6 +213,8 @@ export default function MemoryEditPage() {
   const contentSymbolDock = useSymbolDock({
     caret: contentCaret,
     read: () => contentRef.current,
+    // D-358：面板态连续编辑只写草稿 ref（不每点一次 setState 整页），停止编辑/关面板再补页面 state
+    stage: (next) => { contentRef.current = next },
     write: (next) => {
       contentRef.current = next
       setContent(next)
@@ -858,6 +860,8 @@ export default function MemoryEditPage() {
             style={{ minHeight: 160 }}
             text={contentSymbolDock.panelText}
             pos={contentSymbolDock.pos}
+            subscribe={contentSymbolDock.subscribePanel}
+            getSnapshot={contentSymbolDock.getPanelSnapshot}
             onSelectPos={contentSymbolDock.selectPanelPos}
             placeholder="写下今天的小发现 / 心得 / 感悟"
           />

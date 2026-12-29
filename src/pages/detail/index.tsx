@@ -413,6 +413,8 @@ export default function DetailPage() {
   const qSymbolDock = useSymbolDock({
     caret: qCaret,
     read: () => qDraftRef.current,
+    // D-358：面板态连续编辑只写草稿 ref（不每点一次 setState 整页），停止编辑/关面板再补页面 state
+    stage: (next) => { qDraftRef.current = next },
     write: (next) => {
       qDraftRef.current = next
       setQContent(next)
@@ -423,6 +425,7 @@ export default function DetailPage() {
   const aSymbolDock = useSymbolDock({
     caret: aCaret,
     read: () => aDraftRef.current,
+    stage: (next) => { aDraftRef.current = next },
     write: (next) => {
       aDraftRef.current = next
       setAnswerDraft(next)
@@ -1134,6 +1137,8 @@ export default function DetailPage() {
                     style={{ minHeight: 96 }}
                     text={qSymbolDock.panelText}
                     pos={qSymbolDock.pos}
+                    subscribe={qSymbolDock.subscribePanel}
+                    getSnapshot={qSymbolDock.getPanelSnapshot}
                     onSelectPos={qSymbolDock.selectPanelPos}
                     placeholder="题目内容（可点「识别」从图片提取）"
                   />
@@ -1503,6 +1508,8 @@ export default function DetailPage() {
                   style={{ minHeight: 128 }}
                   text={qSymbolDock.panelText}
                   pos={qSymbolDock.pos}
+                  subscribe={qSymbolDock.subscribePanel}
+                  getSnapshot={qSymbolDock.getPanelSnapshot}
                   onSelectPos={qSymbolDock.selectPanelPos}
                   placeholder="题目内容（点上方图片的「识别」可直接提取）"
                 />

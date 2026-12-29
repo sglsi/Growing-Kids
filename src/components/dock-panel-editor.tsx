@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useCallback, useRef, useSyncExternalStore } from 'react'
 import type * as React from 'react'
 import { View, Text } from '@tarojs/components'
 import Taro from '@tarojs/taro'
@@ -34,7 +34,17 @@ export interface DockPanelEditorProps {
   className?: string
   style?: React.CSSProperties
   placeholder?: string
+  /**
+   * D-358：面板实时快照订阅（由 `useSymbolDock` 提供）。
+   * 连续删除/输入时由快照直接驱动本组件重渲染（只重渲染面板这一小块，不牵动整页），
+   * 界面显示与实际编辑同步推进；缺省时退回直接用 text/pos props（兼容旧调用）。
+   */
+  subscribe?: (listener: () => void) => () => void
+  getSnapshot?: () => { text: string; pos: number }
 }
+
+/** 无可订阅源时的空订阅（满足 useSyncExternalStore 的稳定引用） */
+const NOOP_SUBSCRIBE = () => () => {}
 
 /** 与 `ui/Textarea` 的 SHELL_CLASS 保持一致（ui/Textarea 保持 0 改动，故此处复制同一串类名） */
 const SHELL_CLASS =
@@ -62,14 +72,30 @@ export default function DockPanelEditor({
   className,
   style,
   placeholder,
+  subscribe,
+  getSnapshot,
 }: DockPanelEditorProps) {
   const uidRef = useRef(`dke${Math.random().toString(36).slice(2, 8)}`)
-  const src = typeof text === 'string' ? text : ''
+  /** 无订阅源时的兜底快照（引用稳定，只在 props 真变化时换对象以满足 useSyncExternalStore） */
+  const fallbackRef = useRef<{ text: string; pos: number }>({ text: '', pos: 0 })
+  const textProp = typeof text === 'string' ? text : ''
+  const posProp = Number.isFinite(pos) ? pos : 0
+  if (fallbackRef.current.text !== textProp || fallbackRef.current.pos !== posProp) {
+    fallbackRef.current = { text: textProp, pos: posProp }
+  }
+  const readFallback = useCallback(() => fallbackRef.current, [])
+  const live = useSyncExternalStore(
+    subscribe ?? NOOP_SUBSCRIBE,
+    getSnapshot ?? readFallback,
+    getSnapshot ?? readFallback,
+  )
+  const src = typeof live?.text === 'string' ? live.text : ''
+  const caretPos = typeof live?.pos === 'number' && Number.isFinite(live.pos) ? live.pos : 0
   const lines = buildPanelLines(src)
-  const slot = panelCaretSlot(lines, pos)
+  const slot = panelCaretSlot(lines, caretPos)
   const baseMin = typeof style?.minHeight === 'number' ? style.minHeight : undefined
 
-  const handleCharTap = (e: unknown, tok: PanelTextChar) => {
+  const handleCharTap = (e: unknown, tok: PanelTextChar, id: string) => {
     try {
       ;(e as { stopPropagation?: () => void })?.stopPropagation?.()
     } catch {
@@ -81,7 +107,6 @@ export default function DockPanelEditor({
       fallback()
       return
     }
-    const id = `${uidRef.current}-${tok.start}`
     try {
       Taro.createSelectorQuery()
         .select(`#${id}`)
@@ -142,12 +167,16 @@ export default function DockPanelEditor({
               if (ci === caretIndex) nodes.push(caretNode)
               if (ci < line.chars.length) {
                 const tok = line.chars[ci]
+                // D-358：key/id 用「行号+行内序号」而不用原文下标——删除一个字符后原文下标
+                // 会整体左移，旧写法会让后面所有字符节点换 key 被销毁重建；按位编号节点
+                // 身份稳定，删除时只更新文本，渲染开销更小。
+                const id = `${uidRef.current}-${line.index}-${ci}`
                 nodes.push(
                   <Text
-                    key={`c${tok.start}`}
-                    id={`${uidRef.current}-${tok.start}`}
+                    key={`c${ci}`}
+                    id={id}
                     className="text-base text-foreground"
-                    onClick={(e) => handleCharTap(e, tok)}
+                    onClick={(e) => handleCharTap(e, tok, id)}
                   >
                     {tok.ch}
                   </Text>,

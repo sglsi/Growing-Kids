@@ -107,6 +107,8 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
             style={{ minHeight: 128 }}
             text={symbolDock.panelText}
             pos={symbolDock.pos}
+            subscribe={symbolDock.subscribePanel}
+            getSnapshot={symbolDock.getPanelSnapshot}
             onSelectPos={symbolDock.selectPanelPos}
             placeholder="先写答案，另起一行写「解析：」再写解题过程（长度不限，1/2、√3、x² 等写法都认）"
           />

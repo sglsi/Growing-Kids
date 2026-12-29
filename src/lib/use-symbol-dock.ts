@@ -42,6 +42,16 @@ const TYPING_GUARD_THROTTLE_MS = 180
 /** 程序回焦后抑制自动滚动与忽略迟到 blur 回声的窗口 */
 const PROGRAMMATIC_GUARD_MS = 600
 const BLUR_ECHO_GRACE_MS = 700
+/**
+ * D-358（思傅 2026-12-29 安卓真机反馈：连续点删除时界面显示比实际慢半拍 ⇒ 容易多删）：
+ * 面板态每次编辑不再立刻 `setState` 整页（详情页/记忆页体量大，每点一次整页重渲染 +
+ * 大量 setData 排在上一次后面 ⇒ 界面追不上手指）。改为：
+ *   ① 编辑当场只更新草稿 ref + 面板快照 store（`DockPanelEditor`/光标预览条订阅它，
+ *      只重渲染面板这一小块，显示与实际同步推进）；
+ *   ② 页面 state 在**停止编辑** `PANEL_STATE_SYNC_MS` 后合并补一次；关闭/切回系统键盘时
+ *      立刻补，保证换回原生输入框时 `value` 已是最新全文。
+ */
+export const PANEL_STATE_SYNC_MS = 600
 
 /** 传给 `<Textarea>` 的桥接 props（挂在 ui/textarea 已有透传 props 上，不改 ui/textarea） */
 export interface SymbolDockTextareaBridge {
@@ -51,6 +61,14 @@ export interface SymbolDockTextareaBridge {
   onDockTap: (e: unknown) => void
   onDockTouchEnd: (e: unknown) => void
   onDockInput: (cursor?: number, value?: string) => void
+}
+
+/** D-358：面板态高频编辑的实时快照（唯一真相源＝页面草稿 ref，渲染只订阅这份快照） */
+export interface PanelSnapshot {
+  text: string
+  pos: number
+  before: string
+  after: string
 }
 
 export interface SymbolDockController {
@@ -71,6 +89,9 @@ export interface SymbolDockController {
   nudgeInPanel: (dir: -1 | 1) => void
   /** D-357：面板态自绘文本视图里点字符 token 选锚点（纯状态更新，零聚焦/零键盘动作） */
   selectPanelPos: (pos: number) => void
+  /** D-358：面板态实时快照订阅（自绘文本视图/光标预览条订阅，编辑时不重渲染整页） */
+  subscribePanel: (listener: () => void) => () => void
+  getPanelSnapshot: () => PanelSnapshot
   openSymbols: () => void
   backToKeyboard: () => void
   closePanel: () => void
@@ -84,6 +105,12 @@ export interface UseSymbolDockOptions {
   caret: Caret
   read: () => string
   write: (next: string) => void
+  /**
+   * D-358：面板态高频编辑的「只写草稿 ref」入口（不触发页面 setState）。
+   * 提供时面板编辑只走它 + 快照订阅，停止编辑 260ms 或关闭面板时再 `write` 补一次页面 state；
+   * 不提供（旧调用/测试）则退回每次直接 `write` + `setPos`（行为与 D-357 相同）。
+   */
+  stage?: (next: string) => void
   onDirty?: () => void
   kb: Pick<
     KeyboardAvoid,
@@ -145,6 +172,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   readRef.current = read
   const writeRef = useRef(write)
   writeRef.current = write
+  const stageRef = useRef(opts.stage)
+  stageRef.current = opts.stage
+  /** D-358：面板实时快照 store（订阅者只有自绘文本视图与光标预览条，不牵动整页） */
+  const panelListenersRef = useRef<Set<() => void>>(new Set())
+  const panelSnapRef = useRef<PanelSnapshot>({ text: '', pos: 0, before: '', after: '' })
+  const panelSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingPanelSyncRef = useRef(false)
   const onDirtyRef = useRef(onDirty)
   onDirtyRef.current = onDirty
   const kbRef = useRef(kb)
@@ -193,8 +227,91 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const panelHeightRef = useRef(getPanelHeight())
   panelHeightRef.current = getPanelHeight()
 
+  /** D-358：更新面板快照并只通知面板订阅者（整页 React 树不参与） */
+  const publishPanel = useCallback((text: string, rawPos: number) => {
+    const p = clampDockPos(rawPos, text.length)
+    const next = formatCursorContext(text, p)
+    const prev = panelSnapRef.current
+    if (
+      prev.text === text &&
+      prev.pos === next.pos &&
+      prev.before === next.before &&
+      prev.after === next.after
+    ) return
+    panelSnapRef.current = { text, pos: next.pos, before: next.before, after: next.after }
+    Array.from(panelListenersRef.current).forEach((fn) => {
+      try { fn() } catch { /* 单个订阅异常不影响其余 */ }
+    })
+  }, [])
+
+  const subscribePanel = useCallback((listener: () => void) => {
+    panelListenersRef.current.add(listener)
+    return () => { panelListenersRef.current.delete(listener) }
+  }, [])
+
+  const getPanelSnapshot = useCallback(() => panelSnapRef.current, [])
+
+  const clearPanelSyncTimer = () => {
+    if (panelSyncTimerRef.current) {
+      clearTimeout(panelSyncTimerRef.current)
+      panelSyncTimerRef.current = null
+    }
+  }
+
+  /** D-358：把面板态草稿一次性补回页面 state（停止编辑 / 关闭面板 / 切回键盘时调用） */
+  const flushPanelSync = useCallback(() => {
+    clearPanelSyncTimer()
+    if (!pendingPanelSyncRef.current) return
+    pendingPanelSyncRef.current = false
+    const latest = readRef.current()
+    const p = clampDockPos(posRef.current, latest.length)
+    writeRef.current(latest)
+    setPos(p)
+  }, [])
+
+  /** D-358：停止编辑 600ms 后合并同步页面 state（连续点击期间只重置计时，不触发整页渲染） */
+  const schedulePanelSync = useCallback(() => {
+    clearPanelSyncTimer()
+    panelSyncTimerRef.current = setTimeout(() => {
+      panelSyncTimerRef.current = null
+      if (!pendingPanelSyncRef.current) return
+      pendingPanelSyncRef.current = false
+      const latest = readRef.current()
+      const p = clampDockPos(posRef.current, latest.length)
+      writeRef.current(latest)
+      setPos(p)
+    }, PANEL_STATE_SYNC_MS)
+  }, [])
+
+  /** D-358：面板态文本编辑提交（快照即时发布；页面 state 延后合并，⛔ 不每点一次重渲染整页） */
+  const commitPanelText = useCallback((next: string, caretPos: number) => {
+    posRef.current = caretPos
+    if (stageRef.current) {
+      stageRef.current(next)
+      pendingPanelSyncRef.current = true
+      schedulePanelSync()
+    } else {
+      setPos(caretPos)
+      writeRef.current(next)
+    }
+    publishPanel(next, caretPos)
+  }, [publishPanel, schedulePanelSync])
+
+  /** D-358：面板态纯锚点变化（←→ / 点字定位）：同样只发布快照，页面 state 延后补 */
+  const commitPanelPos = useCallback((text: string, nextPos: number) => {
+    posRef.current = nextPos
+    if (stageRef.current) {
+      pendingPanelSyncRef.current = true
+      schedulePanelSync()
+    } else {
+      setPos(nextPos)
+    }
+    publishPanel(text, nextPos)
+  }, [publishPanel, schedulePanelSync])
+
   /** 全局互斥关闭（用户真实点了其它输入框时）：只关自己面板并释放自己的占位，不动聚焦 */
   const closeForGlobalSwitch = useCallback(() => {
+    flushPanelSync()
     clearOverlayTimer()
     clearRepositionTimer()
     repositioningRef.current = false
@@ -202,7 +319,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     openRef.current = false
     setOpen(false)
     kbRef.current.reportBottomOverlay(0)
-  }, [])
+  }, [flushPanelSync])
 
   useEffect(() => {
     try {
@@ -222,6 +339,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       clearRepositionTimer()
       clearCenterTimer()
       clearTimer(typingTimerRef)
+      clearPanelSyncTimer()
     }
   }, [closeForGlobalSwitch])
 
@@ -236,6 +354,9 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     posRef.current = start
     editedRef.current = false
     repositioningRef.current = false
+    pendingPanelSyncRef.current = false
+    clearPanelSyncTimer()
+    publishPanel(cur, start)
     setPos(start)
     openRef.current = true
     setOpen(true)
@@ -247,7 +368,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     try {
       Taro.hideKeyboard({})
     } catch { /* 忽略 */ }
-  }, [])
+  }, [publishPanel])
 
   /**
    * 面板态插入（D-357）：面板打开期间原生 `<Textarea>` 已让位给 `DockPanelEditor`，
@@ -259,36 +380,33 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     editedRef.current = true
     const cur = readRef.current()
     const { next, caretPos } = applySnippetAt(cur, posRef.current, snippet)
-    posRef.current = caretPos
-    setPos(caretPos)
-    writeRef.current(next)
+    commitPanelText(next, caretPos)
     onDirtyRef.current?.()
     caretRef.current.track(caretPos, next)
-  }, [])
+  }, [commitPanelText])
 
   const deleteInPanel = useCallback(() => {
     if (!openRef.current) return
     editedRef.current = true
     const cur = readRef.current()
     const { next, caretPos } = deleteBefore(cur, posRef.current)
-    posRef.current = caretPos
-    setPos(caretPos)
     if (next !== cur) {
-      writeRef.current(next)
+      commitPanelText(next, caretPos)
       onDirtyRef.current?.()
+    } else {
+      commitPanelPos(cur, caretPos)
     }
     caretRef.current.track(caretPos, next)
-  }, [])
+  }, [commitPanelText, commitPanelPos])
 
   const nudgeInPanel = useCallback((dir: -1 | 1) => {
     if (!openRef.current) return
     editedRef.current = true
     const cur = readRef.current()
     const next = nudgeDockPos(posRef.current, dir, cur.length)
-    posRef.current = next
-    setPos(next)
+    commitPanelPos(cur, next)
     caretRef.current.track(next, cur)
-  }, [])
+  }, [commitPanelPos])
 
   /** D-357：面板态自绘文本视图点字选锚点（同上零聚焦零键盘动作） */
   const selectPanelPos = useCallback((rawPos: number) => {
@@ -296,10 +414,9 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     editedRef.current = true
     const cur = readRef.current()
     const next = clampDockPos(Math.round(Number.isFinite(rawPos) ? rawPos : 0), cur.length)
-    posRef.current = next
-    setPos(next)
+    commitPanelPos(cur, next)
     caretRef.current.track(next, cur)
-  }, [])
+  }, [commitPanelPos])
 
   /** 面板态「回车」：纯文本插入 \n，全程零定时器/聚焦/键盘动作 */
   const newlineInPanel = useCallback(() => {
@@ -308,6 +425,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [insertSymbol])
 
   const backToKeyboard = useCallback(() => {
+    flushPanelSync()
     clearOverlayTimer()
     clearRepositionTimer()
     repositioningRef.current = false
@@ -323,9 +441,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       if (!openRef.current) kbRef.current.reportBottomOverlay(0)
     }, DOCK_TO_KEYBOARD_BRIDGE_MS)
     caretRef.current.focusAt(target, readRef.current())
-  }, [])
+  }, [flushPanelSync])
 
   const closePanel = useCallback(() => {
+    flushPanelSync()
     clearOverlayTimer()
     clearRepositionTimer()
     repositioningRef.current = false
@@ -335,7 +454,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     kbRef.current.reportBottomOverlay(0)
     caretRef.current.detach(posRef.current)
     setFocused(false)
-  }, [])
+  }, [flushPanelSync])
 
   const finishKeyboard = useCallback(() => {
     closeAllDockPanels()
@@ -415,6 +534,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         const real = clampDockPos(cursor, readRef.current().length)
         posRef.current = real
         setPos(real)
+        publishPanel(readRef.current(), real)
         caretRef.current.request(real, readRef.current())
       }
       kbRef.current.reportBottomOverlay(panelHeightRef.current)
@@ -428,6 +548,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         const real = clampDockPos(cursor, readRef.current().length)
         posRef.current = real
         setPos(real)
+        publishPanel(readRef.current(), real)
       }
       return
     }
@@ -437,7 +558,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     setFocused(false)
     kbRef.current.cancelReveal?.()
     clearCenterTimer()
-  }, [])
+  }, [publishPanel])
 
   const onDockTap = useCallback((e: unknown) => {
     boxTouchAtRef.current = Date.now()
@@ -574,6 +695,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     newlineInPanel,
     nudgeInPanel,
     selectPanelPos,
+    subscribePanel,
+    getPanelSnapshot,
     openSymbols,
     backToKeyboard,
     closePanel,
