@@ -1,25 +1,24 @@
 import { View, Text } from '@tarojs/components'
 
 /**
- * D-355：面板态输入框内光标位置指示覆盖层。
+ * 面板态输入框内光标位置指示（D-356 重写，修 D-355 的 fixed 错位遮挡）。
  *
- * 背景：进入数学符号面板后原生 `<textarea>` 失焦（键盘收起），微信原生不再绘制系统光标；
- * 思傅真机反馈「使用数学符号键盘时，光标的位置不在输入框中显示」。
+ * 背景：进入数学符号面板后原生 `<textarea>` 失焦（键盘收起），微信原生不再绘制系统光标。
  *
- * 做法（不算折行坐标、不碰 ui/textarea.tsx、不弹系统键盘）：
- * - 在输入框包裹层正上方叠一层**只读、触摸穿透（pointerEvents: none）**的同色覆盖层；
- * - 字体类与 ui/Textarea 内层一致（`text-base text-foreground`）、底色一致（`bg-background`），
- *   文本流在光标锚点 `pos` 处插入品牌色光标符号 `▏`，由原生排版引擎自然折行 ⇒ 光标行/列由排版决定，
- *   无需任何「字符索引 → 像素坐标」换算（守 D-218/D-225 与 M172 红线）；
- * - 点击覆盖层区域手指触摸直接穿透到下面的原生输入框，原有的「点本框调光标」交互完全不受影响；
- * - 仅面板 `open` 期间挂载，关闭面板即消失，绝不修改文本数据、不下发原生 cursor/focus。
+ * 做法：
+ * - **放在输入框自己的相对定位包裹层里（inline absolute）**，随页面内容一起滚动，
+ *   ⛔ 不再用 `position: fixed`（D-355 的固定坐标覆盖层不随页面滚动，会悬在页面上盖住其它内容）；
+ * - 外层偏移与该输入框壳保持一致：壳有 1px 边框 + `px-3`(12) + `py-2`(8) ⇒ left/right 13、top/bottom 9，
+ *   正好落在原生 textarea 的文本内容盒上；
+ * - 字体与 `ui/Textarea` 内层一致（`text-base`、行高 1.5），在锚点 `pos` 处插入品牌色 `▏`，
+ *   由排版引擎自然折行 ⇒ 不做任何「字符索引 → 像素坐标」反算（守 D-218/D-225 与 M172 红线）；
+ * - `pointerEvents: 'none'`：触摸穿透到下面的原生输入框，原有的「面板开着点框调光标」不受影响；
+ * - 只在面板 `open` 期间由调用方挂载，关闭面板/切回键盘即卸载，绝不修改数据、不下发原生属性。
  */
 export default function DockCaretOverlay({
-  rect,
   text,
   pos,
 }: {
-  rect: { left: number; top: number; width: number; height: number; maxHeight: number }
   text: string
   pos: number
 }) {
@@ -32,16 +31,16 @@ export default function DockCaretOverlay({
     <View
       className="bg-background overflow-hidden"
       style={{
-        position: 'fixed',
-        left: rect.left,
-        top: rect.top,
-        width: rect.width,
-        height: Math.max(40, Math.min(rect.height, rect.maxHeight)),
+        position: 'absolute',
+        left: 13,
+        right: 13,
+        top: 9,
+        bottom: 9,
         pointerEvents: 'none',
-        zIndex: 1150,
+        zIndex: 10,
       }}
     >
-      <View className="w-full text-base text-foreground" style={{ lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+      <View className="w-full text-base text-foreground" style={{ lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
         <Text className="text-base">{before}</Text>
         <Text className="text-base font-bold" style={{ color: '#0b7a55' }}>▏</Text>
         <Text className="text-base text-muted-foreground">{after}</Text>

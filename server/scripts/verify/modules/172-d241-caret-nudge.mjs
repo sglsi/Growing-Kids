@@ -73,10 +73,10 @@ m.test('D-241：符号栏 ← → 两端都有，且只在提供回调时显示'
 m.test('D-241/D-351：题干/答案/记忆全部接入 useSymbolDock（键盘态 caret.nudge + 面板态零键盘 nudgeInPanel）', async (c) => {
   const dockHook = bare('src/lib/use-symbol-dock.ts')
   const dockLayer = bare('src/components/symbol-dock.tsx')
-  // D-353（思傅 2026-12-29 真机拍板）：键盘态 ← → 不再走 D-344 blurEdge 慢边沿（实测键盘直接消失），
-  // 改由 dock 统一有序操作队列（blur cursor 结算 + 单次回焦）；安卓取消 ← →（supportsNudgeKeys 收口于 use-caret）
-  c.ok(dockHook.includes('keyboardNudge = useCallback') && dockHook.includes('enqueueKeyboardOp('), '键盘态微调 keyboardNudge 须走统一操作队列 enqueueKeyboardOp')
-  const panelNudge = dockHook.slice(dockHook.indexOf('const nudgeInPanel = useCallback'), dockHook.indexOf('const keyboardNudge'))
+  // D-356（思傅 2026-12-29 真机反馈 + 拍板 A）：键盘态固定栏只留 Ω 数学符号 / 完成，
+  // 删除/回车/←→ 全部并入数学符号面板（面板态零聚焦零键盘动作，不再出现键盘收放/框架跳动）
+  c.ok(dockHook.includes('const nudgeInPanel = useCallback') && !/keyboardNudge|keyboardDelete|keyboardNewline|enqueueKeyboardOp/.test(dockHook), 'D-356：键盘态编辑入口/队列已移除，仅面板保留 nudgeInPanel')
+  const panelNudge = dockHook.slice(dockHook.indexOf('const nudgeInPanel = useCallback'), dockHook.indexOf('const newlineInPanel'))
   c.ok(panelNudge.includes('nudgeDockPos('), '面板态 ← → 须走 nudgeDockPos 纯位置推进')
   c.ok(!/write\(|onDirty|hideKeyboard|focusAt|insertAt|setTimeout/.test(panelNudge), '⛔ 面板态 nudgeInPanel 不得改文本、标脏、收键盘、聚焦或设定时器')
 
@@ -86,9 +86,9 @@ m.test('D-241/D-351：题干/答案/记忆全部接入 useSymbolDock（键盘态
   c.ok((detail.match(/<SymbolDockLayer dock=\{qSymbolDock\} \/>/g) || []).length === 2, '详情页两分支须挂 qSymbolDock 的 SymbolDockLayer')
   c.ok((detail.match(/symbolDock=\{aSymbolDock\}/g) || []).length === 2, '答案合并编辑框两分支须接 aSymbolDock')
   c.ok(memory.includes('<SymbolDockLayer dock={contentSymbolDock} />'), '记忆页须挂 contentSymbolDock 的 SymbolDockLayer')
-  c.ok(dockLayer.includes('dock.keyboardNudge(-1)') && dockLayer.includes('dock.keyboardNudge(1)'), '键盘态固定栏须接 keyboardNudge ±1')
-  c.ok(dockLayer.includes('dock.keyboardNudgeSupported ?') && dockLayer.includes('dock.panelNudgeSupported ?'), '← → 按钮须按 keyboardNudgeSupported / panelNudgeSupported 条件渲染（安卓不显示）')
-  c.ok(dockLayer.includes('dock.keyboardDelete') && dockLayer.includes('dock.deleteInPanel'), '键盘态固定栏与面板内均须接 ⌫ 删除')
+  c.ok(!dockLayer.includes('keyboardNudge') && !dockLayer.includes('keyboardDelete') && !dockLayer.includes('keyboardNewline'), 'D-356：键盘态固定栏不再有 ←→/删除/回车 按钮')
+  c.ok(dockLayer.includes('dock.openSymbols') && dockLayer.includes('dock.finishKeyboard'), '键盘态固定栏只保留 Ω 数学符号 / 完成')
+  c.ok(dockLayer.includes('dock.panelNudgeSupported ?') && dockLayer.includes('dock.deleteInPanel') && dockLayer.includes('dock.newlineInPanel'), '数学符号面板须接 ←→（按 panelNudgeSupported 条件渲染，安卓不显示）/删除/回车')
   c.ok(dockLayer.includes('dock.nudgeInPanel(-1)') && dockLayer.includes('dock.nudgeInPanel(1)'), '符号面板须接 nudgeInPanel ±1')
   for (const f of ['src/lib/use-symbol-dock.ts', 'src/components/symbol-dock.tsx', SOLUTION, DETAIL, MEMORY]) {
     c.ok(!/IS_IOS|PLATFORM|isIOS/.test(bare(f)), `${f} 出现平台分支（D-226 明令禁止）`)

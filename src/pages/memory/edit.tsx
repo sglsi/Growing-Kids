@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import SymbolDockLayer from '@/components/symbol-dock'
+import DockCaretOverlay from '@/components/dock-caret-overlay'
 import { useCaret } from '@/utils/use-caret'
 import { useSymbolDock } from '@/lib/use-symbol-dock'
 import { Label } from '@/components/ui/label'
@@ -851,30 +852,33 @@ export default function MemoryEditPage() {
         */}
         {/* D-351：页内旧符号栏已移除，符号入口移到键盘正上方的固定栏；展开面板时占键盘层 */}
         <View id="memory-content-box">
-        <Textarea
-          autoHeight
-          value={content}
-          placeholder="写下今天的小发现 / 心得 / 感悟"
-          maxlength={2000}
-          cursor={contentCaret.cursor}
-          focus={contentCaret.focus}
-          blurEdge={contentCaret.blurEdge} nudgeSel={contentCaret.nudgeSel}
-          showConfirmBar={contentSymbolDock.textareaBridge.showConfirmBar}
-          revealBox={{ selector: '#memory-content-box', reveal: contentSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
-          onClick={(e) => contentSymbolDock.textareaBridge.onDockTap(e)}
-          onTouchEnd={(e) => contentSymbolDock.textareaBridge.onDockTouchEnd(e)}
-          // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
-          onInput={(e) => {
-            setContent(e.detail.value)
-            contentRef.current = e.detail.value
-            contentCaret.track(e.detail.cursor, e.detail.value)
-            contentSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
-          }}
-          onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; contentCaret.blur(c); contentSymbolDock.textareaBridge.onDockBlur(c) }}
-          onFocus={(e) => { if (!contentSymbolDock.textareaBridge.onDockFocus(e)) return; contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor) }}
-          className="bg-muted rounded-xl p-3 text-sm"
-          style={{ minHeight: 160 }}
-        />
+        <View style={{ position: 'relative' }}>
+          <Textarea
+            autoHeight
+            value={content}
+            placeholder="写下今天的小发现 / 心得 / 感悟"
+            maxlength={2000}
+            cursor={contentCaret.cursor}
+            focus={contentCaret.focus}
+            blurEdge={contentCaret.blurEdge} nudgeSel={contentCaret.nudgeSel}
+            showConfirmBar={contentSymbolDock.textareaBridge.showConfirmBar}
+            revealBox={{ selector: '#memory-content-box', reveal: contentSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
+            onClick={(e) => contentSymbolDock.textareaBridge.onDockTap(e)}
+            onTouchEnd={(e) => contentSymbolDock.textareaBridge.onDockTouchEnd(e)}
+            // ⚠️ 必须当场 setState：下发的 value 只有等于原生文本，微信才不重建文本、不动光标
+            onInput={(e) => {
+              setContent(e.detail.value)
+              contentRef.current = e.detail.value
+              contentCaret.track(e.detail.cursor, e.detail.value)
+              contentSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
+            }}
+            onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; contentCaret.blur(c); contentSymbolDock.textareaBridge.onDockBlur(c) }}
+            onFocus={(e) => { if (!contentSymbolDock.textareaBridge.onDockFocus(e)) return; contentCaret.track((e.detail as { cursor?: number } | undefined)?.cursor) }}
+            className="bg-muted rounded-xl p-3 text-sm"
+            style={{ minHeight: 160 }}
+          />
+          {contentSymbolDock.open ? <DockCaretOverlay text={contentSymbolDock.panelText} pos={contentSymbolDock.pos} /> : null}
+        </View>
         </View>
       </View>
 

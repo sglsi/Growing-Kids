@@ -4,6 +4,7 @@ import { Card } from '@/components/ui/card'
 import { Textarea, type TextareaRevealBox } from '@/components/ui/textarea'
 import type { SymbolDockController } from '@/lib/use-symbol-dock'
 import MathText from '@/components/math-text'
+import DockCaretOverlay from '@/components/dock-caret-overlay'
 import { readableToLatex } from '@/utils/latex'
 import { BRAND_TEXT } from '@/lib/theme'
 
@@ -100,42 +101,45 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
       </View>
 
       <Card className="rounded-2xl border-border p-4 mb-2">
-        <Textarea
-          className="border-0 ring-0 focus-within:ring-0 rounded-xl"
-          // autoHeight：答案/解题过程动辄几十行，固定 128px 高度意味着长按选一段文字时
-          // 要靠在原生组件内部滚动，选择手柄和文字对不上（思傅 2026-10-31「选择很不方便」）。
-          // 改成随内容长高、滚动交给外层页面，手感与微信聊天输入框一致。
-          autoHeight
-          style={{ minHeight: 128 }}
-          value={value}
-          placeholder="先写答案，另起一行写「解析：」再写解题过程（长度不限，1/2、√3、x² 等写法都认）"
-          maxlength={-1}
-          cursor={cursor}
-          focus={focus}
-          blurEdge={blurEdge}
-          nudgeSel={nudgeSel}
-          showConfirmBar={symbolDock ? symbolDock.textareaBridge.showConfirmBar : true}
-          revealBox={revealBox && symbolDock ? { ...revealBox, reveal: symbolDock.revealBoxReveal } : revealBox}
-          onClick={(e) => symbolDock?.textareaBridge.onDockTap(e)}
-          onTouchEnd={(e) => symbolDock?.textareaBridge.onDockTouchEnd(e)}
-          onInput={(e) => {
-            onInput(e.detail.value, e.detail.cursor)
-            symbolDock?.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
-          }}
-          // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，
-          // 重新聚焦才落在用户离开处）；聚焦只补记位置（手指点选换位没有输入事件）
-          onBlur={(e) => {
-            const c = (e.detail as { cursor?: number } | undefined)?.cursor
-            onBlurCaret?.(c)
-            symbolDock?.textareaBridge.onDockBlur(c)
-          }}
-          onFocus={(e) => {
-            if (symbolDock?.textareaBridge.onDockFocus(e) === false) return
-            const c = (e.detail as { cursor?: number } | undefined)?.cursor
-            onCaret?.(c)
-            onBoxFocus?.(c)
-          }}
-        />
+        <View style={{ position: 'relative' }}>
+          <Textarea
+            className="border-0 ring-0 focus-within:ring-0 rounded-xl"
+            // autoHeight：答案/解题过程动辄几十行，固定 128px 高度意味着长按选一段文字时
+            // 要靠在原生组件内部滚动，选择手柄和文字对不上（思傅 2026-10-31「选择很不方便」）。
+            // 改成随内容长高、滚动交给外层页面，手感与微信聊天输入框一致。
+            autoHeight
+            style={{ minHeight: 128 }}
+            value={value}
+            placeholder="先写答案，另起一行写「解析：」再写解题过程（长度不限，1/2、√3、x² 等写法都认）"
+            maxlength={-1}
+            cursor={cursor}
+            focus={focus}
+            blurEdge={blurEdge}
+            nudgeSel={nudgeSel}
+            showConfirmBar={symbolDock ? symbolDock.textareaBridge.showConfirmBar : true}
+            revealBox={revealBox && symbolDock ? { ...revealBox, reveal: symbolDock.revealBoxReveal } : revealBox}
+            onClick={(e) => symbolDock?.textareaBridge.onDockTap(e)}
+            onTouchEnd={(e) => symbolDock?.textareaBridge.onDockTouchEnd(e)}
+            onInput={(e) => {
+              onInput(e.detail.value, e.detail.cursor)
+              symbolDock?.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
+            }}
+            // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，
+            // 重新聚焦才落在用户离开处）；聚焦只补记位置（手指点选换位没有输入事件）
+            onBlur={(e) => {
+              const c = (e.detail as { cursor?: number } | undefined)?.cursor
+              onBlurCaret?.(c)
+              symbolDock?.textareaBridge.onDockBlur(c)
+            }}
+            onFocus={(e) => {
+              if (symbolDock?.textareaBridge.onDockFocus(e) === false) return
+              const c = (e.detail as { cursor?: number } | undefined)?.cursor
+              onCaret?.(c)
+              onBoxFocus?.(c)
+            }}
+          />
+          {symbolDock?.open ? <DockCaretOverlay text={symbolDock.panelText} pos={symbolDock.pos} /> : null}
+        </View>
         <Text className="block text-xs text-muted-foreground mt-2">
           「解析：」之后的内容会单独存为解题过程，导出 Word/PDF 时分「正确答案」「解析」两段；不写这一行就整段当答案。
         </Text>

@@ -440,21 +440,16 @@ m.test('B2 安卓面板态连插 30 次零焦点动作；安卓取消 ← →（
     w.advance(30)
     c.eq(w.get().qCaret.focus, true, '回焦后 focus 保持 true')
 
-    c.eq(w.get().q.keyboardNudgeSupported, false, 'D-353 拍板：安卓取消 ← →（keyboardNudgeSupported=false）')
-    c.eq(w.get().q.panelNudgeSupported, false, 'D-353 拍板：安卓面板内也不显示 ← →（panelNudgeSupported=false）')
+    c.eq(w.get().q.keyboardDelete, undefined, 'D-356：键盘态不再有删除键入口（编辑全部并入面板）')
+    c.eq(w.get().q.keyboardNewline, undefined, 'D-356：键盘态不再有回车键入口')
+    c.eq(w.get().q.keyboardNudge, undefined, 'D-356：键盘态不再有 ← → 入口')
+    c.eq(w.get().q.panelNudgeSupported, false, 'D-353 拍板：安卓面板内不显示 ← →（panelNudgeSupported=false）')
     w.advance(500) // 等上一次 cursor 释放完，模拟原生 blur 态
+    w.get().q.openSymbols()
     const beforeDel = w.state().qText
-    w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
-    w.get().q.keyboardDelete()
-    // 点固定栏按钮引发原生 blur（blur cursor = 4，晚于 tap 到达）
-    w.get().qCaret.blur(4)
-    w.get().q.textareaBridge.onDockBlur(4)
-    c.eq(w.get().qCaret.blurEdge, false, '键盘态删除全程 blurEdge=false（不强发 blurEdge）')
-    w.advance(80)
-    c.eq(w.get().qCaret.focus, true, '键盘态删除在真实 blur 后单次回焦恢复键盘')
-    c.eq(w.get().state.qText.length, beforeDel.length - 1, '键盘态删除精确删掉 1 个字符')
-    c.eq(w.get().state.qText, beforeDel.slice(0, 3) + beforeDel.slice(4), '删除位置严格在真实 blur cursor=4 的前一个字符')
-    c.eq(w.get().qCaret.cursor, 3, '删除后光标定位在 3（4-1）')
+    w.get().q.deleteInPanel()
+    c.eq(w.get().state.qText.length, beforeDel.length - 1, '面板内删除精确删掉 1 个字符')
+    c.eq(w.get().qCaret.focus, false, '面板内删除保持失焦不弹键盘')
   } finally {
     w.cleanup()
   }
@@ -523,12 +518,9 @@ m.test('B4 面板开着点本框文本框：面板保持打开+收回键盘+blur
 m.test('B5 从 iOS 微调/插入的未完成定时器窗口进入面板：detach 清掉全部残留，绝不把键盘再弹回来', (c) => {
   const w = createDockWorld('ios')
   try {
-    // 键盘态 ← 走统一队列（不再开启 blurEdge）；并预置旧的 focusAt 20ms 回焦定时器验证清理
+    // 预置 focusAt 已聚焦分支的 20ms 回焦定时器验证 detach 清理（D-356 键盘态已无编辑按钮）
     w.get().qCaret.track(6, w.state().qText)
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 320 } })
-    w.get().q.keyboardNudge(1)
-    c.eq(w.get().qCaret.blurEdge, false, 'D-353：键盘态点 ← → 全程 blurEdge=false（不再主动下发 focus:false 收键盘）')
-    // 同时预置 focusAt 已聚焦分支的 20ms 回焦定时器（先到聚焦，再在已聚焦态 focusAt 触发 20ms 回焦）：
     w.get().qCaret.focusAt(6, w.state().qText)
     w.get().qCaret.focusAt(7, w.state().qText)
     c.ok(w.activeTimerCount() >= 1, '前置：存在待执行的回焦/微调定时器')
@@ -584,15 +576,15 @@ m.test('C1 核心状态机源码纪律：insertSymbol/nudgeInPanel 零定时器�
   const src = bare('src/lib/use-symbol-dock.ts')
   const ins = src.slice(src.indexOf('const insertSymbol = useCallback'), src.indexOf('const nudgeInPanel'))
   c.ok(!/setTimeout|setInterval|focusAt|insertAt|hideKeyboard|reveal|Taro\.|setFocus/.test(ins), '⛔ insertSymbol 不得含定时器/聚焦/cursor/hideKeyboard/reveal/Taro 调用')
-  const np = src.slice(src.indexOf('const nudgeInPanel = useCallback'), src.indexOf('const keyboardNudge'))
+  const np = src.slice(src.indexOf('const nudgeInPanel = useCallback'), src.indexOf('const newlineInPanel'))
   c.ok(!/setTimeout|setInterval|focusAt|insertAt|hideKeyboard|reveal|Taro\./.test(np), '⛔ nudgeInPanel 不得含定时器/聚焦/键盘/reveal')
   const os = src.slice(src.indexOf('const openSymbols = useCallback'), src.indexOf('const insertSymbol'))
   c.ok(os.indexOf('reportBottomOverlay(') >= 0 && os.indexOf('reportBottomOverlay(') < os.indexOf('.detach(') && os.indexOf('.detach(') < os.indexOf('hideKeyboard'), 'openSymbols 必须先 reportBottomOverlay 占位 → 再 detach → 最后 hideKeyboard（D-223 留白守恒顺序）')
   c.ok(!/\bisIOS\b|platform\s*===|getSystemInfoSync/.test(src), 'use-symbol-dock.ts 零平台分支（平台差异统一由 use-caret.supportsNudgeKeys 提供）')
   const insDel = src.slice(src.indexOf('const deleteInPanel = useCallback'), src.indexOf('const nudgeInPanel'))
   c.ok(insDel.includes('deleteBefore(') && !/setTimeout|focusAt|hideKeyboard/.test(insDel), '面板内 deleteInPanel 为纯位置/文本删除，无定时器/聚焦/键盘 API')
-  const kbNudge = src.slice(src.indexOf('const keyboardNudge = useCallback'), src.indexOf('const backToKeyboard'))
-  c.ok(!/blurEdge|\.nudge\(/.test(kbNudge) && kbNudge.includes('enqueueKeyboardOp'), '键盘态 keyboardNudge/keyboardDelete 走统一队列，不再调旧 caret.nudge/blurEdge')
+  const kbEdit = src.slice(src.indexOf('const newlineInPanel = useCallback'), src.indexOf('const backToKeyboard'))
+  c.ok(!/keyboardDelete|keyboardNewline|keyboardNudge|enqueueKeyboardOp/.test(kbEdit), 'D-356：键盘态编辑入口与队列已整体移除（面板内编辑零键盘动作）')
   const ca = bare('src/utils/use-caret.ts')
   const det = ca.slice(ca.indexOf('const detach = useCallback'), ca.indexOf('const adoptFocus = useCallback'))
   c.ok(det.includes('clearAllTimers()') && det.includes('nudgeSessionRef.current = false'), 'detach 必须清全部定时器与微调会话')

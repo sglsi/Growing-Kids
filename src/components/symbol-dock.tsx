@@ -1,6 +1,5 @@
 import { View, Text } from '@tarojs/components'
 import { SymbolGridContent } from '@/components/math-symbol-bar'
-import DockCaretOverlay from '@/components/dock-caret-overlay'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT } from '@/lib/theme'
 import { getSafeAreaInsets } from '@/lib/safe-area'
 import { DOCK_ACCESSORY_HEIGHT, type SymbolDockController } from '@/lib/use-symbol-dock'
@@ -127,18 +126,17 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
           </View>
         </View>
       </View>
-      {dock.panelBoxRect ? (
-        <DockCaretOverlay rect={dock.panelBoxRect} text={dock.panelText} pos={dock.pos} />
-      ) : null}
-    </>
+      </>
     )
   }
 
   if (!dock.accessoryVisible) return null
 
   // 键盘态：紧贴系统键盘上沿的工具栏
-  // 安卓（D-354 思傅拍板）：Ω 数学符号 / 删除 / 回车 / 完成 四键 flex-1 等宽均匀分布
-  // iOS：在上述基础上保留解决英文连打的 ← →
+  // D-356（思傅 2026-12-29 拍板）：微信里点击输入框外任何按钮都会让原生输入框失焦，带编辑动作
+  // （删除/回车/←→）的按钮点一次就要重新聚焦一次 ⇒ 系统键盘必现收放、固定栏上跳。
+  // 因此键盘态只保留切换入口「Ω 数学符号」与「完成」；删除/回车/←→/符号全部放在数学符号面板里
+  // （面板打开时键盘已收起、输入框不聚焦，编辑是纯文本更新，零键盘收放、零闪烁）。
   return (
     <View
       style={{
@@ -153,87 +151,22 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
       }}
       className="flex flex-row items-center px-2 gap-2"
     >
-      {dock.keyboardNudgeSupported ? (
-        <View className="flex-1 flex flex-row items-center justify-between gap-1">
-          <View
-            className="flex flex-row items-center px-2 h-9 rounded-xl"
-            style={{ backgroundColor: BRAND }}
-            onClick={dock.openSymbols}
-            aria-label="打开数学符号面板"
-          >
-            <Text className="text-sm font-medium" style={{ color: BRAND_FOREGROUND }}>Ω 数学符号</Text>
-          </View>
-          <View
-            className="w-7 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-            onClick={() => dock.keyboardNudge(-1)}
-            aria-label="光标左移一个字符"
-          >
-            <Text className="text-sm text-foreground">←</Text>
-          </View>
-          <View
-            className="w-7 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-            onClick={() => dock.keyboardNudge(1)}
-            aria-label="光标右移一个字符"
-          >
-            <Text className="text-sm text-foreground">→</Text>
-          </View>
-          <View
-            className="px-2 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-            onClick={dock.keyboardDelete}
-            aria-label="键盘态删除光标前一个字符"
-          >
-            <Text className="text-sm text-foreground">删除</Text>
-          </View>
-          <View
-            className="px-2 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-            onClick={dock.keyboardNewline}
-            aria-label="键盘态插入换行回车"
-          >
-            <Text className="text-sm text-foreground">回车</Text>
-          </View>
-          <View
-            className="px-2 h-9 rounded-xl flex items-center justify-center"
-            style={{ backgroundColor: 'rgba(16, 185, 129, 0.12)' }}
-            onClick={dock.finishKeyboard}
-            aria-label="完成并收起键盘"
-          >
-            <Text className="text-sm font-medium" style={{ color: BRAND_TEXT }}>完成</Text>
-          </View>
-        </View>
-      ) : (
-        <>
-          <View
-            className="flex-1 h-9 rounded-xl flex flex-row items-center justify-center"
-            style={{ backgroundColor: BRAND }}
-            onClick={dock.openSymbols}
-            aria-label="打开数学符号面板"
-          >
-            <Text className="text-sm font-medium whitespace-nowrap" style={{ color: BRAND_FOREGROUND }}>Ω 数学符号</Text>
-          </View>
-          <View
-            className="flex-1 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-            onClick={dock.keyboardDelete}
-            aria-label="键盘态删除光标前一个字符"
-          >
-            <Text className="text-sm text-foreground">删除</Text>
-          </View>
-          <View
-            className="flex-1 h-9 rounded-lg border border-border bg-muted flex items-center justify-center"
-            onClick={dock.keyboardNewline}
-            aria-label="键盘态插入换行回车"
-          >
-            <Text className="text-sm text-foreground">回车</Text>
-          </View>
-          <View
-            className="flex-1 h-9 rounded-xl flex items-center justify-center"
-            style={{ backgroundColor: 'rgba(16, 185, 129, 0.12)' }}
-            onClick={dock.finishKeyboard}
-            aria-label="完成并收起键盘"
-          >
-            <Text className="text-sm font-medium" style={{ color: BRAND_TEXT }}>完成</Text>
-          </View>
-        </>
-      )}
+      <View
+        className="flex-1 h-9 rounded-xl flex flex-row items-center justify-center"
+        style={{ backgroundColor: BRAND }}
+        onClick={dock.openSymbols}
+        aria-label="打开数学符号面板"
+      >
+        <Text className="text-sm font-medium whitespace-nowrap" style={{ color: BRAND_FOREGROUND }}>Ω 数学符号</Text>
+      </View>
+      <View
+        className="flex-1 h-9 rounded-xl flex items-center justify-center"
+        style={{ backgroundColor: 'rgba(16, 185, 129, 0.12)' }}
+        onClick={dock.finishKeyboard}
+        aria-label="完成并收起键盘"
+      >
+        <Text className="text-sm font-medium" style={{ color: BRAND_TEXT }}>完成</Text>
+      </View>
     </View>
   )
 }
