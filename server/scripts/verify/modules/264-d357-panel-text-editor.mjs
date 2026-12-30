@@ -108,7 +108,10 @@ m.test('B1 DockPanelEditor 组件契约（D-362 定长单元格）：单一层�
   c.ok(ed.includes('whiteSpace') && ed.includes("'pre-wrap'"), '整篇文本在同一个行内流里排版（换行是 \\n 内容格，pre-wrap 保留换行）')
   c.ok(ed.includes('className="w-full text-base text-foreground"') && ed.includes('lineHeight: 1.5'), '排版沿用 text-base + 行高 1.5（与原生内层同字号）')
   c.ok(ed.includes('onSelectPos') && ed.includes('Taro.createSelectorQuery') && ed.includes('stopPropagation') && ed.includes('panelTapBoundary'), '字符格点击：按该字符矩形中线算前后落点并阻止冒泡到容器')
-  c.ok(ed.includes('onClick={() => onSelectPos(src.length)}'), '点空白区域落点 = 文本末尾')
+  c.ok(ed.includes('onClick={handleContainerTap}') && ed.includes('target?.id') && ed.includes('onSelectPos(src.length)'),
+    'M18 合规：点击由外层 <View> 捕获、用 <Text id> 定位槽位，点空白落文本末尾')
+  const textTags = ed.match(/<Text\b[\s\S]*?>/g) || []
+  c.ok(textTags.every((t) => !/onClick/.test(t)), 'M18 红线：<Text> 一律不绑 onClick（Taro 4.1.9 丢事件）')
   c.ok(ed.includes('PAD_CELL') && /\u200B|\\u200B/.test(ed), '空位格用零宽占位（不占版面、不增删节点）')
   c.ok(ed.includes('CELL_CAPACITY_STEP') && ed.includes('capacityRef') && ed.includes('Math.max('), '容量只增不减、按档位扩容（同一段编辑期间子节点数组长度恒定）')
   c.ok(ed.includes('capacityRef.current = capacity'), '容量写回 ref（下次渲染仍不缩容）')

@@ -148,6 +148,32 @@ export default function DockPanelEditor({
     }
   }
 
+  /**
+   * D-362 M18：Taro 4.1.9 下 `<Text>` 绑 `onClick` 会丢事件（前端源码红线），
+   * 故点击一律由外层 `<View>` 捕获，用 `e.target.id`（被点中的 `<Text id>`）定位槽位；
+   * `<Text>` 槽位只保留 `id`，不绑任何事件，排版/定长数组与字节数完全不变。
+   * 拿不到槽位 id（点行尾/空白）时落文本末尾。
+   */
+  const handleContainerTap = (e: unknown) => {
+    try {
+      ;(e as { stopPropagation?: () => void })?.stopPropagation?.()
+    } catch {
+      /* 忽略 */
+    }
+    const ev = e as { target?: { id?: string } } | null
+    const targetId = ev?.target?.id
+    const prefix = `${uidRef.current}-`
+    if (typeof targetId === 'string' && targetId.startsWith(prefix)) {
+      const idx = Number(targetId.slice(prefix.length))
+      const cell = Number.isInteger(idx) && idx >= 0 && idx < cells.length ? cells[idx] : null
+      if (cell) {
+        handleCellTap(e, cell, idx)
+        return
+      }
+    }
+    onSelectPos(src.length)
+  }
+
   const caretNode = (
     <View
       key="__caret__"
@@ -180,7 +206,6 @@ export default function DockPanelEditor({
         id={cell ? `${uidRef.current}-${i}` : undefined}
         className="text-base text-foreground"
         style={cell?.caret ? { color: BRAND_TEXT, fontWeight: 'bold' } : undefined}
-        onClick={cell ? (e) => handleCellTap(e, cell, i) : undefined}
       >
         {cell ? cell.ch : PAD_CELL}
       </Text>,
@@ -200,10 +225,7 @@ export default function DockPanelEditor({
           onClick={() => onSelectPos(0)}
         >
           {caretNode}
-          <Text
-            className="text-base text-muted-foreground"
-            onClick={() => onSelectPos(0)}
-          >
+          <Text className="text-base text-muted-foreground">
             {placeholder || ''}
           </Text>
         </View>
@@ -211,7 +233,7 @@ export default function DockPanelEditor({
         <View
           className="w-full text-base text-foreground"
           style={{ lineHeight: 1.5, minHeight: baseMin, whiteSpace: 'pre-wrap' }}
-          onClick={() => onSelectPos(src.length)}
+          onClick={handleContainerTap}
         >
           {slots}
         </View>
