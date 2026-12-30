@@ -16,6 +16,10 @@ const WAIT_KEYBOARD_MS = 320
  * 这里按 D-289 的已验证做法：`onScroll` 仍只写 ref（手指滑动全程 0 次 setState、0 次下发），
  * 只在**滚动停顿 `SCROLL_STATE_SYNC_MS` 后**把真实位置防抖回写 state（差 <0.5px 不 setState），
  * 程序滚动窗口内跳过并顺延。这样任何重渲染/子树替换重下发的都是「当前真实位置」，不会把页面拽回旧值。
+ *
+ * D-369 修订（2026-12-31）：防抖回写只保留给**有真实触点的用户滑动**；**无触点的平台自动滚**
+ * （安卓回车/删除后原生光标避让）**当场**回写（见 `onScroll`）。80ms 滞后窗口里 Taro 重放
+ * 旧 `scroll-top` 会把刚滚出的那一行拽回、且拽回事件又把定时器重置成旧值 ⇒ 永久偏差一行。
  * ⛔ 因此 D-361 的 `holdScroll`（轮询 + 双帧写回）已整体删除，不许请回。
  */
 export const SCROLL_STATE_SYNC_MS = 80
@@ -320,11 +324,27 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
      */
     const inUserEpisode = now - lastUserScrollAtRef.current < USER_SCROLL_EPISODE_MS
     const touchedRecently = now - lastUserTouchAtRef.current < USER_TOUCH_ATTR_WINDOW_MS
-    if (now >= programmaticScrollUntilRef.current && (touchedRecently || inUserEpisode)) {
+    const isUserScroll = touchedRecently || inUserEpisode
+    if (now >= programmaticScrollUntilRef.current && isUserScroll) {
       lastUserScrollAtRef.current = now
     }
     if (scrollSyncTimerRef.current) clearTimeout(scrollSyncTimerRef.current)
-    scrollSyncTimerRef.current = setTimeout(syncScrollState, SCROLL_STATE_SYNC_MS)
+    if (isUserScroll) {
+      // D-362/D-354：手指滑动不逐帧 setState（防拉锯），停顿 SCROLL_STATE_SYNC_MS 后再回写真实位置
+      scrollSyncTimerRef.current = setTimeout(syncScrollState, SCROLL_STATE_SYNC_MS)
+      return
+    }
+    /**
+     * 🔴 D-369（思傅 2026-12-30 复测「文本框下部回车/删除跳到光标向上一点」）：
+     * **无真实触点的滚动＝平台/原生自己的自动滚**（安卓回车/删除后原生 `textarea` 做光标避让），
+     * 这一路 ⛔ 不能再等 80ms。旧口径要等 80ms 才把真实位置写回受控 `scrollTop`，而这段窗口里
+     * 受控值还是滚动前的旧位置 S：紧接着的 `bindinput → setState → Taro setData` 会把
+     * ScrollView 节点整棵重发（子节点内嵌，`scroll-top` 旧值 S 一并带上）⇒ 原生刚被平台滚出的
+     * 一行 Δ 被拽回 S；拽回又触发 `onScroll(S)` 把定时器重置成写 S ⇒ 状态与视口一起**永久停在 S**。
+     * 上部/中部原生不需要滚（不触发 onScroll）所以不跳、删除同样触发所以同样跳。
+     * 这里对平台自动滚「当场」把真实位置同步回受控值，重放的就是当前位置本身（同值无效果）。
+     */
+    syncScrollState()
   }, [syncScrollState])
 
   /** D-363：手指按在滚动容器上（touchstart / touchmove 都报，重复报无害） */

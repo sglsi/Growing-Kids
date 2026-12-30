@@ -219,6 +219,37 @@ export function computeSwitchCaretDelta(input: SwitchCaretVisibilityInput): numb
 }
 
 /**
+ * D-369：把「面板自绘视图里实测的光标偏移」换算成「原生 `textarea` 里同一光标的偏移」。
+ *
+ * 根因（模拟器实测）：同一段 2041 字文本，面板根壳内层高 **2376px**（`text-base` 16px + `lineHeight 1.5`
+ * = 24px/行），原生 `textarea` 只 **1720px**（行高更紧），两者排版比例差 **+38%**；`caretRect.top - box.top`
+ * 直接平移到原生框上会把光标估到下方数百 px，校正滚动过头 ⇒ 切回系统键盘后光标跑到可见带上方
+ * （思傅 2026-12-30 复测「由数学符号切⌨ 系统键盘时屏幕回到光标所在位置上方」）。
+ *
+ * 同宽同字号、只差行高时两框**行数相同** ⇒ 偏移与框高成严格同比例（行内偏移也按同一比例缩放），
+ * 按 `nativeBoxHeight / panelBoxHeight` 等比换算即精确；任一侧高度缺失/非法则退回原值（旧口径），
+ * 最后按原生框高夹到 `h - 20`（与旧口径一致）。⛔ 不是行高估算：两个输入都是实测盒高。
+ */
+export interface PanelCaretOffsetScaleInput {
+  /** 面板内实测光标格相对面板根壳上沿的偏移 px */
+  panelOffset: number
+  /** 切回前实测的面板根壳高度 px（≤0/非有限 ⇒ 不缩放） */
+  panelBoxHeight: number
+  /** 切回后实测的原生输入框高度 px（≤0/非有限 ⇒ 不缩放） */
+  nativeBoxHeight: number
+}
+
+export function scalePanelCaretOffset(input: PanelCaretOffsetScaleInput): number {
+  const { panelOffset, panelBoxHeight, nativeBoxHeight } = input
+  if (!Number.isFinite(panelOffset) || panelOffset <= 0) return 0
+  const hasPanel = Number.isFinite(panelBoxHeight) && panelBoxHeight > 0
+  const hasNative = Number.isFinite(nativeBoxHeight) && nativeBoxHeight > 0
+  if (!hasPanel || !hasNative) return Math.max(0, panelOffset)
+  const scaled = panelOffset * (nativeBoxHeight / panelBoxHeight)
+  return Math.max(0, Math.min(scaled, Math.max(0, nativeBoxHeight - 20)))
+}
+
+/**
  * ⛔ D-367（2026-12-30，思傅复测 `2026.12.30.5`）已删除 `computeEnterRestoreTop`（回车回拽 `baseTop` 公式）：
  * 真机证明「先让原生滚一下、JS 事后拉回 baseTop」必然造成肉眼可见的第一跳，且 48px 阈值死区与 450ms 程序护栏
  * 导致「有时拉回原位、有时拉不回」。现改为原生 `cursorSpacing` 对齐固定工具栏上方安全区（见 `use-symbol-dock.ts`

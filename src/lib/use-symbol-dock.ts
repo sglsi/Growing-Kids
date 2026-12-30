@@ -11,7 +11,12 @@ import {
   nudgeDockPos,
   DEFAULT_DOCK_PANEL_HEIGHT,
 } from '@/utils/symbol-dock-core'
-import { computeCaretCenterDelta, computeSwitchCaretDelta, computeTypingKeepVisibleDelta } from './scroll-reveal'
+import {
+  computeCaretCenterDelta,
+  computeSwitchCaretDelta,
+  computeTypingKeepVisibleDelta,
+  scalePanelCaretOffset,
+} from './scroll-reveal'
 import type { KeyboardAvoid } from './use-keyboard-avoid'
 
 /**
@@ -269,8 +274,11 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   /** D-366：切回键盘「先量完再卸载」的 60ms 兜底定时器与在途标志 */
   const preSwapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const preSwapBusyRef = useRef(false)
-  /** D-363：切回键盘前实测到的「光标格相对文本框上沿偏移」（px）+ 采样时刻 */
-  const swapCaretOffsetRef = useRef<{ offset: number; at: number } | null>(null)
+  /**
+   * D-363：切回键盘前实测到的「光标格相对文本框上沿偏移」（px）+ 采样时刻；
+   * D-369：同时记住面板根壳高度 `boxHeight`，切回后按「原生框高 / 面板框高」等比换算（面板自绘排版与原生 textarea 行高不同，直接平移会偏数百 px）。
+   */
+  const swapCaretOffsetRef = useRef<{ offset: number; boxHeight: number; at: number } | null>(null)
   /** D-363：本次切换校正的起始时刻（用户在此之后的手指滚动 ⇒ 放弃校正，绝不与手指抢） */
   const swapCorrectAtRef = useRef(0)
   /** 程序回焦后禁止自动居中滚动的时间截止点 */
@@ -509,7 +517,9 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       const c = caretRect?.top
       const b = boxRect?.top
       if (typeof c === 'number' && typeof b === 'number' && Number.isFinite(c) && Number.isFinite(b)) {
-        swapCaretOffsetRef.current = { offset: Math.max(0, c - b), at: Date.now() }
+        /** D-369：同一次查询同时记住面板根壳高度（换算原生偏移的唯一比例尺，非估算） */
+        const bh = typeof boxRect?.height === 'number' && Number.isFinite(boxRect.height) && boxRect.height > 0 ? boxRect.height : 0
+        swapCaretOffsetRef.current = { offset: Math.max(0, c - b), boxHeight: bh, at: Date.now() }
       }
       onCaptured?.()
     })
@@ -558,7 +568,17 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
           const top = box?.top
           if (typeof top !== 'number' || !Number.isFinite(top)) { runBeat(index + 1); return }
           const h = typeof box?.height === 'number' && box.height > 0 ? box.height : snap.offset + 24
-          const caretY = top + Math.min(snap.offset, Math.max(0, h - 20))
+          /**
+           * D-369：⛔ 不再把面板内实测偏移直接平移到原生框（面板自绘行高 24px vs 原生 textarea 更紧，
+           * 2041 字实测高度 2376 vs 1720，差 +38% ⇒ 光标估计偏下数百 px ⇒ 校正滚过头）。
+           * 改为按两框整体高度等比换算（行数相同、仅行高不同时严格成立），纯函数见 `scalePanelCaretOffset`。
+           */
+          const scaled = scalePanelCaretOffset({
+            panelOffset: snap.offset,
+            panelBoxHeight: snap.boxHeight,
+            nativeBoxHeight: h,
+          })
+          const caretY = top + scaled
           const barTop = barRect?.top
           const dy = switchBandDelta(caretY, kbH + DOCK_ACCESSORY_HEIGHT, barTop)
           if (dy !== 0 && writes < KEYBOARD_CORRECT_MAX_WRITES) {
