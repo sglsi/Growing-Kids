@@ -102,3 +102,6 @@ docs/test/
 # OCR 真值集的运行产物（baseline.json 例外：那是要入库的基线）
 /server/scripts/ocr-gt/report.md
 /server/scripts/ocr-gt/report.json
+
+# Office 临时锁文件（Excel/Word 打开时生成，不应入库）
+~$*
