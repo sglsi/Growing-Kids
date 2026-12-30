@@ -110,7 +110,7 @@ export interface KeyboardAvoid {
   /** 主动把 ScrollView 滚到指定位置（删除列表项后原位补偿用） */
   scrollTo: (top: number) => void
   /** D-353：按增量滚动（以实时 scrollTopRef 为基准，⛔ 不用落后于手指滚动的 scrollTop state） */
-  scrollBy: (dy: number) => void
+  scrollBy: (dy: number, opts?: { force?: boolean }) => void
   /**
    * D-353：取消尚未执行的延迟 `reveal`（320ms 等键盘动画窗口）。
    * 用户在窗口内切去符号面板 / 失焦时调用，⛔ 防止旧定时器到点把已切走的位置又滚一遍。
@@ -489,19 +489,15 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     }
   }, [])
 
-  const scrollBy = useCallback((dy: number) => {
-    // 用户正在滑屏/惯性未停：不跟手指抢滚动（D-354）
-    if (Date.now() - lastUserScrollAtRef.current < 400) return
+  const scrollBy = useCallback((dy: number, opts?: { force?: boolean }) => {
+    // 用户正在滑屏/惯性未停：不跟手指抢滚动（D-354）；切换态闭环校正由 userTouchedSince 把门后用 force 走
+    // force：防切换前 900ms 触点窗内平台自动滚被记成用户滚动，导致 400ms 内 scrollBy 静默丢弃（D-366）。
+    if (!opts?.force && Date.now() - lastUserScrollAtRef.current < 400) return
     const next = Math.max(0, scrollTopRef.current + dy)
     if (next === scrollTopRef.current) return
-    if (scrollNudgeTimerRef.current) {
-      clearTimeout(scrollNudgeTimerRef.current)
-      scrollNudgeTimerRef.current = null
-    }
-    programmaticScrollUntilRef.current = Date.now() + 300
-    scrollTopRef.current = next
-    setScrollTop(next)
-  }, [])
+    // 走 scrollTo（带同值微推 + 取消陈旧防抖回写），避免 scrollTop state 已等于 next 时 React bailout 原生收不到 scroll-top
+    scrollTo(next)
+  }, [scrollTo])
 
   /**
    * 内容区底部留白。

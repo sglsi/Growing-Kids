@@ -219,6 +219,7 @@ export default function MemoryEditPage() {
       contentRef.current = next
       setContent(next)
     },
+    stableBoxSelector: '#memory-content-box',
     kb,
   })
   // 思傅 2026-11-17：分类/学科界面整体移除。新建固定 category='life'、不写 subject_id；

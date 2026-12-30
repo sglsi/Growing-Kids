@@ -324,13 +324,13 @@ export default function DockPanelEditor({
     <View
       id={boxId}
       className={cn(SHELL_CLASS, className)}
-      style={style}
+      style={{ ...style, flexDirection: 'column', minWidth: 0 }}
       aria-label="文本编辑区（数学符号面板）"
     >
       {src.length === 0 ? (
         <View
-          className="w-full flex flex-row flex-wrap items-center text-base text-foreground"
-          style={{ lineHeight: 1.5, minHeight: typeof style?.minHeight === 'number' ? style.minHeight : undefined }}
+          className="w-full min-w-0 max-w-full flex flex-row flex-wrap items-center text-base text-foreground"
+          style={{ lineHeight: 1.5, minHeight: typeof style?.minHeight === 'number' ? style.minHeight : undefined, minWidth: 0, maxWidth: '100%' }}
           onClick={() => onSelectPos(0)}
         >
           {caretNode}
@@ -340,11 +340,17 @@ export default function DockPanelEditor({
         </View>
       ) : (
         <View
-          className="w-full text-base text-foreground"
+          className="w-full min-w-0 max-w-full text-base text-foreground"
           style={{
             lineHeight: 1.5,
             minHeight: typeof style?.minHeight === 'number' ? style.minHeight : undefined,
             whiteSpace: 'pre-wrap',
+            // D-366：连续数学符号/公式片段无空格无汉字（UAX #14 无软断点），必须强制任意字符断行 +
+            // flex 子项 minWidth:0，否则整行撑出屏幕右侧；外层 flexDirection 强制 column（SHELL_CLASS 的 flex 默认 row）
+            minWidth: 0,
+            maxWidth: '100%',
+            wordBreak: 'break-all',
+            overflowWrap: 'anywhere',
           }}
           onClick={handleContainerTap}
           onTouchStart={handleContainerTouchStart}

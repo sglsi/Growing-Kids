@@ -107,7 +107,7 @@ m.test('B1 DockPanelEditor 组件契约（D-362 定长槽位 + D-363 间隙缓�
   c.ok(ed.includes('BRAND_TEXT') && ed.includes("fontWeight: 'bold'"), '光标格为品牌色加粗竖线字形（随文字流位置走）')
   c.ok(layout.PANEL_CARET_GLYPH === '|', '光标字形用 ASCII `|`（模拟器实测 `▏` 会按全角豆腐块渲染，宽 16px 把后文顶开）')
   c.ok(ed.includes('whiteSpace') && ed.includes("'pre-wrap'"), '整篇文本在同一个行内流里排版（换行是 \\n 内容格，pre-wrap 保留换行）')
-  c.ok(ed.includes('className="w-full text-base text-foreground"') && ed.includes('lineHeight: 1.5'), '排版沿用 text-base + 行高 1.5（与原生内层同字号）')
+  c.ok(ed.includes('text-base text-foreground') && ed.includes('lineHeight: 1.5'), '排版沿用 text-base + 行高 1.5（与原生内层同字号；D-366 另加 min-w-0/break-all 防横溢出）')
   c.ok(ed.includes('onSelectPos') && ed.includes('Taro.createSelectorQuery') && ed.includes('stopPropagation') && ed.includes('panelTapBoundary'), '字符格点击：按该字符矩形中线算前后落点并阻止冒泡到容器')
   c.ok(ed.includes('onClick={handleContainerTap}') && ed.includes('onTouchEnd={handleContainerTouchEnd}') && ed.includes('target?.id') && ed.includes('dataset?.slot'),
     'M18 合规 + D-364：点击/抬手由外层 <View> 捕获，dataset.slot、target.id 与视口坐标三路解析槽位')
@@ -132,7 +132,7 @@ m.test('B1 DockPanelEditor 组件契约（D-362 定长槽位 + D-363 间隙缓�
   c.ok(!/setTimeout|setInterval|useState\(/.test(ed), '不持有文本 state、不创建定时器（文本唯一真相源在页面）')
   c.ok(!/focusAt|hideKeyboard|\.focus\(|Taro\.hideKeyboard/.test(ed), '零聚焦零键盘动作')
   c.ok(ed.includes('SHELL_CLASS') && ed.includes('min-h-20 w-full rounded-md border border-input bg-background px-3 py-2'), '外壳沿用 ui/Textarea 同一套壳类名，进出面板位置连续')
-  c.ok(ed.includes('className={cn(SHELL_CLASS, className)}') && ed.includes('style={style}'), '透传调用方 className/style（minHeight 等与原生框一致）')
+  c.ok(ed.includes('className={cn(SHELL_CLASS, className)}') && (ed.includes('style={style}') || ed.includes('...style')), '透传调用方 className/style（minHeight 等与原生框一致；D-366 叠加 flexDirection:column/minWidth:0 防横溢出）')
   c.ok(ed.includes('placeholder') && ed.includes('text-muted-foreground'), '空文本显示与原生一致的占位提示')
 
   const ta = bare('src/components/ui/textarea.tsx')

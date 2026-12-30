@@ -420,6 +420,7 @@ export default function DetailPage() {
       setQContent(next)
     },
     onDirty: () => { dirtyRef.current = true },
+    stableBoxSelector: '#question-box',
     kb,
   })
   const aSymbolDock = useSymbolDock({
@@ -431,6 +432,7 @@ export default function DetailPage() {
       setAnswerDraft(next)
     },
     onDirty: () => { dirtyRef.current = true },
+    stableBoxSelector: '#answer-box',
     kb,
   })
 
