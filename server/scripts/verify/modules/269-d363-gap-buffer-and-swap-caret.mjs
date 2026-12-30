@@ -191,6 +191,7 @@ function createWorld(rects) {
     dirty: 0,
     scrollByCalls: [],
     scrollByTops: [],
+    scrollToCalls: [],
     hideCalls: 0,
     kb: null,
     q: null,
@@ -263,6 +264,7 @@ function createWorld(rects) {
         markUserTouch: () => kb.markUserTouch(),
         getUserTouchAt: () => kb.getUserTouchAt(),
         getScrollTop: () => kb.getScrollTop(),
+        scrollTo: (top) => { state.scrollToCalls.push(top); kb.scrollTo(top) },
         scrollBy: (dy) => {
           const before = kb.getScrollTop()
           state.scrollByCalls.push(dy)
@@ -290,7 +292,7 @@ function createWorld(rects) {
     state: () => state,
     raw: () => ({ kb: state.kb, q: state.q }),
     top: () => state.kb.getScrollTop(),
-    resetCalls: () => { state.scrollByCalls.length = 0; state.scrollByTops.length = 0 },
+    resetCalls: () => { state.scrollByCalls.length = 0; state.scrollByTops.length = 0; state.scrollToCalls.length = 0 },
     /** 光标格选择器交回 dock（真实链路由 DockPanelEditor 的 effect 写；这里等价注入） */
     setPanelCaret: (sel) => { state.q.panelCaretSelectorRef.current = sel },
     /** 「平台自己滚了一段」（无触点）：⛔ 不得被归作用户滚动 */
@@ -655,41 +657,60 @@ m.test('D6 关闭面板 / 结束编辑即撤销待执行的校正（旧定时器
  * E 组：打字防遮挡第二拍（症状 C 的正向锁）
  * ======================================================================================== */
 
-m.test('E1 末尾回车：第一拍按真实盒底轻推；位置没被挪动 ⇒ 不追加；被平台挪走 ⇒ 第二拍以真实位置为基准重量一次', (c) => {
+m.test('E1 D-364 回车视口锚点守卫：不按盒底推；平台把视口拽向框顶 ⇒ 拉回回车前真实滚动位；手指碰后让位；有界三拍不无限追滚', (c) => {
   const w = createWorld({ [BOX]: { top: 120, bottom: 700, height: 580, width: 320 } })
   try {
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
     w.get().q.revealBoxReveal(BOX)
     w.advance(1500)
     w.emitKeyboard(300)
-    w.platformScroll(0)
+    w.get().kb.scrollTo(400)
+    w.platformScroll(400)
+    w.advance(500)
     w.resetCalls()
+
+    // ① 末尾回车、平台没动视口：零 scrollBy、零 scrollTo（不再按盒底 700 推，也不重复写回）
     const t0 = w.state().text
     const withNl = t0 + '\n'
     w.state().text = withNl
     w.get().q.textareaBridge.onDockInput(withNl.length, withNl)
-    w.advance(60)
-    const visibleEnd = WIN_H - 300 - ACCESSORY - 8
-    const dy = Math.round(700 - (visibleEnd - 44))
-    c.eq(w.state().scrollByCalls.length, 1, '末尾换行 ⇒ 按真实盒底 700 轻推一次')
-    c.eq(w.state().scrollByCalls[0], dy, `增量 = 盒底推到键盘上方 44px（visibleEnd=${visibleEnd}）`)
-    w.advance(1500)
-    c.eq(w.state().scrollByCalls.length, 1, '第二拍检查时位置未被挪动 ⇒ 不追加滚动（避免「推一下又推回来」）')
+    w.advance(900)
+    c.eq(w.state().scrollByCalls.length, 0, 'D-364：末尾回车不再按外框盒底发 scrollBy（外框含内边距/提示行）')
+    c.eq(w.state().scrollToCalls.length, 0, '平台未把视口挪走（偏离 <48px）⇒ 一 px 不写')
 
+    // ② 中段回车 + 平台 40ms 后把视口拽向框顶（scrollTop 减少 260px ⇒ 内容下移、光标被甩到键盘下）⇒ 拉回 baseTop
+    w.get().kb.scrollTo(420)
+    w.platformScroll(420)
+    w.advance(400)
     w.resetCalls()
-    const t1 = w.state().text
-    const withNl2 = t1 + '\n'
-    w.state().text = withNl2
-    w.get().q.textareaBridge.onDockInput(withNl2.length, withNl2)
-    w.advance(60)
-    c.eq(w.state().scrollByCalls.length, 1, '第二拍场景：第一拍照常发出')
-    const commanded = w.state().scrollByTops[0].after
-    w.platformScroll(commanded - 160) // 微信容器自己回滚 160px（无触点）
+    const baseTop = w.top()
+    c.eq(baseTop, 420, '前置：回车前真实位置 420')
+    const src1 = w.state().text
+    const midPos = 6
+    const midEnter = src1.slice(0, midPos) + '\n' + src1.slice(midPos)
+    w.state().text = midEnter
+    w.get().q.textareaBridge.onDockInput(midPos + 1, midEnter) // cursor 谎报末尾也不影响回车守卫
+    w.advance(40)
+    w.platformScroll(baseTop - 260) // 平台对齐框顶的跳变（无触点）
+    w.advance(100) // 越过 120ms 第一拍
+    c.eq(w.top(), baseTop, '第一拍把平台拽走的视口拉回回车前真实位置 baseTop')
+    c.eq(w.state().scrollToCalls[0], baseTop, '恢复目标恰为回车前 baseTop（不是框底/估算行位置）')
+    c.eq(w.state().scrollByCalls.length, 0, '回车守卫全程不走 scrollBy 盒底轻推')
     w.advance(600)
-    c.eq(w.state().scrollByCalls.length, 2, '真实位置被平台挪走 ⇒ 第二拍重量一次')
-    c.eq(w.state().scrollByTops[1].before, commanded - 160, '第二拍以平台后的真实位置为基准（⛔ 不用可能陈旧的受控 state）')
-    w.advance(3000)
-    c.eq(w.state().scrollByCalls.length, 2, '第二拍之后不再无限追滚')
+    c.eq(w.top(), baseTop, '后续拍位置已回到基准 ⇒ 不再重复写')
+    c.eq(w.state().scrollToCalls.length, 1, '恢复后三拍内只写一次（无轮询拉锯）')
+
+    // ③ 回车后用户手指碰滚动容器 ⇒ 守卫让位给手指，不拉回
+    w.resetCalls()
+    const t2 = w.state().text
+    const withNl3 = t2 + '\n'
+    w.state().text = withNl3
+    w.get().q.textareaBridge.onDockInput(withNl3.length, withNl3)
+    w.advance(50)
+    w.fingerScroll(260) // 有触点的滚动：touchAt > touchAt0
+    w.advance(900)
+    c.eq(w.top(), 260, '回车后用户手指滑屏 ⇒ 守卫让位、不把手势拽回去')
+    c.eq(w.state().scrollToCalls.length, 0, '手指接管后 0 次程序拉回')
   } finally {
     w.cleanup()
   }

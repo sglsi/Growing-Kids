@@ -439,14 +439,14 @@ m.test('B3 系统键盘编辑：中段输入/中段回车零自动滚动；末�
     // visibleEnd = 800-300-46-8 = 446；目标 = visibleEnd-44 = 402；dy = 470-402 = 68（用 top+height 只会算 58）
     c.eq(w.state().scrollByCalls[0], 68, '按真实盒底 470 推到 visibleEnd-44=402（轻推不跳屏，且确实用量到的 bottom）')
 
-    // 末尾按回车（又长一行）：先越过 180ms 节流窗口，再按新盒底（设 492）轻推
+    // D-364 起回车不再按外框盒底推（改走回车前滚动位锚点恢复，见 M269 E1 / M270）：无 getScrollTop 桥接时也不乱推
     w.advance(200)
     w.setRect({ top: 100, bottom: 492, height: 382 })
     w.state().text += '\n'
     w.get().q.textareaBridge.onDockInput(w.state().text.length, w.state().text)
     w.advance(20)
-    c.eq(w.state().scrollByCalls.length, 2, '末尾回车后再轻推一次')
-    c.eq(w.state().scrollByCalls[1], 90, '按新盒底 492 推到 402（+90，整页只上一个余量，不猛跳）')
+    w.advance(700)
+    c.eq(w.state().scrollByCalls.length, 1, 'D-364：末尾回车不再按外框盒底追加 scrollBy 轻推（避免双策略互抢滚动）')
   } finally {
     w.cleanup()
   }

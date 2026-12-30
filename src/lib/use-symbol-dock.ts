@@ -11,7 +11,7 @@ import {
   nudgeDockPos,
   DEFAULT_DOCK_PANEL_HEIGHT,
 } from '@/utils/symbol-dock-core'
-import { computeCaretCenterDelta, computeSwitchCaretDelta, computeTypingKeepVisibleDelta } from './scroll-reveal'
+import { computeCaretCenterDelta, computeEnterRestoreTop, computeSwitchCaretDelta, computeTypingKeepVisibleDelta } from './scroll-reveal'
 import type { KeyboardAvoid } from './use-keyboard-avoid'
 
 /**
@@ -152,11 +152,14 @@ export interface UseSymbolDockOptions {
     KeyboardAvoid,
     'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy'
   > &
-    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop'>>
+    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop' | 'scrollTo'>>
 }
 
 /** 切回键盘后保留底部 overlay 的桥接窗口（等真实 keyboardHeight 接上再归零） */
 export const DOCK_TO_KEYBOARD_BRIDGE_MS = 450
+
+/** D-364：回车后核对原生滚动位的三拍时刻（覆盖换行重排与迟到 setData 原生自动滚） */
+export const ENTER_GUARD_BEATS_MS = [120, 320, 560]
 
 const openDockClosers = new Map<symbol, () => void>()
 /** 各 dock 是否正开着面板（供「聚焦其它输入框时关闭本面板」判断） */
@@ -209,6 +212,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
    * 只认真实触点，这里再补一拍等原生稳定后重量盒底。
    */
   const typingSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-364：回车视口锚点守卫定时器（有界三拍，回到回车前真实滚动位，不做轮询硬锁） */
+  const enterGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-363：切换态（面板 ⇄ 键盘）后的一次性光标校正定时器与快照 */
   const swapCorrectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-363：面板态光标格选择器（由 `<DockPanelEditor>` 实测写回） */
@@ -540,7 +545,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearRepositionTimer()
     clearFocusAfterMountTimer()
     clearSwapCorrectTimer()
-    clearTimer(typingSettleTimerRef)
+    clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     panelCaretSelectorRef.current = null
     swapCaretOffsetRef.current = null
     repositioningRef.current = false
@@ -570,7 +575,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       clearRepositionTimer()
       clearCenterTimer()
       clearTimer(typingTimerRef)
-      clearTimer(typingSettleTimerRef)
+      clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
       clearSwapCorrectTimer()
       clearPanelSyncTimer()
       clearBlurHideTimer()
@@ -603,7 +608,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     repositioningRef.current = false
     pendingPanelSyncRef.current = false
     clearPanelSyncTimer()
-    clearTimer(typingSettleTimerRef)
+    clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     swapCaretOffsetRef.current = null
     /** 上一次的自绘光标格已随原生输入框一起卸载，选择器作废（等新格池挂上后由面板自己写回） */
     panelCaretSelectorRef.current = null
@@ -688,7 +693,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearRepositionTimer()
     clearBlurHideTimer()
     clearFocusAfterMountTimer()
-    clearTimer(typingSettleTimerRef)
+    clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     repositioningRef.current = false
     focusedRef.current = false
     setAccessoryHold(false)
@@ -731,7 +736,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearBlurHideTimer()
     clearFocusAfterMountTimer()
     clearSwapCorrectTimer()
-    clearTimer(typingSettleTimerRef)
+    clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     panelCaretSelectorRef.current = null
     swapCaretOffsetRef.current = null
     focusedRef.current = false
@@ -753,7 +758,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearBlurHideTimer()
     clearFocusAfterMountTimer()
     clearSwapCorrectTimer()
-    clearTimer(typingSettleTimerRef)
+    clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     panelCaretSelectorRef.current = null
     swapCaretOffsetRef.current = null
     focusedRef.current = false
@@ -834,6 +839,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [])
 
   const onDockBlur = useCallback((cursor?: number) => {
+    clearTimer(enterGuardTimerRef)
     // 面板开着时点文本框调光标：用 blur 带回的真实光标更新锚点，面板保持打开
     if (repositioningRef.current) {
       clearRepositionTimer()
@@ -909,6 +915,45 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [])
 
   /**
+   * D-364：回车视口锚点守卫（取代旧「回车也按盒底轻推」——盒底是外框底含内边距/提示行，且 16ms 时常未长完，
+   * `dy===0` 提前 return 根本不会安排第二拍 ⇒ 平台随后把视口拽向框顶无人管）。
+   *
+   * 机制（零坐标/字宽估算、零选择器查询、有界三拍）：
+   *  1. `bindinput` 当下记下真实滚动位 `baseTop`（回车前用户正看着光标）；
+   *  2. 在 120 / 320 / 560ms 核对 `getScrollTop()`，只有平台把位置挪离 `baseTop` ≥ 48px 才用
+   *     `kb.scrollTo(baseTop)` 拉回（`scrollTo` 真改 state 值 ⇒ 原生 `scroll-top` 必重新下发）；
+   *     没挪走或只挪了一行以内 ⇒ 一 px 不写，与旧探针互不叠加；
+   *  3. 回车后用户手指碰了滚动容器 / 键盘收起 / 失焦 / 面板打开 / 程序护栏内 ⇒ 立即让位不再拉回；
+   *     所有失焦、开合面板、卸载入口均与 `typingSettleTimerRef` 同步清理。
+   */
+  const scheduleEnterGuard = useCallback(() => {
+    clearTimer(enterGuardTimerRef)
+    const getTop = kbRef.current.getScrollTop
+    if (typeof getTop !== 'function' || typeof kbRef.current.scrollTo !== 'function') return
+    if (openRef.current || !focusedRef.current) return
+    const baseTop = getTop()
+    if (typeof baseTop !== 'number' || !Number.isFinite(baseTop)) return
+    const touchAt0 = kbRef.current.getUserTouchAt?.() ?? 0
+    const runBeat = (index: number) => {
+      if (index >= ENTER_GUARD_BEATS_MS.length) return
+      const prevAt = index === 0 ? 0 : ENTER_GUARD_BEATS_MS[index - 1]
+      enterGuardTimerRef.current = setTimeout(() => {
+        enterGuardTimerRef.current = null
+        if (openRef.current || !focusedRef.current) return
+        if (Date.now() < programmaticGuardUntilRef.current) return
+        if (kbRef.current.keyboardHeight <= 0) return
+        const touchAt = kbRef.current.getUserTouchAt?.() ?? 0
+        if (touchAt > touchAt0) return
+        const cur = kbRef.current.getScrollTop?.() ?? baseTop
+        const target = computeEnterRestoreTop(cur, baseTop)
+        if (target !== null) kbRef.current.scrollTo?.(target)
+        runBeat(index + 1)
+      }, ENTER_GUARD_BEATS_MS[index] - prevAt)
+    }
+    runBeat(0)
+  }, [])
+
+  /**
    * 打字防遮挡（越界才轻推，不每字居中）。
    *
    * 🔴 D-362（2026-12-30，撤回 D-361 的光标行估算）：思傅反馈「安卓下部回车还是显示到其他位置」
@@ -945,6 +990,12 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     ) suffix++
     // editEnd = 新文本里「刚插入内容之后」的下标（由文本差值得到的编辑后锚点，不用 detail.cursor）
     const editEnd = curText.length - suffix
+    // 回车（含中段回车与末尾回车）走视口锚点恢复，不走盒底轻推；非回车编辑保持原口径
+    const insertedText = curText.slice(prefix, editEnd)
+    if (insertedText.includes('\n') || insertedText.includes('\r')) {
+      scheduleEnterGuard()
+      return
+    }
     if (editEnd !== curText.length) return
     const now = Date.now()
     if (now - lastTypingRunRef.current < TYPING_GUARD_THROTTLE_MS) return
@@ -980,7 +1031,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
          * 真机上安卓换行后微信容器自己会再滚一下（`onScroll` 把真实位置写进 ref），
          * 没挪动 ⇒ 第一拍已到位，绝不追加第二次滚动（避免「推一下又推回来」）。
          */
-        clearTimer(typingSettleTimerRef)
+        clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
         typingSettleTimerRef.current = setTimeout(() => {
           typingSettleTimerRef.current = null
           const cur = kbRef.current.getScrollTop?.() ?? after
@@ -994,7 +1045,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       typingTimerRef.current = null
       probe(true)
     }, 16)
-  }, [typingBandDelta, queryRects])
+  }, [typingBandDelta, queryRects, scheduleEnterGuard])
 
   const revealBoxReveal = useCallback((
     selector: string,

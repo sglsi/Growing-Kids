@@ -109,10 +109,15 @@ m.test('B1 DockPanelEditor 组件契约（D-362 定长槽位 + D-363 间隙缓�
   c.ok(ed.includes('whiteSpace') && ed.includes("'pre-wrap'"), '整篇文本在同一个行内流里排版（换行是 \\n 内容格，pre-wrap 保留换行）')
   c.ok(ed.includes('className="w-full text-base text-foreground"') && ed.includes('lineHeight: 1.5'), '排版沿用 text-base + 行高 1.5（与原生内层同字号）')
   c.ok(ed.includes('onSelectPos') && ed.includes('Taro.createSelectorQuery') && ed.includes('stopPropagation') && ed.includes('panelTapBoundary'), '字符格点击：按该字符矩形中线算前后落点并阻止冒泡到容器')
-  c.ok(ed.includes('onClick={handleContainerTap}') && ed.includes('target?.id') && ed.includes('onSelectPos(v.text.length)'),
-    'M18 合规：点击由外层 <View> 捕获、用 <Text id> 定位槽位，点空白落文本末尾')
+  c.ok(ed.includes('onClick={handleContainerTap}') && ed.includes('onTouchEnd={handleContainerTouchEnd}') && ed.includes('target?.id') && ed.includes('dataset?.slot'),
+    'M18 合规 + D-364：点击/抬手由外层 <View> 捕获，dataset.slot、target.id 与视口坐标三路解析槽位')
+  c.ok(!ed.includes('onSelectPos(v.text.length)') && ed.includes('resolvePanelTapSlot') && ed.includes('selectAll(`'),
+    'D-364 铁律：⛔ 点空白/解不出时绝不兜底落文本末尾（真机 iOS 光标钉死文末根因），用 selectAll 实测矩形做坐标命中兜底')
+  c.ok(ed.includes('data-slot={i}') && ed.includes('className={`text-base text-foreground ${slotPrefix}-${i} ${slotAllClass}`}'),
+    'D-364：槽位挂恒定静态类名与 data-slot（只随槽位下标、不随按键内容变化，不破坏元素身份缓存）')
+  c.ok(ed.includes('`.${slotPrefix}-${view.caret}`'), "D-364：caretSelectorRef 交回类选择器（原生 class 必下发，select 类选择器可查）")
   const textTags = ed.match(/<Text\b[\s\S]*?>/g) || []
-  c.ok(textTags.every((t) => !/onClick/.test(t)), 'M18 红线：<Text> 一律不绑 onClick（Taro 4.1.9 丢事件）')
+  c.ok(textTags.every((t) => !/onClick|onTouchStart|onTouchEnd/.test(t)), 'M18 红线：<Text> 一律不绑 onClick/触摸事件（Taro 4.1.9 丢事件）')
   c.ok(layout.PANEL_PAD_CELL === '', 'D-363：空位格是空字符串（零宽空格是软断行机会，会把单词从中间劈开）')
   const ZWSP = String.fromCharCode(0x200b)
   c.ok(!ed.includes(ZWSP) && !/u200b/i.test(ed), '⛔ 视图源码里不存在任何零宽字符（字面量或转义写法都不许）')

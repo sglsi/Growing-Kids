@@ -378,14 +378,14 @@ m.test('B2 安卓：中段输入/中段回车（即使 cursor 报成末尾）零
     w.advance(60)
     c.eq(w.state().scrollByCalls.length, 1, '末尾删除不触发防遮挡滚动')
 
-    // 末尾回车（又长一行，新盒底 492）→ 轻推 90
+    // D-364 起回车改走「回车前滚动位锚点恢复」（M269 E1 / M270 专项），不再按外框盒底推
     w.advance(200)
     w.setRect({ top: 100, bottom: 492, height: 382 })
     w.state().text += '\n'
     w.get().q.textareaBridge.onDockInput(w.state().text.length, w.state().text)
     w.advance(20)
-    c.eq(w.state().scrollByCalls.length, 2, '末尾回车轻推一次')
-    c.eq(w.state().scrollByCalls[1], 90, '按新盒底 492 推到 402（+90）')
+    w.advance(700)
+    c.eq(w.state().scrollByCalls.length, 1, 'D-364：末尾回车不再按盒底追加 scrollBy（防双推手抢滚动）')
   } finally {
     w.cleanup()
   }

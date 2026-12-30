@@ -477,3 +477,110 @@ export function createPanelCellBuffer(capacityStep = CELL_CAPACITY_STEP): PanelC
 
   return { sync, reset, view: () => last }
 }
+
+/** 点字命中测试用的槽位矩形（与 `boundingClientRect` 同口径：相对视口左上角） */
+export interface PanelTapRect {
+  left?: number
+  top?: number
+  right?: number
+  bottom?: number
+  width?: number
+  height?: number
+}
+
+export interface PanelTapResolveInput {
+  /** 触点视口横坐标（clientX）；拿不到时只信候选槽位 */
+  tapX?: number
+  /** 触点视口纵坐标（clientY）；与 boundingClientRect 同一坐标系 */
+  tapY?: number
+  /** 由 target.dataset.slot / target.id 解析出的候选槽位（可为 undefined） */
+  candidateSlot?: number
+  capacity: number
+  caret: number
+  /** 各槽位在原文中的起止锚点（空位格 li = -1，跳过） */
+  li: Array<number | undefined>
+  ln: Array<number | undefined>
+  /** 全量槽位 selectAll 矩形（顺序 = 槽位下标，长度须等于 capacity） */
+  rects?: Array<PanelTapRect | null>
+}
+
+export interface PanelTapResolveResult {
+  slot: number
+  pos: number
+}
+
+/**
+ * D-364：解析面板一次点按应把光标放到哪个槽位、哪个字符边界。
+ *
+ * 真机教训（`2026.12.30.2` iOS）：D-363 只靠 `e.target.id` 定位槽位，真机上拿不到匹配 id 时
+ * 组件兜底 `onSelectPos(text.length)` ⇒ 点哪儿光标都钉死在文本末尾。
+ * 本函数纯数据决策，铁律：
+ *  - `target.dataset.slot` / id 候选槽位有效（是内容格或光标格，`li >= 0`）时优先用；
+ *  - 否则用**触点视口坐标 (clientX, clientY)** 对照 `selectAll` 实测槽位矩形做二维命中
+ *    （先匹配行、再在行内找横向最近槽位，按字符中线算前/后落点；点行尾空白落该行行尾）；
+ *  - 两者都拿不到可信结果 ⇒ 返回 `null`（调用方保持原光标不动），**绝不默认落文本末尾**。
+ */
+export function resolvePanelTapSlot(input: PanelTapResolveInput): PanelTapResolveResult | null {
+  const cap = input.capacity
+  const li = input.li
+  const ln = input.ln
+  if (!Number.isInteger(cap) || cap <= 0) return null
+  const tapX = typeof input.tapX === 'number' && Number.isFinite(input.tapX) ? input.tapX : undefined
+  const tapY = typeof input.tapY === 'number' && Number.isFinite(input.tapY) ? input.tapY : undefined
+  const rects = Array.isArray(input.rects) ? input.rects : undefined
+
+  const isContentSlot = (i: number): boolean =>
+    Number.isInteger(i) && i >= 0 && i < cap && (li[i] ?? -1) >= 0
+
+  const boundaryAt = (i: number, x: number | undefined): number => {
+    const r = rects && rects.length === cap ? rects[i] : null
+    const start = li[i] as number
+    const end = ln[i] ?? start
+    return panelTapBoundary(x, r?.left, r?.width, start, end)
+  }
+
+  // ① 直接点中的槽位（dataset.slot / id）：非空位格即可信
+  if (typeof input.candidateSlot === 'number' && isContentSlot(input.candidateSlot)) {
+    const slot = input.candidateSlot
+    return { slot, pos: boundaryAt(slot, tapX) }
+  }
+
+  // ② 纯坐标二维命中（e.target 归因失效时的兜底，全部基于实测矩形，零字宽估算）
+  if (typeof tapX !== 'number' || typeof tapY !== 'number' || !rects || rects.length !== cap) {
+    return null
+  }
+  interface RowItem { i: number; left: number; right: number; width: number; vDist: number }
+  const items: RowItem[] = []
+  let bestVDist = Infinity
+  for (let i = 0; i < cap; i += 1) {
+    if (!isContentSlot(i)) continue
+    const r = rects[i]
+    if (!r || typeof r.left !== 'number' || !Number.isFinite(r.left)) continue
+    if (typeof r.top !== 'number' || !Number.isFinite(r.top)) continue
+    const width = typeof r.width === 'number' && Number.isFinite(r.width) ? Math.max(0, r.width) : 0
+    const height = typeof r.height === 'number' && Number.isFinite(r.height) ? r.height : 0
+    const bottom = typeof r.bottom === 'number' && Number.isFinite(r.bottom) ? r.bottom : r.top + height
+    const right = typeof r.right === 'number' && Number.isFinite(r.right) ? r.right : r.left + width
+    const vDist = tapY < r.top ? r.top - tapY : tapY > bottom ? tapY - bottom : 0
+    items.push({ i, left: r.left, right, width, vDist })
+    if (vDist < bestVDist) bestVDist = vDist
+  }
+  if (items.length === 0 || bestVDist > 28) return null
+  const row = items.filter((it) => it.vDist <= bestVDist + 6)
+  let best: RowItem | null = null
+  let bestHDist = Infinity
+  for (const it of row) {
+    const hDist = it.width > 0
+      ? (tapX < it.left ? it.left - tapX : tapX > it.right ? tapX - it.right : 0)
+      : Math.abs(tapX - it.left)
+    const better = !best
+      || hDist < bestHDist - 0.01
+      || (Math.abs(hDist - bestHDist) <= 0.01 && (it.width > 0 && best.width === 0 || (it.width > 0 === best.width > 0 && it.i < best.i)))
+    if (better) {
+      best = it
+      bestHDist = hDist
+    }
+  }
+  if (!best) return null
+  return { slot: best.i, pos: boundaryAt(best.i, tapX) }
+}

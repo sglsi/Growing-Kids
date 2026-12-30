@@ -209,6 +209,31 @@ export function computeSwitchCaretDelta(input: SwitchCaretVisibilityInput): numb
   return 0
 }
 
+/** 回车锚点守卫：平台把滚动位挪离回车前位置 ≥ 该阈值才恢复（1 行换行只下移 1 行 ≈24px，48px≈2 行余量） */
+export const ENTER_JUMP_RESTORE_MIN_PX = 48
+
+/**
+ * D-364（思傅复测 `2026.12.30.2`：安卓系统键盘回车仍跳屏）——纯函数判定回车后是否需恢复视口锚点。
+ *
+ * 为什么回车不再按盒底轻推：换行只让光标在排版流里下移**一行**（纯几何事实，不需要知道光标第几行、
+ * 也不用字宽/行高反算），回车前用户正看着光标 ⇒ **保持回车前滚动位不变**时，回车后光标就在原位下一行。
+ * 安卓 `<textarea>` 在 `<scroll-view>` 里换行时，原生/WebView 会为「露出焦点框」自行滚动外层滚动容器，
+ * 框比可视区高时 常直接把框顶对齐到视口顶部 ⇒ 页面向框上部跳、光标被甩到键盘下方。
+ *
+ * 因此：只认回车前真实 `scrollTop` 基准；当前真实滚动位偏离基准超过阈值才回到 `baseTop`，
+ * 偏离未超阈值（平台只是小幅贴合或没动）返回 `null`（不发任何滚动指令）。非负取整、异常值返回 null。
+ */
+export function computeEnterRestoreTop(
+  currentTop: number,
+  baseTop: number,
+  minJumpPx: number = ENTER_JUMP_RESTORE_MIN_PX,
+): number | null {
+  if (!Number.isFinite(currentTop) || !Number.isFinite(baseTop)) return null
+  if (!Number.isFinite(minJumpPx) || minJumpPx < 0) return null
+  if (Math.abs(currentTop - baseTop) < minJumpPx) return null
+  return Math.max(0, Math.round(baseTop))
+}
+
 /**
  * ⛔ D-362（2026-12-30，思傅复测「安卓下部还是会显示到其他位置」＋「这一轮又重复之前的过程」）：
  * D-361 的 `estimateCaretLine`（按实测行高 + 宽度折行估算光标行）已整体删除，⛔ 不许请回。

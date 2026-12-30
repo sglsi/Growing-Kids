@@ -8,11 +8,12 @@ import {
   PANEL_CARET_GLYPH,
   createPanelCellBuffer,
   panelTapBoundary,
+  resolvePanelTapSlot,
 } from '@/utils/panel-text-layout'
 
 /**
  * 数学符号面板态的自绘文本视图（D-357，取代 D-355/D-356 的镜像覆盖层；D-362 改为固定槽位；
- * D-363 改为间隙缓冲格池 + 元素身份缓存）。
+ * D-363 改为间隙缓冲格池 + 元素身份缓存；D-364 修点字定位与光标格选择器）。
  *
  * 为什么不再叠在原生 `<textarea>` 上：原生 textarea 的字体/行高/内边距/折行由微信与
  * 各厂商系统决定，上面再盖一份独立排版永远对不齐（真机反馈：只能看到镜像层、点击位置
@@ -21,22 +22,19 @@ import {
  * 每个字符格可点，按触点在该字符的左/右半区决定光标落在字符前/后（字符级精度，
  * 不做像素坐标反算；字符自然折行交给排版引擎）。
  *
- * 🔴 D-362（2026-12-30）：Taro 的数据模型把子节点嵌在父节点的 `cn` 数组里，数组变长/缩短/换序
- * 会让整篇文本的所有节点重新下发（模拟器实测单次 **15.8 KB**，连按十几次在真机排队数秒）。
- * 该轮把「文本 + 光标」摊平成**定长单元格序列**，节点数量恒定。
+ * 🔴 D-364（2026-12-30，思傅复测 `2026.12.30.2`：iOS 面板态光标被钉死在文本末尾、点别处无效）：
+ * D-363 容器 `onClick` 只信 `e.target.id` 前缀匹配，真机 iOS 上拿不到匹配 id 就兜底
+ * `onSelectPos(文本长度)` ⇒ 每次点按都落文末。现在改为三层互备、**永不兜底落文末**：
+ *  ① `target.dataset.slot`（`data-slot` 落到原生 `dataset`）与 `target.id` 前缀共同解析候选槽位；
+ *  ② 容器 `<View>` 增加 `onTouchEnd`（`bindtouchend` 的 `changedTouches` 是**视口坐标 clientX/Y**，
+ *     与 `boundingClientRect` 同一坐标系；`bindtap` 的 `detail.x/y` 是页面坐标不能混用），
+ *     用 `selectAll` 实测全部槽位矩形交给 `resolvePanelTapSlot` 做二维命中；
+ *  ③ 仍解不出（点到框外留白且远离文本等）⇒ **保持当前光标 `v.pos` 不动**，绝不跳文末。
+ *  `<Text>` 依然不绑任何事件（M18 红线），只挂**恒定不变的静态类名**（槽位下标类 + 全槽位类，
+ *  不随按键内容变化，元素身份缓存不会持有过期类名 ⇒ 每键 setData 格数不变）；
+ *  `caretSelectorRef` 交回类选择器 `.dkeXXX-s<槽位>`（原生 `class` 属性必带，`select('.…')` 可查）。
  *
- * 🔴 D-363（2026-12-30，思傅复测 `2026.12.29.11`：iOS 连删/回车仍卡）：D-362 只固定了**节点数量**，
- * 内容仍是逐字符平移 —— 光标在第 k 个字符上删一格，其后每格文字都要往前挪一格 ⇒ 每次按键改
- * `文本长度 − k` 格（旧口径实测中段连删平均 **192 格/次**）。现在格池由
- * `createPanelCellBuffer`（间隙缓冲）维护：删除只挖空光标前一格、输入只填光标旁空位、
- * ←→ 只交换色条与相邻格 ⇒ **每次按键 1~2 格**；本组件再按 `view.changed` **只重建这几格的
- * React 元素**，其余槽位复用同一元素对象 ⇒ Taro 不必逐格 diff、iOS 不必逐节点重排。
- *  - ⛔ 不许把光标格换成 `<View>` 或临时增删节点（换节点类型会让 Taro 重发整段 `cn`，实测单次 36 KB）；
- *  - 每格仍是同一个 `<Text>` 组件类型、key 固定为槽位下标；空位格内容为空字符串（零宽、不占版面）；
- *  - 整篇文本在同一个行内流里自然折行（换行是 `\n` 内容格），不按行切 `View` 块；
- *  - 纯展示 + 回调 `onSelectPos`，不持有文本状态、不创建任何定时器/焦点/键盘动作；
- *  - 外壳沿用 `ui/Textarea` 同一套壳样式，切换态时框体位置与高度尽量连续
- *    （高度由调用方以 `style.minHeight` 传入「切换前实测高度」，见 `useSymbolDock().swapPinHeight`）。
+ * 既有约束不变：不换节点类型、key 固定 `s${i}`、空位为空字符串、零定时器/零聚焦/零自有文本 state。
  */
 
 export interface DockPanelEditorProps {
@@ -54,7 +52,7 @@ export interface DockPanelEditorProps {
   subscribe?: (listener: () => void) => () => void
   getSnapshot?: () => { text: string; pos: number }
   /**
-   * D-363：把「当前光标格的元素选择器」写进调用方的 ref（如 `#dke7f3ab12-35`）。
+   * D-363/D-364：把「当前光标格的类选择器」（如 `.dke7f3ab-s35`）写进调用方的 ref。
    * 切换态（面板 ⇄ 系统键盘）后，dock 用它**实测**光标格位置做一次视口校正；
    * ⛔ 不是像素坐标反算光标，只是把已有格子交给 `boundingClientRect`（与点字同一口径）。
    */
@@ -68,19 +66,31 @@ const NOOP_SUBSCRIBE = () => () => {}
 const SHELL_CLASS =
   'flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 ring-offset-background'
 
-function readTapX(e: unknown): number | undefined {
+/** 触摸滑动超过该像素阈值视为滑屏滚动，不在抬手时移动光标 */
+const TOUCH_MOVE_TOLERANCE_PX = 12
+/** touchEnd 已处理过的点按，400ms 内到达的合成 click 不重复处理 */
+const TAP_DEDUP_MS = 400
+
+interface ClientPoint {
+  x: number
+  y: number
+}
+
+/** 只取视口坐标 clientX/clientY（触摸或鼠标事件自带），不取 bindtap 的 detail.x/y（页面坐标系） */
+function readClientPoint(e: unknown): ClientPoint | null {
   const ev = e as {
-    detail?: { x?: number }
-    changedTouches?: Array<{ clientX?: number }>
-    touches?: Array<{ clientX?: number }>
+    changedTouches?: Array<{ clientX?: number; clientY?: number }>
+    touches?: Array<{ clientX?: number; clientY?: number }>
     clientX?: number
+    clientY?: number
   } | null
-  const raw =
-    ev?.changedTouches?.[0]?.clientX ??
-    ev?.touches?.[0]?.clientX ??
-    ev?.detail?.x ??
-    ev?.clientX
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined
+  const t = ev?.changedTouches?.[0] ?? ev?.touches?.[0]
+  const x = t?.clientX ?? ev?.clientX
+  const y = t?.clientY ?? ev?.clientY
+  if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+    return { x, y }
+  }
+  return null
 }
 
 export default function DockPanelEditor({
@@ -95,6 +105,8 @@ export default function DockPanelEditor({
   caretSelectorRef,
 }: DockPanelEditorProps) {
   const uidRef = useRef(`dke${Math.random().toString(36).slice(2, 8)}`)
+  const slotPrefix = `${uidRef.current}-s`
+  const slotAllClass = `${uidRef.current}-c`
   /** 无可订阅源时的兜底快照（引用稳定，只在 props 真变化时换对象以满足 useSyncExternalStore） */
   const fallbackRef = useRef<{ text: string; pos: number }>({ text: '', pos: 0 })
   const textProp = typeof text === 'string' ? text : ''
@@ -118,7 +130,7 @@ export default function DockPanelEditor({
 
   /**
    * D-363：槽位元素身份缓存 —— 只重建 `view.changed` 列出的槽位，其余槽位复用**同一个元素对象**，
-   * React/Taro 对未变元素不再 diff（旧实现每次按键把全部槽位元素重新创建，中段连删实测 192 格/次）。
+   * React/Taro 对未变元素不再 diff（未变槽位的类名/data-slot/id 只与槽位下标有关，永不过期）。
    */
   const slotsRef = useRef<React.ReactNode[]>([])
   const buildSlot = (i: number): React.ReactNode => {
@@ -128,7 +140,8 @@ export default function DockPanelEditor({
       <Text
         key={`s${i}`}
         id={mapped ? `${uidRef.current}-${i}` : undefined}
-        className="text-base text-foreground"
+        data-slot={i}
+        className={`text-base text-foreground ${slotPrefix}-${i} ${slotAllClass}`}
         style={
           mapped && content === PANEL_CARET_GLYPH && i === view.caret
             ? { color: BRAND_TEXT, fontWeight: 'bold' }
@@ -154,77 +167,126 @@ export default function DockPanelEditor({
   /** 最近一次渲染的格池视图（点击映射只读它，避免闭包里持有旧数组） */
   const viewRef = useRef(view)
   viewRef.current = view
-  /** D-363：把光标格选择器交给 dock（空文本时光标在 `<View>` 色条上，不走格池） */
+  const touchStartRef = useRef<ClientPoint | null>(null)
+  const lastTouchHandledAtRef = useRef(0)
+
+  /** D-364：把光标格的**类选择器**交给 dock（原生 class 必下发，不受 id/target 归因差异影响） */
   useEffect(() => {
     if (!caretSelectorRef) return
     caretSelectorRef.current =
       src.length > 0 && view.caret >= 0 && view.caret < view.capacity
-        ? `#${uidRef.current}-${view.caret}`
+        ? `.${slotPrefix}-${view.caret}`
         : null
-  }, [caretSelectorRef, src.length, view.caret, view.capacity, view.rebuilt])
+  }, [caretSelectorRef, src.length, view.caret, view.capacity, view.rebuilt, slotPrefix])
 
-  const handleCellTap = (e: unknown, slotIndex: number) => {
-    try {
-      ;(e as { stopPropagation?: () => void })?.stopPropagation?.()
-    } catch {
-      /* 忽略 */
-    }
+  const commitPos = (rawPos: number) => {
+    if (typeof rawPos !== 'number' || !Number.isFinite(rawPos)) return
+    const v = viewRef.current
+    const next = Math.max(0, Math.min(v.text.length, Math.round(rawPos)))
+    if (next !== v.pos) onSelectPos(next)
+  }
+
+  /** 单槽位兜底测量（selectAll 不可用时）：类选择器查矩形 → 中线定前/后；查不到落该字符前 */
+  const handleCellTap = (slotIndex: number, tapX: number | undefined) => {
     const v = viewRef.current
     const start = v.li[slotIndex]
     const end = v.ln[slotIndex]
-    const fallback = () => onSelectPos(typeof start === 'number' && start >= 0 ? start : v.pos)
-    // 光标格本身就是锚点；拿不到触点横坐标时落该字符前（不猜）
-    if (slotIndex === v.caret || typeof start !== 'number' || start < 0) {
-      fallback()
-      return
-    }
-    const tapX = readTapX(e)
-    if (typeof tapX !== 'number') {
-      fallback()
-      return
-    }
-    const id = `${uidRef.current}-${slotIndex}`
+    if (typeof start !== 'number' || start < 0) return
     try {
       Taro.createSelectorQuery()
-        .select(`#${id}`)
+        .select(`.${slotPrefix}-${slotIndex}`)
         .boundingClientRect((rect) => {
           const r = rect as { left?: number; width?: number } | null
-          if (!r || typeof r.left !== 'number') {
-            fallback()
-            return
-          }
-          onSelectPos(panelTapBoundary(tapX, r.left, r.width, start, end ?? start))
+          commitPos(panelTapBoundary(tapX, r?.left, r?.width, start, end ?? start))
         })
         .exec()
     } catch {
-      fallback()
+      commitPos(start)
     }
   }
 
+  /** 从事件 target 读槽位候选：优先 data-slot（dataset.slot），兼容 id 前缀（保留 target?.id 解析） */
+  const readCandidateSlot = (e: unknown): number | undefined => {
+    const ev = e as {
+      target?: { dataset?: { slot?: unknown }; id?: string }
+      currentTarget?: { dataset?: { slot?: unknown } }
+    } | null
+    const rawSlot = ev?.target?.dataset?.slot
+    const fromDataset = typeof rawSlot === 'number'
+      ? rawSlot
+      : typeof rawSlot === 'string' && rawSlot.trim() !== ''
+        ? Number(rawSlot)
+        : NaN
+    if (Number.isInteger(fromDataset)) return fromDataset
+    const targetId = ev?.target?.id
+    const prefix = `${uidRef.current}-`
+    if (typeof targetId === 'string' && targetId.startsWith(prefix)) {
+      const idx = Number(targetId.slice(prefix.length))
+      if (Number.isInteger(idx)) return idx
+    }
+    return undefined
+  }
+
+  /** 统一点按解析：候选槽位 + 实测全槽位矩形坐标命中 → onSelectPos；解不出保持原光标 */
+  const resolveAndSelect = (e: unknown, tapX: number | undefined, tapY: number | undefined) => {
+    const candidateSlot = readCandidateSlot(e)
+    try {
+      Taro.createSelectorQuery()
+        .selectAll(`.${slotAllClass}`)
+        .boundingClientRect((rects) => {
+          const list = Array.isArray(rects) ? rects : undefined
+          const res = resolvePanelTapSlot({
+            tapX,
+            tapY,
+            candidateSlot,
+            capacity: viewRef.current.capacity,
+            caret: viewRef.current.caret,
+            li: viewRef.current.li,
+            ln: viewRef.current.ln,
+            rects: list,
+          })
+          if (res) {
+            commitPos(res.pos)
+          } else if (typeof candidateSlot === 'number' && (viewRef.current.li[candidateSlot] ?? -1) >= 0) {
+            handleCellTap(candidateSlot, tapX)
+          }
+        })
+        .exec()
+    } catch {
+      if (typeof candidateSlot === 'number' && (viewRef.current.li[candidateSlot] ?? -1) >= 0) {
+        handleCellTap(candidateSlot, tapX)
+      }
+    }
+  }
+
+  const handleContainerTouchStart = (e: unknown) => {
+    touchStartRef.current = readClientPoint(e)
+  }
+
   /**
-   * D-362 M18：Taro 4.1.9 下 `<Text>` 绑 `onClick` 会丢事件（前端源码红线），
-   * 故点击一律由外层 `<View>` 捕获，用 `e.target.id`（被点中的 `<Text id>`）定位槽位；
-   * `<Text>` 槽位只保留 `id`，不绑任何事件，排版与定长格池完全不变。
-   * 拿不到槽位 id（点行尾/空白/空位格）时落文本末尾。
+   * M18 合规：`<Text>` 一律不绑事件，点按由外层 `<View>` 捕获。
+   * `onTouchEnd` 主路径（带视口 clientX/Y）+ `onClick` 兜底（模拟器或纯 click 派发），时间戳去重；
+   * 手指滑动超过阈值视为滚动页面 ⇒ 不移动光标。
    */
+  const handleContainerTouchEnd = (e: unknown) => {
+    const start = touchStartRef.current
+    touchStartRef.current = null
+    const pt = readClientPoint(e)
+    if (!pt) return
+    if (start && Math.hypot(pt.x - start.x, pt.y - start.y) > TOUCH_MOVE_TOLERANCE_PX) return
+    lastTouchHandledAtRef.current = Date.now()
+    resolveAndSelect(e, pt.x, pt.y)
+  }
+
   const handleContainerTap = (e: unknown) => {
     try {
       ;(e as { stopPropagation?: () => void })?.stopPropagation?.()
     } catch {
       /* 忽略 */
     }
-    const v = viewRef.current
-    const ev = e as { target?: { id?: string } } | null
-    const targetId = ev?.target?.id
-    const prefix = `${uidRef.current}-`
-    if (typeof targetId === 'string' && targetId.startsWith(prefix)) {
-      const idx = Number(targetId.slice(prefix.length))
-      if (Number.isInteger(idx) && idx >= 0 && idx < v.capacity && (v.li[idx] ?? -1) >= 0) {
-        handleCellTap(e, idx)
-        return
-      }
-    }
-    onSelectPos(v.text.length)
+    if (Date.now() - lastTouchHandledAtRef.current < TAP_DEDUP_MS) return
+    const pt = readClientPoint(e)
+    resolveAndSelect(e, pt?.x, pt?.y)
   }
 
   const caretNode = (
@@ -267,6 +329,8 @@ export default function DockPanelEditor({
             whiteSpace: 'pre-wrap',
           }}
           onClick={handleContainerTap}
+          onTouchStart={handleContainerTouchStart}
+          onTouchEnd={handleContainerTouchEnd}
         >
           {slots}
         </View>
