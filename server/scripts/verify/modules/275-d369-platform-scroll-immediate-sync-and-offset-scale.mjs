@@ -327,7 +327,7 @@ function createWorld(opts = {}) {
   }
 }
 
-const m = new Module('M275', 'D-369 平台自动滚当场回写受控 scrollTop + 切换偏移按面板/原生框高等比换算')
+const m = new Module('M275', 'D-369 切换偏移按面板/原生框高等比换算（保留）+ D-370 撤销 onScroll 回写（受控 scrollTop 纯命令通道）')
 
 /* ==========================================================================================
  * A 组：scalePanelCaretOffset 纯函数真值表
@@ -353,49 +353,50 @@ m.test('A1 scalePanelCaretOffset：同宽同字号只差行高时按框高等比
  * B 组：真跑 useKeyboardAvoid —— 平台自动滚当场回写 vs 用户滑动 80ms 防抖
  * ======================================================================================== */
 
-m.test('B1 平台自动滚（无触点）当场回写受控值、用户滑动（有触点）保持 80ms 防抖，程序窗口内两条路都不抢', (c) => {
+m.test('B1 D-370：onScroll（平台自动滚/用户滑动）都不改写受控 scrollTop state ⇒ 不产出滞后 scroll-top 指令；位置 ref 仍跟踪真实滚动', (c) => {
   const w = createWorld()
   try {
     w.state.kb.onScroll({ detail: { scrollTop: 300 } })
     w.advance(0)
-    c.eq(w.get().kb.scrollTop, 300, '无触点 onScroll 当场写回真实位置（滞后窗口 0，Taro 重放的即当前位置）')
+    c.eq(w.get().kb.scrollTop, 0, '无触点平台自动滚不写 state（D-369 当场回写已由 D-370 撤销）')
+    c.eq(w.get().kb.getScrollTop(), 300, '真实位置 ref 跟随 300')
     w.state.kb.onScroll({ detail: { scrollTop: 320 } })
     w.advance(0)
-    c.eq(w.get().kb.scrollTop, 320, '连续平台自动滚每次都立即同步')
+    c.eq(w.get().kb.scrollTop, 0, '连发平台自动滚仍 0 次写 state')
 
     w.state.kb.markUserTouch()
     w.state.kb.onScroll({ detail: { scrollTop: 340 } })
-    w.advance(0)
-    c.eq(w.get().kb.scrollTop, 320, '有真实触点的用户滑动当下不 setState（D-354 保持）')
-    w.advance(79)
-    c.eq(w.get().kb.scrollTop, 320, '79ms 未到不回写')
-    w.advance(1)
-    c.eq(w.get().kb.scrollTop, 340, '停顿 80ms 后才回写')
+    w.advance(500)
+    c.eq(w.get().kb.scrollTop, 0, '有触点的用户滑动同样不写 state（也不留 80ms 悬空回写）')
+    c.eq(w.get().kb.getScrollTop(), 340, 'getScrollTop 为最后一次真实位置 340')
 
     w.state.kb.scrollTo(900)
     w.advance(0)
-    c.eq(w.get().kb.scrollTop, 900, '程序滚到 900')
+    c.eq(w.get().kb.scrollTop, 900, '程序滚动命令写入 900（唯一会改 state 的入口）')
     w.state.rectShiftY = 0
-    w.state.kb.onScroll({ detail: { scrollTop: 60 } }) // 程序窗口内的回声（无触点走立即分支但遇 remain>0 顺延）
-    w.advance(0)
-    c.eq(w.get().kb.scrollTop, 900, '程序窗口内不覆盖目标值')
+    w.state.kb.onScroll({ detail: { scrollTop: 60 } }) // 原生钳制回声
     w.advance(420)
-    c.eq(w.get().kb.scrollTop, 60, '窗口结束后按真实（可能被钳制的）位置对齐')
+    c.eq(w.get().kb.scrollTop, 900, '原生回声不改写命令值（旧实现窗口结束后会改写成 60）')
+    c.eq(w.get().kb.getNativeScrollTop(), 60, '被钳制的真实位置从 nativeTopRef 读到')
   } finally {
     w.cleanup()
   }
 })
 
-m.test('B2 平台自动滚后无悬空防抖再拽一次：两次平台滚后 120ms 内 state 稳定在最后一次真实位置', (c) => {
+m.test('B2 D-370：连续平台自动滚 0 次 setState、无任何悬空定时器；命令目标保持稳定', (c) => {
   const w = createWorld()
   try {
+    w.state.kb.scrollTo(700)
+    w.advance(0)
+    c.eq(w.get().kb.scrollTop, 700, '前置命令值 700')
     w.state.kb.onScroll({ detail: { scrollTop: 500 } })
     w.advance(0)
-    c.eq(w.get().kb.scrollTop, 500, '首事件当场写入 500')
     w.advance(40)
     w.state.kb.onScroll({ detail: { scrollTop: 520 } })
-    w.advance(120)
-    c.eq(w.get().kb.scrollTop, 520, '两次平台滚后受控值稳定在最后一次真实位置（无滞后回写覆盖）')
+    w.advance(200)
+    c.eq(w.get().kb.scrollTop, 700, '平台滚动全程不改写受控值（无滞后回写覆盖）')
+    c.eq(w.get().kb.getScrollTop(), 520, '真实位置 520')
+    c.eq(w.get().kb.getNativeScrollTop(), 520, 'nativeTopRef 520')
   } finally {
     w.cleanup()
   }
@@ -459,18 +460,22 @@ m.test('C2 缺面板框高时的回退：快照 boxHeight=0 ⇒ 退回旧口径�
 m.test('D1 源码锁：onScroll 有/无触点分流、capturePanelCaretOffset 记 boxHeight、scheduleKeyboardCaretCorrect 用 scalePanelCaretOffset，D-354~D-368 保留项未回潮', (c) => {
   const kb = bare('src/lib/use-keyboard-avoid.ts')
   const onScroll = kb.slice(kb.indexOf('const onScroll = useCallback'), kb.indexOf('const cancelReveal = useCallback'))
-  c.ok(onScroll.includes('isUserScroll') && onScroll.includes('setTimeout(syncScrollState, SCROLL_STATE_SYNC_MS)'), '用户滑动仍走 80ms 防抖')
-  c.ok(onScroll.includes('syncScrollState()'), '非用户（平台自动滚）当场同步')
+  c.ok(!onScroll.includes('setScrollTop(') && !onScroll.includes('setTimeout(') && !onScroll.includes('syncScrollState') && !kb.includes('scrollSyncTimerRef'),
+    'D-370：onScroll 不写 state 不定时回写（受控 scrollTop 纯程序命令通道），旧 D-362/D-369 回写整体删除')
+  c.ok(onScroll.includes('isUserScroll') && onScroll.includes('lastUserScrollAtRef.current = now'), 'D-363 触摸归因保留（只影响「不跟手指抢」判定）')
   c.ok(!/onScroll[\s\S]{0,2000}holdScroll/.test(kb) && !kb.includes('KB_SCROLL_ID'), 'holdScroll/KB_SCROLL_ID 未回潮')
 
   const dock = bare('src/lib/use-symbol-dock.ts')
   const cap = dock.slice(dock.indexOf('const capturePanelCaretOffset = useCallback'), dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback'))
-  c.ok(cap.includes('boxHeight') && cap.includes('boxRect?.height'), 'capturePanelCaretOffset 同时记录面板根壳高度')
+  c.ok(cap.includes('boxHeight') && cap.includes('boxRect?.height'), 'capturePanelCaretOffset 同时记录面板根壳高度（D-369 保留）')
   const kbBody = dock.slice(dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback'), dock.indexOf('const publishPanel = useCallback'))
-  c.ok(kbBody.includes('scalePanelCaretOffset') && kbBody.includes('panelOffset: snap.offset') && kbBody.includes('panelBoxHeight: snap.boxHeight') && kbBody.includes('nativeBoxHeight: h'),
-    '键盘侧校正改用 scalePanelCaretOffset 等比换算')
+  c.ok(kbBody.includes('scalePanelCaretOffset') && kbBody.includes('panelOffset: snap.offset') && kbBody.includes('panelBoxHeight: snap.boxHeight') && kbBody.includes('nativeBoxHeight: rawH'),
+    '键盘侧校正继续用 scalePanelCaretOffset 等比换算（D-369 保留）')
   c.ok(!kbBody.includes('Math.min(snap.offset'), '⛔ 旧「snap.offset 直接平移夹取」已移除')
-  c.ok(kbBody.includes('if (!snap) { runBeat(index + 1); return }') && kbBody.includes('kbRef.current.scrollBy(dy, { force: true })'), 'D-366/D-368 多拍闭环与 force 保持')
+  c.ok(!kbBody.includes('runBeat') && (kbBody.match(/kbRef\.current\.scrollBy\(/g) || []).length === 1 && !kbBody.includes('KEYBOARD_CARET_CORRECT_BEATS_MS'),
+    'D-370：五拍强推已换成单次写入（写完收工，不补拍）')
+  c.ok(kbBody.includes('KEYBOARD_CARET_CORRECT_FIRST_MS') && kbBody.includes('KEYBOARD_CARET_CORRECT_DEADLINE_MS') && kbBody.includes('SWITCH_NATIVE_MIN_HEIGHT_RATIO') && kbBody.includes('SWITCH_MAX_CORRECT_PX_RATIO'),
+    'D-370：单次校正带首查/封顶节拍 + 框高/位移合理性闸门')
   c.ok(dock.includes('queryRects([querySel, DOCK_ACCESSORY_BAR_SELECTOR]'), 'D-368 实测工具栏顶 visibleBottom 保持')
 
   const sr = bare('src/lib/scroll-reveal.ts')

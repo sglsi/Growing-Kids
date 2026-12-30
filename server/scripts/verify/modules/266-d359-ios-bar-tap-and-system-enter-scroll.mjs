@@ -257,7 +257,8 @@ m.test('A1 源码契约：固定栏失焦延迟隐藏、切回键盘延后回焦
   const firstSet = normal.indexOf('setFocused(false)')
   c.ok(timerIdx >= 0 && normal.includes('ACCESSORY_BLUR_HOLD_MS'), '键盘态普通失焦用定时器延迟隐藏固定栏')
   c.ok(timerIdx >= 0 && firstSet > timerIdx, '键盘态普通失焦⛔不得同步 setFocused(false)（会先卸载固定栏使 iOS tap 落空）')
-  c.ok(normal.includes('if (!focusedRef.current) setFocused(false)'), '延迟到期仍按真实聚焦态决定是否隐藏')
+  c.ok(normal.includes('if (!focusedRef.current) {') && normal.includes('setFocused(false)') && normal.includes('kbRef.current.reportBottomOverlay(0)'),
+    '延迟到期仍按真实聚焦态决定是否隐藏；真失焦时顺带释放切换期残留底部占位（D-370）')
 
   const btStart = src.indexOf('const backToKeyboard = useCallback')
   const bt = src.slice(btStart, src.indexOf('const closePanel = useCallback', btStart))

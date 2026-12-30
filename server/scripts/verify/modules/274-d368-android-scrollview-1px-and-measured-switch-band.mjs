@@ -498,7 +498,7 @@ m.test('C1 窗口被键盘压缩（windowShrunk=true）切回键盘：实测工�
   } finally { w.cleanup() }
 })
 
-m.test('C2 键盘侧尾拍跑满不断链且最多 3 次写入：平台在第 2 次写入后再晚拽第 3 次仍能救，3 次上限外不再写但后续拍仍复核不崩', (c) => {
+m.test('C2 D-370 键盘侧只写一次 force：首次就绪越界写 1 次即收工；平台此后再拽屏/再晚拽都不补写（旧 3 次多拍已删）', (c) => {
   const w = createWorld()
   try {
     w.get().q.revealBoxReveal(NEW_SEL)
@@ -522,25 +522,15 @@ m.test('C2 键盘侧尾拍跑满不断链且最多 3 次写入：平台在第 2 
     w.state.rectShiftY = 0
     w.state.nativePos = 200
 
-    // 第一拍 520ms 前：offset=360 → caretY = 100+360=460 > 454-12=442 ⇒ 第 1 次写（dy=50，推到 410）
-    w.advance(530) // 切键盘本身 0ms 执行 + 530ms > 520ms 首拍（preSwap 在 mock 同步 exec 下立即执行，focusAt 120ms 已过）
-    c.eq(w.state.scrollByCalls.length, 1, '首拍 520ms 完成第 1 次校正')
+    // 420ms 首查：offset=360（面板 400/原生 400 等比不变）⇒ caretY=100+360=460 > 454-12=442 ⇒ 写 1 次（dy=50）
+    w.advance(430)
+    c.eq(w.state.scrollByCalls.length, 1, '首次就绪即越界 ⇒ 恰好 write 1 次（D-370 单次写入）')
 
-    // 平台在 600ms 把框拽下 90px：boxTop 100-50+90=140 → caretY=500 越界 ⇒ 780ms 拍写第 2 次
-    w.platformPush(-90) // rectShiftY 再 -(-90)=+90 ⇒ top = boxTopBase + 90
-    w.advance(270) // 越过 780ms 拍
-    c.eq(w.state.scrollByCalls.length, 2, '平台二次拽屏被 780ms 拍捕获完成第 2 次写入')
-
-    // 平台在 820ms 再拽下 90px ⇒ 1040ms 拍写第 3 次（新上限 KEYBOARD_CORRECT_MAX_WRITES=3，旧上限 2 已断链写不出）
+    // 平台在 600ms 把框再拽出带外：单次口径已收工，绝不再补写（杜绝与原生来回拉锯/上下跳）
     w.platformPush(-90)
-    w.advance(270) // 越过 1040ms 拍
-    c.eq(w.state.scrollByCalls.length, 3, '第 3 次平台晚拽由 1040ms 拍救回（新上限 3 次生效）')
-
-    // 平台在 1080ms 又拽下 90px ⇒ 1320/1640ms 拍仍执行闭环复核但因已达 3 次写入上限不再多发 scrollBy
-    w.platformPush(-90)
-    w.advance(700) // 越过 1320ms 与 1640ms 尾拍
-    c.eq(w.state.scrollByCalls.length, 3, '上限 3 次外绝不无限写，且尾拍照常运行到自然结束无异常')
-    c.ok(w.state.scrollByArgs.every((x) => x.force), '3 次写入全部 force:true')
+    w.advance(1600)
+    c.eq(w.state.scrollByCalls.length, 1, '平台后续拽屏不产生第 2 次写入（旧实现会补拍到 3 次）')
+    c.ok(w.state.scrollByArgs.every((x) => x.force), '唯一一次写入 force:true')
   } finally { w.cleanup() }
 })
 
@@ -623,10 +613,12 @@ m.test('D1 D-367 与 D-364/365/366 成果保持：cursorSpacing=74 四处绑定�
 
   const iKb = dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback')
   const kbBody = dock.slice(iKb, dock.indexOf('const publishPanel = useCallback'))
-  c.ok(kbBody.includes('queryRects([querySel, DOCK_ACCESSORY_BAR_SELECTOR]'), '键盘侧每拍实测固定工具栏矩形')
-  c.ok(!kbBody.includes('if (writes < KEYBOARD_CORRECT_MAX_WRITES) runBeat(index + 1)'), '键盘侧不再因写满次数提前中断后续拍点')
-  c.ok(kbBody.includes('if (!snap) { runBeat(index + 1); return }'), '!snap 仍明确 runBeat(index + 1) 不断链')
+  c.ok(kbBody.includes('queryRects([querySel, DOCK_ACCESSORY_BAR_SELECTOR]'), '键盘侧实测固定工具栏矩形')
+  c.ok(!kbBody.includes('runBeat') && !kbBody.includes('KEYBOARD_CORRECT_MAX_WRITES'), 'D-370：旧多拍 force 写入与写入上限已删除')
+  c.ok(kbBody.includes('if (!snap) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }'), '!snap 只延后复查不写')
+  c.eq((kbBody.match(/kbRef\.current\.scrollBy\(/g) || []).length, 1, 'D-370：键盘侧只保留一处 force scrollBy（单次写入）')
   c.ok(kbBody.includes('kbRef.current.scrollBy(dy, { force: true })'), '键盘侧仍 force scrollBy')
+  c.ok(kbBody.includes('SWITCH_NATIVE_MIN_HEIGHT_RATIO') && kbBody.includes('SWITCH_MAX_CORRECT_PX_RATIO'), 'D-370：框高/位移合理性闸门在场')
   const iPanel = dock.indexOf('const schedulePanelCaretCorrect = useCallback')
   const panelBody = dock.slice(iPanel, dock.indexOf('const capturePanelCaretOffset = useCallback'))
   c.ok(panelBody.includes('queryRects([sel, DOCK_PANEL_LAYER_SELECTOR]'), '面板侧实测固定面板层矩形')

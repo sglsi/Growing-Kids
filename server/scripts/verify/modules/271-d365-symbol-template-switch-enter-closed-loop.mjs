@@ -705,12 +705,12 @@ m.test('D1 切回系统键盘：偏移取自面板根壳（旧 ui/Textarea 内�
   }
 })
 
-m.test('D2 键盘侧多拍覆盖晚至 700ms 的平台二次对齐：带内不动、二次拽出带外补一拍（有界 ≤2 次写入）', (c) => {
+m.test('D2 D-370 键盘侧只写一次：就绪后单次校正即收工；此后平台再拽屏不再补拍（旧多拍 force 写入会与原生来回跳）', (c) => {
   const w = createKbWorld()
   const NEW_SEL = '#gk-ta-box-LATE-55'
   const PANEL_BOX = '#dke-late-box'
   const CARET_SEL = '.dke999-s-5'
-  let boxTop = 200
+  let boxTop = 300
   try {
     w.get().q.revealBoxReveal(NEW_SEL)
     w.advance(1500)
@@ -727,24 +727,61 @@ m.test('D2 键盘侧多拍覆盖晚至 700ms 的平台二次对齐：带内不�
     w.advance(500)
     w.state.scrollByCalls.length = 0
 
-    w.platformScroll(200) // 让真实/受控滚动位都处于 200（>0），避免后续向上轻推被 0 下限钳住
+    w.platformScroll(200)
     w.get().q.backToKeyboard()
     w.get().q.revealBoxReveal(NEW_SEL)
     w.state.rectShiftY = 0
-    w.advance(650) // 第一拍 520ms：D-369 比例换算 60×(400/500)=48 ⇒ caretY = 200 + 48 = 248 在可见带 [44, 410] 内 ⇒ 0 写入
-    c.eq(w.state.scrollByCalls.length, 0, '首拍光标已在可见带内 ⇒ 一 px 不动（不靠运气不白滚）')
+    // D-369 比例换算 60×(400/500)=48 ⇒ caretY = 300 + 48 = 348；但在无工具栏矩形时可见带底 = 800-346-8=446、阈值 434 ⇒ 仍在带内 ⇒ dy=0
+    w.advance(450)
+    c.eq(w.state.scrollByCalls.length, 0, '首次就绪复查：光标估算在可见带内 ⇒ 0 写入并收工')
 
-    // 平台在 680ms 完成原生光标对齐/二次拽屏：框被往上推（box.top 变 -120 ⇒ caretY=-60 推出上沿）
+    // 平台随后把框拽出带外：D-370 单次口径下不再补拍（旧实现会在 780ms 再强写，与原生来回拉锯）
     boxTop = -120
-    w.advance(600) // 越过 780ms 拍（补拍把框推回可见带后，1040ms 拍实测在带内 ⇒ 不再写）
-    c.eq(w.state.scrollByCalls.length, 1, '700ms 后平台二次拽屏被后续拍捕获并补 1 次校正')
-    const expectedDy = loadTs(read('src/lib/scroll-reveal.ts'), {}).computeSwitchCaretDelta({
-      // D-369：面板偏移 60 按原生/面板框高 400/500 等比换算 = 48
-      caretY: -120 + 48, windowHeight: 800, occupiedHeight: 346, topSafe: 0, windowShrunk: false,
-    })
-    c.eq(w.state.scrollByCalls[0], expectedDy, '补拍增量精确等于按新框位置算出的越界量（模拟器 scrollBy 已同步移动框位，无需手工再加一次）')
-    w.advance(600)
-    c.eq(w.state.scrollByCalls.length, 1, '框已被推回带内 ⇒ 最后一拍实测 dy=0 不再重复写（闭环收敛）')
+    w.advance(1800)
+    c.eq(w.state.scrollByCalls.length, 0, '单次校正已收工 ⇒ 平台后续拽屏不再补写（无可拉扯）')
+  } finally {
+    w.cleanup()
+  }
+})
+
+m.test('D2b D-370 首次就绪即越界：只写 1 次且参数 force，写完收工；平台再拽屏仍 0 追加写入', (c) => {
+  const w = createKbWorld()
+  const NEW_SEL = '#gk-ta-box-ONE-77'
+  const PANEL_BOX = '#dke-one-box'
+  const CARET_SEL = '.dke888-s-5'
+  try {
+    w.get().q.revealBoxReveal(NEW_SEL)
+    w.advance(1500)
+    w.emitKeyboard(300)
+    w.get().q.openSymbols()
+    const rectsFor = (top) => (sel) => {
+      if (sel === CARET_SEL) return { top: 260, bottom: 284, height: 24, width: 14 }
+      if (sel === PANEL_BOX) return { top: 200, bottom: 700, height: 500, width: 320 }
+      if (sel === '.gk-dock-accessory-bar') return { top: 454, bottom: 500, height: 46, width: 360 }
+      if (sel === NEW_SEL) return { top, bottom: top + 400, height: 400, width: 320 }
+      return null
+    }
+    w.state.resolveRect = rectsFor(100) // 面板态量偏移用（offset 60）
+    w.get().q.panelCaretSelectorRef.current = CARET_SEL
+    w.get().q.panelBoxSelectorRef.current = PANEL_BOX
+    w.advance(500)
+    w.state.scrollByCalls.length = 0
+
+    // 切回后新框在 420ms 时 box.top=400 ⇒ 换算偏移 48 ⇒ caretY=448 > 454-12=442 ⇒ dy=448-(454-44)=38
+    w.state.resolveRect = rectsFor(400)
+    w.platformScroll(200)
+    w.get().q.backToKeyboard()
+    w.get().q.revealBoxReveal(NEW_SEL)
+    w.state.rectShiftY = 0
+    w.advance(450)
+    c.eq(w.state.scrollByCalls.length, 1, '首次就绪复查越界 ⇒ 恰好写 1 次')
+    c.eq(w.state.scrollByCalls[0], 38, '写入增量与 computeSwitchCaretDelta 口径一致（含工具栏 46 与 44 余量）')
+
+    // 平台随后再拽一次：单次口径不再补写
+    w.state.rectShiftY = 0
+    w.state.resolveRect = rectsFor(900)
+    w.advance(1800)
+    c.eq(w.state.scrollByCalls.length, 1, '写完即收工 ⇒ 平台后续拽屏不产生第 2 次写入')
   } finally {
     w.cleanup()
   }
@@ -794,14 +831,19 @@ m.test('E1 切换校正与回车守卫源码锁：每拍现读 activeMeasureSele
   const dock = bare('src/lib/use-symbol-dock.ts')
   c.ok(!dock.includes('KEYBOARD_CARET_CORRECT_DELAY_MS') && !dock.includes('PANEL_CARET_CORRECT_DELAY_MS '), '旧的单拍常量已移除')
   c.ok(dock.includes('PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]'), '面板侧有界多拍时刻常量存在')
-  c.ok(/KEYBOARD_CARET_CORRECT_BEATS_MS = \[520, 780, 1040\]/.test(dock), '键盘侧多拍时刻常量覆盖 1040ms')
+  c.ok(!dock.includes('KEYBOARD_CARET_CORRECT_BEATS_MS') && !dock.includes('KEYBOARD_CARET_CORRECT_EXTRA_BEATS_MS') && !dock.includes('KEYBOARD_CORRECT_MAX_WRITES'),
+    'D-370：键盘侧旧五拍强推常量已整体删除')
+  c.ok(dock.includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 420') && dock.includes('KEYBOARD_CARET_CORRECT_POLL_MS = 80') && dock.includes('KEYBOARD_CARET_CORRECT_DEADLINE_MS = 2500'),
+    'D-370：单次校正节拍（首查 420ms / 就绪复查 80ms / 封顶 2500ms）')
 
   const iKb = dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback')
-  const kbBody = dock.slice(iKb, dock.indexOf('/** D-358：更新面板快照'))
+  const kbBody = dock.slice(iKb, dock.indexOf('const publishPanel = useCallback'))
   const timerIdx = kbBody.indexOf('setTimeout(')
-  const freshIdx = kbBody.indexOf('const boxSel = activeMeasureSelectorRef.current')
-  c.ok(iKb >= 0 && timerIdx > 0 && freshIdx > timerIdx, '键盘侧 boxSel 必须在 setTimeout 回调内部现读（⛔ 不许在调度瞬间缓存 const boxSel）')
+  const freshIdx = kbBody.indexOf('const querySel = activeMeasureSelectorRef.current || stableSel')
+  c.ok(iKb >= 0 && timerIdx > 0 && freshIdx > timerIdx, '键盘侧选择器必须在 setTimeout 回调内部现读（⛔ 不许在调度瞬间缓存）')
   c.ok(kbBody.includes('swapCorrectGenRef.current'), '键盘侧校正带代际令牌校验（作废在途迟到回调）')
+  c.eq((kbBody.match(/kbRef\.current\.scrollBy\(/g) || []).length, 1, '键盘侧只允许一处 scrollBy 调用（单次写入）')
+  c.ok(!kbBody.includes('runBeat'), 'D-370：五拍 runBeat 递归已删除')
 
   const capBody = dock.slice(dock.indexOf('const capturePanelCaretOffset = useCallback'), iKb)
   c.ok(capBody.includes('panelBoxSelectorRef.current || activeMeasureSelectorRef.current'), '偏移快照优先用面板根壳 panelBoxSelectorRef（面板态必挂载）')

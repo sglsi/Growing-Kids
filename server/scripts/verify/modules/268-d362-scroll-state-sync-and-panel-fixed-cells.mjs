@@ -270,22 +270,18 @@ function createWorld(platform, rectOverride) {
 
 const m = new Module('M268', 'D-362 撤回光标行估算与 holdScroll：onScroll 防抖回写受控 scrollTop（D-289 同源）+ 面板定长单元格不再重发整段文本')
 
-m.test('A1 源码契约（撤回）：无 estimateCaretLine / holdScroll / onLineChange 缓存；onScroll 防抖回写 state', (c) => {
+m.test('A1 源码契约（D-370 修订）：无 estimateCaretLine / holdScroll；onScroll 只写 ref、0 次 setState / 0 条 scroll-top 指令（撤销 D-362/D-369 回写）', (c) => {
   const kb = bare('src/lib/use-keyboard-avoid.ts')
-  c.ok(kb.includes('export const SCROLL_STATE_SYNC_MS = 80') && kb.includes('export const SCROLL_STATE_SYNC_EPS = 0.5'),
-    '导出防抖回写常量（80ms / 0.5px）')
+  c.ok(!kb.includes('SCROLL_STATE_SYNC_MS') && !kb.includes('syncScrollState') && !kb.includes('scrollSyncTimerRef'),
+    'D-370：旧 D-362/D-369 的受控 scrollTop 回写（80ms 防抖 / 当场同步）已整体删除，不许请回')
   c.ok(!/holdScroll|cancelScrollHold|KB_SCROLL_ID|SCROLL_HOLD_/.test(kb), '⛔ D-361 的 holdScroll 轮询 / 固定 id 已整体删除，不许请回')
-  c.ok(kb.includes('const syncScrollState = useCallback') && kb.includes('scrollSyncTimerRef'), 'onScroll 防抖定时器与 syncScrollState 落位在本 hook')
   const onScroll = kb.slice(kb.indexOf('const onScroll = useCallback'), kb.indexOf('const cancelReveal = useCallback'))
-  c.ok(onScroll.includes('scrollTopRef.current = top'), 'onScroll 仍只写 ref')
-  c.ok(!onScroll.includes('setScrollTop('), '⛔ onScroll 内不直接 setState（D-354：手指滑动全程 0 次重渲染/0 次下发）')
-  c.ok(onScroll.includes('setTimeout(syncScrollState, SCROLL_STATE_SYNC_MS)'), '滚动停顿 SCROLL_STATE_SYNC_MS 后才回写 state')
-  c.ok(onScroll.includes('isUserScroll') && onScroll.includes('syncScrollState()'), 'D-369：按有无真实触点分流——用户滑动走 80ms 防抖，平台自动滚（回车/删除引发）当场 syncScrollState()')
-  c.ok(onScroll.indexOf('if (isUserScroll)') > 0 && onScroll.lastIndexOf('syncScrollState()') > onScroll.indexOf('if (isUserScroll)'),
-    'D-369：立即同步只在非用户（平台自动）分支执行，用户滑动仍不逐帧 setState（D-354 保持）')
-  c.ok(kb.includes('if (remain > 0)') && kb.includes('remain + 20'), '程序滚动窗口内顺延回写（不与程序指令抢）')
-  c.ok(kb.includes('Math.abs(prev - actual) < SCROLL_STATE_SYNC_EPS ? prev : actual'), '差 <0.5px 不 setState（同值不下发）')
-  c.ok(!/holdScroll,|cancelScrollHold,/.test(kb), 'KeyboardAvoid 返回对象不再暴露两入口')
+  c.ok(onScroll.includes('scrollTopRef.current = top') && onScroll.includes('nativeTopRef.current = top'), 'onScroll 仍更新位置 ref')
+  c.ok(!onScroll.includes('setScrollTop(') && !onScroll.includes('setTimeout(') && !onScroll.includes('syncScrollState'),
+    'D-370：onScroll 不写任何 state、不挂定时器（scroll-top 只由程序命令通道下发）')
+  c.ok(onScroll.includes('isUserScroll') && onScroll.includes('lastUserScrollAtRef.current = now'),
+    'D-363 触摸归因保留：只有真实触点/惯性延续才记为用户滚动（供 scrollBy 400ms 让路与 reveal 判断）')
+  c.ok(kb.includes('if (remain > 0)') === false, '同步回写及其顺延分支已删除')
 
   const ksv = bare('src/components/ui/keyboard-scroll-view.tsx')
   c.ok(!ksv.includes('KB_SCROLL_ID') && !ksv.includes('cancelScrollHold') && !/^\s*id=/.test(ksv), 'KeyboardScrollView 不再挂固定 id / 触摸取消')
@@ -349,67 +345,60 @@ m.test('A3 纯函数 keepVisible 口径不变：真实盒底越界才轻推（�
   c.eq(sr.computeTypingKeepVisibleDelta({ ...base, caretY: 300 }), 0, '可见区中部不滚')
 })
 
-m.test('B1 用户手指滑动的防抖回写：有触点时 onScroll 不立刻 setState，停顿 80ms 后写真实位置；连发只写一次；差 <0.5px 不写', (c) => {
+m.test('B1 D-370：onScroll（用户滑动/平台自动滚）全程不写受控 scrollTop state；state 只由程序滚动命令修改，真实位置从 getScrollTop 取', (c) => {
   const w = createWorld('ios', { top: 100, bottom: 470, height: 360, width: 320 })
   try {
     c.eq(w.get().kb.scrollTop, 0, '前置：受控初值 0')
-    w.get().kb.markUserTouch() // D-369：防抖回写只留给「有真实触点的用户滑动」
+    w.get().kb.markUserTouch()
     w.get().kb.onScroll({ detail: { scrollTop: 300 } })
-    c.eq(w.get().kb.scrollTop, 0, '调用当下不 setState（D-354：手指滑动 0 重渲染/0 下发）')
-    w.advance(79)
-    c.eq(w.get().kb.scrollTop, 0, '79ms 未到不回写')
-    w.advance(1)
-    c.eq(w.get().kb.scrollTop, 300, '停顿 80ms 后把真实位置回写 state')
+    w.advance(1000)
+    c.eq(w.get().kb.scrollTop, 0, '用户滑动: 当下与停顿 1000ms 后都不写 state（0 条 scroll-top 指令，D-370）')
+    c.eq(w.get().kb.getScrollTop(), 300, '真实位置 ref 仍跟随 onScroll')
+    c.eq(w.get().kb.getNativeScrollTop(), 300, 'nativeTopRef 同步跟随')
 
     w.get().kb.onScroll({ detail: { scrollTop: 120 } })
     w.advance(40)
     w.get().kb.onScroll({ detail: { scrollTop: 180 } })
-    w.advance(79)
-    c.eq(w.get().kb.scrollTop, 300, '连续滚动期间不写（定时器被重置）')
-    w.advance(1)
-    c.eq(w.get().kb.scrollTop, 180, '只在停顿后写最后一次真实位置')
-
-    w.get().kb.onScroll({ detail: { scrollTop: 180.2 } })
-    w.advance(80)
-    c.eq(w.get().kb.scrollTop, 180, '差 0.2px < 0.5 不回写（避免同值反复 setState）')
+    w.advance(500)
+    c.eq(w.get().kb.scrollTop, 0, '连续滚动期间与停顿后都不写 state')
+    c.eq(w.get().kb.getScrollTop(), 180, 'getScrollTop 为最后一次真实位置')
   } finally {
     w.cleanup()
   }
 })
 
-m.test('B1b D-369 平台自动滚动（无触点）当场回写受控 scrollTop：回车/删除引发的原生自动滚不再等 80ms，避免重放旧 scroll-top 把视口拽回', (c) => {
+m.test('B1b D-370：平台自动滚（无触点）也不写 state ⇒ 不产出滞后 scroll-top 指令；后续 scrollBy/scrollTo 以真实位置（ref）为基准', (c) => {
   const w = createWorld('ios', { top: 100, bottom: 470, height: 360, width: 320 })
   try {
-    c.eq(w.get().kb.scrollTop, 0, '前置：受控初值 0')
-    w.get().kb.onScroll({ detail: { scrollTop: 300 } }) // 无 markUserTouch ⇒ 平台/原生自动滚
-    c.eq(w.get().kb.scrollTop, 300, '无触点（平台自动滚）当场把真实位置写回受控 state（旧口径要等 80ms）')
+    w.get().kb.onScroll({ detail: { scrollTop: 300 } })
+    w.advance(0)
+    c.eq(w.get().kb.scrollTop, 0, '无触点平台自动滚不写 state（旧 D-369 当场回写明令撤销）')
     w.get().kb.onScroll({ detail: { scrollTop: 320 } })
-    c.eq(w.get().kb.scrollTop, 320, '连发平台滚各自立即同步（滞后窗口 0）')
-    // 平台自动滚后 80ms 不再重复写/抖动
-    w.advance(100)
-    c.eq(w.get().kb.scrollTop, 320, '80ms 定时器未再挂起（立即路径不留悬空防抖）')
-    // 程序滚动窗口内平台回声仍顺延，不被立即路径抢写
-    w.get().kb.scrollTo(600)
-    c.eq(w.get().kb.scrollTop, 600, '程序滚到 600')
-    w.get().kb.onScroll({ detail: { scrollTop: 50 } }) // 程序窗口内的回声（无触点 ⇒ 立即路径进 syncScrollState 的顺延分支）
-    c.eq(w.get().kb.scrollTop, 600, '程序窗口内不顺延覆盖目标值')
-    w.advance(400)
-    c.eq(w.get().kb.scrollTop, 50, '窗口结束后按真实（可能被钳制的）位置对齐')
+    w.advance(500)
+    c.eq(w.get().kb.scrollTop, 0, '连发平台滚仍不写 state，无悬空定时器')
+    c.eq(w.get().kb.getScrollTop(), 320, 'ref 记到平台滚到的真实位置 320')
+    w.get().kb.scrollBy(50, { force: true })
+    c.eq(w.get().kb.scrollTop, 370, 'scrollBy 以真实位置 ref 320 为基准 → 命令 370（写入 state 下发唯一一条指令）')
+    c.eq(w.get().kb.getNativeScrollTop(), 320, '乐观写入不污染 nativeTopRef')
   } finally {
     w.cleanup()
   }
 })
 
-m.test('B2 程序滚动窗口顺延：scrollTo/scrollBy 后 300ms 内不回写，窗口结束按真实（可能被钳制的）位置对齐', (c) => {
+m.test('B2 程序滚动命令通道：scrollTo 写入目标值；onScroll 回声/钳制不改写 state；同值再次 scrollTo 走 1px 微推后再落回', (c) => {
   const w = createWorld('ios', { top: 100, bottom: 470, height: 360, width: 320 })
   try {
     w.get().kb.scrollTo(500)
-    c.eq(w.get().kb.scrollTop, 500, '程序滚到 500（受控值立刻更新）')
+    c.eq(w.get().kb.scrollTop, 500, '程序滚到 500（命令值立刻更新）')
     w.get().kb.onScroll({ detail: { scrollTop: 50 } }) // 原生把 500 钳制到 50 的回声
-    w.advance(80)
-    c.eq(w.get().kb.scrollTop, 500, '窗口内不回写（不与程序指令抢）')
-    w.advance(240)
-    c.eq(w.get().kb.scrollTop, 50, '窗口结束后把被钳制的真实位置回写 state')
+    w.advance(400)
+    c.eq(w.get().kb.scrollTop, 500, 'D-370：回声不改写命令值（0 条额外 scroll-top 指令）')
+    c.eq(w.get().kb.getNativeScrollTop(), 50, '原生真实位置从 nativeTopRef 读取')
+    c.eq(w.get().kb.getScrollTop(), 50, 'getScrollTop 为真实位置 50')
+    w.get().kb.scrollTo(500) // 同值再命令：必须走微推
+    c.eq(w.get().kb.scrollTop, 499, '同值 scrollTo 先下发 499 微推（打破 React 同值 bailout）')
+    w.advance(36)
+    c.eq(w.get().kb.scrollTop, 500, '36ms 后落回精确目标 500')
   } finally {
     w.cleanup()
   }
