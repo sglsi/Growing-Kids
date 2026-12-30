@@ -731,7 +731,7 @@ m.test('D2 键盘侧多拍覆盖晚至 700ms 的平台二次对齐：带内不�
     w.get().q.backToKeyboard()
     w.get().q.revealBoxReveal(NEW_SEL)
     w.state.rectShiftY = 0
-    w.advance(650) // 第一拍 520ms：caretY = 200 + 60 = 260 在可见带 [44, 410] 内 ⇒ 0 写入
+    w.advance(650) // 第一拍 520ms：D-369 比例换算 60×(400/500)=48 ⇒ caretY = 200 + 48 = 248 在可见带 [44, 410] 内 ⇒ 0 写入
     c.eq(w.state.scrollByCalls.length, 0, '首拍光标已在可见带内 ⇒ 一 px 不动（不靠运气不白滚）')
 
     // 平台在 680ms 完成原生光标对齐/二次拽屏：框被往上推（box.top 变 -120 ⇒ caretY=-60 推出上沿）
@@ -739,7 +739,8 @@ m.test('D2 键盘侧多拍覆盖晚至 700ms 的平台二次对齐：带内不�
     w.advance(600) // 越过 780ms 拍（补拍把框推回可见带后，1040ms 拍实测在带内 ⇒ 不再写）
     c.eq(w.state.scrollByCalls.length, 1, '700ms 后平台二次拽屏被后续拍捕获并补 1 次校正')
     const expectedDy = loadTs(read('src/lib/scroll-reveal.ts'), {}).computeSwitchCaretDelta({
-      caretY: -120 + 60, windowHeight: 800, occupiedHeight: 346, topSafe: 0, windowShrunk: false,
+      // D-369：面板偏移 60 按原生/面板框高 400/500 等比换算 = 48
+      caretY: -120 + 48, windowHeight: 800, occupiedHeight: 346, topSafe: 0, windowShrunk: false,
     })
     c.eq(w.state.scrollByCalls[0], expectedDy, '补拍增量精确等于按新框位置算出的越界量（模拟器 scrollBy 已同步移动框位，无需手工再加一次）')
     w.advance(600)

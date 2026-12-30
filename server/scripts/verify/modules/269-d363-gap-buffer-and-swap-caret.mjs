@@ -798,7 +798,8 @@ m.test('F2 触摸归因接线 + 打字第二拍在源码里落位', (c) => {
   const kb = bare('src/lib/use-keyboard-avoid.ts')
   c.ok(kb.includes('markUserTouch') && kb.includes('lastUserTouchAtRef.current = Date.now()'), 'useKeyboardAvoid 暴露 markUserTouch 并记录触点时间')
   c.ok(kb.includes('getUserTouchAt') && kb.includes('getScrollTop'), '暴露 getUserTouchAt / getScrollTop 给 dock 做归因与漂移检查')
-  c.ok(/if \(now >= programmaticScrollUntilRef\.current && \(touchedRecently \|\| inUserEpisode\)\)/.test(kb), 'onScroll 只在「有触点」或「仍在用户惯性里」时归作用户滚动')
+  c.ok(/const isUserScroll = touchedRecently \|\| inUserEpisode/.test(kb) && /if \(now >= programmaticScrollUntilRef\.current && isUserScroll\)/.test(kb),
+    'onScroll 只在「有触点」或「仍在用户惯性里」时归作用户滚动（D-369 提为 isUserScroll，同一归因口径；非用户滚动当场回写受控值）')
   const ksv = bare('src/components/ui/keyboard-scroll-view.tsx')
   c.eq((ksv.match(/kb\.markUserTouch\?\.\(\)/g) || []).length, 2, 'KeyboardScrollView 的 touchstart/touchmove 都打时间戳')
   c.ok(ksv.includes('onTouchStart={handleTouchStart as never}') && ksv.includes('onTouchMove={handleTouchMove as never}') && ksv.includes('restTouchStart?.(e)') && ksv.includes('restTouchMove?.(e)'),

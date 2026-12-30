@@ -678,8 +678,10 @@ m.test('B4 键盘侧校正不断链：kbH 与 lastKbHRef 起初皆为 0 致 520/
     w.emitKeyboard(300)
     w.advance(200) // 到 T+1350ms（越过 1320ms 尾拍）
 
+    // D-369：面板实测偏移 480 按「原生框高 400 / 面板框高 500」等比换算后夹取
     const offset = inBandTop - 120
-    const caretY = kbBoxTopBase + Math.min(Math.max(0, offset), 400 - 20)
+    const scaledOffset = w.sr.scalePanelCaretOffset({ panelOffset: offset, panelBoxHeight: 500, nativeBoxHeight: 400 })
+    const caretY = kbBoxTopBase + scaledOffset
     const expectedDy = bandOf(w.sr, 300 + 46).compute(caretY)
     c.ok(expectedDy !== 0, `前置：键盘侧 caretY=${caretY} 越界，expectedDy=${expectedDy}`)
     c.eq(w.state.scrollByCalls.length, 1, '新增 1320ms 尾拍接住 1150ms 才到的键盘高并完成 1 次校正（证明 1040ms 后链条仍在跑）')
@@ -715,7 +717,7 @@ m.test('B5 键盘侧用 lastKbHRef 兜底 iOS 不发的 onKeyboardHeightChange +
     w.get().q.backToKeyboard()
     w.advance(700) // 越过 520ms 首拍（仍不 emitKeyboard(300)，模拟 iOS 不发事件）
 
-    const caretY = 520 + Math.min(200 - 120, 400 - 20)
+    const caretY = 520 + w.sr.scalePanelCaretOffset({ panelOffset: 200 - 120, panelBoxHeight: 500, nativeBoxHeight: 400 })
     const expectedDy = bandOf(w.sr, 300 + 46).compute(caretY)
     c.eq(w.get().kb.keyboardHeight, 0, '前置确认：切回键盘后 kb.keyboardHeight 一直为 0（模拟 iOS 不发 onKeyboardHeightChange）')
     c.eq(w.state.scrollByCalls.length, 1, '首拍即借 lastKbHRef=300 + stableBoxSelector 兜底完成 1 次真实校正（旧实现 kbH=0/boxSel 空直接跳过）')
@@ -759,7 +761,7 @@ m.test('B6 首轮快照 null（exec 永不回调走 60ms 兜底）切键盘全�
     w.get().q.revealBoxReveal(NEW_SEL)
     w.state.rectShiftY = 0
     w.advance(1600)
-    const caretY = 520 + Math.min(80, 380)
+    const caretY = 520 + w.sr.scalePanelCaretOffset({ panelOffset: 80, panelBoxHeight: 500, nativeBoxHeight: 400 })
     const expectedDy = bandOf(w.sr, 300 + 46).compute(caretY)
     c.eq(w.state.scrollByCalls.length, 1, '经历一次快照 null 的兜底切换后，下一轮正常切换依然完整执行且精确收敛')
     c.eq(w.state.scrollByCalls[0], expectedDy, '第二轮校正增量精确')
