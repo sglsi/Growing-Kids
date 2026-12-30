@@ -112,6 +112,17 @@ export interface KeyboardAvoid {
    * 用户在窗口内切去符号面板 / 失焦时调用，⛔ 防止旧定时器到点把已切走的位置又滚一遍。
    */
   cancelReveal: () => void
+  /**
+   * D-363：手指按在滚动容器上时调用（`KeyboardScrollView` 的 touchstart/touchmove 已自动接）。
+   * 作用是把「用户滚动」与「平台自己滚」区分开：旧口径任何非程序窗口的 `onScroll` 都记成用户滚动
+   * ⇒ 安卓换行时微信容器的自动滚动会反过来屏蔽掉我们 400ms 内的校正滚动（思傅反馈「下部回车跳到框上部」）
+   * ⇒ 跳位后谁也救不回来。没有真实手指触点就不算用户滚动。
+   */
+  markUserTouch: () => void
+  /** D-363：当前真实滚动位置（以 `onScroll` 事件为准，不是可能陈旧的受控 state） */
+  getScrollTop: () => number
+  /** D-363：最近一次手指接触滚动容器的时间戳（0 = 从未） */
+  getUserTouchAt: () => number
 }
 
 export interface RevealOptions {
@@ -176,6 +187,15 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   /** 程序下发 scroll-top 后的回声保护窗（这段窗内的 onScroll 不算用户手指滚动） */
   const programmaticScrollUntilRef = useRef(0)
   const kbRef = useRef(0)
+  /**
+   * D-363：最近一次手指按在滚动容器上的时间（`KeyboardScrollView` 的 touchstart/touchmove 上报）。
+   * 判定「这段滚动是不是用户手指造成的」的唯一依据（⛔ 不再把平台自动滚动当成用户滚动）。
+   */
+  const lastUserTouchAtRef = useRef(0)
+  /** 手指抬起后惯性滚动还会持续一段，用「延续窗口」把同一次用户滚动串起来 */
+  const USER_SCROLL_EPISODE_MS = 400
+  /** 触点之后多久内的滚动仍算这一次手指动作 */
+  const USER_TOUCH_ATTR_WINDOW_MS = 900
   /**
    * 🔴 **键盘弹起前的 `windowHeight`**（D-221）。
    *
@@ -252,12 +272,30 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   const onScroll = useCallback((e: { detail?: { scrollTop?: number } }) => {
     const top = e?.detail?.scrollTop || 0
     scrollTopRef.current = top
-    if (Date.now() >= programmaticScrollUntilRef.current) {
-      lastUserScrollAtRef.current = Date.now()
+    const now = Date.now()
+    /**
+     * D-363：「用户滚动」必须有真实手指触点为依据（或紧跟在同一次用户滚动的惯性延续里）。
+     * 旧口径把程序窗口外的所有 `onScroll` 都记成用户滚动 ⇒ 安卓换行时容器被平台自己滚了一下，
+     * 接下来 400ms 内我们的校正滚动（`scrollBy` / `reveal`）全被「不跟手指抢」规则挡掉
+     * ⇒ 思傅反馈的「文本框下部回车跳到框上部」修不回来。
+     */
+    const inUserEpisode = now - lastUserScrollAtRef.current < USER_SCROLL_EPISODE_MS
+    const touchedRecently = now - lastUserTouchAtRef.current < USER_TOUCH_ATTR_WINDOW_MS
+    if (now >= programmaticScrollUntilRef.current && (touchedRecently || inUserEpisode)) {
+      lastUserScrollAtRef.current = now
     }
     if (scrollSyncTimerRef.current) clearTimeout(scrollSyncTimerRef.current)
     scrollSyncTimerRef.current = setTimeout(syncScrollState, SCROLL_STATE_SYNC_MS)
   }, [syncScrollState])
+
+  /** D-363：手指按在滚动容器上（touchstart / touchmove 都报，重复报无害） */
+  const markUserTouch = useCallback(() => {
+    lastUserTouchAtRef.current = Date.now()
+  }, [])
+
+  const getScrollTop = useCallback(() => scrollTopRef.current, [])
+
+  const getUserTouchAt = useCallback(() => lastUserTouchAtRef.current, [])
 
   const cancelReveal = useCallback(() => {
     if (revealTimerRef.current) {
@@ -428,5 +466,8 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     scrollTo,
     scrollBy,
     cancelReveal,
+    markUserTouch,
+    getScrollTop,
+    getUserTouchAt,
   }
 }

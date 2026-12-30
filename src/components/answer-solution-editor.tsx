@@ -110,6 +110,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
             subscribe={symbolDock.subscribePanel}
             getSnapshot={symbolDock.getPanelSnapshot}
             onSelectPos={symbolDock.selectPanelPos}
+            caretSelectorRef={symbolDock.panelCaretSelectorRef}
             placeholder="先写答案，另起一行写「解析：」再写解题过程（长度不限，1/2、√3、x² 等写法都认）"
           />
         ) : (

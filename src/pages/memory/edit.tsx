@@ -863,6 +863,7 @@ export default function MemoryEditPage() {
             subscribe={contentSymbolDock.subscribePanel}
             getSnapshot={contentSymbolDock.getPanelSnapshot}
             onSelectPos={contentSymbolDock.selectPanelPos}
+            caretSelectorRef={contentSymbolDock.panelCaretSelectorRef}
             placeholder="写下今天的小发现 / 心得 / 感悟"
           />
         ) : (

@@ -266,8 +266,8 @@ m.test('A2 三处调用点接线：stage 写草稿 ref、DockPanelEditor 订阅�
   const ed = bare('src/components/dock-panel-editor.tsx')
   c.ok(ed.includes('useSyncExternalStore') && ed.includes('subscribe ?? NOOP_SUBSCRIBE'), 'DockPanelEditor 用 useSyncExternalStore，订阅缺省兜底空订阅')
   c.ok(ed.includes('getSnapshot ?? readFallback') && ed.includes('fallbackRef'), '快照缺省退回 props 稳定快照（兼容旧调用）')
-  // D-362：改为定长单元格槽位（key = 槽位下标、id 仍按位编号），删除不再整段换 key/重发
-  c.ok(ed.includes('key={`s${i}`}') && ed.includes("id={cell ? `${uidRef.current}-${i}` : undefined}"), '单元格槽位 key/id 按位置编号（D-362：key=`s${i}`，光标移动不换 key）')
+  // D-362：改为定长单元格槽位（key = 槽位下标、id 仍按位编号）；D-363：空位格无 id（mapped = 该格有内容）
+  c.ok(ed.includes('key={`s${i}`}') && ed.includes('id={mapped ? `${uidRef.current}-${i}` : undefined}'), '单元格槽位 key/id 按位置编号（D-362：key=`s${i}`，光标移动不换 key）')
   c.ok(!/key=\{`c\$\{tok\.start\}/.test(ed) && !ed.includes('tok.start}`'), '不再用原文下标作 key/id')
   const layer = bare('src/components/symbol-dock.tsx')
   c.ok(layer.includes('useSyncExternalStore(dock.subscribePanel, dock.getPanelSnapshot)'), 'SymbolDockLayer 订阅实时快照更新光标预览条')

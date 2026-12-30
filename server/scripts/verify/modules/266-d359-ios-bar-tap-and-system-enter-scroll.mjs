@@ -282,7 +282,7 @@ m.test('A1 源码契约：固定栏失焦延迟隐藏、切回键盘延后回焦
   const input = src.slice(inputStart, src.indexOf('const revealBoxReveal = useCallback', inputStart))
   // D-360 起末尾判定改为纯文本差值（detail.cursor 不可信），契约见 M267；这里只锁「无比例估算 + 用真实盒底」
   c.ok(!/ratio|p \/ curText\.length/.test(input), '⛔ 不再用 cursor/len 比例估算 caretY')
-  c.ok(input.includes('rect.bottom'), '末尾光标以量到的真实盒底作为 caretY 锚点')
+  c.ok(input.includes('box?.bottom'), '末尾光标以量到的真实盒底作为 caretY 锚点（D-363：选择器量到的 box 而非行高估算）')
 
   const sr = bare('src/lib/scroll-reveal.ts')
   c.ok(/export const TYPING_KEEP_GAP = 44/.test(sr), '回推余量常量 TYPING_KEEP_GAP=44')

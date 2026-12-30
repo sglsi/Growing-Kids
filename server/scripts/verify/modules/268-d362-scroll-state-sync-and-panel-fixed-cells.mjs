@@ -300,7 +300,7 @@ m.test('A1 源码契约（撤回）：无 estimateCaretLine / holdScroll / onLin
   const input = dock.slice(inputStart, dock.indexOf('const revealBoxReveal = useCallback', inputStart))
   c.ok(input.includes('const editEnd = curText.length - suffix') && input.includes('if (editEnd !== curText.length) return'),
     '打字防遮挡回到 D-360 末端口径：非末尾编辑一 px 不滚（D-218 结论：⛔ 不估算）')
-  c.ok(input.includes('rect.bottom') && !input.includes('estimateCaretLine'), '末尾仍用真实盒底做锚点')
+  c.ok(input.includes('box?.bottom') && !input.includes('estimateCaretLine'), '末尾仍用真实盒底做锚点（D-360/D-363 口径不变）')
   c.ok(input.includes('void cursor') && !/cursor/.test(input.slice(input.indexOf('{')).replace(/void cursor/g, '')),
     '入参 cursor 仍不参与任何滚动判断')
 
@@ -317,19 +317,20 @@ m.test('A1 源码契约（撤回）：无 estimateCaretLine / holdScroll / onLin
   c.ok(!fs.existsSync(path.join(ROOT, 'src/components/dock-caret-overlay.tsx')), '旧镜像覆盖层仍不存在')
 })
 
-m.test('A2 面板自绘视图定长单元格契约（D-362 ①：连续按键卡顿根因）：不按行切块/不插删光标节点，槽位组件类型恒定', (c) => {
+m.test('A2 面板自绘视图定长单元格契约（D-362 定长 + D-363 间隙缓冲）：不按行切块/不插删光标节点，槽位组件类型恒定', (c) => {
   const layoutTs = bare('src/utils/panel-text-layout.ts')
   c.ok(layoutTs.includes('export function buildPanelCells') && !layoutTs.includes('buildPanelLines') && !layoutTs.includes('panelCaretSlot'),
     '排版纯函数改为 buildPanelCells（文本 + 光标格摊平），旧的按行切块已删除')
+  const layout = loadTs(layoutTs, {})
   const ed = bare('src/components/dock-panel-editor.tsx')
-  c.ok(ed.includes('buildPanelCells') && !ed.includes('buildPanelLines') && !ed.includes('lines.map'), '编辑器用定长单元格渲染，不再 lines.map')
-  const slotsBody = ed.slice(ed.indexOf('const slots'), ed.indexOf('return ('))
+  c.ok(ed.includes('createPanelCellBuffer') && !ed.includes('buildPanelLines') && !ed.includes('lines.map'),
+    '编辑器改用间隙缓冲格池渲染，不再按行切块/逐字符整体重排')
+  const slotsBody = ed.slice(ed.indexOf('const buildSlot'), ed.indexOf('const handleCellTap'))
   c.ok(slotsBody.includes('key={`s${i}`}') && (slotsBody.match(/<Text/g) || []).length === 1 && !slotsBody.includes('<View'),
     '每个槽位都是同一个 <Text> 组件类型、key 固定为下标（换成 View 会让 Taro 重发整段 cn 数组）')
-  c.ok(ed.includes('CELL_CAPACITY_STEP') && ed.includes('capacityRef.current = capacity') && ed.includes('Math.max('),
-    '容量按档位只增不减（编辑期间子节点数组长度恒定）')
-  c.ok(ed.includes('PAD_CELL') && ed.includes('pre-wrap'), '空位零宽占位 + 文本行内流 pre-wrap（换行是内容格）')
-  const layout = loadTs(read('src/utils/panel-text-layout.ts'), {})
+  c.ok(ed.includes('view.capacity') && !ed.includes('capacityRef'), '容量只增不减由格池维护，视图只读 view.capacity（不再自算档位）')
+  c.ok(ed.includes('view.changed') && ed.includes('slotsRef'), 'D-363：只重建 view.changed 列出的槽位（元素身份缓存）')
+  c.ok(layout.PANEL_PAD_CELL === '' && ed.includes('pre-wrap'), '空位格=空字符串 + 行内流 pre-wrap（零宽空格会把单词劈开）')
   const cells = layout.buildPanelCells('ab\ncd', 2)
   c.eq(cells.length, 6, '定长：4 个字符格 + 1 个换行格 + 1 个光标格 = 6')
   c.eq(cells[2].caret, true, '光标格就在锚点下标处（与字符格同构，不额外插节点）')

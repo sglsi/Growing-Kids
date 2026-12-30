@@ -76,6 +76,25 @@ export function KeyboardScrollView({
     kb.onScroll(e)
   }
 
+  /**
+   * D-363：手指按在滚动容器上就打时间戳，交给 `kb` 判定「这段滚动是不是用户手指造成的」。
+   * 没有真实触点时 `onScroll` 不再被当成用户滚动 ⇒ 安卓换行/键盘收放引起的平台自动滚动，
+   * 不会反过来把我们随后的校正滚动屏蔽 400ms（思傅反馈「文本框下部回车跳到框上部」）。
+   * 调用方自己传的触摸回调照旧链式执行。
+   */
+  const { onTouchStart: restTouchStart, onTouchMove: restTouchMove } = rest as {
+    onTouchStart?: (e: unknown) => void
+    onTouchMove?: (e: unknown) => void
+  }
+  const handleTouchStart = (e: unknown) => {
+    kb.markUserTouch?.()
+    restTouchStart?.(e)
+  }
+  const handleTouchMove = (e: unknown) => {
+    kb.markUserTouch?.()
+    restTouchMove?.(e)
+  }
+
   return (
     <ScrollView
       /**
@@ -96,6 +115,8 @@ export function KeyboardScrollView({
       /* 受控滚动放在 `{...rest}` 之后：commandTop 只随程序指令变化，手指滑动不写回（D-354） */
       scrollTop={commandTop}
       onScroll={handleScroll as never}
+      onTouchStart={handleTouchStart as never}
+      onTouchMove={handleTouchMove as never}
     >
       {/**
        * 🔴 留白必须落在**这一层**（内容容器）。

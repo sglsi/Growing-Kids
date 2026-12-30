@@ -283,7 +283,7 @@ m.test('A1 源码契约：固定栏不依赖实时键盘高、失焦粘住 300ms
   const inputBody = input.slice(input.indexOf('{')).replace(/void cursor/g, '')
   c.ok(input.includes('void cursor') && !/cursor/.test(inputBody),
     '⛔ 入参 cursor 只在形参里保留接口兼容（void 丢弃），不参与任何滚动判断（detail.cursor 中间编辑不可信/缺失）')
-  c.ok(input.includes('rect.bottom'), '末尾光标仍以量到的真实盒底作为 caretY 锚点')
+  c.ok(input.includes('box?.bottom'), '末尾光标仍以量到的真实盒底作为 caretY 锚点（D-363：实测 box 底，量不到才退 top+height）')
 
   const ta = bare('src/components/ui/textarea.tsx')
   const lcStart = ta.search(/const handleLineChange = (?:React\.)?useCallback/)

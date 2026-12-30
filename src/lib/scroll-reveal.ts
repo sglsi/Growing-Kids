@@ -176,6 +176,40 @@ export function computeTypingKeepVisibleDelta(input: CaretVisibilityInput): numb
 }
 
 /**
+ * D-363 切换态（面板 ⇄ 系统键盘）后的「只治看不见」校正：
+ * 光标落在可见带内（哪怕正好是文本框首行、贴着可视区上沿）⇒ **一 px 都不动**；
+ * 只有真的被底部面板/键盘挡住，或已被推出屏幕上沿时才归位。
+ *
+ * 为什么不用 `computeTypingKeepVisibleDelta`：那条是打字口径，要求光标离上沿留 44px 余量；
+ * 切换态照抄会在「光标本来就在框首行」时白滚一下（表现成新的「切面板页面又动了一下」）。
+ * 输入的两个坐标都来自**真实元素矩形**（面板态的光标格 / 实测转移的框内偏移），⛔ 不含任何行高估算。
+ */
+export interface SwitchCaretVisibilityInput {
+  /** 光标（实测）在视口中的纵坐标 px */
+  caretY: number
+  /** 可用视口高 */
+  windowHeight: number
+  /** 底部遮挡高度：面板态传面板高，键盘态传真实键盘高（>0 才允许校正） */
+  occupiedHeight: number
+  /** 屏幕顶部安全边界（避开自定义导航栏，默认 0） */
+  topSafe?: number
+  /** `windowHeight` 是否已被键盘压缩（true 时不再二次扣减 occupiedHeight） */
+  windowShrunk?: boolean
+}
+
+export function computeSwitchCaretDelta(input: SwitchCaretVisibilityInput): number {
+  const { caretY, windowHeight, occupiedHeight } = input
+  if (!Number.isFinite(windowHeight) || windowHeight <= 0 || !(occupiedHeight > 0)) return 0
+  if (!Number.isFinite(caretY)) return 0
+  const visibleEnd = windowHeight - (input.windowShrunk ? 0 : occupiedHeight) - 8
+  const visibleStart = Number.isFinite(input.topSafe) ? (input.topSafe as number) : 0
+  if (!(visibleEnd - visibleStart >= 48)) return 0
+  if (caretY > visibleEnd - 12) return Math.round(caretY - (visibleEnd - TYPING_KEEP_GAP))
+  if (caretY < visibleStart + 4) return Math.round(caretY - (visibleStart + TYPING_KEEP_GAP))
+  return 0
+}
+
+/**
  * ⛔ D-362（2026-12-30，思傅复测「安卓下部还是会显示到其他位置」＋「这一轮又重复之前的过程」）：
  * D-361 的 `estimateCaretLine`（按实测行高 + 宽度折行估算光标行）已整体删除，⛔ 不许请回。
  * 同一类估算在历史上被证伪过两次：

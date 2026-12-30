@@ -108,3 +108,372 @@ export function panelTapBoundary(
   }
   return tapX < left + width / 2 ? start : end
 }
+
+/* ============================================================================================
+ * D-363（2026-12-30，思傅复测 `2026.12.29.11`：iOS 面板态连删/回车仍然卡顿）
+ * --------------------------------------------------------------------------------------------
+ * D-362 的定长单元格只解决了「子节点数组变长/换序 ⇒ 整段 `cn` 重发」，但**内容仍然是逐字符
+ * 平移的**：光标锚点在第 k 个字符上时，删掉一个字符，锚点后面每一个字符格的内容都要往前挪一格
+ * ⇒ 一次按键要改 `文本长度 − k` 格（模拟器只量了「光标在文本末尾」那一侧，得到 360~580B，
+ * 中间连删/中间回车依旧是 O(n) 路径 + iOS 逐节点重排）。
+ *
+ * 修法 = **间隙缓冲（gap buffer）**：格池里在光标左右各留一段零宽空位格，编辑只就地填/挖空位：
+ *  - 删除：光标前那一格内容改成空位（1 格），光标格不动 ⇒ 后面的字符格**一格都不改**；
+ *  - 输入：优先写进光标左侧空位，其次「内容占光标格 + 光标色条右移一格」（≤2 格）；
+ *  - ← →：光标色条与相邻格交换内容（2 格）；
+ *  - 空位耗尽 / 大跳位（点字、粘贴、外部回填）/ 校验不过 ⇒ 整体重排（一次 O(n)，之后又是 O(1)）；
+ *  - 每次 `sync` 都输出「本轮真正变了哪几格」，视图层据此只重建这几格的 React 元素，
+ *    其余槽位复用**同一个元素对象** ⇒ Taro 不再逐格 diff、iOS 不再逐节点重排。
+ * 渲染语义与 D-362 完全一致（同一格序列、同样的 `|` 光标格、同样的逐字符可点精度），
+ * 只是「内容平移」变成「空位滑动」⇒ 每次按键的 setData 从 O(文本长度) 降到 O(1)~O(2)。
+ * ========================================================================================== */
+
+/** 空位格渲染内容：空字符串（⛔ 不用 `U+200B`：零宽空格本身是软断行机会，夹在单词中间会造出多余折行） */
+export const PANEL_PAD_CELL = ''
+
+/** 格池容量档位（沿用 D-362：只在长过容量时整体扩一档） */
+export const CELL_CAPACITY_STEP = 64
+
+/** 光标左右两侧预置空位数：打字/删除优先消耗它，耗尽才整体重排 */
+export function panelGapSize(textLen: number): number {
+  return Math.max(6, Math.min(48, Math.ceil(textLen / 12)))
+}
+
+/** 小于等于该跨度的光标移动按「逐格交换」处理（← → / 连点相邻字）；更大跨度直接整体重排 */
+export const CARET_MOVE_LIMIT = 8
+
+/** 单个内容格（不含光标格、不含空位格） */
+interface PlanCell {
+  ch: string
+  start: number
+  end: number
+}
+
+/** 把文本切成内容格（与 `buildPanelCells` 同一套字符口径：码点不拆、`\r\n` 归一为换行格） */
+function planCells(src: string): PlanCell[] {
+  const out: PlanCell[] = []
+  let i = 0
+  while (i < src.length) {
+    const cp = src.codePointAt(i) as number
+    const ch = String.fromCodePoint(cp)
+    if (ch === '\n') {
+      out.push({ ch: '\n', start: i, end: i + 1 })
+      i += 1
+      continue
+    }
+    if (ch === '\r') {
+      const isCrlf = src[i + 1] === '\n'
+      out.push({ ch: '\n', start: i, end: i + (isCrlf ? 2 : 1) })
+      i += isCrlf ? 2 : 1
+      continue
+    }
+    out.push({ ch: toDisplayChar(ch), start: i, end: i + ch.length })
+    i += ch.length
+  }
+  return out
+}
+
+/**
+ * 锚点吸附 + 定位：返回「光标格应当落在第几个内容格之前」。
+ * 落在代理对 / `\r\n` 内部时吸附到该格末尾（与 `buildPanelCells` 的既有口径一致：
+ * 该循环是「`caretPos <= i` 才插光标」，落在字符内部时会插到该字符之后）。
+ */
+function splitAtPos(plan: PlanCell[], rawPos: number): { pos: number; left: number } {
+  let pos = rawPos
+  let left = 0
+  for (let k = 0; k < plan.length; k += 1) {
+    if (pos <= plan[k].start) break
+    left = k + 1
+    if (pos < plan[k].end) {
+      pos = plan[k].end
+      break
+    }
+  }
+  return { pos, left }
+}
+
+/** 一次 `sync` 的输出（数组是格池本体：只读，下一次 `sync` 之前有效） */
+export interface PanelCellView {
+  /** 每格渲染内容（`PANEL_PAD_CELL` = 空位，`PANEL_CARET_GLYPH` = 光标格） */
+  ch: string[]
+  /** 每格对应的原文 UTF-16 起点（空位 = -1；光标格 = 当前锚点） */
+  li: number[]
+  /** 每格对应的原文 UTF-16 终点（空位/光标格 = 起点） */
+  ln: number[]
+  /** 光标格下标 */
+  caret: number
+  /** 本轮内容/样式发生变化的槽位（视图层只重建这些元素） */
+  changed: number[]
+  /** 本轮是否整体重排（true 时 changed 覆盖全部槽位） */
+  rebuilt: boolean
+  /** 格池容量（只增不减） */
+  capacity: number
+  /** 本次同步的文本与锚点（供视图层做点击映射） */
+  text: string
+  pos: number
+}
+
+export interface PanelCellBuffer {
+  sync(text: string, pos: number): PanelCellView
+  reset(): void
+  view(): PanelCellView | null
+}
+
+const EMPTY_VIEW: PanelCellView = {
+  ch: [],
+  li: [],
+  ln: [],
+  caret: -1,
+  changed: [],
+  rebuilt: true,
+  capacity: 0,
+  text: '',
+  pos: 0,
+}
+
+/**
+ * 间隙缓冲格池（D-363）。状态机不变量（`sync` 返回后必然成立，返回前用 `verify()` 兜底）：
+ *  - 内容格按原文顺序连续排列（跳过空位格即为全文）；
+ *  - 空位格只出现在「光标两侧」与「池尾」，⛔ 不允许夹在两段正文之间造成断行差异；
+ *  - 光标格唯一，且其 `li === pos`。
+ */
+export function createPanelCellBuffer(capacityStep = CELL_CAPACITY_STEP): PanelCellBuffer {
+  let ch: string[] = []
+  let li: number[] = []
+  let ln: number[] = []
+  let caretIdx = -1
+  /** 光标左侧的「内容格」数量（= 光标落在第 left 个内容格之前） */
+  let leftCount = 0
+  let capacity = 0
+  let prevText = ''
+  let prevPos = -1
+  let last: PanelCellView | null = null
+
+  /** 只跟踪「渲染内容」变化（逻辑下标 li/ln 每轮重算，不产生 setData 路径） */
+  const setCh = (idx: number, content: string, changed: Set<number>) => {
+    if (ch[idx] === content) return
+    ch[idx] = content
+    changed.add(idx)
+  }
+
+  /**
+   * 光标色条换槽时必须显式标记两格：原文里可能本来就含 `|` 字符，
+   * 此时「内容不变但样式变（加粗品牌色）」，只比内容会漏更新（视图层按内容缓存元素）。
+   */
+  const markCaretMove = (from: number, to: number, changed: Set<number>) => {
+    changed.add(from)
+    changed.add(to)
+  }
+
+  const isPad = (idx: number): boolean => ch[idx] === PANEL_PAD_CELL
+
+  /** 重建整池（结构变化 / 空位耗尽 / 校验失败的兜底） */
+  const rebuild = (src: string, plan: PlanCell[], pos: number, left: number): PanelCellView => {
+    const gap = panelGapSize(src.length)
+    const need = plan.length + 1 + gap * 2
+    capacity = Math.max(capacity, Math.ceil(need / capacityStep) * capacityStep)
+    ch = new Array<string>(capacity).fill(PANEL_PAD_CELL)
+    li = new Array<number>(capacity).fill(-1)
+    ln = new Array<number>(capacity).fill(-1)
+    for (let k = 0; k < left; k += 1) ch[k] = plan[k].ch
+    caretIdx = left + gap
+    ch[caretIdx] = PANEL_CARET_GLYPH
+    for (let k = left; k < plan.length; k += 1) {
+      // 光标格右侧留一段空位（连续打字就地填），内容格从空位之后依次排开
+      ch[caretIdx + 1 + gap + (k - left)] = plan[k].ch
+    }
+    leftCount = left
+    const changed = Array.from({ length: capacity }, (_v, i) => i)
+    relabel(plan, pos, left)
+    last = { ch, li, ln, caret: caretIdx, changed, rebuilt: true, capacity, text: src, pos }
+    prevText = src
+    prevPos = pos
+    return last
+  }
+
+  /**
+   * 重算每格的原文下标（供点字定位用）**并且**校验格池与目标文本一致：
+   * 内容序列必须逐格等于 `plan`，光标格左侧恰好 `left` 个内容格；不一致返回 false ⇒ 整体重排。
+   * 逻辑下标随删除会整体位移，但它不参与渲染，重算是零成本的。
+   */
+  const relabel = (plan: PlanCell[], pos: number, left: number): boolean => {
+    if (caretIdx < 0 || caretIdx >= capacity) return false
+    if (ch[caretIdx] !== PANEL_CARET_GLYPH) return false
+    if (leftCount !== left) return false
+    let k = 0
+    for (let i = 0; i < capacity; i += 1) {
+      if (i === caretIdx) {
+        if (k !== left) return false
+        li[i] = pos
+        ln[i] = pos
+        continue
+      }
+      const c = ch[i]
+      if (c === PANEL_PAD_CELL) {
+        li[i] = -1
+        ln[i] = -1
+        continue
+      }
+      const want = plan[k]
+      if (!want || want.ch !== c) return false
+      li[i] = want.start
+      ln[i] = want.end
+      k += 1
+    }
+    return k === plan.length
+  }
+
+  /** 光标右移一格：被越过的那一格内容前移到旧光标位、色条落到该格位（≤2 格，光标后的字符一格不动） */
+  const moveCaretRight = (changed: Set<number>): boolean => {
+    const from = caretIdx
+    let j = from + 1
+    while (j < capacity && isPad(j)) j += 1
+    if (j >= capacity) return false
+    setCh(from, ch[j], changed)
+    setCh(j, PANEL_CARET_GLYPH, changed)
+    markCaretMove(from, j, changed)
+    caretIdx = j
+    leftCount += 1
+    return true
+  }
+
+  /** 光标左移一格：被越过的那一格内容后移到旧光标位、色条落到该格位（≤2 格） */
+  const moveCaretLeft = (changed: Set<number>): boolean => {
+    const from = caretIdx
+    let j = from - 1
+    while (j >= 0 && isPad(j)) j -= 1
+    if (j < 0) return false
+    setCh(from, ch[j], changed)
+    setCh(j, PANEL_CARET_GLYPH, changed)
+    markCaretMove(from, j, changed)
+    caretIdx = j
+    leftCount -= 1
+    return true
+  }
+
+  /** 在光标处插入一格（优先填左侧空位；否则内容占光标格、色条右滑进空位） */
+  const insertCell = (cell: PlanCell, changed: Set<number>): boolean => {
+    if (caretIdx - 1 >= 0 && isPad(caretIdx - 1)) {
+      setCh(caretIdx - 1, cell.ch, changed)
+      leftCount += 1
+      return true
+    }
+    if (caretIdx + 1 < capacity && isPad(caretIdx + 1)) {
+      const from = caretIdx
+      setCh(from, cell.ch, changed)
+      setCh(from + 1, PANEL_CARET_GLYPH, changed)
+      markCaretMove(from, from + 1, changed)
+      caretIdx = from + 1
+      leftCount += 1
+      return true
+    }
+    return false
+  }
+
+  /** 删除光标前最后一个内容格（改成空位；后面的字符一格都不改） */
+  const deleteCellBefore = (changed: Set<number>): boolean => {
+    let j = caretIdx - 1
+    while (j >= 0 && isPad(j)) j -= 1
+    if (j < 0) return false
+    setCh(j, PANEL_PAD_CELL, changed)
+    leftCount -= 1
+    return true
+  }
+
+  const reset = () => {
+    ch = []
+    li = []
+    ln = []
+    caretIdx = -1
+    leftCount = 0
+    capacity = 0
+    prevText = ''
+    prevPos = -1
+    last = null
+  }
+
+  const sync = (text: string, pos: number): PanelCellView => {
+    const src = typeof text === 'string' ? text : ''
+    if (src.length === 0) {
+      reset()
+      return EMPTY_VIEW
+    }
+    const plan = planCells(src)
+    const snapped = splitAtPos(plan, Math.max(0, Math.min(src.length, Math.round(Number.isFinite(pos) ? pos : src.length))))
+    const { pos: p, left } = snapped
+    if (last && last.text === src && last.pos === p) return last
+
+    const changed = new Set<number>()
+    if (capacity > 0 && caretIdx >= 0 && prevPos >= 0) {
+      /** ① 纯光标移动（文本不变） */
+      if (src === prevText) {
+        const steps = left - leftCount
+        if (Math.abs(steps) <= CARET_MOVE_LIMIT) {
+          let ok = true
+          for (let s = 0; s < Math.abs(steps); s += 1) {
+            ok = steps > 0 ? moveCaretRight(changed) : moveCaretLeft(changed)
+            if (!ok) break
+          }
+          if (ok && relabel(plan, p, left)) {
+
+            return commit(src, p, changed)
+          }
+        }
+      } else if (src.length > prevText.length) {
+        /** ② 在光标处插入（面板插符号 / 连续打字；粘贴的多格也按逐格插入试一次） */
+        const headKept = src.slice(0, prevPos) === prevText.slice(0, prevPos)
+        const tailKept = src.slice(p) === prevText.slice(prevPos)
+        if (headKept && tailKept) {
+          const inserted = plan.filter((c) => c.start >= prevPos && c.start < p)
+          let ok = inserted.length > 0
+          for (const cell of inserted) {
+            if (!insertCell(cell, changed)) {
+              ok = false
+              break
+            }
+          }
+          if (ok && relabel(plan, p, left)) return commit(src, p, changed)
+        }
+      } else if (src.length < prevText.length) {
+        /** ③ 删除光标前的若干格（连删 / 删除代理对） */
+        const headKept = src.slice(0, p) === prevText.slice(0, p)
+        const tailKept = src.slice(p) === prevText.slice(prevPos)
+        if (headKept && tailKept) {
+          const removedUnits = prevText.slice(p, prevPos)
+          const removedCells = planCells(removedUnits).length
+          let ok = removedUnits.length > 0
+          for (let n = 0; n < removedCells; n += 1) {
+            if (!deleteCellBefore(changed)) {
+              ok = false
+              break
+            }
+          }
+          if (ok && relabel(plan, p, left)) return commit(src, p, changed)
+        }
+      }
+      /** 结构被兜底路径改坏过（例如插入半途失败）⇒ 用重排覆盖，永远返回正确结果 */
+      changed.clear()
+    }
+    return rebuild(src, plan, p, left)
+  }
+
+  /** 快速路径成功后打包视图（changed 升序，视图层只重建这些槽位） */
+  const commit = (src: string, p: number, changed: Set<number>): PanelCellView => {
+    prevText = src
+    prevPos = p
+    last = {
+      ch,
+      li,
+      ln,
+      caret: caretIdx,
+      changed: Array.from(changed).sort((a, b) => a - b),
+      rebuilt: false,
+      capacity,
+      text: src,
+      pos: p,
+    }
+    return last
+  }
+
+  return { sync, reset, view: () => last }
+}
