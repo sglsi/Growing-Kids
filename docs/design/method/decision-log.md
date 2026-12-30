@@ -12467,3 +12467,51 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
     5. 若真机面板连按仍卡，下一档是把格池做成「只渲染视口行」的虚拟滚动，但那会与点字定位/折行测量冲突，需要单独设计。
 
 - **⛔ 不许请回清单（D-363 追加）**：空位格用零宽字符（`\u200B`）、视图每次按键全量重建槽位元素、删除/插入时移动正文（应就地改写）、把无触点 `onScroll` 当成用户滚动、切换态「完全不处理光标可见性」或反过来按估算行盲滚、`estimateCaretLine`、`holdScroll`/`cancelScrollHold`/`KB_SCROLL_ID`、`onDockLineChange`/`onLineChange` 接线、`nativeLineRef`、`buildPanelLines`/`panelCaretSlot`、光标格用 `<View>`、光标字形 `▏`、`<Text>` 绑 `onClick`（M18）。
+
+## D-364 面板点字三层定位（iOS 光标钉死文末、点别处无效）+ 安卓回车视口锚点守卫（回车还跳）（2026-12-30）
+
+- **背景（思傅对开发版 `2026.12.30.2` 的真机复测，原文）**：「{QUOTE}」
+  - **验收结论（C3m 部分通过）**：D-363 的**间隙缓冲格池 + 元素身份缓存已真机证实生效**（iOS 面板连删、回车卡顿**已修复**），必须保留、不许回退；未通过的是 ① iOS 面板态点文字定位（光标钉死在文本末尾、点别处无效；连带「切系统键盘/切数学符号显示位置在文本框尾部」——因为光标被钉在文末，切换态按实测光标格做带内校正只能围着文末转，属**连带现象**而非切换校正本身失效）与 ② 安卓系统键盘回车仍跳。
+  - **复测包状态**：`2026.12.30.2`（角标 `12-30 12:22 · f52a5c1`）由思傅实机确认已是新包并跑出上述现象 ⇒ 上传链路与版本切换已通。
+
+- **症状 A 根因（为什么 iOS 点字永远落文末）**：
+  - D-363 的 `dock-panel-editor.tsx` 容器只有 `onClick={handleContainerTap}`，槽位归属只认 `e.target.id`（`${{uidRef.current}}-${{i}}`）前缀；iOS 真机上点按事件的 `e.target` 常是原生内部节点（id 是内部串或不带我们的前缀、`dataset` 为空），前缀匹配失败 ⇒ 旧代码执行**兜底 `onSelectPos(v.text.length)`**，于是「点哪里都跳文本末尾」。
+  - 同时 `caretSelectorRef` 给的是 `#id` 选择器（依赖 id 归因环境稳定），而 `<Text>` 标签属性在不同基础库下 `id` 下发与 `target` 归因存在差异；纯按 `tap` 事件（`bindtap` 的 `detail.x/y` 还是**页面坐标**，混用视口坐标矩形会错位）也不可靠。
+
+- **症状 A 修法（`src/utils/panel-text-layout.ts` + `src/components/dock-panel-editor.tsx`）——三层互备、**永不兜底落文末****：
+  1. **候选槽位优先**：`<Text>` 同时挂**恒定静态**的 `data-slot={{i}}` 与两个类名 `${{slotPrefix}}-${{i}}`、`${{slotAllClass}}`（类名只由槽位下标 `i` 决定、**不含文本/光标位置**，所以光标左右移动或打字时未变槽位的类名不过期 ⇒ **不破坏元素身份缓存**，实测中段连删 15 次每键重建元素仍 **≤2 个**）。`readCandidateSlot` 依次读 `target.dataset.slot`（数字或数字串）与 `target.id` 前缀；**仅当 `li[slot] >= 0`（非空位格）才采纳为候选**。
+  2. **视口坐标二维命中**：容器同时接 `onTouchStart` / `onTouchEnd` 与 `onClick`——`touchEnd` 用 `changedTouches[0].clientX/clientY`（**视口坐标**，与 `boundingClientRect` 同坐标系；不用 `bindtap` 的 `detail.x/y` 页面坐标），用 `selectAll('.${{slotAllClass}}')` 一次实测全部槽位矩形交纯函数 **`resolvePanelTapSlot`**：先按候选槽位用 `panelTapBoundary`（中线定字符前/后）落点；候选缺失/空位时按 `tapX/tapY` 做二维命中（行匹配：纵向距离 `vDist` 最近且 ≤ **28px**，同行 `vDist <= bestVDist + 6`；水平按区间距离选最近格，平局优先非零宽格再取下标小者；矩形用 `right` 否则 `left+width`，全为实测值、**零字宽估算**）。
+  3. **解不出就保持原光标**：远离正文的留白（`bestVDist > 28`）、`rects` 长度与容量不符且无有效候选等 ⇒ `resolvePanelTapSlot` 返回 `null`，**保持当前光标 `pos` 不动**，源码里彻底删除 `onSelectPos(v.text.length)` 兜底（连 `handleCellTap` 单槽兜底也只在 `li >= 0` 时走类选择器实测矩形，查不到也落该字符 `start`）。
+  - **交互细节**：手指滑屏超过 `TOUCH_MOVE_TOLERANCE_PX = 12` 视为滚屏、抬手不挪光标；`touchEnd` 处理后 **400ms（`TAP_DEDUP_MS`）内**的合成 `click` 去重忽略；纯 `click` 路径（模拟器/只派发 click）保留同一 `resolveAndSelect` 逻辑。`<Text>` 继续**零事件**（守 M18 红线），事件全在外层 `<View>`。
+  - **`caretSelectorRef` 改交类选择器**：`.${{slotPrefix}}-${{view.caret}}`（即 `.<uid>-s-<槽位>`，原生 `class` 属性必下发，`select('.…')` 稳定可查），供切换态光标校正 `boundingClientRect` 实测使用（D-363 的切换态机制本身保留）。
+
+- **症状 B 根因（为什么安卓回车还跳，且 D-363 触摸归因没兜住）**：
+  - `adjust-position` 自 D-226/D-227 起保持 `false`（页面被原生上推时 `<ScrollView>` 不随页面推、开了反而双跳），因此滚动避让全部压在内部 `<ScrollView>` 的 `scrollTop` 上。
+  - 安卓换行时原生 `scroll-view` 会**自己改变内部滚动偏移**（把内容往下推、视口对齐文本框上部 ⇒ 表现为「跳到框上部其他位置」，光标反被甩到键盘下方）；D-363 的触摸归因只修好了「别把无触点滚动当成用户手指滚动而吞掉我们的 `scrollBy`」，但：
+    - ① 打字探针量的是**外框盒底 `box.bottom`**（含 Card 内边距与 `#answer-box` 底部提示行），不是光标行底；
+    - ② 旧 `probe` 里 `dy === 0` **直接 return，根本不排 320ms 第二拍** ⇒ 平台在 16ms 之后才做的自动滚动无人复核；
+    - ③ **中段回车**直接 `if (editEnd !== curText.length) return`，零处理 ⇒ 平台把视口拽走后永远停在那里；
+    - ④ 换行在内容上只会让光标行下移**恰好一行**：若保持回车前真实 `scrollTop`（`baseTop`）不动，光标行自然停在 `回车前光标视口 Y + 1 行`（仍在键盘上方可见带内）——根本不需要按外框盒底往下推，更不该让视口被拽向框顶。
+
+- **症状 B 修法（`src/lib/scroll-reveal.ts` + `src/lib/use-symbol-dock.ts`）——回车专用「视口锚点守卫」，非回车编辑原口径一字不动**：
+  - `scroll-reveal.ts` 新增纯函数 **`computeEnterRestoreTop(currentTop, baseTop, minJumpPx = 48)`**：`|currentTop - baseTop| < 48`（约一行内的自适应微动）返回 `null` 不写；偏移 ≥ 48px（`ENTER_JUMP_RESTORE_MIN_PX = 48`）返回 `Math.max(0, Math.round(baseTop))`；非有限值返回 `null`。
+  - `use-symbol-dock.ts` 在 `onDockInputImpl` 里用**文本前后缀差值**求 `insertedText = curText.slice(prefix, editEnd)`（不依赖不可信的 `detail.cursor`）：只要 `insertedText` 含 `\\n` 或 `\\r`（覆盖末尾回车、中段回车、粘贴/替换选区里带换行）就调 **`scheduleEnterGuard()` 并 return**（**不再走 `scrollBy` 盒底轻推**）；不含换行的普通末尾输入继续走 D-360/D-363 原有 `probe` 轻推，普通中段输入仍一像素不滚。
+  - `scheduleEnterGuard`：在 `bindinput` 当下记 `baseTop = kb.getScrollTop()` 与当时的 `touchAt0 = kb.getUserTouchAt?.() ?? 0`，在 **`ENTER_GUARD_BEATS_MS = [120, 320, 560]`** 三拍各检查一次：仅当 面板未开 `!openRef.current`、仍聚焦 `focusedRef.current`、不在程序护栏内 `Date.now() >= programmaticGuardUntilRef.current`、键盘仍开 `keyboardHeight > 0`、回车后无新手指触点 `touchAt <= touchAt0` 时才核对 `|cur - baseTop| >= 48`，成立则 **`kb.scrollTo(baseTop)`**（`kbBridge` 暴露 `getScrollTop`/`scrollTo`/`getUserTouchAt`，`scrollTo` 写真实 state ⇒ 受控 `scroll-top` 值变化必重新下发原生）。三拍跑完即止（**有界、非轮询硬锁**）；手指滑屏/键盘收起/失焦/开关面板立即让位。所有 `typingSettleTimerRef` 清理点（7 处）成对加 `clearTimer(enterGuardTimerRef)`，`onDockBlur` 入口也立即清理。**守卫内零 `createSelectorQuery`、零行高/字宽估算、零 `holdScroll`**，不违反 D-212~D-218 红线。
+
+- **验证（如实记录）**：
+  - 新增 **M270**（`270-d364-panel-tap-coords-and-enter-anchor.mjs`，7 用例全过）：`resolvePanelTapSlot` 真值表；**真 transpile JSX 渲染 `DockPanelEditor`** 模拟 iOS `target` 为内部节点（id 不匹配、无 dataset）验证 `onTouchEnd` 命中左半区落精确 `pos` 而非文末、`touchEnd`+`click` 去重、纯 `click` 坐标兜底、`dataset.slot` 解析、空位候选不劫持、远留白零回调、滑动 >12px 不挪光标、`<Text>` 零事件、**连删 15 次每键元素引用复用（重建 ≤2）**；`computeEnterRestoreTop` 真值表；守卫让位边界（<48px 微动不写、键盘高 0 不拉、`onDockBlur` 撤销、含换行的中段替换选区也走守卫且零 `scrollBy`）。
+  - 同步既有门禁：M264 B1（D-364 点击契约 + `<Text>` 禁触摸事件）、M266 B3 / M267 B2（末尾回车 `scrollBy` 0 次）、M269 E1（改写为 D-364 回车守卫端到端：平台 40ms 后把视口拽离 `baseTop` 260px ⇒ 第一拍用 `scrollTo(baseTop)` 拉回且只写一次、手指滚后让位）；修 M264/M268 子串断言误伤（`useRef<ViewportPoint>` 泛型里的 `<View` 被当成槽位 View，类型改名 `ClientPoint`，语义未变）。
+  - 负样本 **4/4 全抓红并逐字节还原**：① 组件加回文末兜底 `onSelectPos(text.length)`；② 二维命中去掉 28px 行距上限（空白硬命中）；③ 守卫去掉 48px 阈值；④ 守卫去掉 `keyboardHeight <= 0` 让位。
+  - 静态门：`tsc --noEmit --skipLibCheck` 0 错误；4 个前端改动文件 ESLint `--max-warnings=0` 干净；`ui:check` 0 违规；`method:check` H1/H2/H3 三硬门过；`preset:check` 双端一致；`ui/textarea.tsx` 0 改动。
+  - 干净全量：代码 commit **`840cb9f`** 后 `node server/scripts/verify/env/build-dist.mjs`（不带 `--upload`，产物 681 文件、指纹 `37d2124e3d3c81aa`、clean）⇒ 在干净工作区**不加任何环境变量放行**跑 **22 模块 188/188 PASS**（M12 M13 M18 M118 M123 M124 M158 M162 M172 M221 M250 M260~M269 + M270，73.5s），**后端产物身份 ✅ 与 HEAD `840cb9f` 一致**。
+
+- **提交、构建与上传**：
+  - 代码与门禁 commit **`840cb9f`**（9 files，+997/−114，commitlint `fix(D-364): ...`），**未 push**；随后 1 个文档/台账 commit 后本地领先 `origin/main`（`90752b3`）共 **9 个 commit**。
+  - 前端 `dist` 按 HEAD `840cb9f` 手工三步重建：`node scripts/gen-build-meta.mjs`（角标 **`12-30 13:07 · 840cb9f`**）→ `npx taro build --type weapp`（40.15s）→ `node scripts/fix-minified-optional-chain.mjs`；`dist` **1,493,100 B**（70 文件）；`release-check --dev` **通过 14｜警告 2｜阻断 0**（角标 = HEAD ✅；两条警告仍为既有「隐私校验未开」「本机备份副本 1472h」）。
+  - `cli.bat islogin --port 48969` 返回 `{{"login":true}}` 后依 §6.5 授权**直接上传**开发版 **`2026.12.30.3`**：`✔ Using AppID: wx48bf5ba9bae0bf39`、`✔ upload`、TOTAL **1,614,303 B**。后端与生产 `dist` 未改、`project.config.json` 未碰。
+  - 复测清单：报告升 **v1.21**，新增附录 **C3n**（C3m 标【历史】部分通过），**未真机验收前不宣称已解决**。⚠️ 本轮仍未开开发者工具自动化端口 9421，无模拟器 setData 字节实测（但 iOS 连删/回车卡顿已通过思傅真机证实修复）。
+
+- **诚实边界与风险**：
+  1. iOS 坐标命中依赖 `selectAll` 返回的 `rects` 顺序与槽位下标一致（微信小程序同选择器 `selectAll` 保证文档顺序），且全部槽位矩形非 null；`onTouchEnd` 的 `clientX/clientY` 已在组件内取 `changedTouches`，若某机型 `touchEnd` 也不派发到外层 View，`onClick`（`clientX/clientY`）仍是同一坐标命中兜底；都拿不到坐标但有有效 `dataset.slot` 时退化落该字符前。
+  2. 安卓回车守卫假设平台把视口拉向框顶后**稳定在偏离位置**（120ms 第一拍即拉回）；若个别机型在 560ms 后才发生延迟原生自动滚，可能仍偏，需真机日志定向再加拍（但仍是有限拍，绝不改轮询锁）。非回车的普通打字仍按 D-360/D-363 盒底轻推，本轮未改。
+  3. 切换位置「在文本框尾部」预期随点字恢复而消除（光标在正文中部时，切换态实测光标格后带内不动、出带才归位），待 C3n 一并确认。
