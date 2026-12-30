@@ -12378,3 +12378,46 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
     2. iOS `holdScroll` 依赖 `#kb-scroll` 的 `scrollOffset()`；若某基础库/机型不支持则静默放弃回写（宁可不写也不盲写），届时需改其它锚点；
     3. iOS 输入「稍微有些卡顿」本轮未处理，暂判设备/性能（面板态只订阅快照小块重渲染，D-358 已做）；若真机仍卡再查面板态订阅重渲染量与 token 数量；
     4. 安卓平板与 iOS 系统键盘回车行为仍未实测；连续删除（C3h）回执仍欠。
+
+---
+
+## D-362 面板态连续按键卡顿/停手后一次性刷出 + 切「⌨ 系统键盘」回原位下部/切数学符号回原位上部 + 安卓下部回车仍偏（撤回 `estimateCaretLine` 与 `holdScroll`，面板自绘视图改定长单元格）（2026-12-30）
+
+- **背景（思傅对 D-361 `2026.12.29.9` 的真机复测反馈）**：原话：「在连续按十几次的回车或删除键的时候，光标的开始状态是一动不动，等你的输入停止间隔若干秒之后，会全部一下反应出十几个回车或删除操作，连续按←→也是，光标是间隔跳跃式行进；「⌨ 系统键盘」和数学符号切换时，页面不在原位附近，切「⌨ 系统键盘」时会回到原位下部，切数学符号时会回到原位上部；安卓手机中当前情况比之前能好一点，上部和中部回车时还能看到光标所在位置，下部还是会显示到其他位置；先查阅一下之前的记录，看之前是如何进行修复成功的；之前没有用到镜像层这项技术，这项技术对数学符号还是比较成功的，可以保留」。
+
+- **历史回查（按思傅要求先查以往成功路径）**：
+  - D-212～D-218：输入光标问题的成功收口＝**光标归原生、不做任何位置估算/不接管**（估算宽度、半角近似、按比例推算在真机上均被证伪）⇒ D-361 的 `estimateCaretLine` 与 D-215～D-218 同类，必须撤回，⛔ 不许请回；
+  - D-223：面板/键盘切换期间零聚焦、顺序「先上报键盘高 → 收键盘 → 开面板」；
+  - D-289：受控 `ScrollView` 跳顶根因＝`scrollTop` state 陈旧，子节点变化时 Taro 重放下发旧值 ⇒ 正解是 `onScroll` 防抖把真实位置回写 state，而不是外部轮询硬写（D-361 `holdScroll` 属后者，且与 D-354「`onScroll` 只写 ref 治拉锯」需并存：不能把 state 永远留旧）；
+  - D-353/D-354/D-357/D-358/D-360：自绘面板（单一层，无镜像叠层）、快照即时刷新、无触点不盲滚等方向保留（思傅明示镜像层/自绘技术可保留）。
+
+- **根因**：
+  1. **① 卡顿/一次性刷出（模拟器实测）**：Taro 数据模型把子节点嵌在父节点 `cn` 数组里；旧 `DockPanelEditor` 按「行 → 字符 + 光标节点」渲染，一次删除/回车/←→ 都让节点数组变长变短或换序 ⇒ 整篇文本所有节点重发。**实测旧实现**：1 次 enter/delete/nudge 的 setData payload **≈15.8 KB**，连删 12 次合计 **31.9 KB**；插入仅 397 B（只改两格）。连按十几下每次 15.8 KB 排队，界面表现为「先不动、停手后一起刷出」。
+  2. **② 切换回原位下部/上部**：D-361 `holdScroll` 的 80ms 轮询 `scrollOffset()` + 双帧写回（`target-1 → target`）+ 700ms 窗口在切换瞬间反复写 `scrollTop`，而收键盘/换子树/布局未稳时读到的是过渡值，把页面写到过程中间位置（下部/上部），随后又被系统归位；根子仍是 `scrollTop` state 可能陈旧。
+  3. **③ 安卓下部仍偏**：D-361 `estimateCaretLine` 与 D-215～D-218 同类估算：内容宽度含内边距高估每行容量、半角宽近似 0.5em、`height/lineCount` 被 minHeight 污染 ⇒ 行号偏高/偏低，越往下累积越偏。
+
+- **决策与实现**（9 文件；`ui/textarea.tsx` 0 改动）：
+  - `src/utils/panel-text-layout.ts`（重写）：删除 `PanelTextLine`/`buildPanelLines`/`panelCaretSlot`；导出 `PanelTextCell{ch,start,end,caret}`、`PANEL_CARET_GLYPH='|'`（`▏` U+258F 实测按全角豆腐块渲染宽 16px 把后文顶开，`|` 宽 5px 与字符同行对齐）、`buildPanelCells(text,pos)`（按码点切字符、`\r\n`/`\r` 归一为单个 `\n` 格、空格→`\u00A0`、tab→4 个 NBSP、锚点夹取并吸附码点边界、锚点前插入光标格、末尾无光标则补一格；输出长度＝码点数＋1）、`panelTapBoundary` 保留。
+  - `src/components/dock-panel-editor.tsx`（重写）：`buildPanelCells` 产出**定长单元格**；`CELL_CAPACITY_STEP=64`、容量 `Math.max(capacityRef.current, Math.ceil(Math.max(cells.length,64)/64)*64)` 只增不减、`capacityRef.current = capacity`；槽位一律同一个 `<Text key={`s${i}`} id={cell ? `${uidRef.current}-${i}` : undefined} className="text-base text-foreground" style={cell?.caret ? {color: BRAND_TEXT, fontWeight:'bold'} : undefined}>`；空位 `PAD_CELL='\u200B'`；**光标格必须是 `<Text>`**（⛔ 不许换 `<View>`：实测换节点类型会重发整段、单次 **36 KB**）；整篇同一 `whiteSpace:'pre-wrap'`、`lineHeight:1.5` 行内流自然折行，换行是 `\n` 内容格；点字符格 `handleCellTap`：光标格直接 `onSelectPos(cell.start)`，其余 `createSelectorQuery` 查槽位矩形 → `panelTapBoundary` 落字符前/后；容器 `onClick={() => onSelectPos(src.length)}` 点空白落文末；空文本分支保留旧光标条 + placeholder；**实测新实现**单次 enter/delete/nudge/insert **360~580 B**（逐次 `[509×5]` 回车、`[495…]` 删除、`[376,354,355,356,357]` ←、`[579…]` 插入），点击 `#…-4` 得 `pos:4`；仍零定时器零聚焦零 state。
+  - `src/lib/use-keyboard-avoid.ts`：删除 `KB_SCROLL_ID`/`KB_SCROLL_SELECTOR`/`SCROLL_HOLD_*`、`holdScroll`/`cancelScrollHold` 接口与实现、`scrollHoldRef`；新增导出 `SCROLL_STATE_SYNC_MS=80`、`SCROLL_STATE_SYNC_EPS=0.5`；`scrollSyncTimerRef` + `syncScrollState`（程序滚动窗口 `remain = programmaticScrollUntilRef.current - Date.now()`，`remain > 0` 时 `setTimeout(syncScrollState, remain + 20)` 顺延；否则 `setScrollTop(prev => Math.abs(prev-actual) < 0.5 ? prev : actual)`）；`onScroll` 只写 `scrollTopRef`、`lastUserScrollAtRef`（非程序窗口）、防抖调度 `syncScrollState`，**不 setState**；mount cleanup 清定时器。
+  - `src/components/ui/keyboard-scroll-view.tsx`：撤 `id={KB_SCROLL_ID}`、`onTouchStart/onTouchMove` 的 `kb.cancelScrollHold?.()` 包装；保留 `commandTop` state + effect、`handleScroll → kb.onScroll(e)`、`enhanced`+`scrollAnchoring`、`scrollTop={commandTop}`、`<View style={{paddingBottom: kb.bottomPadding}}>`。
+  - `src/lib/scroll-reveal.ts`：删除 `estimateCaretLine`/`CaretLineEstimateInput`/`CaretLineEstimate`/`CARET_LINE_HEIGHT_RATIO`/`caretCharEm` 并留注释「⛔ 不许请回」；保留 `TYPING_KEEP_GAP=44`、`computeTypingKeepVisibleDelta`、`computeCaretCenterDelta`、`computeRevealScroll`。
+  - `src/lib/use-symbol-dock.ts`：删除 `onDockLineChange`（接口字段/实现/桥接字段与依赖）、`kb` Pick 的 `holdScroll`、`nativeLineRef`、两处 `holdScroll?.()` 调用；`onDockInputImpl` 回到 D-360 末尾锚点口径：`const editEnd = curText.length - suffix; if (editEnd !== curText.length) return`、`caretY = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height`、16ms 定时器 + `TYPING_GUARD_THROTTLE_MS=180` + `computeTypingKeepVisibleDelta`（无 48ms 重试、无估算）；D-357/D-358/D-359/D-360 机制全部保留。
+  - 页面接线：`src/pages/detail/index.tsx`（题干 2 处）、`src/components/answer-solution-editor.tsx`、`src/pages/memory/edit.tsx` 删除 `onLineChange` 接线（grep 零残留）。
+
+- **验证（2026-12-30）**：
+  - 门禁：`268-d361-…` 改名重写为 **`268-d362-scroll-state-sync-and-panel-fixed-cells.mjs`（7/7）**：A1 源码契约（无 `holdScroll|cancelScrollHold|KB_SCROLL_ID|SCROLL_HOLD_`、无 `estimateCaretLine|nativeLineRef|onDockLineChange|onLineChange`、`SCROLL_STATE_SYNC_MS=80`/`EPS=0.5`、`onScroll` 只写 ref、防抖调度、顺延 `remain+20`、`Math.abs(prev-actual)<EPS`；KSV 保留 `commandTop`/`onScroll(e)`/`enhanced`/`scrollAnchoring`/`paddingBottom`；dock `openSymbols` 顺序、`editEnd !== curText.length`、`rect.bottom`、`void cursor`；三处页面无 `onLineChange`）；A2 定长单元格契约（`buildPanelCells`、无 `buildPanelLines`/`panelCaretSlot`/`lines.map`、槽位只 1 个 `<Text>` 无 `<View>`、`capacityRef` 只增不减、`PAD_CELL`+`pre-wrap`、`'ab\ncd'` pos2 → 6 格且 `cells[2].caret===true` 唯一光标格）；A3 keepVisible（448→46、422→0、300→0）；B1 防抖回写（onScroll 300 当下 0、79ms 仍 0、80ms → 300；连发只写最后 180；差 <0.5 不写）；B2 程序窗口顺延（`scrollTo(500)` 后 onScroll 50，80ms 仍 500，320ms 后 50）；B3 面板⇄键盘切换无滚动指令、受控值稳定、900ms 仍 300、open=false；B4 安卓末尾增长推 358、中段 0 滚、80% 处插 0 滚。**M264（5/5）** A1/A2 改写为 `buildPanelCells`/`panelTapBoundary` 纯函数（`\r\n`/`\r` 归一、tab/空格、emoji 代理对下标 `start=7,end=9`、锚点吸附/夹取）+ B1 组件契约（`BRAND_TEXT`+`fontWeight:'bold'`、`PANEL_CARET_GLYPH==='|'`、`pre-wrap`、`PAD_CELL`、`CELL_CAPACITY_STEP`/`capacityRef`、槽位只 `<Text>`、`key={`s${i}`}`、零定时器零聚焦、壳类名）。同步 **M263、M265 A2、M267 A1**。
+  - **19 模块 155/155 PASS**（M12 M13 M118 M123 M124 M158 M162 M172 M221 M250 M260 M261 M262 M263 M264 M265 M266 M267 M268，57.8s）；`tsc --noEmit --skipLibCheck`、ESLint（9 个改动文件 `--max-warnings=0`）、`ui:check`、`method:check`、`preset:check` 全过。
+  - **负样本变异 10/10 全抓出**（`.tmp/neg-d362.mjs`，逐个写盘→跑 M268/M264/M267→还原并 `cmp` 校验）：N1 onScroll 直接 setState → M268 A1/B1/B2 红；N2 去防抖立即 sync → A1/B1 红；N3 去程序窗口顺延 → A1/B2 红；N4 复活 holdScroll → A1 红；N5 复活中段估算 → M267 A1/B2 + M268 A1/B4 红；N6 槽位插 `<View>` 光标格 → M264 B1 + M268 A2 红；N7 改回 `buildPanelLines` → M268 A2 红；N8 `capacityRef.current=0` → M264 B1 + M268 A2 红；N9 detail 接 `onLineChange` → M268 A1 红；N10 光标字形改 `▏` → M264 B1 红。注：N3 初版写成 `if (remain < 0)` 时 `setTimeout(sync, remain+20)` 负延迟形成死循环把验证进程挂起（4 分钟无输出），已停进程、从 `.tmp/neg-backup/d362-*` 逐字节还原，并把变异改为直接删顺延分支 + 每例 90s 超时后重跑（N1/N2 首轮已捕获，N3–N10 重跑捕获）。
+  - **模拟器实测**（微信开发者工具自动化端口 9421，`.tmp/auto/d362-probe*.mjs`）：统计 `page.setData` 字节：旧实现 enter/delete/nudge 各 ≈15.8 KB、连删 12 次 31.9 KB、插入 397 B；新实现 enter `[509×5]`、delete `[495…]`、← `[376…357]`、insert `[579…]`；`▏` 渲染宽 16px（豆腐块）改 `|` 宽 5px 高 23 与字符对齐；tap `#…-4` → `pos:4`。临时探针钩子（`__gkDock`）已从源码删除并重建 dist。
+
+- **提交、构建与诚实边界**：
+  - 代码与门禁 commit **`5837d24`**，**未 push**（`origin/main` 仍停在 `874b153`；含 v1.17 文档 commit 本地共 **21 个 commit** 待放行）；开发版 **`2026.12.29.10`** 已上传，包体 **1,624,473 B**，角标 **`12-30 08:58 · 5837d24`**；`release-check --dev` 14 通过/2 已知警告/0 阻断。后端与生产 `dist` 未改，`project.config.json`、`~$` 锁文件未碰。
+  - **诚实边界（⛔ 未真机验收前不说「已解决」）**：
+    1. 面板光标是同一 `pre-wrap` 行内流里的**品牌色加粗 `|` 字形**（不是原生光标条），真机字体渲染下宽度/位置以实际为准；`|` 在行首/行尾可能出现细微换行差；
+    2. `onScroll` 防抖回写依赖原生上报滚动事件；若个别机型停滚不上报则 state 短暂滞后（但切换不发任何滚动指令，不会再像 `holdScroll` 那样写坏位置）；
+    3. 安卓系统键盘**中段编辑仍不自动滚**是有意口径（D-360 同；不再估算），下部/末尾只有末尾严格增长才按真实盒底轻推；
+    4. iOS/安卓平板与系统键盘回车未真机验收；连续删除显示同步（C3h）仍需在 `2026.12.29.10` 顺带回执；
+    5. 若真机面板连续按键仍卡，需按机型/文本长度继续压缩（如虚拟滚动、只渲染视口行），但当前单次 setData 已降到约 1/30。
+
+- **⛔ 不许请回清单（D-362）**：`estimateCaretLine`、`holdScroll`/`cancelScrollHold`、`KB_SCROLL_ID`、`onDockLineChange`/`onLineChange` 接线、`nativeLineRef`、`buildPanelLines`/`panelCaretSlot`、光标格用 `<View>`、光标字形 `▏`。
