@@ -57,6 +57,12 @@ export interface DockPanelEditorProps {
    * ⛔ 不是像素坐标反算光标，只是把已有格子交给 `boundingClientRect`（与点字同一口径）。
    */
   caretSelectorRef?: React.MutableRefObject<string | null>
+  /**
+   * D-365：面板根节点（外层壳）选择器 ref（形如 `#dkeXXX-box`）。面板态它与随后挂载的
+   * 原生 `<Textarea>` 占据同一个父容器槽位，用它量「光标格相对面板壳上沿的偏移」再平移到
+   * 新框上沿——不再去查 `ui/Textarea` 内部那个面板态根本没挂载、且每次重挂载随机换 id 的 `#gk-ta-box-*`。
+   */
+  boxSelectorRef?: React.MutableRefObject<string | null>
 }
 
 /** 无可订阅源时的空订阅（满足 useSyncExternalStore 的稳定引用） */
@@ -103,8 +109,10 @@ export default function DockPanelEditor({
   subscribe,
   getSnapshot,
   caretSelectorRef,
+  boxSelectorRef,
 }: DockPanelEditorProps) {
   const uidRef = useRef(`dke${Math.random().toString(36).slice(2, 8)}`)
+  const boxId = `${uidRef.current}-box`
   const slotPrefix = `${uidRef.current}-s`
   const slotAllClass = `${uidRef.current}-c`
   /** 无可订阅源时的兜底快照（引用稳定，只在 props 真变化时换对象以满足 useSyncExternalStore） */
@@ -163,6 +171,15 @@ export default function DockPanelEditor({
     }
   }
   const slots = slotsRef.current
+
+  /** D-365：把稳定的根节点 id 选择器交回 dock（固定不变，不随槽位/文本变化） */
+  useEffect(() => {
+    if (!boxSelectorRef) return
+    boxSelectorRef.current = `#${boxId}`
+    return () => {
+      if (boxSelectorRef.current === `#${boxId}`) boxSelectorRef.current = null
+    }
+  }, [boxSelectorRef, boxId])
 
   /** 最近一次渲染的格池视图（点击映射只读它，避免闭包里持有旧数组） */
   const viewRef = useRef(view)
@@ -305,6 +322,7 @@ export default function DockPanelEditor({
 
   return (
     <View
+      id={boxId}
       className={cn(SHELL_CLASS, className)}
       style={style}
       aria-label="文本编辑区（数学符号面板）"

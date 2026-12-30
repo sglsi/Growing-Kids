@@ -1141,6 +1141,7 @@ export default function DetailPage() {
                     getSnapshot={qSymbolDock.getPanelSnapshot}
                     onSelectPos={qSymbolDock.selectPanelPos}
                     caretSelectorRef={qSymbolDock.panelCaretSelectorRef}
+                    boxSelectorRef={qSymbolDock.panelBoxSelectorRef}
                     placeholder="题目内容（可点「识别」从图片提取）"
                   />
                 ) : (
@@ -1513,6 +1514,7 @@ export default function DetailPage() {
                   getSnapshot={qSymbolDock.getPanelSnapshot}
                   onSelectPos={qSymbolDock.selectPanelPos}
                   caretSelectorRef={qSymbolDock.panelCaretSelectorRef}
+                  boxSelectorRef={qSymbolDock.panelBoxSelectorRef}
                   placeholder="题目内容（点上方图片的「识别」可直接提取）"
                 />
               ) : (

@@ -77,10 +77,15 @@ export const PANEL_STATE_SYNC_MS = 600
  *    偏移」，换回来后再实测文本框位置，把同一个偏移平移过去（同一份文字、同一个容器内的相对量，
  *    不是行高×行号的估算）。
  */
-const PANEL_CARET_CORRECT_DELAY_MS = 180
-const KEYBOARD_CARET_CORRECT_DELAY_MS = 640
-/** 校正重试（iOS 某些机型 `onKeyboardHeightChange` 晚到/不来，多给一拍，仍拿不到就放弃） */
-const KEYBOARD_CARET_CORRECT_RETRY_MS = 320
+const PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]
+/**
+ * D-365：切回系统键盘的多拍光标校正时刻（覆盖 120ms 延后回焦 + 250~350ms 键盘动画 + 部分安卓晚到键盘高/二次原生拽屏）。
+ * 每拍**现读** activeMeasureSelectorRef.current（新挂载原生框的存活选择器），拿到真实矩形后越界才轻推、带内为 0；
+ * 最多执行有限拍数，且有界总写入次数，绝不无限追滚。
+ */
+export const KEYBOARD_CARET_CORRECT_BEATS_MS = [520, 780, 1040]
+/** 键盘校正最多允许的实际 scrollBy 次数（闭环复核：到位后 dy=0 不再写，再被平台拽走才补一次） */
+const KEYBOARD_CORRECT_MAX_WRITES = 2
 /** 切换校正只在快照仍然新鲜时执行；超时或用户已自己滑动 ⇒ 一 px 不动 */
 const SWAP_CORRECT_FRESH_MS = 2500
 
@@ -125,6 +130,8 @@ export interface SymbolDockController {
    * 写回这里（如 `#dke7f3ab12-35`），供切换态后**实测**光标行位置做一次性视口校正。
    */
   panelCaretSelectorRef: { current: string | null }
+  /** D-365：面板根节点壳选择器（由 <DockPanelEditor boxSelectorRef> 写入），切回键盘前测相对偏移用（面板态必挂载） */
+  panelBoxSelectorRef: { current: string | null }
   /** D-358：面板态实时快照订阅（自绘文本视图/光标预览条订阅，编辑时不重渲染整页） */
   subscribePanel: (listener: () => void) => () => void
   getPanelSnapshot: () => PanelSnapshot
@@ -152,14 +159,14 @@ export interface UseSymbolDockOptions {
     KeyboardAvoid,
     'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy'
   > &
-    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop' | 'scrollTo'>>
+    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop' | 'scrollTo' | 'getNativeScrollTop' | 'getPreBurstScrollTop'>>
 }
 
 /** 切回键盘后保留底部 overlay 的桥接窗口（等真实 keyboardHeight 接上再归零） */
 export const DOCK_TO_KEYBOARD_BRIDGE_MS = 450
 
-/** D-364：回车后核对原生滚动位的三拍时刻（覆盖换行重排与迟到 setData 原生自动滚） */
-export const ENTER_GUARD_BEATS_MS = [120, 320, 560]
+/** D-365：回车后核对原生滚动位的有界拍点（覆盖安卓晚至 800ms 的二次拽屏；带内每拍都是 0 写入） */
+export const ENTER_GUARD_BEATS_MS = [120, 260, 420, 620, 840]
 
 const openDockClosers = new Map<symbol, () => void>()
 /** 各 dock 是否正开着面板（供「聚焦其它输入框时关闭本面板」判断） */
@@ -218,6 +225,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const swapCorrectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-363：面板态光标格选择器（由 `<DockPanelEditor>` 实测写回） */
   const panelCaretSelectorRef = useRef<string | null>(null)
+  /** D-365：面板根节点壳选择器（DockPanelEditor 根 View 固定 id，面板态必挂载） */
+  const panelBoxSelectorRef = useRef<string | null>(null)
+  /** D-365：切换校正代际令牌（clearSwapCorrectTimer 自增，作废尚在途的 queryRects 回调，防关闭后迟到写入） */
+  const swapCorrectGenRef = useRef(0)
   /** D-363：切回键盘前实测到的「光标格相对文本框上沿偏移」（px）+ 采样时刻 */
   const swapCaretOffsetRef = useRef<{ offset: number; at: number } | null>(null)
   /** D-363：本次切换校正的起始时刻（用户在此之后的手指滚动 ⇒ 放弃校正，绝不与手指抢） */
@@ -375,83 +386,121 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     return computeSwitchCaretDelta({ caretY, windowHeight: winH, occupiedHeight, windowShrunk })
   }, [getWindowMetrics])
 
-  /** 清掉待执行的切换校正（面板又开/又关、用户自己接管滚动时都不许迟到拽页面） */
-  const clearSwapCorrectTimer = () => clearTimer(swapCorrectTimerRef)
-
-  /** D-363：切到面板后，按实测光标格位置做一次视口校正（点字/切换造成的漂移由此归位） */
-  const schedulePanelCaretCorrect = useCallback(() => {
-    const boxSel = activeMeasureSelectorRef.current
+  /** 清掉待执行的切换校正（同时作废在途异步矩形回调：代际自增，迟到回调一律丢弃） */
+  const clearSwapCorrectTimer = () => {
     clearTimer(swapCorrectTimerRef)
+    swapCorrectGenRef.current += 1
+  }
+
+  /**
+   * D-365：切到面板后按实测光标格位置做视口校正（有界多拍兜底：180/360/600ms）。
+   * 根因修复：旧实现只有 180ms 单拍，且无谓地要求 boxSel（ui/Textarea 内部选择器）非空才跑；
+   * 一旦 180ms 时光标格选择器/矩形尚未就绪就直接放弃。现在只要拿到真实光标格 top 就算准一次
+   * （带内 dy=0 一 px 不动；越界 scrollBy 一次）并结束，拿不到则有限重试，绝不无限轮询。
+   */
+  const schedulePanelCaretCorrect = useCallback(() => {
+    clearTimer(swapCorrectTimerRef)
+    const gen = ++swapCorrectGenRef.current
     swapCorrectAtRef.current = Date.now()
-    swapCorrectTimerRef.current = setTimeout(() => {
-      swapCorrectTimerRef.current = null
-      if (!openRef.current) return
-      const sel = panelCaretSelectorRef.current
-      if (!sel || !boxSel) return
-      if (Date.now() - swapCorrectAtRef.current > SWAP_CORRECT_FRESH_MS) return
-      if (userTouchedSince(swapCorrectAtRef.current)) return
-      const panelH = panelHeightRef.current
-      queryRects([sel], ([caretRect]) => {
-        if (!openRef.current) return
+    let beat = 0
+    const runBeat = () => {
+      if (beat >= PANEL_CARET_CORRECT_DELAYS_MS.length) {
+        swapCorrectTimerRef.current = null
+        return
+      }
+      const delay = beat === 0
+        ? PANEL_CARET_CORRECT_DELAYS_MS[0]
+        : PANEL_CARET_CORRECT_DELAYS_MS[beat] - PANEL_CARET_CORRECT_DELAYS_MS[beat - 1]
+      beat += 1
+      swapCorrectTimerRef.current = setTimeout(() => {
+        swapCorrectTimerRef.current = null
+        if (gen !== swapCorrectGenRef.current || !openRef.current) return
         if (Date.now() - swapCorrectAtRef.current > SWAP_CORRECT_FRESH_MS) return
         if (userTouchedSince(swapCorrectAtRef.current)) return
-        const dy = switchBandDelta(caretRect?.top, panelH)
-        if (dy !== 0) kbRef.current.scrollBy(dy)
-      })
-    }, PANEL_CARET_CORRECT_DELAY_MS)
+        const sel = panelCaretSelectorRef.current
+        if (!sel) { runBeat(); return }
+        const panelH = panelHeightRef.current
+        queryRects([sel], ([caretRect]) => {
+          if (gen !== swapCorrectGenRef.current || !openRef.current) return
+          if (Date.now() - swapCorrectAtRef.current > SWAP_CORRECT_FRESH_MS) return
+          if (userTouchedSince(swapCorrectAtRef.current)) return
+          if (typeof caretRect?.top !== 'number' || !Number.isFinite(caretRect.top)) { runBeat(); return }
+          const dy = switchBandDelta(caretRect.top, panelH)
+          if (dy !== 0) kbRef.current.scrollBy(dy)
+          // 拿到真实光标格矩形即完成本轮（后续编辑/点字会各自触发新一轮），不再追加多余拍
+        })
+      }, delay)
+    }
+    runBeat()
   }, [switchBandDelta, queryRects, userTouchedSince])
 
-  /** D-363：切回键盘前，实测「光标格相对文本框上沿的偏移」（同一份文字、同一个容器，非估算） */
+  /**
+   * D-365：切回键盘前，实测「光标格相对面板根壳上沿的偏移」（同一份文字、同一个父槽位，非估算）。
+   * 根因修复：旧实现查 boxSel = activeMeasureSelectorRef.current（ui/Textarea 内部 #gk-ta-box-*），
+   * 面板态原生 Textarea 被 DockPanelEditor 整体替换卸载 ⇒ 该节点不存在 ⇒ boxRect 为空 ⇒ 快照被写成 null。
+   * 现在优先用面板根壳 panelBoxSelectorRef（面板态必挂载的固定 id）；查询偶发失败时保留本会话已有快照，不清成 null。
+   */
   const capturePanelCaretOffset = useCallback(() => {
     const sel = panelCaretSelectorRef.current
-    const boxSel = activeMeasureSelectorRef.current
-    if (!sel || !boxSel) {
-      swapCaretOffsetRef.current = null
-      return
-    }
+    const boxSel = panelBoxSelectorRef.current || activeMeasureSelectorRef.current
+    if (!sel || !boxSel) return
     queryRects([sel, boxSel], ([caretRect, boxRect]) => {
       const c = caretRect?.top
       const b = boxRect?.top
-      if (typeof c !== 'number' || typeof b !== 'number') {
-        swapCaretOffsetRef.current = null
-        return
-      }
+      if (typeof c !== 'number' || typeof b !== 'number' || !Number.isFinite(c) || !Number.isFinite(b)) return
       swapCaretOffsetRef.current = { offset: Math.max(0, c - b), at: Date.now() }
     })
   }, [queryRects])
 
-  /** D-363：切回系统键盘、框挂上与键盘弹稳后，把上面那个偏移平移到新框位置并校正一次 */
+  /**
+   * D-365：切回系统键盘后多拍闭环校正（520/780/1040ms）。
+   * 两个真机根因一并修掉：
+   *  ① 旧实现把 const boxSel 在调度瞬间缓存——切回键盘后新挂载的 ui/Textarea 会生成全新随机 id
+   *     #gk-ta-box-NEW，旧缓存指向已卸载节点 ⇒ 640ms 后查询必空 ⇒ 键盘侧校正从来没真正执行过；
+   *     现在每一拍执行时才现读 activeMeasureSelectorRef.current（回焦后它已被 ui/Textarea 写为新实例选择器）。
+   *  ② 旧实现只有 640ms 一拍，平台在 700ms 后完成光标原生对齐/二次拽屏就再没人管；
+   *     现在最多三拍（且最多两次实际写入），每拍重量最新框位置，光标已在可见带内 dy=0 不再写。
+   */
   const scheduleKeyboardCaretCorrect = useCallback(() => {
-    const boxSel = activeMeasureSelectorRef.current
     clearTimer(swapCorrectTimerRef)
+    const gen = ++swapCorrectGenRef.current
     swapCorrectAtRef.current = Date.now()
-    function run(attempt: number) {
-      swapCorrectTimerRef.current = null
-      if (openRef.current) return
-      const snap = swapCaretOffsetRef.current
-      if (!snap || !boxSel) return
-      if (Date.now() - swapCorrectAtRef.current > SWAP_CORRECT_FRESH_MS) return
-      if (userTouchedSince(swapCorrectAtRef.current)) return
-      const kbH = kbRef.current.keyboardHeight
-      if (!(kbH > 0)) {
-        // iOS 部分机型键盘高晚到：再给一拍，仍拿不到就放弃（宁可不滚也不盲滚）
-        if (attempt <= 0) {
-          swapCorrectTimerRef.current = setTimeout(() => run(1), KEYBOARD_CARET_CORRECT_RETRY_MS)
-        }
+    const startAt = swapCorrectAtRef.current
+    let writes = 0
+    function runBeat(index: number) {
+      if (index >= KEYBOARD_CARET_CORRECT_BEATS_MS.length) {
+        swapCorrectTimerRef.current = null
         return
       }
-      queryRects([boxSel], ([box]) => {
-        if (openRef.current) return
-        if (userTouchedSince(swapCorrectAtRef.current)) return
-        const top = box?.top
-        if (typeof top !== 'number') return
-        const h = typeof box?.height === 'number' && box.height > 0 ? box.height : snap.offset + 24
-        const caretY = top + Math.min(snap.offset, Math.max(0, h - 20))
-        const dy = switchBandDelta(caretY, kbH + DOCK_ACCESSORY_HEIGHT)
-        if (dy !== 0) kbRef.current.scrollBy(dy)
-      })
+      const prevAt = index === 0 ? 0 : KEYBOARD_CARET_CORRECT_BEATS_MS[index - 1]
+      swapCorrectTimerRef.current = setTimeout(() => {
+        swapCorrectTimerRef.current = null
+        if (gen !== swapCorrectGenRef.current || openRef.current) return
+        if (Date.now() - startAt > SWAP_CORRECT_FRESH_MS) return
+        if (userTouchedSince(startAt)) return
+        const snap = swapCaretOffsetRef.current
+        if (!snap) return
+        const kbH = kbRef.current.keyboardHeight
+        if (!(kbH > 0)) { runBeat(index + 1); return }
+        const boxSel = activeMeasureSelectorRef.current
+        if (!boxSel) { runBeat(index + 1); return }
+        queryRects([boxSel], ([box]) => {
+          if (gen !== swapCorrectGenRef.current || openRef.current) return
+          if (Date.now() - startAt > SWAP_CORRECT_FRESH_MS || userTouchedSince(startAt)) return
+          const top = box?.top
+          if (typeof top !== 'number' || !Number.isFinite(top)) { runBeat(index + 1); return }
+          const h = typeof box?.height === 'number' && box.height > 0 ? box.height : snap.offset + 24
+          const caretY = top + Math.min(snap.offset, Math.max(0, h - 20))
+          const dy = switchBandDelta(caretY, kbH + DOCK_ACCESSORY_HEIGHT)
+          if (dy !== 0 && writes < KEYBOARD_CORRECT_MAX_WRITES) {
+            kbRef.current.scrollBy(dy)
+            writes += 1
+          }
+          if (writes < KEYBOARD_CORRECT_MAX_WRITES) runBeat(index + 1)
+        })
+      }, KEYBOARD_CARET_CORRECT_BEATS_MS[index] - prevAt)
     }
-    swapCorrectTimerRef.current = setTimeout(() => run(0), KEYBOARD_CARET_CORRECT_DELAY_MS)
+    runBeat(0)
   }, [switchBandDelta, queryRects, userTouchedSince])
 
   /** D-358：更新面板快照并只通知面板订阅者（整页 React 树不参与） */
@@ -547,6 +596,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearSwapCorrectTimer()
     clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     panelCaretSelectorRef.current = null
+    panelBoxSelectorRef.current = null
     swapCaretOffsetRef.current = null
     repositioningRef.current = false
     if (!openRef.current) return
@@ -612,6 +662,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     swapCaretOffsetRef.current = null
     /** 上一次的自绘光标格已随原生输入框一起卸载，选择器作废（等新格池挂上后由面板自己写回） */
     panelCaretSelectorRef.current = null
+    panelBoxSelectorRef.current = null
     publishPanel(cur, start)
     setPos(start)
     openRef.current = true
@@ -738,6 +789,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearSwapCorrectTimer()
     clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     panelCaretSelectorRef.current = null
+    panelBoxSelectorRef.current = null
     swapCaretOffsetRef.current = null
     focusedRef.current = false
     setAccessoryHold(false)
@@ -760,6 +812,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearSwapCorrectTimer()
     clearTimer(typingSettleTimerRef); clearTimer(enterGuardTimerRef)
     panelCaretSelectorRef.current = null
+    panelBoxSelectorRef.current = null
     swapCaretOffsetRef.current = null
     focusedRef.current = false
     setAccessoryHold(false)
@@ -931,7 +984,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const getTop = kbRef.current.getScrollTop
     if (typeof getTop !== 'function' || typeof kbRef.current.scrollTo !== 'function') return
     if (openRef.current || !focusedRef.current) return
-    const baseTop = getTop()
+    // D-365：优先取本段滚动爆发前的静止锚点（防止平台在 bindinput 前已拽屏把脏位置记成 baseTop）
+    const baseTop = kbRef.current.getPreBurstScrollTop?.() ?? getTop()
     if (typeof baseTop !== 'number' || !Number.isFinite(baseTop)) return
     const touchAt0 = kbRef.current.getUserTouchAt?.() ?? 0
     const runBeat = (index: number) => {
@@ -944,7 +998,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         if (kbRef.current.keyboardHeight <= 0) return
         const touchAt = kbRef.current.getUserTouchAt?.() ?? 0
         if (touchAt > touchAt0) return
-        const cur = kbRef.current.getScrollTop?.() ?? baseTop
+        // D-365：闭环读「原生 onScroll 实际回报位置」而非 scrollTo 乐观写入的目标值；原生没真动就会重发
+        const cur = kbRef.current.getNativeScrollTop?.() ?? kbRef.current.getScrollTop?.() ?? baseTop
         const target = computeEnterRestoreTop(cur, baseTop)
         if (target !== null) kbRef.current.scrollTo?.(target)
         runBeat(index + 1)
@@ -1129,6 +1184,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     nudgeInPanel,
     selectPanelPos,
     panelCaretSelectorRef,
+    panelBoxSelectorRef,
     subscribePanel,
     getPanelSnapshot,
     openSymbols,

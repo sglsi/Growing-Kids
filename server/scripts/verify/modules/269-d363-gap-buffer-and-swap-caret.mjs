@@ -189,6 +189,7 @@ function createWorld(rects) {
   const state = {
     text: '0123456789abcdefghij',
     dirty: 0,
+    nativePos: 0,
     scrollByCalls: [],
     scrollByTops: [],
     scrollToCalls: [],
@@ -199,7 +200,10 @@ function createWorld(rects) {
 
   const rectOf = (sel) => {
     const hit = Object.keys(rects).filter((k) => sel && (sel === k || sel.indexOf(k) >= 0))[0]
-    return hit ? rects[hit] : { top: 100, bottom: 470, height: 360, width: 320 }
+    const base = hit ? rects[hit] : { top: 100, bottom: 470, height: 360, width: 320 }
+    // D-365：视口矩形随「原生真实滚动位 nativePos」平移（不随 JS 乐观 scrollTopRef 变），多拍闭环复核据此得 dy=0
+    const st = state.nativePos
+    return { ...base, top: base.top - st, bottom: base.bottom - st }
   }
 
   const taroMock = {
@@ -264,12 +268,29 @@ function createWorld(rects) {
         markUserTouch: () => kb.markUserTouch(),
         getUserTouchAt: () => kb.getUserTouchAt(),
         getScrollTop: () => kb.getScrollTop(),
-        scrollTo: (top) => { state.scrollToCalls.push(top); kb.scrollTo(top) },
+        getNativeScrollTop: () => kb.getNativeScrollTop(),
+        getPreBurstScrollTop: () => kb.getPreBurstScrollTop(),
+        scrollTo: (top) => {
+          state.scrollToCalls.push(top)
+          kb.scrollTo(top)
+          // 模拟原生收到受控 scroll-top 后 24ms 内完成滚动并回报 onScroll（真实回声，不是乐观值）
+          setTimeout(() => {
+            state.nativePos = top
+            kb.onScroll({ detail: { scrollTop: top } })
+            rt.flush()
+          }, 24)
+        },
         scrollBy: (dy) => {
           const before = kb.getScrollTop()
           state.scrollByCalls.push(dy)
           kb.scrollBy(dy)
-          state.scrollByTops.push({ before, after: kb.getScrollTop(), dy })
+          const after = kb.getScrollTop()
+          if (after !== before) {
+            // 模拟原生执行程序滚动后回报 onScroll（视口矩形随 nativePos 上移）
+            state.nativePos += after - before
+            kb.onScroll({ detail: { scrollTop: state.nativePos } })
+          }
+          state.scrollByTops.push({ before, after, dy })
         },
       }
       const q = dockMod.useSymbolDock({
@@ -295,10 +316,12 @@ function createWorld(rects) {
     resetCalls: () => { state.scrollByCalls.length = 0; state.scrollByTops.length = 0; state.scrollToCalls.length = 0 },
     /** 光标格选择器交回 dock（真实链路由 DockPanelEditor 的 effect 写；这里等价注入） */
     setPanelCaret: (sel) => { state.q.panelCaretSelectorRef.current = sel },
+    /** D-365：面板根壳选择器交回 dock（DockPanelEditor boxSelectorRef 效果） */
+    setPanelBox: (sel) => { state.q.panelBoxSelectorRef.current = sel },
     /** 「平台自己滚了一段」（无触点）：⛔ 不得被归作用户滚动 */
-    platformScroll: (top) => { state.kb.onScroll({ detail: { scrollTop: top } }); rt.flush() },
+    platformScroll: (top) => { state.nativePos = top; state.kb.onScroll({ detail: { scrollTop: top } }); rt.flush() },
     /** 「手指滑了一段」（有触点）：应当归作用户滚动 */
-    fingerScroll: (top) => { state.kb.markUserTouch(); state.kb.onScroll({ detail: { scrollTop: top } }); rt.flush() },
+    fingerScroll: (top) => { state.nativePos = top; state.kb.markUserTouch(); state.kb.onScroll({ detail: { scrollTop: top } }); rt.flush() },
     emitKeyboard: (h) => { kbListeners.forEach((cb) => cb({ height: h })); rt.flush() },
   }
 }
@@ -575,10 +598,13 @@ m.test('D4 切回系统键盘：用切换前实测的「光标相对框上沿偏
     w.advance(1500)
     w.get().q.openSymbols()
     w.setPanelCaret(CARET_CELL)
+    w.setPanelBox(BOX)
     w.advance(600)
     w.resetCalls()
     w.emitKeyboard(300)
     w.get().q.backToKeyboard()
+    // 平台回焦后把文本框放回原生位置附近（nativePos 归 0 ⇒ box.top=120）；随后校正把 caretY 推进可见带后停写
+    w.platformScroll(0)
     w.advance(1500)
     const offset = Math.max(0, 700 - BOX_RECT.top) // 切换前实测：光标格相对框上沿
     const caretY = BOX_RECT.top + Math.min(offset, Math.max(0, BOX_RECT.height - 20))

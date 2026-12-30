@@ -21,6 +21,10 @@ const WAIT_KEYBOARD_MS = 320
 export const SCROLL_STATE_SYNC_MS = 80
 /** 判定「状态与真实位置已一致」的容差 px（与 D-289 同口径） */
 export const SCROLL_STATE_SYNC_EPS = 0.5
+/** D-365：距上一次 `onScroll` 超过该间隔视为新一轮滚动爆发（回车前静止锚点采样口径） */
+export const SCROLL_BURST_GAP_MS = 120
+/** D-365：同值 `scrollTo` 两步微推间隔（ms），保证两帧 `scroll-top` 数据层值不同 */
+export const SCROLL_COMMAND_NUDGE_MS = 36
 
 /**
  * 键盘避让（2026-11-02 思傅反馈：题目详情页「答案与解题过程」在最下端，
@@ -121,6 +125,18 @@ export interface KeyboardAvoid {
   markUserTouch: () => void
   /** D-363：当前真实滚动位置（以 `onScroll` 事件为准，不是可能陈旧的受控 state） */
   getScrollTop: () => number
+  /**
+   * D-365：原生 `onScroll` 最近一次回报的真实位置（不含 `scrollTo` 乐观写入的目标值）。
+   * 回车守卫闭环校验必须读它——否则平台吞掉一次 setData 时读数仍等于目标值，后续拍点全部误判「已恢复」。
+   */
+  getNativeScrollTop: () => number
+  /**
+   * D-365：取「本段连续滚动爆发开始之前」的原生滚动位。
+   * 安卓回车时微信容器常在 JS `bindinput` 送达之前就抢先拽动视口并发 `onScroll`；若把回车时读到的
+   * 位置当 `baseTop`，会把已经被平台拽歪的位置当锚点。这里按「距上一次 onScroll > 120ms 即新一段」
+   * 记录段首位置，把回车前用户真正看着的静止位置交还给守卫。
+   */
+  getPreBurstScrollTop: () => number
   /** D-363：最近一次手指接触滚动容器的时间戳（0 = 从未） */
   getUserTouchAt: () => number
 }
@@ -210,6 +226,19 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   const baseWinRef = useRef(0)
   /** D-362：滚动停顿后把真实位置回写 state 的防抖定时器（D-289 同款） */
   const scrollSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-365：原生 `onScroll` 回报的真实位置（不被 `scrollTo` 乐观目标污染） */
+  const nativeTopRef = useRef(0)
+  /** D-365：最近一次 `onScroll` 时刻与「上一段滚动爆发结束时的原生位置」（段首锚点） */
+  const lastScrollEventAtRef = useRef(0)
+  const burstStartTopRef = useRef(0)
+  /** D-365：最近一次下发给 `scrollTop` state 的值（同步镜像，用于判断同值 bailout） */
+  const scrollTopStateRef = useRef(0)
+  /** D-365：同值 `scrollTo` 两步微推的第二拍定时器（36ms 后落回精确目标值） */
+  const scrollNudgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    scrollTopStateRef.current = scrollTop
+  }, [scrollTop])
 
   useEffect(() => {
     const onChange = (res: KeyboardChange) => {
@@ -239,6 +268,10 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
       if (scrollSyncTimerRef.current) {
         clearTimeout(scrollSyncTimerRef.current)
         scrollSyncTimerRef.current = null
+      }
+      if (scrollNudgeTimerRef.current) {
+        clearTimeout(scrollNudgeTimerRef.current)
+        scrollNudgeTimerRef.current = null
       }
     }
   }, [])
@@ -271,8 +304,14 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
 
   const onScroll = useCallback((e: { detail?: { scrollTop?: number } }) => {
     const top = e?.detail?.scrollTop || 0
-    scrollTopRef.current = top
     const now = Date.now()
+    // D-365：超过 120ms 没有新 onScroll 视为一段新滚动（如回车触发平台拽屏），记下爆发前静止位置
+    if (now - lastScrollEventAtRef.current > SCROLL_BURST_GAP_MS) {
+      burstStartTopRef.current = lastScrollEventAtRef.current > 0 ? nativeTopRef.current : top
+    }
+    lastScrollEventAtRef.current = now
+    nativeTopRef.current = top
+    scrollTopRef.current = top
     /**
      * D-363：「用户滚动」必须有真实手指触点为依据（或紧跟在同一次用户滚动的惯性延续里）。
      * 旧口径把程序窗口外的所有 `onScroll` 都记成用户滚动 ⇒ 安卓换行时容器被平台自己滚了一下，
@@ -294,6 +333,16 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   }, [])
 
   const getScrollTop = useCallback(() => scrollTopRef.current, [])
+
+  const getNativeScrollTop = useCallback(() => nativeTopRef.current, [])
+
+  const getPreBurstScrollTop = useCallback(() => {
+    if (lastScrollEventAtRef.current <= 0) return nativeTopRef.current
+    // 仅当「此刻仍处在连续滚动爆发里」（最近 120ms 内还有 onScroll，可能是平台抢在 bindinput 前连发的拽屏）才取段首；
+    // 已静止 ≥120ms 说明当前位置就是回车前用户看着的静止位置，直接返回它（不会误取上一次滚动的旧段首）。
+    if (Date.now() - lastScrollEventAtRef.current < SCROLL_BURST_GAP_MS) return burstStartTopRef.current
+    return nativeTopRef.current
+  }, [])
 
   const getUserTouchAt = useCallback(() => lastUserTouchAtRef.current, [])
 
@@ -405,11 +454,39 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     }, WAIT_KEYBOARD_MS)
   }, [cancelReveal])
 
+  /**
+   * D-365：强制让原生 `<ScrollView>` 收到变化的 `scroll-top` 命令。
+   * 旧实现 `setScrollTop(next)` 若 `scrollTop` state 已等于 `next`（守卫程序窗内平台拽屏的回写被顺延，
+   * state 一直没离开过 `baseTop`），React 同值 bailout ⇒ `KeyboardScrollView.commandTop` 也不变 ⇒
+   * setData 根本不下发 `scroll-top` ⇒ 原生纹丝不动，后续拍点还因为 `scrollTopRef` 被乐观写成 `next` 而误判成功。
+   * 现在：state 与目标同值时先下发相差 1px 的微推值（36ms 内肉眼不可辨），再落回精确目标值，
+   * 保证两帧数据层值都不同，`commandTop` 必然变化、原生必收到 `scroll-top: next`；同时取消陈旧的防抖回写。
+   */
   const scrollTo = useCallback((top: number) => {
     const next = Math.max(0, top)
+    if (scrollSyncTimerRef.current) {
+      clearTimeout(scrollSyncTimerRef.current)
+      scrollSyncTimerRef.current = null
+    }
+    if (scrollNudgeTimerRef.current) {
+      clearTimeout(scrollNudgeTimerRef.current)
+      scrollNudgeTimerRef.current = null
+    }
     programmaticScrollUntilRef.current = Date.now() + 300
     scrollTopRef.current = next
-    setScrollTop(next)
+    if (Math.abs(scrollTopStateRef.current - next) < 0.01) {
+      const nudge = next > 0 ? next - 1 : 1
+      setScrollTop(nudge)
+      scrollTopStateRef.current = nudge
+      scrollNudgeTimerRef.current = setTimeout(() => {
+        scrollNudgeTimerRef.current = null
+        setScrollTop(next)
+        scrollTopStateRef.current = next
+      }, SCROLL_COMMAND_NUDGE_MS)
+    } else {
+      setScrollTop(next)
+      scrollTopStateRef.current = next
+    }
   }, [])
 
   const scrollBy = useCallback((dy: number) => {
@@ -417,6 +494,10 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     if (Date.now() - lastUserScrollAtRef.current < 400) return
     const next = Math.max(0, scrollTopRef.current + dy)
     if (next === scrollTopRef.current) return
+    if (scrollNudgeTimerRef.current) {
+      clearTimeout(scrollNudgeTimerRef.current)
+      scrollNudgeTimerRef.current = null
+    }
     programmaticScrollUntilRef.current = Date.now() + 300
     scrollTopRef.current = next
     setScrollTop(next)
@@ -468,6 +549,8 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     cancelReveal,
     markUserTouch,
     getScrollTop,
+    getNativeScrollTop,
+    getPreBurstScrollTop,
     getUserTouchAt,
   }
 }

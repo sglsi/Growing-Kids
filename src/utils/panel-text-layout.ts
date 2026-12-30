@@ -134,9 +134,14 @@ export const PANEL_PAD_CELL = ''
 /** 格池容量档位（沿用 D-362：只在长过容量时整体扩一档） */
 export const CELL_CAPACITY_STEP = 64
 
-/** 光标左右两侧预置空位数：打字/删除优先消耗它，耗尽才整体重排 */
+/**
+ * 光标左右两侧预置空位数：打字/删除优先消耗它，耗尽才整体重排。
+ * D-365：下限从 6 提到 64 —— 旧值在 120 字题干上只有 10 个右侧空位，连续插十来个单字符符号
+ * 就会耗尽空位触发整池重排（实测 20 次插符号重排 2 次、单帧 setData 18KB），是思傅反馈
+ * 「数学符号输入卡得厉害」的直接原因之一。64 个右空位可覆盖连续数十次插符号零重排。
+ */
 export function panelGapSize(textLen: number): number {
-  return Math.max(6, Math.min(48, Math.ceil(textLen / 12)))
+  return Math.max(64, Math.min(128, Math.ceil(textLen / 4)))
 }
 
 /** 小于等于该跨度的光标移动按「逐格交换」处理（← → / 连点相邻字）；更大跨度直接整体重排 */
@@ -351,23 +356,61 @@ export function createPanelCellBuffer(capacityStep = CELL_CAPACITY_STEP): PanelC
     return true
   }
 
-  /** 在光标处插入一格（优先填左侧空位；否则内容占光标格、色条右滑进空位） */
-  const insertCell = (cell: PlanCell, changed: Set<number>): boolean => {
-    if (caretIdx - 1 >= 0 && isPad(caretIdx - 1)) {
-      setCh(caretIdx - 1, cell.ch, changed)
-      leftCount += 1
-      return true
+  /**
+   * D-365：把一段 `n` 个插入格一次性放进「光标 + 右侧连续空位」区段，光标停在段内第 `caretK` 格之后。
+   * 适用于带中间光标标记的公式模板（如 `(\u0001)/(\u0001)`：`n=5, k=1`）与普通单字符输入（`k=n`）。
+   *
+   * 放置结果（`oldCaret` = 原光标槽位，`newCaret = oldCaret + k`）：
+   * ```
+   * [原有左空位] [前 k 个插入格] [|] [后 n-k 个插入格] [剩余右空位] [原有右正文…]
+   * ```
+   * 变化严格限制在连续区间 `[oldCaret, oldCaret + n]` 内（≤ `n + 1` 格），原有左右正文一格不动，
+   * 空位仍然只聚成光标左侧一段与右侧一段（不产生夹在两段正文中间的空位孤岛）。
+   * ⛔ 所有前置检查在写入前完成：右空位不足直接返回 false（不弄脏池），由调用方兜底重排。
+   */
+  const insertCellsBlock = (inserted: PlanCell[], caretK: number, changed: Set<number>): boolean => {
+    const n = inserted.length
+    const k = caretK
+    if (n <= 0 || k < 0 || k > n || caretIdx < 0 || ch[caretIdx] !== PANEL_CARET_GLYPH) return false
+
+    /**
+     * D-365 连插兜底：若光标紧邻右侧不是空位（上一次插的是中间光标模板，后半截字符紧跟在光标后），
+     * 就把光标右侧这一小段连续正文**整体右移 n 格进它的右空位段**，腾出紧邻光标的 n 个空位。
+     * 只搬动这紧邻的一小段字符（通常 ≤ 模板长度几格），左侧正文与远端正文一格不动；
+     * 右空位段不够吸收时直接返回 false（不写任何槽位），交整体重排兜底。
+     */
+    if (caretIdx + 1 < capacity && !isPad(caretIdx + 1)) {
+      const runStart = caretIdx + 1
+      let runEnd = runStart
+      while (runEnd < capacity && !isPad(runEnd)) runEnd += 1
+      let padRun = 0
+      for (let j = runEnd; j < capacity && isPad(j); j += 1) padRun += 1
+      if (padRun < n) return false
+      // 从高往低写，源槽位尚未被覆盖；再把腾出的前 n 格清为空位
+      for (let t = runEnd - 1 + n; t >= runStart + n; t -= 1) setCh(t, ch[t - n], changed)
+      for (let t = runStart; t < runStart + n; t += 1) setCh(t, PANEL_PAD_CELL, changed)
     }
-    if (caretIdx + 1 < capacity && isPad(caretIdx + 1)) {
-      const from = caretIdx
-      setCh(from, cell.ch, changed)
-      setCh(from + 1, PANEL_CARET_GLYPH, changed)
-      markCaretMove(from, from + 1, changed)
-      caretIdx = from + 1
-      leftCount += 1
-      return true
+
+    let rightPads = 0
+    for (let j = caretIdx + 1; j < capacity && isPad(j); j += 1) rightPads += 1
+    if (rightPads < n) return false
+
+    const from = caretIdx
+    const to = from + n
+    const newCaret = from + k
+    for (let i = from; i <= to; i += 1) {
+      const rel = i - from
+      const want = rel < k
+        ? inserted[rel].ch
+        : rel === k
+          ? PANEL_CARET_GLYPH
+          : inserted[rel - 1].ch
+      setCh(i, want, changed)
     }
-    return false
+    if (newCaret !== from) markCaretMove(from, newCaret, changed)
+    caretIdx = newCaret
+    leftCount += k
+    return true
   }
 
   /** 删除光标前最后一个内容格（改成空位；后面的字符一格都不改） */
@@ -420,19 +463,28 @@ export function createPanelCellBuffer(capacityStep = CELL_CAPACITY_STEP): PanelC
           }
         }
       } else if (src.length > prevText.length) {
-        /** ② 在光标处插入（面板插符号 / 连续打字；粘贴的多格也按逐格插入试一次） */
+        /**
+         * ② 在光标处插入（面板插符号 / 公式模板 / 连续打字）。
+         * D-365 根因修复：旧实现用 `p`（插入后的新光标位）去切插入串，`tailKept = src.slice(p) === prevText.slice(prevPos)`
+         * 在「光标标记在片段中间」的公式模板（分数/绝对值/幂/平均数等 17 个模板）上**每次必为 false**
+         * ⇒ 每点一下公式模板都整池重排（实测 21/21 重排、每次改 219 格、setData 均值 7.5KB）。
+         * 现在按 `prevPos`（插入前锚点）验证纯插入区间 `[prevPos, prevPos + insLen)`，光标 `p` 只决定
+         * `|` 落在插入段的哪一格之后（用 `splitAtPos` 吸附到字符格边界，天然防代理对劈开）。
+         */
+        const insLen = src.length - prevText.length
         const headKept = src.slice(0, prevPos) === prevText.slice(0, prevPos)
-        const tailKept = src.slice(p) === prevText.slice(prevPos)
-        if (headKept && tailKept) {
-          const inserted = plan.filter((c) => c.start >= prevPos && c.start < p)
-          let ok = inserted.length > 0
-          for (const cell of inserted) {
-            if (!insertCell(cell, changed)) {
-              ok = false
-              break
-            }
+        const tailKept = src.slice(prevPos + insLen) === prevText.slice(prevPos)
+        if (headKept && tailKept && insLen > 0 && p >= prevPos && p <= prevPos + insLen) {
+          const inserted = planCells(src.slice(prevPos, prevPos + insLen))
+          const sub = splitAtPos(inserted, p - prevPos)
+          if (
+            inserted.length > 0 &&
+            sub.pos === p - prevPos &&
+            insertCellsBlock(inserted, sub.left, changed) &&
+            relabel(plan, p, left)
+          ) {
+            return commit(src, p, changed)
           }
-          if (ok && relabel(plan, p, left)) return commit(src, p, changed)
         }
       } else if (src.length < prevText.length) {
         /** ③ 删除光标前的若干格（连删 / 删除代理对） */
