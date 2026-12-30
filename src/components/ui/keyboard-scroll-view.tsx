@@ -32,6 +32,12 @@ import type { KeyboardAvoid } from '@/lib/use-keyboard-avoid'
  *
  * ⛔ 不要在 `ScrollView` 上再写 `paddingBottom`（会被本组件的内层留白叠加成双份）；
  * ⛔ 不要在页面里自己给 `scrollTop`（受控值必须由 `kb` 独占）。
+ *
+ * 🔴 D-368（承接 D-317 同机实证）：本组件内联下发 `height: 'calc(100% - 1px)'`。
+ * 华为 ALT-AL10 / Android 12 / 微信 8.0.81 上，原生输入组件位于 `height: 100%`（`h-full`）的
+ * `<scroll-view>` 内、原生容器自行滚动（回车光标避让 / 删除避让 / 聚焦回正）时会出现原生层坐标换算错位
+ * ⇒ 视口跳到光标上方区域（D-317 在识别页 `<input>` 已实证，`calc(100% - 1px)` 真机通过）。
+ * 内联 height 优先级高于 Tailwind `h-full` 类（保留 `h-full` 类名作 H5/弹性布局基线，内联 height 在小程序端生效）。
  */
 export interface KeyboardScrollViewProps
   extends Omit<React.ComponentPropsWithoutRef<typeof ScrollView>, 'scrollTop' | 'onScroll' | 'children' | 'scrollY'> {
@@ -112,6 +118,8 @@ export function KeyboardScrollView({
       scrollAnchoring
       {...rest}
       className={className}
+      /* D-317 / D-368：比 100% 少 1px 的内联高度覆盖 h-full，治安卓原生 Textarea 在 scroll-view 内自滚坐标错位 */
+      style={{ ...((rest.style as React.CSSProperties | undefined) || {}), height: 'calc(100% - 1px)' }}
       /* 受控滚动放在 `{...rest}` 之后：commandTop 只随程序指令变化，手指滑动不写回（D-354） */
       scrollTop={commandTop}
       onScroll={handleScroll as never}

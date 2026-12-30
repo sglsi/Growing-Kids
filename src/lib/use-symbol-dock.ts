@@ -109,7 +109,10 @@ const PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]
  */
 export const KEYBOARD_CARET_CORRECT_BEATS_MS = [520, 780, 1040]
 /** 键盘校正最多允许的实际 scrollBy 次数（闭环复核：到位后 dy=0 不再写，再被平台拽走才补一次） */
-const KEYBOARD_CORRECT_MAX_WRITES = 2
+const KEYBOARD_CORRECT_MAX_WRITES = 3
+/** D-368：键盘态固定工具栏与面板固定层的稳定 class 选择器（每页同时最多各有一个可见实例） */
+export const DOCK_ACCESSORY_BAR_SELECTOR = '.gk-dock-accessory-bar'
+export const DOCK_PANEL_LAYER_SELECTOR = '.gk-dock-panel-layer'
 /** 切换校正只在快照仍然新鲜时执行；超时或用户已自己滑动 ⇒ 一 px 不动 */
 const SWAP_CORRECT_FRESH_MS = 2500
 
@@ -415,12 +418,19 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const switchBandDelta = useCallback((
     caretY: number | undefined,
     occupiedHeight: number,
+    visibleBottom?: number,
   ): number => {
     if (!(occupiedHeight > 0)) return 0
     if (typeof caretY !== 'number' || !Number.isFinite(caretY)) return 0
     const { winH, windowShrunk } = getWindowMetrics(occupiedHeight)
     if (!winH) return 0
-    return computeSwitchCaretDelta({ caretY, windowHeight: winH, occupiedHeight, windowShrunk })
+    return computeSwitchCaretDelta({
+      caretY,
+      windowHeight: winH,
+      occupiedHeight,
+      windowShrunk,
+      ...(typeof visibleBottom === 'number' && Number.isFinite(visibleBottom) ? { visibleBottom } : {}),
+    })
   }, [getWindowMetrics])
 
   /** 清掉待执行的切换校正（同时作废在途异步矩形回调：代际自增，迟到回调一律丢弃） */
@@ -466,12 +476,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         const sel = panelCaretSelectorRef.current
         if (!sel) { runBeat(); return }
         const panelH = panelHeightRef.current
-        queryRects([sel], ([caretRect]) => {
+        queryRects([sel, DOCK_PANEL_LAYER_SELECTOR], ([caretRect, panelLayerRect]) => {
           if (gen !== swapCorrectGenRef.current || !openRef.current) return
           if (Date.now() - swapCorrectAtRef.current > SWAP_CORRECT_FRESH_MS) return
           if (userTouchedSince(swapCorrectAtRef.current)) return
           if (typeof caretRect?.top === 'number' && Number.isFinite(caretRect.top)) {
-            const dy = switchBandDelta(caretRect.top, panelH)
+            const panelTop = panelLayerRect?.top
+            const dy = switchBandDelta(caretRect.top, panelH, panelTop)
             if (dy !== 0 && writes < PANEL_CORRECT_MAX_WRITES) {
               kbRef.current.scrollBy(dy, { force: true })
               writes += 1
@@ -541,19 +552,21 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         const boxSel = activeMeasureSelectorRef.current
         const querySel = boxSel || stableSel
         if (!querySel) { runBeat(index + 1); return }
-        queryRects([querySel], ([box]) => {
+        queryRects([querySel, DOCK_ACCESSORY_BAR_SELECTOR], ([box, barRect]) => {
           if (gen !== swapCorrectGenRef.current || openRef.current) return
           if (Date.now() - startAt > SWAP_CORRECT_FRESH_MS || userTouchedSince(startAt)) return
           const top = box?.top
           if (typeof top !== 'number' || !Number.isFinite(top)) { runBeat(index + 1); return }
           const h = typeof box?.height === 'number' && box.height > 0 ? box.height : snap.offset + 24
           const caretY = top + Math.min(snap.offset, Math.max(0, h - 20))
-          const dy = switchBandDelta(caretY, kbH + DOCK_ACCESSORY_HEIGHT)
+          const barTop = barRect?.top
+          const dy = switchBandDelta(caretY, kbH + DOCK_ACCESSORY_HEIGHT, barTop)
           if (dy !== 0 && writes < KEYBOARD_CORRECT_MAX_WRITES) {
             kbRef.current.scrollBy(dy, { force: true })
             writes += 1
           }
-          if (writes < KEYBOARD_CORRECT_MAX_WRITES) runBeat(index + 1)
+          // D-368：跑完全部拍点做闭环复核（dy=0 不写），不再用满次数就提前断链漏掉更晚的原生二次拽屏
+          runBeat(index + 1)
         })
       }, beats[index] - prevAt)
     }

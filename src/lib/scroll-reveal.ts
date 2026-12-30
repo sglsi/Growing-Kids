@@ -195,13 +195,22 @@ export interface SwitchCaretVisibilityInput {
   topSafe?: number
   /** `windowHeight` 是否已被键盘压缩（true 时不再二次扣减 occupiedHeight） */
   windowShrunk?: boolean
+  /**
+   * D-368：实测遮挡物上沿（固定工具栏 `.gk-dock-accessory-bar` 或面板层 `.gk-dock-panel-layer` 的
+   * `boundingClientRect().top`，视口屏幕坐标）。有限值时直接作为可见带下沿真值，不再用
+   * `windowHeight - occupiedHeight` 推算——规避 `windowShrunk` 为真时把固定工具栏 46px 抹掉、
+   * 以及 safeBottom/键盘动画期 `windowHeight` 抖动导致的可见带下沿偏到工具栏后方。
+   */
+  visibleBottom?: number
 }
 
 export function computeSwitchCaretDelta(input: SwitchCaretVisibilityInput): number {
   const { caretY, windowHeight, occupiedHeight } = input
   if (!Number.isFinite(windowHeight) || windowHeight <= 0 || !(occupiedHeight > 0)) return 0
   if (!Number.isFinite(caretY)) return 0
-  const visibleEnd = windowHeight - (input.windowShrunk ? 0 : occupiedHeight) - 8
+  const visibleEnd = Number.isFinite(input.visibleBottom)
+    ? (input.visibleBottom as number)
+    : windowHeight - (input.windowShrunk ? 0 : occupiedHeight) - 8
   const visibleStart = Number.isFinite(input.topSafe) ? (input.topSafe as number) : 0
   if (!(visibleEnd - visibleStart >= 48)) return 0
   if (caretY > visibleEnd - 12) return Math.round(caretY - (visibleEnd - TYPING_KEEP_GAP))

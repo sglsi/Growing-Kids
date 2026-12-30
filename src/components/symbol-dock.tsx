@@ -3,7 +3,7 @@ import { View, Text } from '@tarojs/components'
 import { SymbolGridContent } from '@/components/math-symbol-bar'
 import { BRAND, BRAND_FOREGROUND, BRAND_TEXT } from '@/lib/theme'
 import { getSafeAreaInsets } from '@/lib/safe-area'
-import { DOCK_ACCESSORY_HEIGHT, type SymbolDockController } from '@/lib/use-symbol-dock'
+import { DOCK_ACCESSORY_BAR_SELECTOR, DOCK_PANEL_LAYER_SELECTOR, DOCK_ACCESSORY_HEIGHT, type SymbolDockController } from '@/lib/use-symbol-dock'
 
 /**
  * 数学符号停靠层（D-351，思傅 2026-12-28 方案拍板）。
@@ -42,6 +42,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
     return (
       <>
       <View
+        className={DOCK_PANEL_LAYER_SELECTOR.slice(1)}
         style={{
           position: 'fixed',
           left: 0,
@@ -162,7 +163,7 @@ export default function SymbolDockLayer({ dock }: { dock: SymbolDockController }
         backgroundColor: '#ffffff',
         borderTop: '1px solid #e5e0d8',
       }}
-      className="flex flex-row items-center px-2 gap-2"
+      className={`${DOCK_ACCESSORY_BAR_SELECTOR.slice(1)} flex flex-row items-center px-2 gap-2`}
     >
       <View
         className="flex-1 h-9 rounded-xl flex flex-row items-center justify-center"
