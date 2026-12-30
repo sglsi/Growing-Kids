@@ -108,13 +108,19 @@ export const PANEL_STATE_SYNC_MS = 600
  */
 const PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]
 /**
- * D-365：切回系统键盘的多拍光标校正时刻（覆盖 120ms 延后回焦 + 250~350ms 键盘动画 + 部分安卓晚到键盘高/二次原生拽屏）。
- * 每拍**现读** activeMeasureSelectorRef.current（新挂载原生框的存活选择器），拿到真实矩形后越界才轻推、带内为 0；
- * 最多执行有限拍数，且有界总写入次数，绝不无限追滚。
+ * 🔴 D-370：切回系统键盘后的单次校正节拍（替代 D-365~D-366 的 5 拍强推）。
+ * - FIRST：等 120ms 回焦 + 键盘动画 + 原生聚焦自动回正落定后才开始量；
+ * - POLL：用量前只做无副作用的就绪复查（快照/键盘高/新框高度未就绪就过 80ms 再看）；
+ * - DEADLINE：超过 2.5s 仍未就绪或已写过 ⇒ 放弃，绝不补拍；
+ * - 单次写入 = 永不与原生/自己打架（旧多拍 force 写入是「切回后上下来回跳」的直接来源）。
  */
-export const KEYBOARD_CARET_CORRECT_BEATS_MS = [520, 780, 1040]
-/** 键盘校正最多允许的实际 scrollBy 次数（闭环复核：到位后 dy=0 不再写，再被平台拽走才补一次） */
-const KEYBOARD_CORRECT_MAX_WRITES = 3
+export const KEYBOARD_CARET_CORRECT_FIRST_MS = 420
+export const KEYBOARD_CARET_CORRECT_POLL_MS = 80
+export const KEYBOARD_CARET_CORRECT_DEADLINE_MS = 2500
+/** 原生框实测高度 < 面板框高 × 该比例 ⇒ 判为 autoHeight 尚未落定，只等不写 */
+export const SWITCH_NATIVE_MIN_HEIGHT_RATIO = 0.4
+/** 估算位移 |dy| > max(120, 原生框高 × 该比例) ⇒ 判为估算失真，宁可不滚也不猛跳 */
+export const SWITCH_MAX_CORRECT_PX_RATIO = 0.8
 /** D-368：键盘态固定工具栏与面板固定层的稳定 class 选择器（每页同时最多各有一个可见实例） */
 export const DOCK_ACCESSORY_BAR_SELECTOR = '.gk-dock-accessory-bar'
 export const DOCK_PANEL_LAYER_SELECTOR = '.gk-dock-panel-layer'
@@ -200,13 +206,18 @@ export interface UseSymbolDockOptions {
 
 /** 切回键盘后保留底部 overlay 的桥接窗口（等真实 keyboardHeight 接上再归零） */
 export const DOCK_TO_KEYBOARD_BRIDGE_MS = 450
+/**
+ * 🔴 D-370：桥接窗口到点时若键盘高仍未回报（focused 且 keyboardHeight==0），⛔ 不能清零底部占位
+ * （会让 bottomPadding 骤降几百 px、原生 scrollTop 被钳制 ⇒ 视口跳回文本框上方/最开头）。
+ * 每 OVERLAY_RELEASE_RETRY_MS 复查一次，最多 OVERLAY_RELEASE_MAX_RETRY 次后兜底归零。
+ */
+export const OVERLAY_RELEASE_RETRY_MS = 250
+export const OVERLAY_RELEASE_MAX_RETRY = 6
 
 /** D-366：切回键盘前「先异步实测偏移、后卸载面板」的兜底超时（ms），到点未回调也必须完成切换 */
 export const PRE_SWAP_CAPTURE_TIMEOUT_MS = 60
 /** D-366：面板侧多拍校正在 [180,360,600] 后追加尾拍（覆盖键盘收起动画 ~350ms 后的原生二次布局落定） */
 export const PANEL_CARET_CORRECT_EXTRA_DELAYS_MS = [880]
-/** D-366：键盘侧多拍校正在 [520,780,1040] 后追加尾拍（覆盖软键盘弹稳/平台二次拽屏晚至 ~1.6s） */
-export const KEYBOARD_CARET_CORRECT_EXTRA_BEATS_MS = [1320, 1640]
 /** D-366：面板侧单轮切换校正最多写入次数（防抖动/防与手指抢屏） */
 export const PANEL_CORRECT_MAX_WRITES = 3
 
@@ -526,71 +537,93 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [queryRects])
 
   /**
-   * D-365：切回系统键盘后多拍闭环校正（520/780/1040ms）。
-   * 两个真机根因一并修掉：
-   *  ① 旧实现把 const boxSel 在调度瞬间缓存——切回键盘后新挂载的 ui/Textarea 会生成全新随机 id
-   *     #gk-ta-box-NEW，旧缓存指向已卸载节点 ⇒ 640ms 后查询必空 ⇒ 键盘侧校正从来没真正执行过；
-   *     现在每一拍执行时才现读 activeMeasureSelectorRef.current（回焦后它已被 ui/Textarea 写为新实例选择器）。
-   *  ② 旧实现只有 640ms 一拍，平台在 700ms 后完成光标原生对齐/二次拽屏就再没人管；
-   *     现在最多三拍（且最多两次实际写入），每拍重量最新框位置，光标已在可见带内 dy=0 不再写。
+   * 🔴 D-370：切回系统键盘后**单次**光标归位（替代 D-365~D-366 的五拍强推）。
+   *
+   * 思傅 2026-12-30 对 `2026.12.30.9` 的复测：数学符号 →「⌨ 系统键盘」有时落在光标上方、
+   * 有时直接回到文本框最开头、中间还有一次屏幕不停上下来回跳直到手摸屏幕才停。
+   * 旧实现 520/780/1040/1320/1640ms 五拍、每拍 `scrollBy(dy, {force:true})`（最多 3 次写）：
+   *  - 矩形查询是异步的，上一拍刚下发的滚动还没落地，下一拍可能拿旧矩形再算一次 ⇒ 位移叠加/反向（来回跳）；
+   *  - 新挂载的 autoHeight 原生框高度没长开时 `scalePanelCaretOffset` 缩放比极小 ⇒ `caretY` 落到屏幕上沿
+   *    之外几百上千 px ⇒ `computeSwitchCaretDelta` 给出巨额负位移 ⇒ `scrollTo` 被钳到 0 = **直接回到最开头**；
+   *  - `userTouchedSince` 一命中剩余拍全 return ⇒ 正是「手摸屏幕后才停」。
+   *
+   * 现口径（只写一次、写完收工，绝不补拍）：
+   *  1. `KEYBOARD_CARET_CORRECT_FIRST_MS` 之后开始，只做**无副作用**的就绪复查（每 80ms，2.5s 封顶）：
+   *     快照 / 键盘高 / 新框实测高（须 ≥ 面板框高 × `SWITCH_NATIVE_MIN_HEIGHT_RATIO`）任一未就绪只等不写；
+   *  2. 就绪后只量一次 `box + bar`、按 D-369 等比换算算一次 `dy`；
+   *  3. 带内（dy=0）或 `|dy|` 超过合理性闸门（`SWITCH_MAX_CORRECT_PX_RATIO`）⇒ 一 px 不写直接收工；
+   *  4. 否则只 `scrollBy(dy, { force: true })` 一次并收工——原生若在此后自己做聚焦回正，那是最终位置，我们不再抢。
    */
   const scheduleKeyboardCaretCorrect = useCallback(() => {
     clearTimer(swapCorrectTimerRef)
     clearPreSwapCapture()
     const gen = ++swapCorrectGenRef.current
-    swapCorrectAtRef.current = Date.now()
-    const startAt = swapCorrectAtRef.current
-    // D-366：追加 1320/1640ms 尾拍（覆盖软键盘弹稳/平台二次拽屏晚至 ~1.6s）；快照暂缺/kbH 暂为 0 只跳本拍不断链
-    const beats = [...KEYBOARD_CARET_CORRECT_BEATS_MS, ...KEYBOARD_CARET_CORRECT_EXTRA_BEATS_MS]
+    const startAt = Date.now()
+    swapCorrectAtRef.current = startAt
     const stableSel = opts.stableBoxSelector
-    let writes = 0
-    function runBeat(index: number) {
-      if (index >= beats.length) {
-        swapCorrectTimerRef.current = null
-        return
-      }
-      const prevAt = index === 0 ? 0 : beats[index - 1]
+    let finished = false
+    const finish = () => {
+      finished = true
+      swapCorrectTimerRef.current = null
+    }
+    /**
+     * 一次「检查」：条件没就绪只重新排下一次检查（不滚动）；就绪后只量一次、最多写一次、写完收工。
+     * 首查等 FIRST_MS（120ms 回焦 + 键盘动画 + 原生聚焦回正落定），之后每 POLL_MS 复查。
+     */
+    const armNext = (delay: number) => {
+      if (finished) return
       swapCorrectTimerRef.current = setTimeout(() => {
         swapCorrectTimerRef.current = null
+        if (finished) return
         if (gen !== swapCorrectGenRef.current || openRef.current) return
-        if (Date.now() - startAt > SWAP_CORRECT_FRESH_MS) return
-        if (userTouchedSince(startAt)) return
+        if (Date.now() - startAt > KEYBOARD_CARET_CORRECT_DEADLINE_MS || userTouchedSince(startAt)) {
+          finish()
+          return
+        }
         const snap = swapCaretOffsetRef.current
-        if (!snap) { runBeat(index + 1); return }
+        if (!snap) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
         const kbH = kbRef.current.keyboardHeight > 0 ? kbRef.current.keyboardHeight : lastKbHRef.current
-        if (!(kbH > 0)) { runBeat(index + 1); return }
-        const boxSel = activeMeasureSelectorRef.current
-        const querySel = boxSel || stableSel
-        if (!querySel) { runBeat(index + 1); return }
+        if (!(kbH > 0)) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
+        const querySel = activeMeasureSelectorRef.current || stableSel
+        if (!querySel) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
         queryRects([querySel, DOCK_ACCESSORY_BAR_SELECTOR], ([box, barRect]) => {
+          if (finished) return
           if (gen !== swapCorrectGenRef.current || openRef.current) return
-          if (Date.now() - startAt > SWAP_CORRECT_FRESH_MS || userTouchedSince(startAt)) return
+          if (Date.now() - startAt > KEYBOARD_CARET_CORRECT_DEADLINE_MS || userTouchedSince(startAt)) {
+            finish()
+            return
+          }
           const top = box?.top
-          if (typeof top !== 'number' || !Number.isFinite(top)) { runBeat(index + 1); return }
-          const h = typeof box?.height === 'number' && box.height > 0 ? box.height : snap.offset + 24
-          /**
-           * D-369：⛔ 不再把面板内实测偏移直接平移到原生框（面板自绘行高 24px vs 原生 textarea 更紧，
-           * 2041 字实测高度 2376 vs 1720，差 +38% ⇒ 光标估计偏下数百 px ⇒ 校正滚过头）。
-           * 改为按两框整体高度等比换算（行数相同、仅行高不同时严格成立），纯函数见 `scalePanelCaretOffset`。
-           */
+          const rawH = typeof box?.height === 'number' && Number.isFinite(box.height) ? box.height : 0
+          const refH = typeof snap.boxHeight === 'number' && snap.boxHeight > 0 ? snap.boxHeight : 0
+          /** 新挂载原生框尚未挂上 / autoHeight 尚未长开 ⇒ 只等不写（偏小高度会把光标估到屏幕上沿之外） */
+          if (
+            typeof top !== 'number' ||
+            !Number.isFinite(top) ||
+            !(rawH > 24) ||
+            (refH > 0 && rawH < refH * SWITCH_NATIVE_MIN_HEIGHT_RATIO)
+          ) {
+            armNext(KEYBOARD_CARET_CORRECT_POLL_MS)
+            return
+          }
           const scaled = scalePanelCaretOffset({
             panelOffset: snap.offset,
             panelBoxHeight: snap.boxHeight,
-            nativeBoxHeight: h,
+            nativeBoxHeight: rawH,
           })
           const caretY = top + scaled
           const barTop = barRect?.top
           const dy = switchBandDelta(caretY, kbH + DOCK_ACCESSORY_HEIGHT, barTop)
-          if (dy !== 0 && writes < KEYBOARD_CORRECT_MAX_WRITES) {
-            kbRef.current.scrollBy(dy, { force: true })
-            writes += 1
+          if (dy === 0 || Math.abs(dy) > Math.max(120, rawH * SWITCH_MAX_CORRECT_PX_RATIO)) {
+            finish()
+            return
           }
-          // D-368：跑完全部拍点做闭环复核（dy=0 不写），不再用满次数就提前断链漏掉更晚的原生二次拽屏
-          runBeat(index + 1)
+          kbRef.current.scrollBy(dy, { force: true })
+          finish()
         })
-      }, beats[index] - prevAt)
+      }, delay)
     }
-    runBeat(0)
+    armNext(KEYBOARD_CARET_CORRECT_FIRST_MS)
   }, [switchBandDelta, queryRects, userTouchedSince, opts.stableBoxSelector])
 
   /** D-358：更新面板快照并只通知面板订阅者（整页 React 树不参与） */
@@ -869,10 +902,30 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       kbRef.current.reportBottomOverlay(panelHeightRef.current)
       programmaticGuardUntilRef.current = Date.now() + PROGRAMMATIC_GUARD_MS
       blurEchoGraceUntilRef.current = Date.now() + BLUR_ECHO_GRACE_MS
-      overlayTimerRef.current = setTimeout(() => {
-        overlayTimerRef.current = null
-        if (!openRef.current) kbRef.current.reportBottomOverlay(0)
-      }, DOCK_TO_KEYBOARD_BRIDGE_MS)
+      /**
+       * 🔴 D-370：占位清零必须等「键盘高已接上」——清零时若 keyboardHeight 还是 0，
+       * bottomPadding 会从 max(basePadding+panelH, winH) 骤降回 basePadding，内容高度瞬间少掉近一屏
+       * ⇒ 原生 scrollTop 被钳制 ⇒ 视口突然上跳/回到文本框最开头（思傅复测 `2026.12.30.9` 的症状之一）。
+       * 键盘高已知 >0 或已失焦才归零；否则每 OVERLAY_RELEASE_RETRY_MS 复查，最多 OVERLAY_RELEASE_MAX_RETRY 次后兜底。
+       */
+      let releaseAttempt = 0
+      const releaseOverlay = () => {
+        overlayTimerRef.current = setTimeout(() => {
+          overlayTimerRef.current = null
+          if (openRef.current) return
+          if (kbRef.current.keyboardHeight > 0 || !focusedRef.current) {
+            kbRef.current.reportBottomOverlay(0)
+            return
+          }
+          releaseAttempt += 1
+          if (releaseAttempt <= OVERLAY_RELEASE_MAX_RETRY) {
+            releaseOverlay()
+            return
+          }
+          kbRef.current.reportBottomOverlay(0)
+        }, releaseAttempt === 0 ? DOCK_TO_KEYBOARD_BRIDGE_MS : OVERLAY_RELEASE_RETRY_MS)
+      }
+      releaseOverlay()
       /**
        * D-359：先关面板让页面把原生 <Textarea> 重新挂载，下一拍再回焦（与 cursor 同批 focus:true）。
        * 窗口内若又切回面板 / 点了「收起」/ 别的输入框拿到焦点，定时器会被清掉，绝不迟到抢焦点。
@@ -1051,7 +1104,11 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     blurHideTimerRef.current = setTimeout(() => {
       blurHideTimerRef.current = null
       setAccessoryHold(false)
-      if (!focusedRef.current) setFocused(false)
+      if (!focusedRef.current) {
+        setFocused(false)
+        // D-370：真正失焦（用户收起键盘/完成）时把切换期残留的底部占位归零，避免页面底部永久多一屏空白
+        if (!openRef.current) kbRef.current.reportBottomOverlay(0)
+      }
     }, ACCESSORY_BLUR_HOLD_MS)
     kbRef.current.cancelReveal?.()
     clearCenterTimer()

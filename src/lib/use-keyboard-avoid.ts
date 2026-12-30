@@ -6,26 +6,22 @@ import { computeRevealScroll } from './scroll-reveal'
 const WAIT_KEYBOARD_MS = 320
 
 /**
- * 🔴 D-362（2026-12-30）：受控 `scrollTop` 状态与真实滚动位置同步（D-289 同源根因，换到本 hook）。
+ * 🔴 D-370（2026-12-31）：受控 `scrollTop` 是**纯程序指令通道**——`onScroll` 只写 ref，**不写任何 state**。
  *
- * D-289（首页删除保持滚动位置）已实证：受控 `ScrollView` 的 `scrollTop` state 若长期停在旧值（初值 0），
- * Taro 在**子节点变化**（面板开合替换输入框、弹层开关、删除列表项）时会重新下发旧的 `scroll-top` ⇒
- * 原生位置被打回旧值（首页是删除后跳顶，本页是 iOS 打开数学符号面板跳回最顶端）。
+ * 历史（D-362/D-369）曾让 `onScroll` 把真实位置防抖/当场回写 `scrollTop` state，理由有二：
+ *  1. 怕 Taro 在子节点变化时重放旧 `scroll-top`（D-289 类比）；
+ *  2. D-369 认为无触点平台自动滚（安卓回车/删除的光标避让）在 80ms 窗口里会被旧 `scroll-top` 拽回。
+ * 模拟器实测（`d370-probe4`，包一层 `page.setData` 记录）证明：Taro 4.1.9 只按**变化路径**下发
+ * （payload 键如 `root.cn.[0].cn.[0].st` / `root.cn.[1]`，普通 setState 不含 `scroll-top` 路径），
+ * `scroll-top` 只在命令值（本 hook 的 `scrollTop` state）变化时才会下发。也就是说旧假设不成立，
+ * 而回写反而把每一次平台自动滚都变成一条条 `scroll-top` 指令：指令值来自**滞后 1~2 帧**的 onScroll，
+ * 与原生/平台的滚动互相拉扯（思傅 2026-12-30 复测 `2026.12.30.9`：回车跳依旧、切回系统键盘时
+ * 「屏幕不停上下来回跳，直到手摸屏幕才停」）。D-369 改成「当场回写」后只是把滞后指令发得更密。
  *
- * D-354 为治「手指滑动被拉锯」把 `onScroll` 改成只写 ref、不回写 state；治拉锯没错，但不能让 state 永远陈旧。
- * 这里按 D-289 的已验证做法：`onScroll` 仍只写 ref（手指滑动全程 0 次 setState、0 次下发），
- * 只在**滚动停顿 `SCROLL_STATE_SYNC_MS` 后**把真实位置防抖回写 state（差 <0.5px 不 setState），
- * 程序滚动窗口内跳过并顺延。这样任何重渲染/子树替换重下发的都是「当前真实位置」，不会把页面拽回旧值。
- *
- * D-369 修订（2026-12-31）：防抖回写只保留给**有真实触点的用户滑动**；**无触点的平台自动滚**
- * （安卓回车/删除后原生光标避让）**当场**回写（见 `onScroll`）。80ms 滞后窗口里 Taro 重放
- * 旧 `scroll-top` 会把刚滚出的那一行拽回、且拽回事件又把定时器重置成旧值 ⇒ 永久偏差一行。
- * ⛔ 因此 D-361 的 `holdScroll`（轮询 + 双帧写回）已整体删除，不许请回。
+ * 现在：`onScroll` 只更新位置/触摸归因 ref（供 `reveal`/`scrollBy`/`getScrollTop` 算增量与让路），
+ * 全程 0 次 setState、0 条 `scroll-top` 下发；`scrollTo`/`scrollBy`/`reveal` 仍是唯一写 state 的入口
+ * （同值微推 `SCROLL_COMMAND_NUDGE_MS` 保留）。⛔ 不许再把 onScroll 接回 state / 定时回写。
  */
-export const SCROLL_STATE_SYNC_MS = 80
-/** 判定「状态与真实位置已一致」的容差 px（与 D-289 同口径） */
-export const SCROLL_STATE_SYNC_EPS = 0.5
-/** D-365：距上一次 `onScroll` 超过该间隔视为新一轮滚动爆发（回车前静止锚点采样口径） */
 export const SCROLL_BURST_GAP_MS = 120
 /** D-365：同值 `scrollTo` 两步微推间隔（ms），保证两帧 `scroll-top` 数据层值不同 */
 export const SCROLL_COMMAND_NUDGE_MS = 36
@@ -71,9 +67,9 @@ export const SCROLL_COMMAND_NUDGE_MS = 36
  */
 
 export interface KeyboardAvoid {
-  /** 交给 ScrollView 的受控滚动位置 */
+  /** 交给 ScrollView 的受控滚动位置（D-370：纯程序指令通道，只由 scrollTo/scrollBy/reveal 修改，onScroll 不写） */
   scrollTop: number
-  /** 交给 ScrollView 的 onScroll（用来记住用户当前滚到哪，增量才好算） */
+  /** 交给 ScrollView 的 onScroll（D-370：只更新内部 ref——真实位置/触摸归因，0 次 setState、0 条 scroll-top 指令） */
   onScroll: (e: { detail?: { scrollTop?: number } }) => void
   /** 内容区底部留白：键盘高度 + 安全余量。没它 scroll-view 滚不到那么深 */
   bottomPadding: number
@@ -131,7 +127,7 @@ export interface KeyboardAvoid {
   getScrollTop: () => number
   /**
    * D-365：原生 `onScroll` 最近一次回报的真实位置（不含 `scrollTo` 乐观写入的目标值）。
-   * 回车守卫闭环校验必须读它——否则平台吞掉一次 setData 时读数仍等于目标值，后续拍点全部误判「已恢复」。
+   * D-370 之后它是位置侧唯一可信读数（state 只是命令目标，不再跟随实际滚动）。
    */
   getNativeScrollTop: () => number
   /**
@@ -228,8 +224,6 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    * 「窗口是不是已经被键盘吃了」——比猜平台行为可靠。
    */
   const baseWinRef = useRef(0)
-  /** D-362：滚动停顿后把真实位置回写 state 的防抖定时器（D-289 同款） */
-  const scrollSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-365：原生 `onScroll` 回报的真实位置（不被 `scrollTo` 乐观目标污染） */
   const nativeTopRef = useRef(0)
   /** D-365：最近一次 `onScroll` 时刻与「上一段滚动爆发结束时的原生位置」（段首锚点） */
@@ -269,10 +263,6 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
         clearTimeout(revealTimerRef.current)
         revealTimerRef.current = null
       }
-      if (scrollSyncTimerRef.current) {
-        clearTimeout(scrollSyncTimerRef.current)
-        scrollSyncTimerRef.current = null
-      }
       if (scrollNudgeTimerRef.current) {
         clearTimeout(scrollNudgeTimerRef.current)
         scrollNudgeTimerRef.current = null
@@ -294,18 +284,6 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     setKeyboardHeight((prev) => (prev === v ? prev : v))
   }, [])
 
-  /** D-362：把真实滚动位置回写 state（只在滚动停顿后执行；程序滚动窗口内顺延） */
-  const syncScrollState = useCallback(() => {
-    scrollSyncTimerRef.current = null
-    const remain = programmaticScrollUntilRef.current - Date.now()
-    if (remain > 0) {
-      scrollSyncTimerRef.current = setTimeout(syncScrollState, remain + 20)
-      return
-    }
-    const actual = scrollTopRef.current
-    setScrollTop((prev) => (Math.abs(prev - actual) < SCROLL_STATE_SYNC_EPS ? prev : actual))
-  }, [])
-
   const onScroll = useCallback((e: { detail?: { scrollTop?: number } }) => {
     const top = e?.detail?.scrollTop || 0
     const now = Date.now()
@@ -318,9 +296,8 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     scrollTopRef.current = top
     /**
      * D-363：「用户滚动」必须有真实手指触点为依据（或紧跟在同一次用户滚动的惯性延续里）。
-     * 旧口径把程序窗口外的所有 `onScroll` 都记成用户滚动 ⇒ 安卓换行时容器被平台自己滚了一下，
-     * 接下来 400ms 内我们的校正滚动（`scrollBy` / `reveal`）全被「不跟手指抢」规则挡掉
-     * ⇒ 思傅反馈的「文本框下部回车跳到框上部」修不回来。
+     * 没有真实触点时 `onScroll` 不再被当成用户滚动 ⇒ 安卓换行/键盘收放/聚焦回正引起的平台自动滚动，
+     * 不会再把我们随后 400ms 内的校正 `scrollBy` 屏蔽掉（只影响「不跟手指抢」这一个判断）。
      */
     const inUserEpisode = now - lastUserScrollAtRef.current < USER_SCROLL_EPISODE_MS
     const touchedRecently = now - lastUserTouchAtRef.current < USER_TOUCH_ATTR_WINDOW_MS
@@ -328,24 +305,12 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     if (now >= programmaticScrollUntilRef.current && isUserScroll) {
       lastUserScrollAtRef.current = now
     }
-    if (scrollSyncTimerRef.current) clearTimeout(scrollSyncTimerRef.current)
-    if (isUserScroll) {
-      // D-362/D-354：手指滑动不逐帧 setState（防拉锯），停顿 SCROLL_STATE_SYNC_MS 后再回写真实位置
-      scrollSyncTimerRef.current = setTimeout(syncScrollState, SCROLL_STATE_SYNC_MS)
-      return
-    }
     /**
-     * 🔴 D-369（思傅 2026-12-30 复测「文本框下部回车/删除跳到光标向上一点」）：
-     * **无真实触点的滚动＝平台/原生自己的自动滚**（安卓回车/删除后原生 `textarea` 做光标避让），
-     * 这一路 ⛔ 不能再等 80ms。旧口径要等 80ms 才把真实位置写回受控 `scrollTop`，而这段窗口里
-     * 受控值还是滚动前的旧位置 S：紧接着的 `bindinput → setState → Taro setData` 会把
-     * ScrollView 节点整棵重发（子节点内嵌，`scroll-top` 旧值 S 一并带上）⇒ 原生刚被平台滚出的
-     * 一行 Δ 被拽回 S；拽回又触发 `onScroll(S)` 把定时器重置成写 S ⇒ 状态与视口一起**永久停在 S**。
-     * 上部/中部原生不需要滚（不触发 onScroll）所以不跳、删除同样触发所以同样跳。
-     * 这里对平台自动滚「当场」把真实位置同步回受控值，重放的就是当前位置本身（同值无效果）。
+     * 🔴 D-370：⛔ 这里到此为止——不写 state、不挂定时器、不发任何 `scroll-top` 指令。
+     * 受控 `scrollTop` 只由程序滚动（`scrollTo`/`scrollBy`/`reveal`）写；平台自己滚多少，
+     * ref 记下来给增量计算用就够了（详见文件头 D-370 说明）。
      */
-    syncScrollState()
-  }, [syncScrollState])
+  }, [])
 
   /** D-363：手指按在滚动容器上（touchstart / touchmove 都报，重复报无害） */
   const markUserTouch = useCallback(() => {
@@ -484,10 +449,6 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    */
   const scrollTo = useCallback((top: number) => {
     const next = Math.max(0, top)
-    if (scrollSyncTimerRef.current) {
-      clearTimeout(scrollSyncTimerRef.current)
-      scrollSyncTimerRef.current = null
-    }
     if (scrollNudgeTimerRef.current) {
       clearTimeout(scrollNudgeTimerRef.current)
       scrollNudgeTimerRef.current = null
