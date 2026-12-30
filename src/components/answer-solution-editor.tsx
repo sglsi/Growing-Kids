@@ -130,6 +130,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
             blurEdge={blurEdge}
             nudgeSel={nudgeSel}
             showConfirmBar={symbolDock ? symbolDock.textareaBridge.showConfirmBar : true}
+            cursorSpacing={symbolDock?.keyboardCursorSpacing}
             revealBox={revealBox && symbolDock ? { ...revealBox, reveal: symbolDock.revealBoxReveal } : revealBox}
             onClick={(e) => symbolDock?.textareaBridge.onDockTap(e)}
             onTouchEnd={(e) => symbolDock?.textareaBridge.onDockTouchEnd(e)}

@@ -595,91 +595,61 @@ function setupEnterReady(w, targetTop = 420) {
   w.state.scrollByCalls.length = 0
 }
 
-m.test('C1 平台在 bindinput 前拽脏视口 + 吞掉第一次 scrollTo：守卫用段首 420 为锚，凭 getNativeScrollTop 在第二拍重发并归位', (c) => {
-  const w = createKbWorld()
-  try {
-    setupEnterReady(w, 420)
-    // 平台在 bindinput 前连发拽屏 420 → 380 → 290 → 170
-    w.platformScroll(380)
-    w.advance(20)
-    w.platformScroll(290)
-    w.advance(20)
-    w.platformScroll(170)
-    w.advance(10)
-
-    const txt = w.state.text
-    const mid = 6
-    const next = txt.slice(0, mid) + '\n' + txt.slice(mid)
-    w.state.text = next
-    // 第一次守卫 scrollTo 让原生吞掉（不回声），第二次起正常执行
-    w.state.ignoreScrollToCount = 1
-    w.get().q.textareaBridge.onDockInput(mid + 1, next)
-
-    w.advance(130) // 第一拍 120ms 已跑
-    c.eq(w.state.scrollToCalls.length, 1, '第一拍 120ms 发出 1 次恢复 scrollTo（尽管平台抢在 input 前已拽屏）')
-    c.eq(w.state.scrollToCalls[0], 420, `恢复目标为段首锚点 420（⛔ 不是被拽脏的 170），实际=${w.state.scrollToCalls[0]}`)
-    c.eq(w.get().kb.getNativeScrollTop(), 170, '第一次 scrollTo 被平台吞掉 ⇒ 原生实际位置仍在 170（乐观值已是 420，形成对照）')
-
-    w.advance(90) // 到 220ms，第二拍 260ms 未到
-    c.eq(w.state.scrollToCalls.length, 1, '拍间不密集轮询（220ms 时仍只有 1 次写入）')
-    w.advance(60) // 到 280ms，第二拍 260ms 已跑
-    c.eq(w.state.scrollToCalls.length, 2, '第二拍读 getNativeScrollTop 发现原生没动 ⇒ 闭环重发 scrollTo（旧实现读乐观值直接漏掉）')
-    c.eq(w.state.scrollToCalls[1], 420, '重发目标仍是 420')
-
-    w.advance(40) // 24ms 回声到达
-    c.eq(w.get().kb.getNativeScrollTop(), 420, '重发生效后原生位置真正回到 420')
-    w.advance(1000) // 跑完 420/620/840ms 剩余拍
-    c.eq(w.state.scrollToCalls.length, 2, '到位后后续拍实测偏离=0 ⇒ 全程共 2 次写入，不拉锯')
-    c.eq(w.state.scrollByCalls.length, 0, '回车守卫全程 0 次 scrollBy 盒底轻推')
-  } finally {
-    w.cleanup()
+m.test('C1 D-367 回车确定性：无论平台在 input 前后如何拽屏（偏移 30px/250px），JS 全程 0 次反向 scrollTo 拉回', (c) => {
+  for (const delta of [-30, -250, 180]) {
+    const w = createKbWorld()
+    try {
+      setupEnterReady(w, 420)
+      const txt = w.state.text
+      const mid = 6
+      const next = txt.slice(0, mid) + '\n' + txt.slice(mid)
+      // 平台抢在 bindinput 前先滚一半，随后 input 到达，再继续滚到目标
+      w.platformScroll(420 - 20)
+      w.state.text = next
+      w.get().q.textareaBridge.onDockInput(mid + 1, next)
+      w.advance(35)
+      w.platformScroll(420 + delta)
+      w.advance(1500)
+      c.eq(w.state.scrollToCalls.length, 0, 'delta=' + delta + '：回车链路 0 次 scrollTo（不拉回旧位置）')
+      c.eq(w.state.scrollByCalls.length, 0, 'delta=' + delta + '：回车链路 0 次 scrollBy')
+      c.eq(w.get().kb.getNativeScrollTop(), 420 + delta, 'delta=' + delta + '：视口停在原生放置的位置，无二次跳动')
+    } finally {
+      w.cleanup()
+    }
   }
 })
 
-m.test('C2 安卓晚至 700ms 的二次拽屏也被第 5 拍（840ms）接住；正常路径 5 拍 0 写入', (c) => {
+m.test('C2 晚至 700ms 的平台二次滚动同样 0 回拽（旧守卫 840ms 末拍会把位置拉飞），且不留残留定时器', (c) => {
   const w = createKbWorld()
   try {
     setupEnterReady(w, 400)
-    const txt = w.state.text
-    w.state.text = txt + '\n'
+    w.state.text = w.state.text + '\n'
     w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
-
-    w.advance(660) // 越过 120/260/420/620 四拍，平台一直没动
-    c.eq(w.state.scrollToCalls.length, 0, '前四拍平台未拽屏 ⇒ 0 次 scrollTo（带内不白写）')
-    // 平台在 700ms 才发起二次原生对齐，把视口拽向框顶（减小 scrollTop）
+    w.advance(660)
     w.platformScroll(400 - 240)
-    w.advance(150) // 到 810ms（840ms 拍还差 30ms）
-    c.eq(w.state.scrollToCalls.length, 0, '810ms 时第 5 拍尚未到，不提前乱写')
-    w.advance(50) // 到 860ms，第 5 拍 840ms 已触发（24ms 回声在 864ms，再补 10ms）
-    w.advance(20)
-    c.eq(w.state.scrollToCalls.length, 1, '晚到 700ms 的拽屏被 840ms 第 5 拍捕获并拉回（旧三拍止于 560ms 必漏）')
-    c.eq(w.state.scrollToCalls[0], 400, '恢复目标 = 回车前 baseTop 400')
-    c.eq(w.get().kb.getNativeScrollTop(), 400, '恢复后原生位置回到 400')
+    w.advance(1200)
+    c.eq(w.state.scrollToCalls.length, 0, '晚至 700ms 的滚动后跑满 1800ms 仍 0 次 scrollTo')
+    c.eq(w.get().kb.getNativeScrollTop(), 160, '原生位置保持 160 不被拉回 400')
+    w.get().q.textareaBridge.onDockBlur()
+    w.advance(1500)
+    c.eq(w.state.scrollToCalls.length, 0, '失焦后依旧 0 迟到写入（无悬挂守卫定时器）')
   } finally {
     w.cleanup()
   }
 })
 
-m.test('C3 守卫让位红线不破：手指滑动、键盘收起、失焦均立即放弃后续拉回', (c) => {
+m.test('C3 回车拆除回拽不伤打字防遮挡：回车后紧接着末尾普通输入越界仍按原口径轻推；手指滑屏不受扰', (c) => {
   const w = createKbWorld()
   try {
     setupEnterReady(w, 420)
-    const txt = w.state.text
-    w.state.text = txt + '\n'
+    // 把外框底放到键盘上方安全线之外（模拟末尾打字越界场景）
+    w.state.resolveRect = () => ({ top: 60 - w.state.rectShiftY, bottom: 500 - w.state.rectShiftY, height: 440, width: 320 })
+    const t1 = w.state.text
+    w.state.text = t1 + 'x'
     w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
-    w.advance(40)
-    w.fingerScroll(200) // 用户手指接管滚动
-    w.advance(1200)
-    c.eq(w.state.scrollToCalls.length, 0, '回车后手指滑屏 ⇒ 守卫 0 次拉回，不与用户抢')
-
-    // 失焦让位
-    setupEnterReady(w, 420)
-    w.state.text += '\n'
-    w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
-    w.get().q.textareaBridge.onDockBlur()
-    w.platformScroll(120)
-    w.advance(1200)
-    c.eq(w.state.scrollToCalls.length, 0, '回车后失焦 ⇒ 守卫立即撤销，0 次迟到拉回')
+    w.advance(60)
+    c.ok(w.state.scrollByCalls.length >= 1, '末尾普通打字越界时打字探针仍然工作（scrollBy 被调用）')
+    c.eq(w.state.scrollToCalls.length, 0, '打字探针走 scrollBy，不走回拽 scrollTo')
   } finally {
     w.cleanup()
   }
@@ -836,17 +806,10 @@ m.test('E1 切换校正与回车守卫源码锁：每拍现读 activeMeasureSele
   c.ok(capBody.includes('panelBoxSelectorRef.current || activeMeasureSelectorRef.current'), '偏移快照优先用面板根壳 panelBoxSelectorRef（面板态必挂载）')
   c.ok(!capBody.includes('swapCaretOffsetRef.current = null'), '偏移实测偶发失败时保留既有快照，不清成 null')
 
-  const enterConst = /ENTER_GUARD_BEATS_MS = \[([\d,\s]+)\]/.exec(dock)
-  c.ok(!!enterConst, 'ENTER_GUARD_BEATS_MS 数组常量存在')
-  const lastBeat = Math.max(...enterConst[1].split(',').map(Number))
-  c.ok(lastBeat >= 800, `回车守卫末拍覆盖晚至 ${lastBeat}ms 的平台拽屏（≥800ms）`)
-  const iGuard = dock.indexOf('const scheduleEnterGuard = useCallback')
-  const guardBody = dock.slice(iGuard, dock.indexOf('const onDockInputImpl'))
-  c.ok(guardBody.includes('getPreBurstScrollTop?.()') && guardBody.includes('getNativeScrollTop?.()'), '回车守卫使用 getPreBurstScrollTop 锚点与 getNativeScrollTop 闭环读数')
-  c.ok(!guardBody.includes('queryRects') && !guardBody.includes('createSelectorQuery') && !guardBody.includes('scrollBy(') && !guardBody.includes('estimateCaretLine'),
-    '回车守卫零选择器查询、零 scrollBy 盒底轻推、零行估算')
+  const dockBare = bare('src/lib/use-symbol-dock.ts')
+  c.ok(!dockBare.includes('scheduleEnterGuard') && !dockBare.includes('ENTER_GUARD_BEATS_MS') && !dockBare.includes('computeEnterRestoreTop'), 'D-367：useSymbolDock 代码已彻底移除回车回拽守卫')
+  c.ok(dockBare.includes('keyboardCursorSpacing: computeKeyboardCursorSpacing()'), 'controller 暴露 keyboardCursorSpacing 供页面 Textarea 对齐原生安全线')
 })
-
 m.test('E2 四处页面全部接上 boxSelectorRef，组件根壳 id 稳定，M18/零定时器/无临时探针红线保持', (c) => {
   c.eq((read('src/pages/detail/index.tsx').match(/boxSelectorRef=\{qSymbolDock\.panelBoxSelectorRef\}/g) || []).length, 2, '详情页题干两处接上 qSymbolDock.panelBoxSelectorRef')
   c.ok(/boxSelectorRef=\{symbolDock\.panelBoxSelectorRef\}/.test(read('src/components/answer-solution-editor.tsx')), '答案解析编辑器接上 panelBoxSelectorRef')

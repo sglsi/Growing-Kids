@@ -878,6 +878,7 @@ export default function MemoryEditPage() {
             focus={contentCaret.focus}
             blurEdge={contentCaret.blurEdge} nudgeSel={contentCaret.nudgeSel}
             showConfirmBar={contentSymbolDock.textareaBridge.showConfirmBar}
+            cursorSpacing={contentSymbolDock.keyboardCursorSpacing}
             revealBox={{ selector: '#memory-content-box', reveal: contentSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
             onClick={(e) => contentSymbolDock.textareaBridge.onDockTap(e)}
             onTouchEnd={(e) => contentSymbolDock.textareaBridge.onDockTouchEnd(e)}

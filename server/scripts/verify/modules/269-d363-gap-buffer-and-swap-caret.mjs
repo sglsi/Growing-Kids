@@ -683,7 +683,7 @@ m.test('D6 关闭面板 / 结束编辑即撤销待执行的校正（旧定时器
  * E 组：打字防遮挡第二拍（症状 C 的正向锁）
  * ======================================================================================== */
 
-m.test('E1 D-364 回车视口锚点守卫：不按盒底推；平台把视口拽向框顶 ⇒ 拉回回车前真实滚动位；手指碰后让位；有界三拍不无限追滚', (c) => {
+m.test('E1 D-367 回车单一所有者：不按盒底推、不事后拉回 baseTop（平台滚到何处 JS 都不反向回拽）；手指滑屏同样 0 写入', (c) => {
   const w = createWorld({ [BOX]: { top: 120, bottom: 700, height: 580, width: 320 } })
   try {
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
@@ -704,7 +704,7 @@ m.test('E1 D-364 回车视口锚点守卫：不按盒底推；平台把视口拽
     c.eq(w.state().scrollByCalls.length, 0, 'D-364：末尾回车不再按外框盒底发 scrollBy（外框含内边距/提示行）')
     c.eq(w.state().scrollToCalls.length, 0, '平台未把视口挪走（偏离 <48px）⇒ 一 px 不写')
 
-    // ② 中段回车 + 平台 40ms 后把视口拽向框顶（scrollTop 减少 260px ⇒ 内容下移、光标被甩到键盘下）⇒ 拉回 baseTop
+    // ② D-367：中段回车后平台原生自动滚屏（无论 20px 还是 260px 大位移），JS 零反向拉回、零盒底轻推
     w.get().kb.scrollTo(420)
     w.platformScroll(420)
     w.advance(400)
@@ -714,29 +714,37 @@ m.test('E1 D-364 回车视口锚点守卫：不按盒底推；平台把视口拽
     const src1 = w.state().text
     const midPos = 6
     const midEnter = src1.slice(0, midPos) + '\n' + src1.slice(midPos)
-    w.state().text = midEnter
-    w.get().q.textareaBridge.onDockInput(midPos + 1, midEnter) // cursor 谎报末尾也不影响回车守卫
+    w.state.text = midEnter
+    w.get().q.textareaBridge.onDockInput(midPos + 1, midEnter)
     w.advance(40)
-    w.platformScroll(baseTop - 260) // 平台对齐框顶的跳变（无触点）
-    w.advance(100) // 越过 120ms 第一拍
-    c.eq(w.top(), baseTop, '第一拍把平台拽走的视口拉回回车前真实位置 baseTop')
-    c.eq(w.state().scrollToCalls[0], baseTop, '恢复目标恰为回车前 baseTop（不是框底/估算行位置）')
-    c.eq(w.state().scrollByCalls.length, 0, '回车守卫全程不走 scrollBy 盒底轻推')
-    w.advance(600)
-    c.eq(w.top(), baseTop, '后续拍位置已回到基准 ⇒ 不再重复写')
-    c.eq(w.state().scrollToCalls.length, 1, '恢复后三拍内只写一次（无轮询拉锯）')
+    w.platformScroll(baseTop - 260) // 平台自动滚到它的 cursorSpacing 安全位置
+    w.advance(1200) // 覆盖旧守卫全部拍点（120~840ms）与更晚窗口
+    c.eq(w.top(), baseTop - 260, '平台放到安全位置后保持在那里，JS 不再拉回 baseTop（消除先跳再拉回双跳）')
+    c.eq(w.state().scrollToCalls.length, 0, '回车链路全程 0 次 scrollTo 回拽')
+    c.eq(w.state().scrollByCalls.length, 0, '回车链路全程 0 次 scrollBy 盒底强推')
 
-    // ③ 回车后用户手指碰滚动容器 ⇒ 守卫让位给手指，不拉回
+    // ③ 平台只微动 20px（旧守卫 <48px 死区不拉）与大拽（旧守卫拉回）在新契约下行为一致：一律 0 写入
+    w.resetCalls()
+    const src2 = w.state().text
+    w.state.text = src2 + '\n'
+    w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
+    w.advance(20)
+    w.platformScroll(baseTop - 240) // 模拟原生托底到安全位
+    w.advance(1000)
+    c.eq(w.top(), baseTop - 240, '小幅原生贴合位置同样不被 JS 改动（与偏移大小无关，行为确定）')
+    c.eq(w.state().scrollToCalls.length, 0, '小偏移场景同样 0 次 scrollTo')
+
+    // ④ 回车后用户手指滑屏：JS 零程序写入
     w.resetCalls()
     const t2 = w.state().text
     const withNl3 = t2 + '\n'
-    w.state().text = withNl3
+    w.state.text = withNl3
     w.get().q.textareaBridge.onDockInput(withNl3.length, withNl3)
     w.advance(50)
-    w.fingerScroll(260) // 有触点的滚动：touchAt > touchAt0
+    w.fingerScroll(260)
     w.advance(900)
-    c.eq(w.top(), 260, '回车后用户手指滑屏 ⇒ 守卫让位、不把手势拽回去')
-    c.eq(w.state().scrollToCalls.length, 0, '手指接管后 0 次程序拉回')
+    c.eq(w.top(), 260, '回车后用户手指滑屏 ⇒ 位置保持 260')
+    c.eq(w.state().scrollToCalls.length, 0, '手指接管后 0 次程序滚动')
   } finally {
     w.cleanup()
   }

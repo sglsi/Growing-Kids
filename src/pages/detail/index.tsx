@@ -1160,6 +1160,7 @@ export default function DetailPage() {
                     focus={qCaret.focus}
                     blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
                     showConfirmBar={qSymbolDock.textareaBridge.showConfirmBar}
+                    cursorSpacing={qSymbolDock.keyboardCursorSpacing}
                     // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
                     revealBox={{ selector: '#question-box', reveal: qSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                     onClick={(e) => qSymbolDock.textareaBridge.onDockTap(e)}
@@ -1531,6 +1532,7 @@ export default function DetailPage() {
                   focus={qCaret.focus}
                   blurEdge={qCaret.blurEdge} nudgeSel={qCaret.nudgeSel}
                   showConfirmBar={qSymbolDock.textareaBridge.showConfirmBar}
+                  cursorSpacing={qSymbolDock.keyboardCursorSpacing}
                     // 键盘避让 + iOS 光标摆位（D-213）：由 Textarea 统一调，带「光标行」比例
                   revealBox={{ selector: '#question-box', reveal: qSymbolDock.revealBoxReveal, reportKeyboardHeight: kb.reportKeyboardHeight }}
                   onClick={(e) => qSymbolDock.textareaBridge.onDockTap(e)}

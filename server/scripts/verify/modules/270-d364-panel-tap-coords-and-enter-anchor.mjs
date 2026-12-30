@@ -14,7 +14,7 @@
 // 症状 B（安卓下部回车后页面跳到文本框上部其他位置）：
 //   微信换行时容器自己把视口拽向文本框顶（减小 scrollTop、内容下移），旧 probe 只按外框盒底
 //   轻推且 `dy===0` 提前 return（连第二拍都不排）⇒ 跳走无人管。中段回车更是直接 return。
-//   修法：回车（含粘贴/替换文本里含 \n 或 \r）走**视口锚点守卫**（`scheduleEnterGuard`）：
+//   D-367 演进：原视口锚点守卫（事后拉回 baseTop）真机验证会制造「先跳再拉回」双跳，已由 cursorSpacing 对齐原生替代：
 //     记下回车前真实滚动位 baseTop，在 120/320/560ms 三拍里仅当 |cur-baseTop|>=48px 且无手指触点、
 //     键盘仍在、未失焦、不在程序护栏内时才 `kb.scrollTo(baseTop)` 拉回；不做行号/字宽估算、
 //     零选择器查询、不碰 `scrollBy` 盒底轻推，非回车输入保持 D-360/D-363 原口径。
@@ -427,16 +427,21 @@ m.test('B3 滑动超阈值不挪光标；<Text> 零事件；元素身份缓存�
  * C 组：computeEnterRestoreTop 真值表 + 安卓回车守卫边界（真跑 hook）
  * ======================================================================================== */
 
-m.test('C1 computeEnterRestoreTop 真值表：偏移 <48px 不动、>=48px（含反向）回 baseTop、非有限值不写、下限为 0', (c) => {
+m.test('C1 D-367 computeKeyboardCursorSpacing 真值表：严格高于固定栏 46 + 旧原生 24 = 70px，且 scroll-reveal 已移除回拽公式', (c) => {
   const sr = loadTs(read('src/lib/scroll-reveal.ts'), {})
-  c.eq(sr.ENTER_JUMP_RESTORE_MIN_PX, 48, '回车跳变阈值 48px（约 2 行，行内 1 行自适应不误判）')
-  c.eq(sr.computeEnterRestoreTop(420, 420), null, '位置没动 ⇒ 不写')
-  c.eq(sr.computeEnterRestoreTop(396, 420), null, '上移 24px（一行内）⇒ 不写')
-  c.eq(sr.computeEnterRestoreTop(444, 420), null, '下移 24px ⇒ 不写')
-  c.eq(sr.computeEnterRestoreTop(160, 420), 420, '被平台往上拽走 260px ⇒ 拉回 420')
-  c.eq(sr.computeEnterRestoreTop(700, 420), 420, '被往下拽走 280px ⇒ 拉回 420')
-  c.eq(sr.computeEnterRestoreTop(160, -10), 0, 'baseTop 异常负值 ⇒ 兜底 0')
-  c.eq(sr.computeEnterRestoreTop(NaN, 420), null, 'NaN ⇒ 不写')
+  const dockMod = loadTs(read('src/lib/use-symbol-dock.ts'), {
+    react: { useCallback: (f) => f, useEffect: () => {}, useMemo: (f) => f(), useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}] },
+    '@tarojs/taro': { default: {} },
+    './use-keyboard-avoid': {},
+    './scroll-reveal': sr,
+    '@/utils/use-caret': {},
+    '@/utils/symbol-dock-core': {},
+  })
+  c.eq(dockMod.DOCK_ACCESSORY_HEIGHT, 46, '固定栏高 46px 未变')
+  c.eq(dockMod.DOCK_KEYBOARD_CURSOR_GAP, 28, '栏顶光标余量 28px')
+  c.eq(dockMod.computeKeyboardCursorSpacing(), 74, '键盘态原生 cursorSpacing = 46 + 28 = 74px（从键盘顶算起）')
+  c.ok(dockMod.computeKeyboardCursorSpacing() > 46 + 24, '严格高于「固定栏 46 + 旧原生安全线 24」的冲突带顶 70px')
+  c.eq(sr.computeEnterRestoreTop, undefined, 'scroll-reveal 不再导出 computeEnterRestoreTop 回拽公式（防止误请回）')
 })
 
 /** 为回车守卫建独立世界（避免与其它测试共享 hook 状态） */
@@ -515,66 +520,58 @@ function createEnterWorld() {
   }
 }
 
-m.test('C2 回车守卫让位边界：键盘收起 / 失焦 / 打开面板 / 程序护栏 / <48px 微动 ⇒ 一律不拉回；含换行的中段替换也触发守卫', (c) => {
+m.test('C2 D-367 回车行为确定性：平台偏移 <48px 或 ≥48px、键盘收起、失焦、粘贴换行 ⇒ JS 一律 0 回拽写入', (c) => {
   const w = createEnterWorld()
   try {
-    const boxSel = '#d270-box'
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
-    w.get().q.revealBoxReveal(boxSel)
+    w.get().q.revealBoxReveal('#d270-box')
     w.advance(1500)
     w.emitKeyboard(300)
     w.state.kb.scrollTo(400)
-    w.rt.advance(400)
-    const baseTop = w.top()
-    c.eq(baseTop, 400, '前置滚动位 400')
+    w.advance(400)
+    w.state.scrollToCalls.length = 0
+    w.state.scrollByCalls.length = 0
 
-    // ① 平台微动 20px（<48px）⇒ 三拍零写入
+    // ① 平台微动 20px（旧守卫 <48px 不拉）与大幅拽动 260px（旧守卫拉回）现在完全一致：0 次程序滚动
     w.state.text += '\n'
     w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
-    w.rt.advance(30)
-    w.state.kb.onScroll({ detail: { scrollTop: baseTop - 20 } })
-    w.rt.advance(700)
-    c.eq(w.state.scrollToCalls.length, 0, '偏离 20px（<48px）三拍均不写 scrollTo')
+    w.advance(30)
+    w.state.kb.onScroll({ detail: { scrollTop: 400 - 20 } })
+    w.advance(900)
+    c.eq(w.state.scrollToCalls.length, 0, '偏离 20px ⇒ 0 次 scrollTo')
 
-    // ② 键盘高度归零（收起键盘）⇒ 即使偏离 260px 也不拉回
-    w.state.kb.scrollTo(400)
-    w.rt.advance(400)
     w.state.text += '\n'
     w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
-    w.emitKeyboard(0)
-    w.rt.advance(20)
-    w.state.kb.onScroll({ detail: { scrollTop: 140 } })
-    w.rt.advance(700)
-    c.eq(w.state.scrollToCalls.length, 0, '键盘收起后偏离 260px 也不拉回（守卫让位）')
-    w.emitKeyboard(300)
+    w.advance(30)
+    w.state.kb.onScroll({ detail: { scrollTop: 400 - 260 } })
+    w.advance(900)
+    c.eq(w.state.scrollToCalls.length, 0, '偏离 260px 同样 0 次 scrollTo 拉回（不再有时拉回有时不拉回）')
+    c.eq(w.state.scrollByCalls.length, 0, '回车全程 0 次 scrollBy 盒底轻推')
 
-    // ③ 回车后失焦（onDockBlur）⇒ 定时器清理，后续零拉回
-    w.state.kb.scrollTo(400)
-    w.rt.advance(400)
-    w.state.text += '\n'
-    w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
-    w.get().q.textareaBridge.onDockBlur()
-    w.state.kb.onScroll({ detail: { scrollTop: 120 } })
-    w.rt.advance(800)
-    c.eq(w.state.scrollToCalls.length, 0, 'onDockBlur 立即撤销守卫（0 次迟到拉回）')
-
-    // ④ 粘贴/替换文本（前后缀差值含 \n，非纯末尾输入）也走守卫；普通字符插入走原口径（不进守卫）
-    // 重新聚焦确保 focusedRef=true、keyboardHeight>0
-    w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
-    w.rt.advance(700)
-    w.state.kb.scrollTo(380)
-    w.rt.advance(400)
+    // ② 中段粘贴含换行：同样不触发回拽也不触发盒底探针（即使 cursor 谎报末尾，差值判定编辑点在中段）
+    w.state.kb.onScroll({ detail: { scrollTop: 380 } })
+    w.advance(300)
     w.state.scrollToCalls.length = 0
     w.state.scrollByCalls.length = 0
     const src = w.state.text
     const replaced = src.slice(0, 4) + 'X\nY' + src.slice(6)
     w.state.text = replaced
-    w.get().q.textareaBridge.onDockInput(7, replaced) // cursor 谎报为 7
-    w.rt.advance(30)
-    w.state.kb.onScroll({ detail: { scrollTop: 380 - 150 } })
-    w.rt.advance(100)
-    c.eq(w.top(), 380, '中段替换选区里含换行符 ⇒ 同样进守卫拉回 baseTop=380（不依赖 cursor）')
-    c.eq(w.state.scrollByCalls.length, 0, '回车/含换行替换全程零 scrollBy 盒底轻推')
+    w.get().q.textareaBridge.onDockInput(replaced.length, replaced) // cursor 谎报末尾也不影响差值锚点
+    w.advance(30)
+    w.state.kb.onScroll({ detail: { scrollTop: 120 } })
+    w.advance(1000)
+    c.eq(w.state.scrollToCalls.length, 0, '中段含换行替换 + 平台拽屏 ⇒ 0 次 scrollTo')
+    c.eq(w.state.scrollByCalls.length, 0, '中段含换行替换 ⇒ 0 次 scrollBy')
+
+    // ③ 键盘收起 / 失焦 / 打开面板后均无迟到定时器写入
+    w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
+    w.advance(700)
+    w.state.text += '\n'
+    w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
+    w.emitKeyboard(0)
+    w.get().q.textareaBridge.onDockBlur()
+    w.advance(1200)
+    c.eq(w.state.scrollToCalls.length, 0, '键盘收起/失焦后 0 次迟到 scrollTo')
   } finally {
     w.cleanup()
   }
@@ -584,7 +581,7 @@ m.test('C2 回车守卫让位边界：键盘收起 / 失焦 / 打开面板 / 程
  * D 组：源码红线锁（防回潮）
  * ======================================================================================== */
 
-m.test('D1 源码锁：ui/textarea 零改动语义、<Text> 零事件、无文末兜底、无 estimateCaretLine/holdScroll 回潮、守卫无选择器查询与 cursor 依赖', (c) => {
+m.test('D1 源码锁：ui/textarea 零改动语义、<Text> 零事件、无文末兜底、无 estimateCaretLine/holdScroll 回潮、回车无回拽守卫、无行估算与 cursor 依赖', (c) => {
   const ed = bare('src/components/dock-panel-editor.tsx')
   const dock = bare('src/lib/use-symbol-dock.ts')
   const sr = bare('src/lib/scroll-reveal.ts')
@@ -597,13 +594,9 @@ m.test('D1 源码锁：ui/textarea 零改动语义、<Text> 零事件、无文�
   c.ok(ed.includes('TOUCH_MOVE_TOLERANCE_PX = 12') && ed.includes('TAP_DEDUP_MS = 400'), '滑屏阈值 12px 与 click 去重 400ms 常量在')
   c.ok(!/setTimeout|setInterval|useState\(/.test(ed), 'DockPanelEditor 自身零定时器、零 useState（文本真相在 store/props）')
 
-  const iGuard = dock.indexOf('const scheduleEnterGuard = useCallback')
-  c.ok(iGuard >= 0, 'scheduleEnterGuard 存在')
-  const guardBody = dock.slice(iGuard, dock.indexOf('const onDockInputImpl'))
-  c.ok(!guardBody.includes('createSelectorQuery') && !guardBody.includes('queryRects'), '回车守卫零选择器查询（不用外框盒底当光标锚点）')
-  c.ok(!guardBody.includes('estimateCaretLine') && !guardBody.includes('scrollBy('), '回车守卫不做行估算、不走 scrollBy 盒底轻推')
-  c.ok(dock.includes("insertedText.includes('\\n') || insertedText.includes('\\r')"), 'Enter 分支按「差值插入文本含换行符」判定（含中段回车/粘贴换行）')
-  c.ok(sr.includes('computeEnterRestoreTop') && !sr.includes('estimateCaretLine') && !sr.includes('export function holdScroll'), 'scroll-reveal 导出 computeEnterRestoreTop 且未请回行估算')
+  c.ok(!dock.includes('scheduleEnterGuard') && !dock.includes('computeEnterRestoreTop') && !dock.includes('getPreBurstScrollTop?.()'), 'D-367：useSymbolDock 代码中已无回车回拽守卫与 getPreBurstScrollTop 调用')
+  c.ok(dock.includes("insertedText.includes('\\n') || insertedText.includes('\\r')"), 'Enter 分支仍按「差值插入文本含换行符」识别（不误入末尾普通打字探针）')
+  c.ok(!sr.includes('computeEnterRestoreTop') && !sr.includes('estimateCaretLine') && !sr.includes('export function holdScroll'), 'scroll-reveal 无回拽公式、未请回行估算与 holdScroll')
   c.ok(ta.includes('min-h-20 w-full rounded-md border border-input bg-background px-3 py-2') && !ta.includes('D-364'), 'ui/Textarea 保持原样未改')
 })
 
