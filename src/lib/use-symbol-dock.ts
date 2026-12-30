@@ -11,7 +11,7 @@ import {
   nudgeDockPos,
   DEFAULT_DOCK_PANEL_HEIGHT,
 } from '@/utils/symbol-dock-core'
-import { computeCaretCenterDelta, computeTypingKeepVisibleDelta, estimateCaretLine } from './scroll-reveal'
+import { computeCaretCenterDelta, computeTypingKeepVisibleDelta } from './scroll-reveal'
 import type { KeyboardAvoid } from './use-keyboard-avoid'
 
 /**
@@ -74,8 +74,6 @@ export interface SymbolDockTextareaBridge {
   onDockTap: (e: unknown) => void
   onDockTouchEnd: (e: unknown) => void
   onDockInput: (cursor?: number, value?: string) => void
-  /** D-361：原生 onLineChange 上报（取实测行高 = height / lineCount，供非末尾编辑估算光标行） */
-  onDockLineChange: (e: unknown) => void
 }
 
 /** D-358：面板态高频编辑的实时快照（唯一真相源＝页面草稿 ref，渲染只订阅这份快照） */
@@ -129,7 +127,7 @@ export interface UseSymbolDockOptions {
   onDirty?: () => void
   kb: Pick<
     KeyboardAvoid,
-    'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy' | 'holdScroll'
+    'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy'
   >
 }
 
@@ -199,16 +197,6 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const lastInputTextRef = useRef<string | null>(null)
   /** 本次聚焦框的测量选择器（由 ui/Textarea 调 revealBoxReveal 时传进来的 measureSelector 记录） */
   const activeMeasureSelectorRef = useRef('')
-  /**
-   * D-361：原生 onLineChange 上报的当前行度量（height / lineCount）。
-   * 只用来得到**实测单行高**（自适应不同机型/字体大小/大字模式）；带 12..48px 护栏，
-   * 异常值（被 minHeight 撑住/缺失）不覆盖，保留上一次有效值。
-   */
-  const nativeLineRef = useRef<{ height: number; lineCount: number; lineHeight: number }>({
-    height: 0,
-    lineCount: 0,
-    lineHeight: 0,
-  })
   const idRef = useRef<symbol>(Symbol('symbol-dock'))
 
   const nudgeSupported = useMemo(() => supportsNudgeKeys(), [])
@@ -406,8 +394,11 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     focusedRef.current = false
     setAccessoryHold(false)
     kbRef.current.cancelReveal?.()
-    // D-361：先锁住当前滚动位 —— 面板打开会替换 ScrollView 子节点，iOS 原生可能把 offset 打回 0
-    kbRef.current.holdScroll?.()
+    /**
+     * D-362：⛔ 不再在此处「锁滚动位」（D-361 的 holdScroll 轮询已整体删除）。
+     * 面板开合引起的滚动位置漂移，根因是「受控 `scrollTop` state 长期陈旧、子节点变化被 Taro 重放下发旧值」(D-289)；
+     * 修法在 `useKeyboardAvoid.onScroll` 的防抖回写 state（把用户/原生真实位置同步回受控值），不在切换瞬间抢滚动。
+     */
     const cur = readRef.current()
     lastInputTextRef.current = cur
     const start = clampDockPos(caretRef.current.position(cur.length), cur.length)
@@ -487,8 +478,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
   const backToKeyboard = useCallback(() => {
     flushPanelSync()
-    // D-361：面板 ⇄ 原生输入框替换子树前同样锁住滚动位（切回系统键盘时不跳回顶端）
-    kbRef.current.holdScroll?.()
+    // D-362：切回系统键盘同样不锁滚动位（同 openSymbols，滚动位由 onScroll 防抖回写 state 维护）
     clearOverlayTimer()
     clearRepositionTimer()
     clearBlurHideTimer()
@@ -697,27 +687,19 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     }
   }, [])
 
-  /** D-361：接收原生 onLineChange，缓存实测单行高（height / lineCount） */
-  const onDockLineChange = useCallback((e: unknown) => {
-    const d = (e as { detail?: { height?: number; lineCount?: number } } | null)?.detail
-    const h = Number(d?.height)
-    const lc = Number(d?.lineCount)
-    if (!(h > 0) || !(lc > 0)) return
-    const lh = h / lc
-    if (!(lh >= 12 && lh <= 48)) return
-    nativeLineRef.current = { height: h, lineCount: lc, lineHeight: lh }
-  }, [])
-
   /**
-   * 打字防遮挡（越界才轻推，不每字居中；⛔ 不用 detail.cursor、⛔ 不按字符占比盲估）。
+   * 打字防遮挡（越界才轻推，不每字居中）。
    *
-   * D-360（只处理末尾）：用文本差值判断编辑是否发生在文本末尾（`editEnd === curText.length`），
-   * 只有末尾增长才用**真实盒底**（末行＝光标行）算滚动；中间编辑一律不滚。
-   * D-361 修订（思傅 2026-12-29 复测：安卓系统键盘在正文中下部按回车「越往下越不正常」）：
-   * 中间编辑不再直接放弃（那样光标行落到键盘下也不滚）——
-   *  - 末尾增长：仍用真实盒底（可信锚点，D-360 口径不变）；
-   *  - 非末尾插入：用「`onLineChange` 实测行高 + 内容宽度折行」的 `estimateCaretLine` 估算光标行，
-   *    结果夹在盒底内；拿不到实测行高/宽度时不猜、一像素不滚。
+   * 🔴 D-362（2026-12-30，撤回 D-361 的光标行估算）：思傅反馈「安卓下部回车还是显示到其他位置」
+   * 后回查历史：D-212~D-217 用触摸坐标/行高反算接管光标已被真机证明「越往后差别越大」，
+   * D-218 的结论是**光标位置不估算、不接管**（见 `scroll-reveal.ts` 顶部注释）。
+   * D-361 的 `estimateCaretLine`（实测行高 + 宽度折行）是同一类估算：内容宽度含内边距会高估
+   * 每行容量、半角宽度是近似、`height / lineCount` 还被 minHeight 污染 ⇒ 同样不可信，已整体删除。
+   *
+   * 因此回到 D-360 的可信锚点口径（也是当前唯一有证据的锚点）：
+   *  - 用文本差值判断编辑是否发生在文本末尾（`editEnd === curText.length`），
+   *  - 只有**变长且增长在末尾**才拿**真实盒底**（末行＝光标行）算滚动；
+   *  - 中间编辑一律不滚（⛔ 估算、⛔ 用 detail.cursor、⛔ 按字符占比盲估）。
    * `cursor` 参数保留只为接口兼容，⛔ 不参与任何滚动判断（中间编辑时 `detail.cursor` 不可信/可缺失）。
    */
   const onDockInputImpl = useCallback((cursor?: number, value?: string) => {
@@ -742,14 +724,14 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     ) suffix++
     // editEnd = 新文本里「刚插入内容之后」的下标（由文本差值得到的编辑后锚点，不用 detail.cursor）
     const editEnd = curText.length - suffix
-    const appendAtEnd = editEnd === curText.length
+    if (editEnd !== curText.length) return
     const now = Date.now()
     if (now - lastTypingRunRef.current < TYPING_GUARD_THROTTLE_MS) return
     lastTypingRunRef.current = now
     const sel = activeMeasureSelectorRef.current
     if (!sel) return
     clearTimer(typingTimerRef)
-    const run = (retried: boolean) => {
+    typingTimerRef.current = setTimeout(() => {
       typingTimerRef.current = null
       if (openRef.current || Date.now() < programmaticGuardUntilRef.current) return
       const kbH = kbRef.current.keyboardHeight
@@ -757,27 +739,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       Taro.createSelectorQuery()
         .select(sel)
         .boundingClientRect((r) => {
-          const rect = r as { top?: number; bottom?: number; height?: number; width?: number } | null
+          const rect = r as { top?: number; bottom?: number; height?: number } | null
           if (!rect || typeof rect.top !== 'number' || typeof rect.height !== 'number') return
-          const boxBottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
-          /**
-           * D-361：末尾增长 ⇒ 光标在最后一行，真实盒底是可信锚点（D-360 口径不变）。
-           * 非末尾插入（正文中间/中下部按回车等）⇒ 盒底与光标行无关，改用「实测行高 +
-           * 内容宽度折行」估算光标所在行（estimateCaretLine），并夹在盒底以内；
-           * 拿不到宽度或实测行高时不猜（一像素不滚）；onLineChange 可能晚一拍到达，重试一次。
-           */
-          let caretY = boxBottom
-          if (!appendAtEnd) {
-            const lineH = nativeLineRef.current.lineHeight
-            const width = typeof rect.width === 'number' && rect.width > 0 ? rect.width : 0
-            if (!(lineH > 0) || !(width > 0)) {
-              if (!retried) typingTimerRef.current = setTimeout(() => run(true), 48)
-              return
-            }
-            const est = estimateCaretLine({ text: curText, caret: editEnd, width, lineHeight: lineH })
-            if (!est) return
-            caretY = Math.min(boxBottom, rect.top + (est.line + 1) * lineH)
-          }
+          // 光标在文本末尾：所在行贴近盒底，caretY 用量到的真实盒底（量不到 bottom 才退回 top+height）
+          const caretY = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
           const { winH, windowShrunk } = getWindowMetrics(kbH)
           const dy = computeTypingKeepVisibleDelta({
             caretY,
@@ -790,8 +755,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
           if (dy !== 0) kbRef.current.scrollBy(dy)
         })
         .exec()
-    }
-    typingTimerRef.current = setTimeout(() => run(false), 16)
+    }, 16)
   }, [getWindowMetrics])
 
   const revealBoxReveal = useCallback((
@@ -850,10 +814,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     onDockTap,
     onDockTouchEnd: onDockTap,
     onDockInput: onDockInputImpl,
-    onDockLineChange,
-  }), [onDockFocus, onDockBlur, onDockTap, onDockInputImpl, onDockLineChange])
+  }), [onDockFocus, onDockBlur, onDockTap, onDockInputImpl])
 
   const ctx = formatCursorContext(read(), pos)
+
 
   return {
     open,

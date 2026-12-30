@@ -135,8 +135,6 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
               onInput(e.detail.value, e.detail.cursor)
               symbolDock?.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
             }}
-            // D-361：把原生 onLineChange 交给符号停靠（取实测行高，用于非末尾编辑估算光标行）
-            onLineChange={(e) => symbolDock?.textareaBridge.onDockLineChange(e)}
             // 失焦：把离开时的真实光标交给页面（useCaret.blur 会记下它并写进 cursor 属性，
             // 重新聚焦才落在用户离开处）；聚焦只补记位置（手指点选换位没有输入事件）
             onBlur={(e) => {

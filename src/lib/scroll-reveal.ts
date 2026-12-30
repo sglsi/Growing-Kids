@@ -160,6 +160,7 @@ export function computeCaretCenterDelta(input: CaretVisibilityInput): number {
 
 /**
  * D-353 打字防遮挡：连续打字/插符号时不每字都滚，只在光标行快碰到键盘上沿或可视区上沿时才轻推回安全区。
+ * D-362：调用方只在**真实锚点**（文本末尾增长 ⇒ 盒底＝光标行底）时使用；⛔ 不再喂任何估算行高。
  */
 export function computeTypingKeepVisibleDelta(input: CaretVisibilityInput): number {
   const { caretY, boxTop, windowHeight, keyboardHeight } = input
@@ -175,113 +176,12 @@ export function computeTypingKeepVisibleDelta(input: CaretVisibilityInput): numb
 }
 
 /**
- * 🔴 D-361（思傅 2026-12-29 复测：安卓系统键盘在正文中下部按回车，位置关系越往下越不正常）：
- * 光标所在行的**行内纵向位置估算**（纯函数，零小程序 API）。
- *
- * ## 为什么需要它
- * D-360 只处理「文本末尾严格增长」：那种情况下光标一定在最后一行，量到的**盒底**就是光标行底，
- * 是可信锚点。但用户在正文中间/中下部按回车时，新文本不是末尾增长，D-360 一律不滚 ⇒
- * 光标行落到键盘下面看不见 —— 越靠下越明显（上部本来就可见，看起来「正常」）。
- *
- * ## 为什么不能「直接取光标位置」
- * 微信 WebView 的原生 `<textarea>` 没有光标坐标 API：
- * - `bindfocus.detail` 只有 `{value, height}`，没有 `cursor` 更没有坐标（本仓已多次实测）；
- * - `bindinput.detail.cursor` 只是**字符下标**，中间编辑时还不可信/可缺失（见 `caret-decision.ts`）；
- * - 没有 `selectionchange`（那是 Skyline / H5 才有的路），`boundingClientRect` 也量不到光标行。
- * 所以「取光标真实像素坐标」这条路在现架构下不存在，只能**用排版参数估算**。
- *
- * ## 与旧「字符占比估 Y」的区别（D-359 已否决的那条路）
- * 旧法用它/文本长度 × 框高，长行短行/公式/换行全部失真，还会一次猛跳几十 px。
- * 这里改为**按行排版**：
- * - 单行高 `lineHeight` 来自原生 `onLineChange` 的 `height / lineCount`（设备/字体/大字模式实测值），
- *   字号按 Tailwind `text-base` 的 1.5 倍行高换算 ⇒ **自适应不同机型与字体大小**；
- * - 每行容量 = `boxWidth / 字号`（em 单位），逐字符累计宽度（全角/中文/emoji = 1em，
- *   半角/数字/拉丁 = 0.5em，制表符 = 2em）模拟原生折行，硬换行 `\n` / `\r\n` 严格 +1 行；
- * - 只回答「光标排在第几行」（单调、有界），**不碰光标下标、不下发 cursor**。
- *
- * ⚠️ 诚实边界：这是估算（半角字符实际字宽随字体略有差异），误差约 ±1 行；
- *    调用方配合 `TYPING_KEEP_GAP=44`（≈ 1.5 行）余量与 `visibleEnd - 24` 触发阈值使用，
- *    并把结果夹在盒底以内（`Math.min(boxBottom, …)`），不把单行误差放大成整屏滚动。
+ * ⛔ D-362（2026-12-30，思傅复测「安卓下部还是会显示到其他位置」＋「这一轮又重复之前的过程」）：
+ * D-361 的 `estimateCaretLine`（按实测行高 + 宽度折行估算光标行）已整体删除，⛔ 不许请回。
+ * 同一类估算在历史上被证伪过两次：
+ *   - D-215~D-217 用行高/行号反算光标位置 ⇒ 真机「越往后差别越大」（估算折行与原生排版必有偏差，
+ *     误差随行号累积）；D-218 定论：**不估算光标位置，光标归原生**。
+ *   - D-361 重走估算（宽度含内边距会高估每行容量、半角字宽只是近似、minHeight 会污染行高）⇒
+ *     上部还能对上、下部又偏回「显示到其他位置」。
+ * ⇒ 打字防遮挡只保留**真实锚点**：光标位于文本末尾时盒底就是光标行底（D-360），其余情况一 px 不滚。
  */
-export interface CaretLineEstimateInput {
-  /** 当前完整文本 */
-  text: string
-  /** 光标所在 UTF-16 下标（0..text.length；由文本差值得到的编辑点，不用 detail.cursor） */
-  caret: number
-  /** 输入框内容宽度 px（`boundingClientRect().width`） */
-  width: number
-  /** 实测单行高 px（原生 `onLineChange` 的 height / lineCount） */
-  lineHeight: number
-}
-
-export interface CaretLineEstimate {
-  /** 光标所在折行号（0 起） */
-  line: number
-  /** 估算总行数 */
-  totalLines: number
-}
-
-/** D-361：`text-base` 行高 = 1.5em（大字模式 `.gk-large-text` 同口径），用于由实测行高反推 em 容量 */
-export const CARET_LINE_HEIGHT_RATIO = 1.5
-
-/** D-361：单个码点的估算宽度（em）。中文/全角/emoji 按 1em，拉丁数字标点按 0.5em。 */
-function caretCharEm(cp: number): number {
-  if (cp === 9) return 2 // 制表符 ≈ 4 个半角空格
-  if (cp === 32) return 0.5
-  if (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x2e80 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe30 && cp <= 0xfe4f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1faff) ||
-    (cp >= 0x20000 && cp <= 0x3fffd)
-  ) return 1
-  return 0.5
-}
-
-/**
- * D-361：估算「光标落在文本框内的第几行」。
- * 输入宽度/行高无效时返回 null（调用方据此放弃滚动，⛔ 不猜默认字号硬滚）。
- */
-export function estimateCaretLine(input: CaretLineEstimateInput): CaretLineEstimate | null {
-  const { text, caret, width, lineHeight } = input
-  if (!Number.isFinite(width) || width <= 0) return null
-  if (!Number.isFinite(lineHeight) || lineHeight <= 0) return null
-  const fontSize = lineHeight / CARET_LINE_HEIGHT_RATIO
-  const capacity = width / fontSize
-  if (!(capacity > 0)) return null
-  const src = typeof text === 'string' ? text : ''
-  const len = src.length
-  const pos = Math.max(0, Math.min(len, Math.round(Number.isFinite(caret) ? caret : len)))
-  let line = 0
-  let cur = 0
-  let caretLine = -1
-  let i = 0
-  const record = (idx: number) => {
-    if (caretLine < 0 && idx >= pos) caretLine = line
-  }
-  while (i < len) {
-    record(i)
-    const cp = src.codePointAt(i) as number
-    const step = cp > 0xffff ? 2 : 1
-    if (cp === 13 || cp === 10) {
-      // CRLF 视为一个换行
-      i += cp === 13 && src.charCodeAt(i + 1) === 10 ? 2 : 1
-      line += 1
-      cur = 0
-      continue
-    }
-    const w = caretCharEm(cp)
-    if (cur > 0 && cur + w > capacity + 1e-6) {
-      line += 1
-      cur = 0
-    }
-    cur += w
-    i += step
-    record(i)
-  }
-  return { line: caretLine < 0 ? line : caretLine, totalLines: line + 1 }
-}

@@ -5,26 +5,32 @@ import Taro from '@tarojs/taro'
 import { cn } from '@/lib/utils'
 import { BRAND_TEXT } from '@/lib/theme'
 import {
-  buildPanelLines,
-  panelCaretSlot,
+  buildPanelCells,
   panelTapBoundary,
-  type PanelTextChar,
+  type PanelTextCell,
 } from '@/utils/panel-text-layout'
 
 /**
- * 数学符号面板态的自绘文本视图（D-357，取代 D-355/D-356 的镜像覆盖层）。
+ * 数学符号面板态的自绘文本视图（D-357，取代 D-355/D-356 的镜像覆盖层；D-362 改为固定槽位）。
  *
  * 为什么不再叠在原生 `<textarea>` 上：原生 textarea 的字体/行高/内边距/折行由微信与
  * 各厂商系统决定，上面再盖一份独立排版永远对不齐（真机反馈：只能看到镜像层、点击位置
  * 与真实光标误差大、边缘漏字、光标线条看不见）。本组件改为**面板打开时替换掉原生输入框**
- * ——同一时刻只有这一份文字、没有层叠，光标是排版流里的真实色条、必然与文字对齐、必然可见；
- * 每个字符 token 可点，按触点在该字符的左/右半区决定光标落在字符前/后（字符级精度，
- * 不做像素坐标反算；字符自然折行交给 flex-wrap 排版引擎）。
+ * ——同一时刻只有这一份文字、没有层叠，光标必然与文字同行、必然可见；
+ * 每个字符格可点，按触点在该字符的左/右半区决定光标落在字符前/后（字符级精度，
+ * 不做像素坐标反算；字符自然折行交给排版引擎）。
  *
- * - 只在面板 `open` 期间由调用方用它替换 `<Textarea>`；关闭面板/切回系统键盘立刻换回原生输入框；
- * - 纯展示 + 回调 `onSelectPos`，不持有文本状态、不创建任何定时器/焦点/键盘动作；
- * - 外壳沿用 `ui/Textarea` 同一套壳样式（`rounded-md border border-input bg-background px-3 py-2`
- *   + 调用方 className/style），进入面板时框体位置与高度尽量连续。
+ * 🔴 D-362（2026-12-30，面板态连续按键「数秒后才一次性反应」的根因修复）：
+ * Taro 的数据模型把子节点嵌在父节点的 `cn` 数组里；旧实现按「行 → 字符 + 光标节点」渲染，
+ * 一次删除/回车/←→ 都会让数组变长变短或换序 ⇒ 整篇文本的所有节点重新下发
+ * （模拟器实测**单次 15.8 KB**，连按十几次就在真机排队数秒）。现在：
+ *  - 「文本 + 光标」摊平成**定长单元格序列**（`buildPanelCells`：光标自己就是一格），
+ *    单元格数组长度与顺序在编辑期间**永不变** ⇒ 每次编辑只改少数格的 `v`（路径寻址，几十字节）；
+ *  - 空位格用零宽占位固定存在，只在文本长过当前容量时按 64 格一档整体扩一次；
+ *  - 整篇文本在同一个行内流里自然折行（换行是 `\n` 内容格），不再按行切 `View` 块；
+ *  - 纯展示 + 回调 `onSelectPos`，不持有文本状态、不创建任何定时器/焦点/键盘动作；
+ *  - 外壳沿用 `ui/Textarea` 同一套壳样式（`rounded-md border border-input bg-background px-3 py-2`
+ *    + 调用方 className/style），进入面板时框体位置与高度尽量连续。
  */
 
 export interface DockPanelEditorProps {
@@ -49,6 +55,11 @@ const NOOP_SUBSCRIBE = () => () => {}
 /** 与 `ui/Textarea` 的 SHELL_CLASS 保持一致（ui/Textarea 保持 0 改动，故此处复制同一串类名） */
 const SHELL_CLASS =
   'flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 ring-offset-background'
+
+/** D-362：单元格数组按 64 格一档扩容（编辑期间长度恒定，只在长过容量时整体扩一次） */
+const CELL_CAPACITY_STEP = 64
+/** D-362：空位格的零宽占位（保持单元格节点数量恒定，不占版面） */
+const PAD_CELL = '\u200B'
 
 function readTapX(e: unknown): number | undefined {
   const ev = e as {
@@ -91,22 +102,35 @@ export default function DockPanelEditor({
   )
   const src = typeof live?.text === 'string' ? live.text : ''
   const caretPos = typeof live?.pos === 'number' && Number.isFinite(live.pos) ? live.pos : 0
-  const lines = buildPanelLines(src)
-  const slot = panelCaretSlot(lines, caretPos)
+  const cells = buildPanelCells(src, caretPos)
+  /** D-362：只增不减的单元格容量（保证同一段编辑期间子节点数组长度恒定） */
+  const capacityRef = useRef(0)
+  const needed = Math.max(cells.length, CELL_CAPACITY_STEP)
+  const capacity = Math.max(
+    capacityRef.current,
+    Math.ceil(needed / CELL_CAPACITY_STEP) * CELL_CAPACITY_STEP,
+  )
+  capacityRef.current = capacity
   const baseMin = typeof style?.minHeight === 'number' ? style.minHeight : undefined
 
-  const handleCharTap = (e: unknown, tok: PanelTextChar, id: string) => {
+  const handleCellTap = (e: unknown, cell: PanelTextCell, slotIndex: number) => {
     try {
       ;(e as { stopPropagation?: () => void })?.stopPropagation?.()
     } catch {
       /* 忽略 */
     }
+    const fallback = () => onSelectPos(cell.start)
+    // 光标格本身就是锚点；拿不到触点横坐标时落该字符前（不猜）
+    if (cell.caret) {
+      fallback()
+      return
+    }
     const tapX = readTapX(e)
-    const fallback = () => onSelectPos(tok.start)
     if (typeof tapX !== 'number') {
       fallback()
       return
     }
+    const id = `${uidRef.current}-${slotIndex}`
     try {
       Taro.createSelectorQuery()
         .select(`#${id}`)
@@ -116,7 +140,7 @@ export default function DockPanelEditor({
             fallback()
             return
           }
-          onSelectPos(panelTapBoundary(tapX, r.left, r.width, tok.start, tok.end))
+          onSelectPos(panelTapBoundary(tapX, r.left, r.width, cell.start, cell.end))
         })
         .exec()
     } catch {
@@ -138,67 +162,60 @@ export default function DockPanelEditor({
     />
   )
 
+  /**
+   * D-362：定长单元格（数组长度与顺序在编辑期间恒定）。
+   *  - 每格都是**同一个 `<Text>` 组件类型**、key 固定为槽位下标 —— ⛔ 不许把光标格换成 `<View>`
+   *    或临时增删节点：模拟器实测「换节点类型」会让 Taro 把整段 `cn` 数组重发（单次 36 KB）；
+   *  - 光标格 = 品牌色加粗竖线字形（`PANEL_CARET_GLYPH`，行内流里随文字换行走，位置即字符边界）；
+   *  - 字符格 = 单个字符的 `<Text>`（空格/制表符转不换行显示字符，换行格内容为 `\n`）；
+   *  - 空位格 = 零宽占位，不占版面；只在容量不足时整体扩档。
+   * 光标移动只改两格的 `v`/`st`（路径寻址、几十字节），⛔ 不插删/挪动数组。
+   */
+  const slots: React.ReactNode[] = []
+  for (let i = 0; i < capacity; i += 1) {
+    const cell = i < cells.length ? cells[i] : null
+    slots.push(
+      <Text
+        key={`s${i}`}
+        id={cell ? `${uidRef.current}-${i}` : undefined}
+        className="text-base text-foreground"
+        style={cell?.caret ? { color: BRAND_TEXT, fontWeight: 'bold' } : undefined}
+        onClick={cell ? (e) => handleCellTap(e, cell, i) : undefined}
+      >
+        {cell ? cell.ch : PAD_CELL}
+      </Text>,
+    )
+  }
+
   return (
     <View
       className={cn(SHELL_CLASS, className)}
       style={style}
       aria-label="文本编辑区（数学符号面板）"
     >
-      <View
-        className="w-full text-base text-foreground"
-        style={{ lineHeight: 1.5, minHeight: baseMin }}
-      >
-        {src.length === 0 ? (
-          <View className="w-full flex flex-row flex-wrap items-center">
-            {caretNode}
-            <Text
-              className="text-base text-muted-foreground"
-              onClick={() => onSelectPos(0)}
-            >
-              {placeholder || ''}
-            </Text>
-          </View>
-        ) : (
-          lines.map((line) => {
-            const isCaretLine = line.index === slot.line
-            const caretIndex = isCaretLine ? slot.charIndex : -1
-            const nodes: React.ReactNode[] = []
-            for (let ci = 0; ci <= line.chars.length; ci += 1) {
-              if (ci === caretIndex) nodes.push(caretNode)
-              if (ci < line.chars.length) {
-                const tok = line.chars[ci]
-                // D-358：key/id 用「行号+行内序号」而不用原文下标——删除一个字符后原文下标
-                // 会整体左移，旧写法会让后面所有字符节点换 key 被销毁重建；按位编号节点
-                // 身份稳定，删除时只更新文本，渲染开销更小。
-                const id = `${uidRef.current}-${line.index}-${ci}`
-                nodes.push(
-                  <Text
-                    key={`c${ci}`}
-                    id={id}
-                    className="text-base text-foreground"
-                    onClick={(e) => handleCharTap(e, tok, id)}
-                  >
-                    {tok.ch}
-                  </Text>,
-                )
-              }
-            }
-            return (
-              <View
-                key={`l${line.index}`}
-                className="w-full flex flex-row flex-wrap items-center"
-                onClick={() => onSelectPos(line.end)}
-              >
-                {nodes.length > 0 ? (
-                  nodes
-                ) : (
-                  <Text className="text-base text-foreground">{'\u200B'}</Text>
-                )}
-              </View>
-            )
-          })
-        )}
-      </View>
+      {src.length === 0 ? (
+        <View
+          className="w-full flex flex-row flex-wrap items-center text-base text-foreground"
+          style={{ lineHeight: 1.5, minHeight: baseMin }}
+          onClick={() => onSelectPos(0)}
+        >
+          {caretNode}
+          <Text
+            className="text-base text-muted-foreground"
+            onClick={() => onSelectPos(0)}
+          >
+            {placeholder || ''}
+          </Text>
+        </View>
+      ) : (
+        <View
+          className="w-full text-base text-foreground"
+          style={{ lineHeight: 1.5, minHeight: baseMin, whiteSpace: 'pre-wrap' }}
+          onClick={() => onSelectPos(src.length)}
+        >
+          {slots}
+        </View>
+      )}
     </View>
   )
 }

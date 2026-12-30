@@ -273,13 +273,12 @@ m.test('A1 源码契约：固定栏不依赖实时键盘高、失焦粘住 300ms
 
   const inputStart = dock.indexOf('const onDockInputImpl = useCallback')
   const input = dock.slice(inputStart, dock.indexOf('const revealBoxReveal = useCallback', inputStart))
-  // D-361 修订：非末尾插入不再直接 return（那会让正文中下部回车完全不滚），
-  // 改为「末尾用真实盒底 + 非末尾用实测行高/宽度折行估算光标行」，契约见 M268。
-  c.ok(input.includes('lastInputTextRef.current') && input.includes('const appendAtEnd = editEnd === curText.length'),
-    '打字防遮挡用文本差值得到编辑后锚点，并区分是否末尾增长（appendAtEnd）')
-  c.ok(input.includes('estimateCaretLine({ text: curText, caret: editEnd, width, lineHeight: lineH })')
-    && input.includes('if (!(lineH > 0) || !(width > 0)) {'),
-    'D-361：非末尾插入用实测行高 + 内容宽度折行估算光标行；拿不到行高/宽度时不猜')
+  // D-362：D-361 的「非末尾插入用行高/宽度估算光标行」已按 D-218 结论整体撤回（⛔ 不许请回），
+  // 回到 D-360 的唯一可信锚点口径：只有末尾增长才拿真实盒底算滚动，中间编辑一 px 不滚。
+  c.ok(input.includes('lastInputTextRef.current') && input.includes('if (editEnd !== curText.length) return'),
+    '打字防遮挡用文本差值得到编辑后锚点，非末尾编辑直接不滚（D-218 不估算）')
+  c.ok(!input.includes('estimateCaretLine') && !/nativeLineRef|onLineChange/.test(input),
+    '⛔ 不再有光标行估算 / 实测行高缓存（D-362 已撤回）')
   c.ok(input.includes('if (curText.length <= prevText.length) return'), '只在变长（输入/回车）时才可能防遮挡，删除不滚')
   const inputBody = input.slice(input.indexOf('{')).replace(/void cursor/g, '')
   c.ok(input.includes('void cursor') && !/cursor/.test(inputBody),

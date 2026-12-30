@@ -372,7 +372,7 @@ m.test('B3 D-357 面板态自绘文本视图：无叠层、唯一文本源、三
 
   c.ok(!fs.existsSync(path.join(ROOT, 'src/components/dock-caret-overlay.tsx')), 'D-357：旧镜像覆盖层组件已删除（不再有叠层）')
   const ed = bare('src/components/dock-panel-editor.tsx')
-  c.ok(ed.includes('buildPanelLines') && ed.includes('panelCaretSlot') && ed.includes('panelTapBoundary'), '自绘文本视图用面板排版纯函数渲染行/字符 token 与光标槽位')
+  c.ok(ed.includes('buildPanelCells') && ed.includes('panelTapBoundary'), '自绘文本视图用面板排版纯函数渲染定长单元格（D-362：文本 + 光标格）与点击落点')
   c.ok(!/position:\s*'(fixed|absolute)'/.test(ed) && !ed.includes('pointerEvents'), '自绘视图不是叠在原生上的覆盖层（无 fixed/absolute/pointerEvents）')
   c.ok(ed.includes('BRAND_TEXT') && ed.includes("width: '4rpx'"), '光标是排版流里的真实色条')
   c.ok(!/setTimeout|setInterval|focus\(|focusAt|hideKeyboard|useState\(/.test(ed), '自绘视图零定时器/零聚焦/零键盘动作、不持有文本 state')

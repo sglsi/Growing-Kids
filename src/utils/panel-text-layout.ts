@@ -1,31 +1,43 @@
 /**
- * 数学符号面板态「自绘文本视图」的纯排版数据（D-357）。
+ * 数学符号面板态「自绘文本视图」的纯排版数据（D-357 建立，D-362 改为固定槽位）。
  *
  * 背景：D-355/D-356 在原生 `<textarea>` 上叠一层只读镜像覆盖层，真机证明不可行 ——
  * 原生 textarea 的字体/行高/内边距/折行由微信与各厂商系统决定，两份独立排版必然错位、
  * 边缘漏字、点击命中偏差。D-357 改为**面板态同一时刻只渲染一份文字**：打开面板时原生
  * 输入框让位给自绘视图（`DockPanelEditor`），关闭面板/切回系统键盘立刻换回原生输入框。
  *
- * 本文件只做「文本 → 行/字符 token」与「光标槽位 / 点击落点」的纯函数计算，
- * 不做任何像素坐标反算（字符位置全部交给排版引擎自然折行）。
+ * 🔴 D-362（2026-12-30，模拟器实测定位面板态连续按键卡顿根因）：
+ * Taro 的小程序数据模型把子节点**嵌在父节点的 `cn` 数组里**，数组一旦「变长/缩短/换序」
+ * （删字符、中间插入、光标节点在字符间挪位），整段祖先数组都要重发 —— 实测面板里
+ * 按一次删除/回车/←→ 的 `setData` 负载达 **15.8 KB（整篇文本全部节点重发）**，
+ * 连按十几次在真机上排队数秒后一次性刷出（思傅《①》反馈）。
+ *
+ * 修法（本文件的 `buildPanelCells`）：把「文本 + 光标」摊平成**一个定长的单元格序列** ——
+ * 光标本身就是一个单元格（`caret: true`，由视图渲染成品牌色真实色条），不再在字符间插入/移动节点；编辑只改若干格的
+ * 文字（`v`，路径寻址、几十字节），单元格数组的长度与顺序保持不变 ⇒ 面板连续按键
+ * 每次只有百字节级 `setData`（实测 15.8KB → <1KB）。
+ *  - 光标格、空位格都是固定存在的 `<Text>`，⛔ 不新增/删除/挪动子节点；
+ *  - 换行就是「内容为 `\n` 的单元格」，整篇文本在同一行内流里自然折行（不再按行切块，
+ *    行块数组一变同样会触发整段重发）；
+ *  - 仍然**不做任何像素坐标反算**：字符位置全部交给排版引擎自然折行（D-357 纪律）。
  */
 
-export interface PanelTextChar {
-  /** 实际渲染的字符（空格转不换行空格，避免被折叠；制表符展开为 4 个不换行空格） */
+/**
+ * 光标格字形（D-362）：用 ASCII `|` 而不是 `▏`(U+258F) —— 模拟器实测 `▏` 在缺字时按全角
+ * 豆腐块渲染（宽 16px），会把光标后的文字顶开一大截；`|` 在所有系统字体里都窄且必然存在，
+ * 再加粗 + 品牌色即为一条跟随文字排版的真实光标竖条。
+ */
+export const PANEL_CARET_GLYPH = '|'
+
+export interface PanelTextCell {
+  /** 单元格实际渲染的文字（空格转不换行空格、制表符展开；光标格为 `PANEL_CARET_GLYPH`） */
   ch: string
-  /** 在原文本中的 UTF-16 起始下标（用于把点击落点回写为文本锚点） */
+  /** 在原文本中的 UTF-16 起始下标（光标格 start === end === 光标锚点；只做点击落点用） */
   start: number
   /** 在原文本中的 UTF-16 结束下标（代理对为 start+2） */
   end: number
-}
-
-export interface PanelTextLine {
-  index: number
-  /** 本行首字符在原文中的下标 */
-  start: number
-  /** 本行换行符所在下标（最后一行 = 文本长度）；光标落在换行符前即本行末尾 */
-  end: number
-  chars: PanelTextChar[]
+  /** 是否光标格 */
+  caret: boolean
 }
 
 function toDisplayChar(ch: string): string {
@@ -34,67 +46,50 @@ function toDisplayChar(ch: string): string {
   return ch
 }
 
-/** 按 `\n` / `\r\n` / `\r` 切行，再按 Unicode 码点切字符 token（代理对不拆） */
-export function buildPanelLines(text: string): PanelTextLine[] {
+/**
+ * 把「文本 + 光标锚点」摊平成定长单元格序列（`buildPanelCells` 的输出长度 = 字符数 + 1）。
+ *
+ * - 按 Unicode 码点切字符（代理对不拆）；`\r\n` / `\r` 归一为单个换行格；
+ * - 光标锚点夹到 [0, text.length]；落在代理对 / `\r\n` 中间时吸附到该字符起点（不劈开字符）；
+ * - 空格 / 制表符转不换行显示字符（与旧版 `buildPanelLines` 同口径，避免被排版折叠）。
+ */
+export function buildPanelCells(text: string, pos: number): PanelTextCell[] {
   const src = typeof text === 'string' ? text : ''
-  const lines: PanelTextLine[] = []
-  let lineStart = 0
-  let chars: PanelTextChar[] = []
+  const rawPos = Number.isFinite(pos) ? Math.round(pos) : src.length
+  const caretPos = Math.max(0, Math.min(src.length, rawPos))
+  const cells: PanelTextCell[] = []
+  let caretPlaced = false
   let i = 0
   while (i < src.length) {
     const cp = src.codePointAt(i) as number
     const ch = String.fromCodePoint(cp)
     const len = ch.length
+    if (!caretPlaced && caretPos <= i) {
+      cells.push({ ch: PANEL_CARET_GLYPH, start: i, end: i, caret: true })
+      caretPlaced = true
+    }
     if (ch === '\n') {
-      lines.push({ index: lines.length, start: lineStart, end: i, chars })
-      chars = []
-      i += len
-      lineStart = i
+      cells.push({ ch: '\n', start: i, end: i + 1, caret: false })
+      i += 1
       continue
     }
     if (ch === '\r') {
-      if (src[i + 1] === '\n') {
-        // \r\n：跳过 \r，由后面的 \n 收行（end 取 \n 下标，保持原文下标一致）
-        i += len
-        continue
-      }
-      lines.push({ index: lines.length, start: lineStart, end: i, chars })
-      chars = []
-      i += len
-      lineStart = i
+      const isCrlf = src[i + 1] === '\n'
+      cells.push({ ch: '\n', start: i, end: i + (isCrlf ? 2 : 1), caret: false })
+      i += isCrlf ? 2 : 1
       continue
     }
-    chars.push({ ch: toDisplayChar(ch), start: i, end: i + len })
+    cells.push({ ch: toDisplayChar(ch), start: i, end: i + len, caret: false })
     i += len
   }
-  lines.push({ index: lines.length, start: lineStart, end: src.length, chars })
-  return lines
-}
-
-/**
- * 光标锚点 `pos`（原文 UTF-16 下标）落在哪一行、该行第几个字符 token 之前。
- * `charIndex === line.chars.length` 表示画在该行末尾。
- */
-export function panelCaretSlot(
-  lines: PanelTextLine[],
-  pos: number,
-): { line: number; charIndex: number } {
-  if (!lines.length) return { line: 0, charIndex: 0 }
-  const p = Math.round(Number.isFinite(pos) ? pos : 0)
-  for (let li = 0; li < lines.length; li += 1) {
-    const line = lines[li]
-    if (p <= line.end || li === lines.length - 1) {
-      let ci = 0
-      while (ci < line.chars.length && line.chars[ci].start < p) ci += 1
-      return { line: li, charIndex: ci }
-    }
+  if (!caretPlaced) {
+    cells.push({ ch: PANEL_CARET_GLYPH, start: src.length, end: src.length, caret: true })
   }
-  const last = lines.length - 1
-  return { line: last, charIndex: lines[last].chars.length }
+  return cells
 }
 
 /**
- * 点击某个字符 token 时的落点：按触点横坐标相对该字符中线决定落在字符前还是字符后
+ * 点击某个字符格时的落点：按触点横坐标相对该字符中线决定落在字符前还是字符后
  * （只做水平比较，不受页面纵向滚动影响）。拿不到坐标时落到字符前。
  */
 export function panelTapBoundary(

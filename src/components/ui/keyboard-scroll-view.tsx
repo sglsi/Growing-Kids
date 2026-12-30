@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ScrollView, View } from '@tarojs/components'
-import { KB_SCROLL_ID, type KeyboardAvoid } from '@/lib/use-keyboard-avoid'
+import type { KeyboardAvoid } from '@/lib/use-keyboard-avoid'
 
 /**
  * 带键盘避让的滚动容器（**唯一正确接线**，思傅 2026-12-05）。
@@ -54,8 +54,6 @@ export function KeyboardScrollView({
   className,
   contentClassName,
   children,
-  onTouchStart,
-  onTouchMove,
   ...rest
 }: KeyboardScrollViewProps) {
   /**
@@ -94,23 +92,7 @@ export function KeyboardScrollView({
       enhanced
       scrollAnchoring
       {...rest}
-      /**
-       * D-361：固定 id 供 `useKeyboardAvoid.holdScroll()` 用 `scrollOffset()` 闭环校验
-       * 原生滚动位（面板开合替换子树时原生可能把 offset 打回 0 ⇒ iOS「界面跳到最顶端」）。
-       */
-      id={KB_SCROLL_ID}
       className={className}
-      /**
-       * D-361：用户一触摸滚动就立刻取消「滚动位保持」，绝不跟手指抢位置。
-       */
-      onTouchStart={(e) => {
-        kb.cancelScrollHold?.()
-        ;(onTouchStart as ((ev: unknown) => void) | undefined)?.(e)
-      }}
-      onTouchMove={(e) => {
-        kb.cancelScrollHold?.()
-        ;(onTouchMove as ((ev: unknown) => void) | undefined)?.(e)
-      }}
       /* 受控滚动放在 `{...rest}` 之后：commandTop 只随程序指令变化，手指滑动不写回（D-354） */
       scrollTop={commandTop}
       onScroll={handleScroll as never}

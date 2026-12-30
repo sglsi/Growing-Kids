@@ -3,8 +3,9 @@
 // 锁定契约（思傅 2026-12-29 安卓手机实测反馈 + 拍板「面板态换成自绘文本视图」）：
 // 1. 面板态不再在原生 textarea 上叠镜像层（真机：只能看到镜像层、点击误差大、边缘漏字、光标不显示）；
 //    改为打开面板时原生输入框让位给 `DockPanelEditor` —— 同一时刻只有一份文字、没有层叠。
-// 2. 自绘视图把文本切成行 / 字符 token：光标是排版流里的真实色条（brand 色、4rpx 宽），
-//    必然与文字对齐可见；点字符按左右半区落点（字符级精度，不做像素坐标反算，折行交给排版引擎）。
+// 2. 自绘视图把「文本 + 光标」摊平成定长单元格（D-362 修订）：光标自己就是一格（品牌色加粗竖线字形），
+//    单元格数组长度与顺序在编辑期间恒定（否则 Taro 重发整段 cn 数组，单次 setData 达 15.8KB）；
+//    点字符按左右半区落点（字符级精度，不做像素坐标反算，折行交给排版引擎）。
 // 3. 面板打开期间不再向原生下发 cursor/focus：面板内插删/回车/微调/点字定位全部只改页面文本 state，
 //    不创建定时器、不触发键盘；关闭面板/切回系统键盘由页面 `open` 条件换回原生 `<Textarea>`。
 
@@ -39,60 +40,55 @@ function loadTs(code, mocks) {
 
 const layout = loadTs(read('src/utils/panel-text-layout.ts'), {})
 
-const m = new Module('M264', 'D-357 面板态自绘文本视图：行/字符 token 排版、光标槽位、点击落点、三处条件替换、面板编辑零原生属性')
+const m = new Module('M264', 'D-357/D-362 面板态自绘文本视图：定长单元格（文本+光标格）、点击落点、三处条件替换、面板编辑零原生属性')
 
-m.test('A1 buildPanelLines：按 \\n / \\r\\n 切行、空格与制表符转不换行显示、代理对不拆、空行保留', (c) => {
+m.test('A1 buildPanelCells：文本 + 光标摊平成定长单元格（换行转 \\n 格、空格/制表符转不换行显示、代理对不拆、光标格随锚点插入）', (c) => {
   const text = 'ab c\n\n\t😀x'
-  const lines = layout.buildPanelLines(text)
-  c.eq(lines.length, 3, '应有 3 行（含中间空行）')
-  c.eq(lines[0].start, 0, '第 0 行起点 0')
-  c.eq(lines[0].end, 4, '第 0 行换行符下标 4')
-  c.eq(lines[0].chars.length, 4, '第 0 行 4 个字符 token')
-  c.eq(lines[0].chars[2].ch, '\u00A0', '空格转不换行空格，避免被排版折叠')
-  c.eq(lines[0].chars[2].start, 2, '空格 token 保留原下标 2')
-  c.eq(lines[1].start, 5, '空行起点 5（紧接第一个 \\n）')
-  c.eq(lines[1].end, 5, '空行 end = start')
-  c.eq(lines[1].chars.length, 0, '空行 0 个字符 token')
-  c.eq(lines[2].start, 6, '第 2 行起点 6')
-  c.eq(lines[2].end, text.length, '最后一行 end = 文本长度')
-  c.eq(lines[2].chars[0].ch, '\u00A0\u00A0\u00A0\u00A0', '制表符展开为 4 个不换行空格')
-  c.eq(lines[2].chars[1].ch, '😀', '代理对作为单个 token 渲染')
-  c.eq(lines[2].chars[1].start, 7, 'emoji token 起始下标 7')
-  c.eq(lines[2].chars[1].end, 9, 'emoji token 结束下标 9（占 2 个 UTF-16 码元）')
-  c.eq(lines[2].chars[2].start, 9, 'emoji 之后的字符下标仍对齐原文')
+  const cells = layout.buildPanelCells(text, 0)
+  c.eq(cells.length, 10, '单元格数 = 码点字符数 + 1 个光标格')
+  c.eq(cells[0].caret, true, 'pos 0 时第 0 格就是光标格')
+  c.eq(cells[0].ch, layout.PANEL_CARET_GLYPH, '光标格显示光标字形')
+  c.eq(cells[1].ch, 'a', '其后是首字符')
+  c.eq(cells[3].ch, '\u00A0', '空格转不换行空格，避免被排版折叠')
+  c.eq(cells[4].ch, 'c', '普通字符原样')
+  c.eq(cells[5].ch, '\n', '换行符本身就是一个换行格（不再按行切块）')
+  c.eq(cells[6].ch, '\n', '连续空行各占一格')
+  c.eq(cells[7].ch, '\u00A0\u00A0\u00A0\u00A0', '制表符展开为 4 个不换行空格')
+  c.eq(cells[8].ch, '😀', '代理对作为单个单元格')
+  c.eq(cells[8].start, 7, 'emoji 单元格起始下标对齐原文')
+  c.eq(cells[8].end, 9, 'emoji 单元格结束下标占 2 个 UTF-16 码元')
+  c.eq(cells[9].ch, 'x', 'emoji 之后的字符下标仍对齐原文')
+  c.eq(cells[9].start, 9, 'x 起始下标 9')
+  c.eq(cells.filter((x) => x.caret).length, 1, '整篇只有 1 个光标格')
 
-  const crlf = layout.buildPanelLines('a\r\nb\r\n')
-  c.eq(crlf.length, 3, '\\r\\n 切出 2 行内容 + 末尾空行')
-  c.eq(crlf[0].chars.length, 1, 'CRLF 的 \\r 不进入字符 token')
-  c.eq(crlf[0].end, 2, 'CRLF 行的 end 指向 \\n 下标 2')
-  c.eq(crlf[1].start, 3, '下一行起点跳过 \\r\\n 到 3')
-  c.eq(crlf[2].start, 6, '末尾空行起点 = 文本长度')
+  const crlf = layout.buildPanelCells('a\r\nb', 1)
+  c.eq(crlf.length, 4, 'a + 光标 + \\r\\n 格 + b')
+  c.eq(crlf[1].caret, true, '锚点 1 时第 1 格是光标格')
+  c.eq(crlf[2].ch, '\n', '\\r\\n 归一为单个换行格（不额外多一格）')
+  c.eq(crlf[2].start, 1, 'CRLF 格起始下标 1')
+  c.eq(crlf[2].end, 3, 'CRLF 格跨 \\r\\n 两个码元')
 
-  const empty = layout.buildPanelLines('')
-  c.eq(empty.length, 1, '空文本仍有一行')
-  c.eq(empty[0].chars.length, 0, '空文本行 0 字符')
-  c.eq(empty[0].start, 0, '空文本行起点 0')
+  const cr = layout.buildPanelCells('a\rb', 0)
+  c.eq(cr[2].ch, '\n', '单独的 \\r 也归一为换行格')
+  c.eq(cr[2].end, 2, '单个 \\r 只占一个码元')
+
+  const empty = layout.buildPanelCells('', 0)
+  c.eq(empty.length, 1, '空文本仍有 1 个单元格（光标格）')
+  c.eq(empty[0].caret, true, '空文本唯一一格是光标格')
+  c.eq(empty[0].start, 0, '空文本光标格锚点 0')
+
+  const tail = layout.buildPanelCells('abc', 3)
+  c.eq(tail.length, 4, '锚点在末尾时末尾补光标格')
+  c.eq(tail[3].caret, true, '末尾格是光标格')
+  c.eq(tail[3].start, 3, '末尾光标格锚点 = 文本长度')
+  c.eq(layout.buildPanelCells('abc', 999).findIndex((x) => x.caret), 3, '越界锚点夹到文本末')
+  c.eq(layout.buildPanelCells('abc', -5).findIndex((x) => x.caret), 0, '负锚点夹到文本首')
+  const emoji = layout.buildPanelCells('😀x', 1)
+  c.eq(emoji.findIndex((x) => x.caret), 1, '锚点落在代理对中间时吸附到下一个字符边界（不劈开 emoji）')
+  c.eq(emoji[1].start, 2, '吸附后的光标锚点是真实码点边界 2')
 })
 
-m.test('A2 panelCaretSlot：锚点落行/落后槽位（换行前后、代理对吸附到 token 边界）', (c) => {
-  const lines = layout.buildPanelLines('ab\ncd')
-  const slot = (p) => layout.panelCaretSlot(lines, p)
-  c.eq(JSON.stringify(slot(0)), JSON.stringify({ line: 0, charIndex: 0 }), 'pos 0 在第 0 行首')
-  c.eq(JSON.stringify(slot(1)), JSON.stringify({ line: 0, charIndex: 1 }), 'pos 1 在 b 前')
-  c.eq(JSON.stringify(slot(2)), JSON.stringify({ line: 0, charIndex: 2 }), 'pos 2 = 换行符下标 → 第 0 行末')
-  c.eq(JSON.stringify(slot(3)), JSON.stringify({ line: 1, charIndex: 0 }), 'pos 3 = 换行后首字符 → 第 1 行首')
-  c.eq(JSON.stringify(slot(4)), JSON.stringify({ line: 1, charIndex: 1 }), 'pos 4 在 d 前')
-  c.eq(JSON.stringify(slot(5)), JSON.stringify({ line: 1, charIndex: 2 }), 'pos 5 = 文本末 → 第 1 行末')
-  c.eq(JSON.stringify(slot(99)), JSON.stringify({ line: 1, charIndex: 2 }), '越界锚点夹到末行末')
-  c.eq(JSON.stringify(slot(-3)), JSON.stringify({ line: 0, charIndex: 0 }), '负数锚点夹到首行首')
-
-  const emoji = layout.buildPanelLines('a😀b')
-  c.eq(JSON.stringify(layout.panelCaretSlot(emoji, 2)), JSON.stringify({ line: 0, charIndex: 2 }), '代理对中间下标吸附到 token 边界（不拆半个 emoji）')
-  const empty = layout.buildPanelLines('')
-  c.eq(JSON.stringify(layout.panelCaretSlot(empty, 0)), JSON.stringify({ line: 0, charIndex: 0 }), '空文本光标槽位为第 0 行第 0 槽')
-})
-
-m.test('A3 panelTapBoundary：点字符左半落字符前、右半落字符后；坐标缺失落字符前', (c) => {
+m.test('A2 panelTapBoundary：字符左/右半区决定落在字符前/后（拿不到坐标不猜）', (c) => {
   c.eq(layout.panelTapBoundary(99, 80, 40, 10, 11), 10, '中线左侧落字符前')
   c.eq(layout.panelTapBoundary(100, 80, 40, 10, 11), 11, '正好中线落字符后')
   c.eq(layout.panelTapBoundary(120, 80, 40, 10, 11), 11, '中线右侧落字符后')
@@ -101,17 +97,24 @@ m.test('A3 panelTapBoundary：点字符左半落字符前、右半落字符后�
   c.eq(layout.panelTapBoundary(95, undefined, 40, 10, 11), 10, '拿不到矩形兜底落字符前')
 })
 
-m.test('B1 DockPanelEditor 组件契约：单一层无覆盖、排版流内真实光标色条、字符 token 可点定位、零定时器零聚焦', (c) => {
+m.test('B1 DockPanelEditor 组件契约（D-362 定长单元格）：单一层无覆盖、定长槽位不增删节点、光标格随文字流、字符格可点定位、零定时器零聚焦', (c) => {
   const ed = bare('src/components/dock-panel-editor.tsx')
-  c.ok(ed.includes('buildPanelLines') && ed.includes('panelCaretSlot') && ed.includes('panelTapBoundary'), '必须通过纯函数渲染行/字符 token 与光标槽位')
+  c.ok(ed.includes('buildPanelCells') && ed.includes('panelTapBoundary'), '必须通过纯函数渲染定长单元格与点击落点')
   c.ok(!/position:\s*['"](fixed|absolute)['"]/.test(ed), '⛔ 自绘视图不是叠在原生上的覆盖层（无 fixed/absolute）')
   c.ok(!ed.includes('pointerEvents'), '⛔ 无触摸穿透层（整层就是可点的唯一文本视图）')
   c.ok(!ed.includes('Textarea') && !ed.includes('DockCaretOverlay'), '⛔ 不嵌套原生 Textarea / 不引用旧覆盖层')
-  c.ok(ed.includes('BRAND_TEXT') && ed.includes("height: '40rpx'") && ed.includes("width: '4rpx'"), '光标为品牌色真实色条（4rpx 宽、40rpx 高，随 rpx 缩放）')
+  c.ok(ed.includes('BRAND_TEXT') && ed.includes("fontWeight: 'bold'"), '光标格为品牌色加粗竖线字形（随文字流位置走）')
+  c.ok(layout.PANEL_CARET_GLYPH === '|', '光标字形用 ASCII `|`（模拟器实测 `▏` 会按全角豆腐块渲染，宽 16px 把后文顶开）')
+  c.ok(ed.includes('whiteSpace') && ed.includes("'pre-wrap'"), '整篇文本在同一个行内流里排版（换行是 \\n 内容格，pre-wrap 保留换行）')
   c.ok(ed.includes('className="w-full text-base text-foreground"') && ed.includes('lineHeight: 1.5'), '排版沿用 text-base + 行高 1.5（与原生内层同字号）')
-  c.ok(ed.includes('onSelectPos') && ed.includes('Taro.createSelectorQuery') && ed.includes('stopPropagation') && ed.includes('panelTapBoundary'), '字符 token 点击：按该字符矩形中线算前后落点并阻止冒泡到整行')
-  c.ok(ed.includes('onClick={() => onSelectPos(line.end)}'), '点行尾空白区域落点 = 该行末尾（换行符前）')
-  c.ok(ed.includes('\u200B') || ed.includes('\\u200B'), '空行渲染零宽字符保持行高')
+  c.ok(ed.includes('onSelectPos') && ed.includes('Taro.createSelectorQuery') && ed.includes('stopPropagation') && ed.includes('panelTapBoundary'), '字符格点击：按该字符矩形中线算前后落点并阻止冒泡到容器')
+  c.ok(ed.includes('onClick={() => onSelectPos(src.length)}'), '点空白区域落点 = 文本末尾')
+  c.ok(ed.includes('PAD_CELL') && /\u200B|\\u200B/.test(ed), '空位格用零宽占位（不占版面、不增删节点）')
+  c.ok(ed.includes('CELL_CAPACITY_STEP') && ed.includes('capacityRef') && ed.includes('Math.max('), '容量只增不减、按档位扩容（同一段编辑期间子节点数组长度恒定）')
+  c.ok(ed.includes('capacityRef.current = capacity'), '容量写回 ref（下次渲染仍不缩容）')
+  const slotsBody = ed.slice(ed.indexOf('const slots'), ed.indexOf('return ('))
+  c.ok(slotsBody.includes('<Text') && !slotsBody.includes('<View'), '槽位一律是同一个 `<Text>` 组件类型（⛔ 不许把光标格换成 View，否则 Taro 重发整段数组）')
+  c.ok(slotsBody.includes('key={`s${i}`}'), '槽位 key 固定为槽位下标（光标移动不换 key、不换序）')
   c.ok(!/setTimeout|setInterval|useState\(/.test(ed), '不持有文本 state、不创建定时器（文本唯一真相源在页面）')
   c.ok(!/focusAt|hideKeyboard|\.focus\(|Taro\.hideKeyboard/.test(ed), '零聚焦零键盘动作')
   c.ok(ed.includes('SHELL_CLASS') && ed.includes('min-h-20 w-full rounded-md border border-input bg-background px-3 py-2'), '外壳沿用 ui/Textarea 同一套壳类名，进出面板位置连续')
