@@ -12456,7 +12456,7 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
   - `tsc --noEmit --skipLibCheck` **0 错误**；ESLint（9 个改动文件）无输出；`ui:check` 违规 0（113 文件）；`method:check` H1/H2/H3 三硬门过；`preset:check` 双端一致。
 
 - **提交、构建与诚实边界**：
-  - 代码与门禁 commit **`3910673`**，**未 push**（`origin/main` 已在 12-30 09:24 推进到 `90752b3`，本轮代码 commit 领先 **1 个**、含本轮文档 commit 共 **2 个** 待放行）；`node scripts/gen-build-meta.mjs && npx taro build --type weapp && node scripts/fix-minified-optional-chain.mjs` 成功，本地 `dist` **1,489,408 B**、角标 **`12-30 10:50 · 3910673`**；后端产物按 D-251 重建（`.tmp/verify-artifact.json`，本轮后端 0 改动）。
+  - 代码与门禁 commit **`3910673`**，**未 push**（`origin/main` 已在 12-30 09:24 推进到 `90752b3`，本轮 D-363 代码 commit + 文档 commit 共 **4 个** 待放行）；`node scripts/gen-build-meta.mjs && npx taro build --type weapp && node scripts/fix-minified-optional-chain.mjs` 成功，本地 `dist` **1,489,408 B**、角标 **`12-30 10:50 · 3910673`**；后端产物按 D-251 重建（`.tmp/verify-artifact.json`，本轮后端 0 改动）。
   - **⚠️ 本轮未做模拟器/真机实测**：微信开发者工具自动化端口 `9421` 未开，无法像 D-362 那样采 `page.setData` 字节；量化口径改为「每键变更格子数」（M269 A2 在真实代码上统计 **192 → 1~2**）。**开发版 `2026.12.30.1` 待上传**（`release-check --dev` 见下），上传后按新增附录 **C3m** 复测；**未真机验收前不宣称已解决**。
   - **诚实边界**：
     1. 切换归位依赖「切换后 180ms / 640ms 能量到稳定矩形」；个别机型键盘动画更长时本版只补一拍，若仍偏需要按真机日志定向；
