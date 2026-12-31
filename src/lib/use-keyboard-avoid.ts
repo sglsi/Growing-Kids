@@ -33,6 +33,16 @@ function tr(tag: string, data?: unknown): void {
 export const SCROLL_BURST_GAP_MS = 120
 /** D-365：同值 `scrollTo` 两步微推间隔（ms），保证两帧 `scroll-top` 数据层值不同 */
 export const SCROLL_COMMAND_NUDGE_MS = 36
+/**
+ * 🔴 D-374（2026-12-31）：黑匣子 `kb.scroll` 采样入队周期（ms）。
+ *
+ * 31.3 真机回传日志（构建角标 `12-31 09:25 · a53b094`，800 条）里连续滚动帧占了两百多条：
+ * 手指在面板/页面里滑 20 多秒就把环形缓冲填满，**之前的回车/切换证据全被挤掉**
+ * （最早只剩 1241996 的 `kb.scroll`，整份日志只剩约 25 秒窗口，且没有一条 `ta.diff`）。
+ * 现在 `kb.scroll` 只在「u/p 标志变化 / 滚动方向反转 / 距上次记录 ≥ 本值」时入队；
+ * 业务状态（burst 锚点、用户滚动归属、nativeTopRef）照旧每条 onScroll 全量更新，行为零变化。
+ */
+export const SCROLL_TRACE_SAMPLE_MS = 250
 
 /**
  * 键盘避让（2026-11-02 思傅反馈：题目详情页「答案与解题过程」在最下端，
@@ -237,6 +247,11 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   /** D-365：最近一次 `onScroll` 时刻与「上一段滚动爆发结束时的原生位置」（段首锚点） */
   const lastScrollEventAtRef = useRef(0)
   const burstStartTopRef = useRef(0)
+  /** D-374：`kb.scroll` 埋点采样状态（见 SCROLL_TRACE_SAMPLE_MS；只影响黑匣子日志密度，不参与任何业务判定） */
+  const scrollTraceAtRef = useRef(0)
+  const scrollTraceFlagsRef = useRef('')
+  const scrollTraceTopRef = useRef(0)
+  const scrollTraceDirRef = useRef(0)
   /** D-365：最近一次下发给 `scrollTop` state 的值（同步镜像，用于判断同值 bailout） */
   const scrollTopStateRef = useRef(0)
   /** D-365：同值 `scrollTo` 两步微推的第二拍定时器（36ms 后落回精确目标值） */
@@ -315,7 +330,24 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     if (now >= programmaticScrollUntilRef.current && isUserScroll) {
       lastUserScrollAtRef.current = now
     }
-    tr('kb.scroll', { top: Math.round(top * 10) / 10, u: isUserScroll ? 1 : 0, p: now < programmaticScrollUntilRef.current ? 1 : 0 })
+    /**
+     * 🔴 D-374：`kb.scroll` 采样入队（u/p 标志变化 / 方向反转 / 距上次 ≥ `SCROLL_TRACE_SAMPLE_MS` 才记一条）。
+     * 上面的业务状态已全量更新，这里只降黑匣子日志密度 —— 否则 800 条缓冲 ~25s 就被滚动帧刷满、把前因后果挤掉。
+     */
+    const prog = now < programmaticScrollUntilRef.current
+    const flags = `${isUserScroll ? 1 : 0}${prog ? 1 : 0}`
+    const dir = top > scrollTraceTopRef.current ? 1 : top < scrollTraceTopRef.current ? -1 : 0
+    if (
+      flags !== scrollTraceFlagsRef.current ||
+      dir !== scrollTraceDirRef.current ||
+      now - scrollTraceAtRef.current >= SCROLL_TRACE_SAMPLE_MS
+    ) {
+      scrollTraceAtRef.current = now
+      scrollTraceFlagsRef.current = flags
+      scrollTraceDirRef.current = dir
+      scrollTraceTopRef.current = top
+      tr('kb.scroll', { top: Math.round(top * 10) / 10, u: isUserScroll ? 1 : 0, p: prog ? 1 : 0 })
+    }
     /**
      * 🔴 D-370：⛔ 这里到此为止——不写 state、不挂定时器、不发任何 `scroll-top` 指令。
      * 受控 `scrollTop` 只由程序滚动（`scrollTo`/`scrollBy`/`reveal`）写；平台自己滚多少，
