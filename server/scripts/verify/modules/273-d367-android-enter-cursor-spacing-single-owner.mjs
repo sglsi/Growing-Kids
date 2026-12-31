@@ -438,8 +438,8 @@ m.test('C2 回车回拽守卫彻底移除（bare 去注释源码锁），换行�
   }
   c.ok(!sr.includes('computeEnterRestoreTop') && !sr.includes('ENTER_JUMP_RESTORE_MIN_PX'), 'scroll-reveal 不再导出回车回拽公式/阈值')
   const compact = dock.replace(/\s+/g, ' ')
-  c.ok(/if \(insertedText\.includes\('\\n'\) \|\| insertedText\.includes\('\\r'\)\) \{ return \}/.test(compact),
-    'onDockInputImpl 换行分支直接 return（0 次 JS 滚动、0 次回拽调度）')
+  c.ok(/if \(insertedText\.includes\('\\n'\) \|\| insertedText\.includes\('\\r'\)\) \{ scheduleJumpRestore\(\);? return \}/.test(compact),
+    'onDockInputImpl 换行分支只排 D-372 单次回锚后 return（分支内 0 次直接滚动，⛔ 多拍回拽守卫）')
 
   // 既有成果红线不丢
   for (const keep of ['capturePanelCaretOffset', 'PRE_SWAP_CAPTURE_TIMEOUT_MS', 'PANEL_CORRECT_MAX_WRITES', 'computeSwitchCaretDelta']) {

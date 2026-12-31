@@ -279,7 +279,8 @@ m.test('A1 源码契约：固定栏不依赖实时键盘高、失焦粘住 300ms
     '打字防遮挡用文本差值得到编辑后锚点，非末尾编辑直接不滚（D-218 不估算）')
   c.ok(!input.includes('estimateCaretLine') && !/nativeLineRef|onLineChange/.test(input),
     '⛔ 不再有光标行估算 / 实测行高缓存（D-362 已撤回）')
-  c.ok(input.includes('if (curText.length <= prevText.length) return'), '只在变长（输入/回车）时才可能防遮挡，删除不滚')
+  c.ok(/if \(curText\.length <= prevText\.length\) \{[\s\S]{0,120}?return\s*\}/.test(input) && /curText\.length < prevText\.length\) scheduleJumpRestore\(\)/.test(input),
+    '删除分支不直接滚：只排 D-372 单次回锚（原生把视口向上拽走才拉回），打字防遮挡仍只在变长时走')
   const inputBody = input.slice(input.indexOf('{')).replace(/void cursor/g, '')
   c.ok(input.includes('void cursor') && !/cursor/.test(inputBody),
     '⛔ 入参 cursor 只在形参里保留接口兼容（void 丢弃），不参与任何滚动判断（detail.cursor 中间编辑不可信/缺失）')

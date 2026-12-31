@@ -595,7 +595,7 @@ function setupEnterReady(w, targetTop = 420) {
   w.state.scrollByCalls.length = 0
 }
 
-m.test('C1 D-367 回车确定性：无论平台在 input 前后如何拽屏（偏移 30px/250px），JS 全程 0 次反向 scrollTo 拉回', (c) => {
+m.test('C1 D-372 回车单次回锚：原生向上拽走（scrollTop 变小）⇒ 110ms 后恰好 1 次 scrollTo 回锚；向下滚一 px 不写', (c) => {
   for (const delta of [-30, -250, 180]) {
     const w = createKbWorld()
     try {
@@ -610,9 +610,15 @@ m.test('C1 D-367 回车确定性：无论平台在 input 前后如何拽屏（�
       w.advance(35)
       w.platformScroll(420 + delta)
       w.advance(1500)
-      c.eq(w.state.scrollToCalls.length, 0, 'delta=' + delta + '：回车链路 0 次 scrollTo（不拉回旧位置）')
+      if (delta < 0) {
+        c.eq(w.state.scrollToCalls.length, 1, 'delta=' + delta + '：原生向上拽走 ⇒ 恰好 1 次回锚 scrollTo')
+        c.eq(w.state.scrollToCalls[0], 420, 'delta=' + delta + '：回锚到回车前段首锚点 420（D-372 真机 LOG: 1490.6→1287 / 1510→1321）')
+        c.eq(w.get().kb.getNativeScrollTop(), 420, 'delta=' + delta + '：视口回到回车前位置，不再停在框上部')
+      } else {
+        c.eq(w.state.scrollToCalls.length, 0, 'delta=' + delta + '：原生向下滚（scrollTop 变大）⇒ 一 px 不写')
+        c.eq(w.get().kb.getNativeScrollTop(), 420 + delta, 'delta=' + delta + '：视口停在原生放置的位置，无二次跳动')
+      }
       c.eq(w.state.scrollByCalls.length, 0, 'delta=' + delta + '：回车链路 0 次 scrollBy')
-      c.eq(w.get().kb.getNativeScrollTop(), 420 + delta, 'delta=' + delta + '：视口停在原生放置的位置，无二次跳动')
     } finally {
       w.cleanup()
     }
@@ -732,7 +738,7 @@ m.test('D2 D-370 键盘侧只写一次：就绪后单次校正即收工；此后
     w.get().q.revealBoxReveal(NEW_SEL)
     w.state.rectShiftY = 0
     // D-369 比例换算 60×(400/500)=48 ⇒ caretY = 300 + 48 = 348；但在无工具栏矩形时可见带底 = 800-346-8=446、阈值 434 ⇒ 仍在带内 ⇒ dy=0
-    w.advance(450)
+    w.advance(760)
     c.eq(w.state.scrollByCalls.length, 0, '首次就绪复查：光标估算在可见带内 ⇒ 0 写入并收工')
 
     // 平台随后把框拽出带外：D-370 单次口径下不再补拍（旧实现会在 780ms 再强写，与原生来回拉锯）
@@ -767,13 +773,13 @@ m.test('D2b D-370 首次就绪即越界：只写 1 次且参数 force，写完�
     w.advance(500)
     w.state.scrollByCalls.length = 0
 
-    // 切回后新框在 420ms 时 box.top=400 ⇒ 换算偏移 48 ⇒ caretY=448 > 454-12=442 ⇒ dy=448-(454-44)=38
+    // 切回后新框在 720ms（D-372 首查＝原生落定后）时 box.top=400 ⇒ 换算偏移 48 ⇒ caretY=448 > 454-12=442 ⇒ dy=448-(454-44)=38
     w.state.resolveRect = rectsFor(400)
     w.platformScroll(200)
     w.get().q.backToKeyboard()
     w.get().q.revealBoxReveal(NEW_SEL)
     w.state.rectShiftY = 0
-    w.advance(450)
+    w.advance(760)
     c.eq(w.state.scrollByCalls.length, 1, '首次就绪复查越界 ⇒ 恰好写 1 次')
     c.eq(w.state.scrollByCalls[0], 38, '写入增量与 computeSwitchCaretDelta 口径一致（含工具栏 46 与 44 余量）')
 
@@ -833,8 +839,8 @@ m.test('E1 切换校正与回车守卫源码锁：每拍现读 activeMeasureSele
   c.ok(dock.includes('PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]'), '面板侧有界多拍时刻常量存在')
   c.ok(!dock.includes('KEYBOARD_CARET_CORRECT_BEATS_MS') && !dock.includes('KEYBOARD_CARET_CORRECT_EXTRA_BEATS_MS') && !dock.includes('KEYBOARD_CORRECT_MAX_WRITES'),
     'D-370：键盘侧旧五拍强推常量已整体删除')
-  c.ok(dock.includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 420') && dock.includes('KEYBOARD_CARET_CORRECT_POLL_MS = 80') && dock.includes('KEYBOARD_CARET_CORRECT_DEADLINE_MS = 2500'),
-    'D-370：单次校正节拍（首查 420ms / 就绪复查 80ms / 封顶 2500ms）')
+  c.ok(dock.includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 720') && dock.includes('KEYBOARD_CARET_CORRECT_POLL_MS = 80') && dock.includes('KEYBOARD_CARET_CORRECT_DEADLINE_MS = 2500'),
+    'D-370/D-372：单次校正节拍（首查 720ms＝原生落定后 / 就绪复查 80ms / 封顶 2500ms）')
 
   const iKb = dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback')
   const kbBody = dock.slice(iKb, dock.indexOf('const publishPanel = useCallback'))

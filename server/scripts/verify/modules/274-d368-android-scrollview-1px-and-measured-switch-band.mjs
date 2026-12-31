@@ -522,8 +522,8 @@ m.test('C2 D-370 键盘侧只写一次 force：首次就绪越界写 1 次即收
     w.state.rectShiftY = 0
     w.state.nativePos = 200
 
-    // 420ms 首查：offset=360（面板 400/原生 400 等比不变）⇒ caretY=100+360=460 > 454-12=442 ⇒ 写 1 次（dy=50）
-    w.advance(430)
+    // 720ms 首查（D-372 原生落定后）：offset=360（面板 400/原生 400 等比不变）⇒ caretY=100+360=460 > 454-12=442 ⇒ 写 1 次（dy=50）
+    w.advance(760)
     c.eq(w.state.scrollByCalls.length, 1, '首次就绪即越界 ⇒ 恰好 write 1 次（D-370 单次写入）')
 
     // 平台在 600ms 把框再拽出带外：单次口径已收工，绝不再补写（杜绝与原生来回拉锯/上下跳）
@@ -621,7 +621,7 @@ m.test('D1 D-367 与 D-364/365/366 成果保持：cursorSpacing=74 四处绑定�
   c.ok(kbBody.includes('SWITCH_NATIVE_MIN_HEIGHT_RATIO') && kbBody.includes('SWITCH_MAX_CORRECT_PX_RATIO'), 'D-370：框高/位移合理性闸门在场')
   const iPanel = dock.indexOf('const schedulePanelCaretCorrect = useCallback')
   const panelBody = dock.slice(iPanel, dock.indexOf('const capturePanelCaretOffset = useCallback'))
-  c.ok(panelBody.includes('queryRects([sel, DOCK_PANEL_LAYER_SELECTOR]'), '面板侧实测固定面板层矩形')
+  c.ok(panelBody.includes('queryRects([sel, DOCK_PANEL_LAYER_SELECTOR, boxSel]'), '面板侧实测固定面板层矩形 + D-372 同拍实测面板根壳（缓存切回快照）')
 
   // ui/textarea 与 network 红线
   const ta = read('src/components/ui/textarea.tsx')

@@ -113,7 +113,7 @@ m.test('D1 红线不回潮：onScroll 仍零回写、无 runBeat/五拍、无回
   c.ok(!kb.includes('syncScrollState') && !kb.includes('scrollSyncTimerRef') && !kb.includes('holdScroll'), 'D-362/D-369 回写与 holdScroll 未请回')
   const kbSwap = dock.slice(dock.indexOf('const scheduleKeyboardCaretCorrect'), dock.indexOf('const publishPanel'))
   c.ok(kbSwap.length > 200 && !kbSwap.includes('runBeat') && !dock.includes('KEYBOARD_CARET_CORRECT_BEATS_MS') && !dock.includes('KEYBOARD_CORRECT_MAX_WRITES'), '键盘侧仍旧单次写入口径（面板侧 D-366 runBeat 保留）')
-  c.ok(dock.includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 420') && dock.includes('SWITCH_NATIVE_MIN_HEIGHT_RATIO = 0.4'), 'D-370 常量保留')
+  c.ok(dock.includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 720') && dock.includes('SWITCH_NATIVE_MIN_HEIGHT_RATIO = 0.4'), 'D-370 常量保留（首查 720 为 D-372 调整）')
   c.ok(!ta.includes('D-371') && !ta.includes('__gkTrace') && !ta.includes('input-trace'), 'ui/textarea.tsx 零埋点零改动')
 })
 

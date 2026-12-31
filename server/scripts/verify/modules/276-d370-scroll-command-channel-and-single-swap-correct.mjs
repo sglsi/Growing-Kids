@@ -735,8 +735,8 @@ m.test('D2 源码锁（符号面板侧）：键盘侧单次校正（常量 + 双
   const dock = bare('src/lib/use-symbol-dock.ts')
   c.ok(!dock.includes('KEYBOARD_CARET_CORRECT_BEATS_MS') && !dock.includes('KEYBOARD_CARET_CORRECT_EXTRA_BEATS_MS') && !dock.includes('KEYBOARD_CORRECT_MAX_WRITES'),
     'D-370：键盘侧五拍强推常量（BEATS / EXTRA / MAX_WRITES）全部删除')
-  c.ok(dock.includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 420') && dock.includes('KEYBOARD_CARET_CORRECT_POLL_MS = 80') && dock.includes('KEYBOARD_CARET_CORRECT_DEADLINE_MS = 2500'),
-    '单次校正节拍常量：首查 420 / 复查 80 / 封顶 2500')
+  c.ok(dock.includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 720') && dock.includes('KEYBOARD_CARET_CORRECT_POLL_MS = 80') && dock.includes('KEYBOARD_CARET_CORRECT_DEADLINE_MS = 2500'),
+    '单次校正节拍常量：首查 720（D-372 原生落定后）/ 复查 80 / 封顶 2500')
   c.ok(dock.includes('SWITCH_NATIVE_MIN_HEIGHT_RATIO = 0.4') && dock.includes('SWITCH_MAX_CORRECT_PX_RATIO = 0.8'),
     '框高 / 位移合理性闸门常量在场')
   c.ok(dock.includes('OVERLAY_RELEASE_RETRY_MS = 250') && dock.includes('OVERLAY_RELEASE_MAX_RETRY = 6'),

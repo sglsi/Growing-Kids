@@ -715,7 +715,7 @@ m.test('B5 键盘侧用 lastKbHRef 兜底 iOS 不发的 onKeyboardHeightChange +
     // 故意不调用 revealBoxReveal ⇒ activeMeasureSelectorRef.current 保持 ''（新框 handleFocus 没触发 reveal 也兜底）
 
     w.get().q.backToKeyboard()
-    w.advance(700) // 越过 520ms 首拍（仍不 emitKeyboard(300)，模拟 iOS 不发事件）
+    w.advance(800) // 越过 720ms 首查（D-372；仍不 emitKeyboard(300)，模拟 iOS 不发事件）
 
     const caretY = 520 + w.sr.scalePanelCaretOffset({ panelOffset: 200 - 120, panelBoxHeight: 500, nativeBoxHeight: 400 })
     const expectedDy = bandOf(w.sr, 300 + 46).compute(caretY)
@@ -879,7 +879,7 @@ m.test('D1 源码锁：backToKeyboard 内 setOpen(false) 只在 performBackToKey
   const timerIdx = kbBody.indexOf('setTimeout(')
   const freshIdx = kbBody.indexOf('const querySel = activeMeasureSelectorRef.current || stableSel')
   c.ok(timerIdx > 0 && freshIdx > timerIdx, '保留 M271 E1：选择器在 setTimeout 回调内现读')
-  c.ok(read('src/lib/use-symbol-dock.ts').includes('PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]') && read('src/lib/use-symbol-dock.ts').includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 420'), '常量字面量保持（面板多拍 / 键盘单次首查 420）')
+  c.ok(read('src/lib/use-symbol-dock.ts').includes('PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]') && read('src/lib/use-symbol-dock.ts').includes('KEYBOARD_CARET_CORRECT_FIRST_MS = 720'), '常量字面量保持（面板多拍 / 键盘单次首查 720＝D-372 原生落定后）')
 
   const iPanel = dock.indexOf('const schedulePanelCaretCorrect = useCallback')
   const panelBody = dock.slice(iPanel, dock.indexOf('const capturePanelCaretOffset = useCallback'))

@@ -684,7 +684,7 @@ m.test('D6 关闭面板 / 结束编辑即撤销待执行的校正（旧定时器
  * E 组：打字防遮挡第二拍（症状 C 的正向锁）
  * ======================================================================================== */
 
-m.test('E1 D-367 回车单一所有者：不按盒底推、不事后拉回 baseTop（平台滚到何处 JS 都不反向回拽）；手指滑屏同样 0 写入', (c) => {
+m.test('E1 D-372 回车单次回锚：不按盒底推；原生向上拽走 ⇒ 110ms 后一次回锚；向下滚不动；手指滑屏同样 0 写入', (c) => {
   const w = createWorld({ [BOX]: { top: 120, bottom: 700, height: 580, width: 320 } })
   try {
     w.get().q.textareaBridge.onDockFocus({ detail: { height: 300 } })
@@ -718,10 +718,11 @@ m.test('E1 D-367 回车单一所有者：不按盒底推、不事后拉回 baseT
     w.state.text = midEnter
     w.get().q.textareaBridge.onDockInput(midPos + 1, midEnter)
     w.advance(40)
-    w.platformScroll(baseTop - 260) // 平台自动滚到它的 cursorSpacing 安全位置
-    w.advance(1200) // 覆盖旧守卫全部拍点（120~840ms）与更晚窗口
-    c.eq(w.top(), baseTop - 260, '平台放到安全位置后保持在那里，JS 不再拉回 baseTop（消除先跳再拉回双跳）')
-    c.eq(w.state().scrollToCalls.length, 0, '回车链路全程 0 次 scrollTo 回拽')
+    w.platformScroll(baseTop - 260) // 原生把视口向上拽走 260px（D-372 真机 LOG: 1490.6→1287 / 1510.1→1321）
+    w.advance(1200) // 覆盖 110ms 回锚点与更晚窗口
+    c.eq(w.top(), baseTop, 'D-372：原生向上拽走 ⇒ 110ms 后单次回锚回回车前位置 baseTop（消除「向光标上部跳」）')
+    c.eq(w.state().scrollToCalls.length, 1, '回车链路恰好 1 次 scrollTo 回锚（非多拍轮询）')
+    c.eq(w.state().scrollToCalls[0], baseTop, '回锚目标＝段首锚点 baseTop')
     c.eq(w.state().scrollByCalls.length, 0, '回车链路全程 0 次 scrollBy 盒底强推')
 
     // ③ 平台只微动 20px（旧守卫 <48px 死区不拉）与大拽（旧守卫拉回）在新契约下行为一致：一律 0 写入
@@ -730,10 +731,10 @@ m.test('E1 D-367 回车单一所有者：不按盒底推、不事后拉回 baseT
     w.state.text = src2 + '\n'
     w.get().q.textareaBridge.onDockInput(w.state.text.length, w.state.text)
     w.advance(20)
-    w.platformScroll(baseTop - 240) // 模拟原生托底到安全位
+    w.platformScroll(baseTop + 240) // 原生向下滚（scrollTop 变大）：光标被带进安全区，JS 不动
     w.advance(1000)
-    c.eq(w.top(), baseTop - 240, '小幅原生贴合位置同样不被 JS 改动（与偏移大小无关，行为确定）')
-    c.eq(w.state().scrollToCalls.length, 0, '小偏移场景同样 0 次 scrollTo')
+    c.eq(w.top(), baseTop + 240, '原生向下滚（scrollTop 变大）⇒ JS 一 px 不写（只治向上拽走）')
+    c.eq(w.state().scrollToCalls.length, 0, '向下滚场景 0 次 scrollTo')
 
     // ④ 回车后用户手指滑屏：JS 零程序写入
     w.resetCalls()
