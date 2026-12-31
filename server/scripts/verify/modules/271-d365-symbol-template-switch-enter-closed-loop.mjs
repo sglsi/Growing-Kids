@@ -711,7 +711,7 @@ m.test('D1 切回系统键盘：偏移取自面板根壳（旧 ui/Textarea 内�
   }
 })
 
-m.test('D2 D-370 键盘侧只写一次：就绪后单次校正即收工；此后平台再拽屏不再补拍（旧多拍 force 写入会与原生来回跳）', (c) => {
+m.test('D2 D-375 键盘侧有界复核：首次就绪带内只确认（0 写）；平台把框拽出带外 ⇒ 复核拍补写 1 次（封顶 2 次）', (c) => {
   const w = createKbWorld()
   const NEW_SEL = '#gk-ta-box-LATE-55'
   const PANEL_BOX = '#dke-late-box'
@@ -741,10 +741,10 @@ m.test('D2 D-370 键盘侧只写一次：就绪后单次校正即收工；此后
     w.advance(760)
     c.eq(w.state.scrollByCalls.length, 0, '首次就绪复查：光标估算在可见带内 ⇒ 0 写入并收工')
 
-    // 平台随后把框拽出带外：D-370 单次口径下不再补拍（旧实现会在 780ms 再强写，与原生来回拉锯）
+    // D-375：首次带内只是「确认位」；平台把框拽出带外（boxTop=-120）⇒ 确认拍实测越界补写 1 次（封顶 2 次）
     boxTop = -120
     w.advance(1800)
-    c.eq(w.state.scrollByCalls.length, 0, '单次校正已收工 ⇒ 平台后续拽屏不再补写（无可拉扯）')
+    c.eq(w.state.scrollByCalls.length, 1, 'D-375：平台把框拽出带外 ⇒ 复核拍补写 1 次（封顶 2 次后收工）')
   } finally {
     w.cleanup()
   }

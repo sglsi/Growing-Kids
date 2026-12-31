@@ -18,7 +18,7 @@
 //     `capturePanelCaretOffset` 命中要求 `cached.pos === posAtCapture`，现场实测回写也带 `pos: posAtCapture`；
 //     键盘侧 tick 取快照同样校验 `snap.pos === posRef.current`。
 //  2. 切回键盘的兜底超时按「缓存是否可用」分流：命中（同锚点）仍 60ms 同步快路；缺失/锚点不符改等实测回调
-//     （`PRE_SWAP_CAPTURE_WAIT_MS = 700`）——量到即按点击处校正，仍量不到才兜底切换（不卡死、不误校正）。
+//     （`PRE_SWAP_CAPTURE_WAIT_MS = 1100`，D-375 由 700 上调）——量到即按点击处校正，仍量不到才兜底切换（不卡死、不误校正）。
 //
 // 本模块锁：常量/类型/埋点/写回校验/命中校验/超时分流 + 行为（点字立刻切换会等实测并按点击处校正；
 // 点字后等一拍再切走同步快路；锚点不符的快照绝不当命中；实测超时兜底不卡死）。
@@ -33,7 +33,7 @@ const require = createRequire(import.meta.url)
 const ts = require('typescript')
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
 
-const m = new Module('M279', 'D-373 切换快照与锚点绑定（pos）+ 缓存缺失时等面板实测（700ms）不再 60ms 放弃')
+const m = new Module('M279', 'D-373 切换快照与锚点绑定（pos）+ 缓存缺失时等面板实测（1100ms，D-375 由 700 上调）不再 60ms 放弃')
 
 function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
@@ -342,9 +342,9 @@ function openReady(w, opt = {}) {
  * A 组：源码锁（常量 / 类型 / 写回校验 / 命中校验 / 超时分流）
  * ======================================================================================== */
 
-m.test('A1 D-373 常量与类型：等待上限 700ms 导出、快照带锚点 pos、新增 dock.back.cache 埋点', (c) => {
+m.test('A1 D-373 常量与类型：等待上限 1100ms（D-375）导出、快照带锚点 pos、新增 dock.back.cache 埋点', (c) => {
   const dock = bare('src/lib/use-symbol-dock.ts')
-  c.ok(dock.includes('export const PRE_SWAP_CAPTURE_WAIT_MS = 700'), '导出缓存缺失时的等待上限 PRE_SWAP_CAPTURE_WAIT_MS = 700（真机面板查询 ~380ms）')
+  c.ok(dock.includes('export const PRE_SWAP_CAPTURE_WAIT_MS = 1100'), '导出缓存缺失时的等待上限 PRE_SWAP_CAPTURE_WAIT_MS = 1100（D-375：31.4 日志实测拍点查询 1140ms，旧 700ms 常兜底切走）')
   c.ok(dock.includes('PRE_SWAP_CAPTURE_TIMEOUT_MS = 60'), '同锚点缓存的 60ms 同步快路保留（不回归）')
   c.ok(dock.includes('useRef<{ offset: number; boxHeight: number; at: number; pos: number } | null>(null)'), '快照类型带锚点 pos')
   c.ok(dock.includes("tr('dock.back.cache'"), '切回键盘预判（缓存是否命中/锚点是否一致）入日志，下一轮取证可直判')
@@ -379,7 +379,7 @@ m.test('A4 切换超时分流 + 键盘侧校验锚点：命中走 60ms 快路、
   c.ok(backBody.includes('const cacheHit = !!(cachedForSwitch && cachedForSwitch.boxHeight > 0 && cachedForSwitch.pos === posRef.current)'),
     'cacheHit 判定：有快照 + 有框高 + 锚点一致')
   c.ok(backBody.includes('cacheHit ? PRE_SWAP_CAPTURE_TIMEOUT_MS : PRE_SWAP_CAPTURE_WAIT_MS'),
-    '命中 60ms 快路；缺失/锚点不符 ⇒ 等实测回调（700ms 上限）')
+    '命中 60ms 快路；缺失/锚点不符 ⇒ 等实测回调（1100ms 上限，D-375）')
   c.ok(backBody.indexOf('const cacheHit =') < backBody.indexOf('setTimeout(performBackToKeyboard'), '先判缓存再设定时器')
   const iK = dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback')
   const kbBody = dock.slice(iK, dock.indexOf('const scheduleJumpRestore = useCallback', iK))
@@ -473,7 +473,7 @@ m.test('B3 锚点被换掉（快照属于旧锚点）⇒ 绝不当作命中：�
   }
 })
 
-m.test('B4 缓存缺失且实测超过等待上限 ⇒ 到 700ms 仍兜底切换（不卡死），无快照时键盘侧 0 校正', (c) => {
+m.test('B4 缓存缺失且实测超过等待上限 ⇒ 到 1100ms 仍兜底切换（不卡死），无快照时键盘侧 0 校正', (c) => {
   const w = createWorld()
   try {
     w.state.execDelayMs = 5000 // 极端慢：远远超过等待上限
@@ -485,10 +485,10 @@ m.test('B4 缓存缺失且实测超过等待上限 ⇒ 到 700ms 仍兜底切换
     w.state.resolveRect = rectsFor(CARET_END, 180)
     w.resetCalls()
     w.get().q.backToKeyboard()
-    w.advance(600)
+    w.advance(1000)
     c.eq(w.get().q.open, true, '等待上限之前保持面板（等实测）')
     w.advance(100)
-    c.eq(w.get().q.open, false, '700ms 上限到点兜底切换（不卡死）')
+    c.eq(w.get().q.open, false, '1100ms 上限到点兜底切换（不卡死）')
     w.advance(4000)
     c.eq(w.get().q.open, false, '仍在键盘态')
     c.eq(w.state.scrollByCalls.length, 0, '无快照（实测未回）⇒ 键盘侧不校正（宁可不校正也不按错位置校正）')

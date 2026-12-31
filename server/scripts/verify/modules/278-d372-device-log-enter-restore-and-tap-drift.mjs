@@ -339,15 +339,17 @@ m.test('A1 D-372 常量与埋点：首查 720 / 回锚 110＋8px 容差 / 复核
   c.ok(dock.includes("tr('reveal.center'") && dock.includes('drift: Math.round(drift)') && dock.includes("beat: beat === 'verify' ? 1 : 0"), 'reveal.center 带 drift 与 beat（首拍/复核可区分）')
 })
 
-m.test('A2 回车/删除单次回锚实现形状：一次 setTimeout、只读原生位与段首锚点、只在被向上拽走时 scrollTo(锚点)', (c) => {
+m.test('A2 回车/删除回锚实现形状（D-375）：锚定系列锚点、静置后复核、封顶 2 写且只一处 scrollTo(锚点)', (c) => {
   const dock = bare('src/lib/use-symbol-dock.ts')
   const i = dock.indexOf('const scheduleJumpRestore = useCallback')
   const body = dock.slice(i, dock.indexOf('const publishPanel = useCallback', i))
   c.ok(i > 0 && body.length > 200, '定位 scheduleJumpRestore')
-  c.ok((body.match(/setTimeout\(/g) || []).length === 1 && !body.includes('setInterval') && !body.includes('runBeat'),
-    '单次 setTimeout（⛔ 多拍轮询 / ⛔ setInterval）')
+  c.ok((body.match(/setTimeout\(/g) || []).length === 3 && !body.includes('setInterval') && !body.includes('runBeat'),
+    'D-375：首拍 + 复核拍 + 静置重试（有界 3 处 setTimeout；⛔ setInterval / ⛔ 无界轮询）')
+  c.ok(body.includes('JUMP_RESTORE_VERIFY_MS') && body.includes('JUMP_RESTORE_RETRY_MS') && body.includes('JUMP_RESTORE_MAX_WRITES') && body.includes('SCROLL_SETTLE_QUIET_MS') && body.includes('getLastScrollAt'),
+    'D-375：复核/静置/封顶常量与 getLastScrollAt 静置门控落位')
   c.ok(body.includes('JUMP_RESTORE_DELAY_MS') && body.includes('JUMP_RESTORE_TOLERANCE_PX'), '延迟与容差走常量')
-  c.ok(body.includes('getNativeScrollTop') && body.includes('getPreBurstScrollTop'), '只读原生真实位置与「爆发前段首锚点」（D-363 getPreBurstScrollTop 复用）')
+  c.ok(body.includes('getNativeScrollTop') && body.includes('getPreBurstScrollTop') && body.includes('jumpRestoreAnchorRef'), '只读原生真实位置与「爆发前段首锚点」（D-363 getPreBurstScrollTop 复用；D-375 连按沿用 jumpRestoreAnchorRef）')
   c.ok(body.includes('if (native >= anchor - JUMP_RESTORE_TOLERANCE_PX) return'), '只治「被向上拽走」（scrollTop 变小）；向下滚/没动一 px 不写')
   c.ok(body.includes('if (userTouchedSince(at)) return') && body.includes('if (openRef.current) return') && body.includes('if (!(kbRef.current.keyboardHeight > 0)) return'),
     '用户碰屏 / 面板态 / 键盘高为 0 一律放弃')

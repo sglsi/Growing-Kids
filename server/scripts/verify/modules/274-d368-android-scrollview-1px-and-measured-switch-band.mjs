@@ -498,7 +498,7 @@ m.test('C1 窗口被键盘压缩（windowShrunk=true）切回键盘：实测工�
   } finally { w.cleanup() }
 })
 
-m.test('C2 D-370 键盘侧只写一次 force：首次就绪越界写 1 次即收工；平台此后再拽屏/再晚拽都不补写（旧 3 次多拍已删）', (c) => {
+m.test('C2 D-375 键盘侧有界复核 force：首次就绪越界写 1 次；平台再拽屏由复核拍补写至封顶 2 次（旧 3 次无界多拍不再）', (c) => {
   const w = createWorld()
   try {
     w.get().q.revealBoxReveal(NEW_SEL)
@@ -526,11 +526,11 @@ m.test('C2 D-370 键盘侧只写一次 force：首次就绪越界写 1 次即收
     w.advance(760)
     c.eq(w.state.scrollByCalls.length, 1, '首次就绪即越界 ⇒ 恰好 write 1 次（D-370 单次写入）')
 
-    // 平台在 600ms 把框再拽出带外：单次口径已收工，绝不再补写（杜绝与原生来回拉锯/上下跳）
+    // D-375：平台把框再拽出带外 ⇒ 复核拍补写，封顶 KEYBOARD_SWAP_MAX_WRITES=2（不再无界补拍）
     w.platformPush(-90)
     w.advance(1600)
-    c.eq(w.state.scrollByCalls.length, 1, '平台后续拽屏不产生第 2 次写入（旧实现会补拍到 3 次）')
-    c.ok(w.state.scrollByArgs.every((x) => x.force), '唯一一次写入 force:true')
+    c.eq(w.state.scrollByCalls.length, 2, 'D-375：平台拽屏后复核拍补写 1 次，封顶 2 次后收工')
+    c.ok(w.state.scrollByArgs.every((x) => x.force), '两次写入都 force:true')
   } finally { w.cleanup() }
 })
 

@@ -478,7 +478,7 @@ const CARET = '.dke370-s-10'
 const PBOX = '#dke370-box'
 const NSEL = '#gk-ta-box-D370-1'
 
-m.test('B1 D-370 框高未就绪只等不写：原生框实测高 < 面板框高×0.4 全程 0 写；长开后只写 1 次 force 并收工不补拍', (c) => {
+m.test('B1 D-375 框高未就绪只等不写：原生框实测高 < 面板框高×0.4 全程 0 写；长开后首次越界写 1 次 force，复核拍补写封顶 2 次', (c) => {
   const w = createWorld()
   try {
     const sr = loadTs(read('src/lib/scroll-reveal.ts'), {})
@@ -499,12 +499,13 @@ m.test('B1 D-370 框高未就绪只等不写：原生框实测高 < 面板框高
     c.eq(w.state.scrollByCalls.length, 1, '长开后首次就绪复查 ⇒ 恰好写 1 次')
     c.eq(w.state.scrollByCalls[0], expectedDy, '增量与等比换算 + 实测工具栏带底口径逐 px 一致')
     c.ok(w.state.scrollByArgs.length === 1 && w.state.scrollByArgs[0].force, '唯一一次写入带 force（穿透切换期让路窗）')
-    c.eq(w.timerCount(), 0, '写完收工：无残留定时器')
+    c.ok(w.timerCount() > 0, 'D-375：写后留 1 个只读复核拍（不再写完即收工）')
 
-    // 平台随后再把框挪低一截（经上次滚动偏移后实测仍越界、且 |dy| 在闸门内）：单次口径不再补拍
+    // D-375：复核拍实测仍越界 ⇒ 补写 1 次，封顶 KEYBOARD_SWAP_MAX_WRITES=2 后收工（不轮回）
     w.state.nativeBox = { top: 500, bottom: 900, height: 400, width: 320 }
     w.advance(1800)
-    c.eq(w.state.scrollByCalls.length, 1, '平台后续拽屏仍保持 1 次写入（⛔ 多拍补写会与原生来回拉扯）')
+    c.eq(w.state.scrollByCalls.length, 2, 'D-375：复核拍补写至封顶 2 次（⛔ 无界多拍 / ⛔ 永不复核）')
+    c.eq(w.timerCount(), 0, '封顶后收工：无残留定时器')
   } finally {
     w.cleanup()
   }
@@ -535,7 +536,7 @@ m.test('B2 D-370 位移合理性闸门：|dy| > max(120, 原生框高×0.8) 判�
   }
 })
 
-m.test('B3 D-370 就绪后带内（dy=0）不白滚直接收工；之后平台把框拽出带外也不补写', (c) => {
+m.test('B3 D-375 就绪后带内（dy=0）不白滚，隔 VERIFY 确认一拍仍带内才收工；收工后平台再拽出带外不补写', (c) => {
   const w = createWorld()
   try {
     const sr = loadTs(read('src/lib/scroll-reveal.ts'), {})
@@ -547,12 +548,15 @@ m.test('B3 D-370 就绪后带内（dy=0）不白滚直接收工；之后平台�
 
     w.get().q.backToKeyboard()
     w.advance(900)
-    c.eq(w.state.scrollByCalls.length, 0, '首次就绪复查即在带内 ⇒ 0 写入并收工')
-    c.eq(w.timerCount(), 0, '无残留定时器')
+    c.eq(w.state.scrollByCalls.length, 0, '首次就绪复查即在带内 ⇒ 0 写入')
+    c.ok(w.timerCount() > 0, 'D-375：首次带内只算确认位，留一拍只读复核')
+    w.advance(500)
+    c.eq(w.state.scrollByCalls.length, 0, '确认拍仍带内 ⇒ 0 写入')
+    c.eq(w.timerCount(), 0, '确认后收工：无残留定时器')
 
     w.state.nativeBox = { top: -120, bottom: 280, height: 400, width: 320 }
     w.advance(1800)
-    c.eq(w.state.scrollByCalls.length, 0, '单次校正已收工 ⇒ 平台后续拖出带外仍 0 写入')
+    c.eq(w.state.scrollByCalls.length, 0, '已确认收工 ⇒ 平台后续拖出带外仍 0 写入')
   } finally {
     w.cleanup()
   }

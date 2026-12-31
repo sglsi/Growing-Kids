@@ -538,7 +538,7 @@ m.test('B1b 防重入：35ms 测量窗口内连点两次「⌨ 系统键盘」�
   }
 })
 
-m.test('B2 兜底超时（D-373 口径）：无缓存且 exec 永不回调 ⇒ 等实测到 700ms 上限仍兜底切键盘；exec 晚回被 once-guard 吞掉、回焦只一次', (c) => {
+m.test('B2 兜底超时（D-375 口径）：无缓存且 exec 永不回调 ⇒ 等实测到 1100ms 上限仍兜底切键盘；exec 晚回被 once-guard 吞掉、回焦只一次', (c) => {
   // 子场景 1：exec 永不回调
   {
     const w = createWorld()
@@ -555,8 +555,8 @@ m.test('B2 兜底超时（D-373 口径）：无缓存且 exec 永不回调 ⇒ �
       c.eq(w.isOpen(), true, '兜底定时器前 59ms 面板仍在（等待测量窗口）')
       w.advance(1)
       c.eq(w.isOpen(), true, 'D-373：无缓存（查询不回）不再 60ms 就放弃——继续等实测回调')
-      w.advance(640) // 累计 700ms = PRE_SWAP_CAPTURE_WAIT_MS
-      c.eq(w.isOpen(), false, '等待上限 700ms 到点仍兜底切换（绝不卡死在面板态）')
+      w.advance(1040) // 累计 1100ms = PRE_SWAP_CAPTURE_WAIT_MS（D-375 由 700 上调）
+      c.eq(w.isOpen(), false, '等待上限 1100ms 到点仍兜底切换（绝不卡死在面板态）')
       w.advance(125)
       c.eq(w.state.focusAtCalls.length, 1, '60ms 兜底切换后 120ms 回焦定时器正常触发且只触发 1 次')
       w.advance(2000)
