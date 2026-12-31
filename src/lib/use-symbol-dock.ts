@@ -40,6 +40,14 @@ import type { KeyboardAvoid } from './use-keyboard-avoid'
  * 键盘态固定栏高度（px），与 `symbol-dock.tsx` 渲染高度一致。
  * 🔴 D-367：原生 `<textarea>` 不知道这条 fixed 工具栏的存在——它只按 `cursorSpacing` 避开「键盘顶」。
  */
+/** D-371 临时：黑匣子埋点（由详情页诊断组件注入 globalThis.__gkTrace；未注入时静默跳过） */
+function tr(tag: string, data?: unknown): void {
+  try {
+    const f = (globalThis as unknown as { __gkTrace?: (tag: string, data?: unknown) => void }).__gkTrace
+    if (typeof f === 'function') f(tag, data)
+  } catch { /* 诊断绝不影响业务 */ }
+}
+
 export const DOCK_ACCESSORY_HEIGHT = 46
 /** D-367：光标行底与固定工具栏上沿之间额外保留的安全间距（px，约一行多一点） */
 export const DOCK_KEYBOARD_CURSOR_GAP = 28
@@ -574,6 +582,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       if (finished) return
       swapCorrectTimerRef.current = setTimeout(() => {
         swapCorrectTimerRef.current = null
+        tr('swap.tick', { gen, el: Date.now() - startAt })
         if (finished) return
         if (gen !== swapCorrectGenRef.current || openRef.current) return
         if (Date.now() - startAt > KEYBOARD_CARET_CORRECT_DEADLINE_MS || userTouchedSince(startAt)) {
@@ -596,6 +605,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
           const top = box?.top
           const rawH = typeof box?.height === 'number' && Number.isFinite(box.height) ? box.height : 0
           const refH = typeof snap.boxHeight === 'number' && snap.boxHeight > 0 ? snap.boxHeight : 0
+          tr('swap.q', { top: Math.round(Number(top ?? -1)), rawH: Math.round(rawH), refH: Math.round(refH), kbH: kbRef.current.keyboardHeight })
           /** 新挂载原生框尚未挂上 / autoHeight 尚未长开 ⇒ 只等不写（偏小高度会把光标估到屏幕上沿之外） */
           if (
             typeof top !== 'number' ||
@@ -618,6 +628,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
             finish()
             return
           }
+          tr('swap.write', { dy: Math.round(dy), rawH: Math.round(rawH), caretY: Math.round(caretY), bar: Math.round(barTop ?? -1) })
           kbRef.current.scrollBy(dy, { force: true })
           finish()
         })
@@ -781,6 +792,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const cur = readRef.current()
     lastInputTextRef.current = cur
     const start = clampDockPos(caretRef.current.position(cur.length), cur.length)
+    tr('dock.open', { len: cur.length, pos: start, kb: kbRef.current.keyboardHeight })
     closeAllDockPanels(idRef.current)
     posRef.current = start
     editedRef.current = false
@@ -875,6 +887,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
      * 现在：保持面板挂载直到量到偏移回调（或 60ms 兜底超时）后才卸载面板，once-guard 保证只执行一次；
      * 期间若切回面板/收起/全局互斥/组件卸载，gen 自增与 clearPreSwapCapture 使本流程彻底作废。
      */
+    tr('dock.back', { pos: posRef.current, kb: kbRef.current.keyboardHeight, open: 1 })
     preSwapBusyRef.current = true
     const gen = swapCorrectGenRef.current
     let settled = false
@@ -884,6 +897,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       clearTimer(preSwapTimerRef)
       preSwapBusyRef.current = false
       if (gen !== swapCorrectGenRef.current || !openRef.current) return
+      const snapLog = swapCaretOffsetRef.current
+      tr('dock.back.run', { snap: snapLog ? { o: Math.round(snapLog.offset), bh: Math.round(snapLog.boxHeight) } : null })
       flushPanelSync()
       // D-362：切回系统键盘同样不锁滚动位（同 openSymbols，滚动位由 onScroll 防抖回写 state 维护）
       clearOverlayTimer()
@@ -912,6 +927,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       const releaseOverlay = () => {
         overlayTimerRef.current = setTimeout(() => {
           overlayTimerRef.current = null
+          tr('overlay.tick', { attempt: releaseAttempt, kbH: kbRef.current.keyboardHeight, f: focusedRef.current ? 1 : 0, open: openRef.current ? 1 : 0 })
           if (openRef.current) return
           if (kbRef.current.keyboardHeight > 0 || !focusedRef.current) {
             kbRef.current.reportBottomOverlay(0)
@@ -935,6 +951,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         if (openRef.current) return
         const latest = readRef.current()
         const target = clampDockPos(posRef.current, latest.length)
+        tr('dock.focusAt', { target, len: latest.length, kb: kbRef.current.keyboardHeight })
         caretRef.current.focusAt(target, latest)
       }, DOCK_FOCUS_AFTER_MOUNT_MS)
       scheduleKeyboardCaretCorrect()
@@ -992,6 +1009,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
   const onDockFocus = useCallback((e: unknown) => {
     const h = Math.round(Number((e as { detail?: { height?: number } })?.detail?.height) || 0)
+    tr('ta.focus', { h, open: openRef.current ? 1 : 0, rep: repositioningRef.current ? 1 : 0, touchAgo: Date.now() - boxTouchAtRef.current })
     if (h > 0) lastKbHRef.current = h
     focusedRef.current = true
     setAccessoryHold(false)
@@ -1056,6 +1074,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   }, [])
 
   const onDockBlur = useCallback((cursor?: number) => {
+    tr('ta.blur', { cur: typeof cursor === 'number' ? cursor : -1, open: openRef.current ? 1 : 0, rep: repositioningRef.current ? 1 : 0 })
     // 面板开着时点文本框调光标：用 blur 带回的真实光标更新锚点，面板保持打开
     if (repositioningRef.current) {
       clearRepositionTimer()
@@ -1103,6 +1122,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     clearBlurHideTimer()
     blurHideTimerRef.current = setTimeout(() => {
       blurHideTimerRef.current = null
+      tr('dock.blurHide', { f: focusedRef.current ? 1 : 0, open: openRef.current ? 1 : 0, kb: kbRef.current.keyboardHeight })
       setAccessoryHold(false)
       if (!focusedRef.current) {
         setFocused(false)
@@ -1154,6 +1174,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     const curText = typeof value === 'string' ? value : readRef.current()
     const prevText = lastInputTextRef.current
     lastInputTextRef.current = curText
+    tr('ta.input', { len: curText.length, prev: prevText === null ? -1 : prevText.length, open: openRef.current ? 1 : 0, kb: kbRef.current.keyboardHeight, guard: Date.now() < programmaticGuardUntilRef.current ? 1 : 0 })
     if (openRef.current) return
     if (Date.now() < programmaticGuardUntilRef.current) return
     if (kbRef.current.keyboardHeight <= 0) return
@@ -1179,6 +1200,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
      * 又把光标推回工具栏遮挡区；且受 48px 阈值与 450ms 护栏影响时拉时不拉（思傅反馈「有时回原位有时回不去」）。
      * 现在原生安全底边已抬到固定工具栏上方 28px（keyboardCursorSpacing = 46+28 = 74px，从键盘顶算起），原生自行把光标维持在该处。
      */
+    tr('ta.diff', { pre: prefix, end: editEnd, suf: suffix, len: curText.length, nl: insertedText.includes('\n') || insertedText.includes('\r') ? 1 : 0 })
     if (insertedText.includes('\n') || insertedText.includes('\r')) {
       return
     }
@@ -1207,10 +1229,12 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         const h = typeof box?.height === 'number' ? box.height : 0
         const caretY = typeof box?.bottom === 'number' ? box.bottom : top + h
         const dy = typingBandDelta(caretY, top, kbH, DOCK_ACCESSORY_HEIGHT)
+        tr('probe', { top: Math.round(top), caretY: Math.round(caretY), dy: Math.round(dy), follow: followUp ? 1 : 0, kbH })
         if (dy === 0) return
         const before = kbRef.current.getScrollTop?.() ?? 0
         kbRef.current.scrollBy(dy)
         const after = kbRef.current.getScrollTop?.() ?? before
+        tr('probe.wr', { dy: Math.round(dy), before: Math.round(before), after: Math.round(after) })
         if (!followUp || after === before) return
         /**
          * 第二拍只在「指令之后位置又被人（平台）挪动过」时才重量：
@@ -1271,6 +1295,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
             accessoryHeight: DOCK_ACCESSORY_HEIGHT,
             windowShrunk,
           })
+          tr('reveal.center', { tapY: Math.round(caretY), top: Math.round(rect.top), winH, kbH, shrink: windowShrunk ? 1 : 0, dy: Math.round(dy) })
           if (dy !== 0) {
             // 居中轻推后 450ms 内屏蔽打字防遮挡回推，防「先推一下又推回来」的上下闪
             clearTimer(typingTimerRef)

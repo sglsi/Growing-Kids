@@ -22,6 +22,14 @@ const WAIT_KEYBOARD_MS = 320
  * 全程 0 次 setState、0 条 `scroll-top` 下发；`scrollTo`/`scrollBy`/`reveal` 仍是唯一写 state 的入口
  * （同值微推 `SCROLL_COMMAND_NUDGE_MS` 保留）。⛔ 不许再把 onScroll 接回 state / 定时回写。
  */
+/** D-371 临时：黑匣子埋点（由详情页诊断组件注入 globalThis.__gkTrace；未注入时静默跳过） */
+function tr(tag: string, data?: unknown): void {
+  try {
+    const f = (globalThis as unknown as { __gkTrace?: (tag: string, data?: unknown) => void }).__gkTrace
+    if (typeof f === 'function') f(tag, data)
+  } catch { /* 诊断绝不影响业务 */ }
+}
+
 export const SCROLL_BURST_GAP_MS = 120
 /** D-365：同值 `scrollTo` 两步微推间隔（ms），保证两帧 `scroll-top` 数据层值不同 */
 export const SCROLL_COMMAND_NUDGE_MS = 36
@@ -241,6 +249,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   useEffect(() => {
     const onChange = (res: KeyboardChange) => {
       const h = Math.max(0, res?.height || 0)
+      tr('kb.evt', { h })
       kbRef.current = h
       setKeyboardHeight((prev) => (prev === h ? prev : h))
     }
@@ -280,6 +289,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    */
   const reportKeyboardHeight = useCallback((height: number) => {
     const v = Math.max(0, Math.round(Number(height) || 0))
+    tr('kb.rep', { h: v, prev: kbRef.current })
     kbRef.current = v
     setKeyboardHeight((prev) => (prev === v ? prev : v))
   }, [])
@@ -305,6 +315,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     if (now >= programmaticScrollUntilRef.current && isUserScroll) {
       lastUserScrollAtRef.current = now
     }
+    tr('kb.scroll', { top: Math.round(top * 10) / 10, u: isUserScroll ? 1 : 0, p: now < programmaticScrollUntilRef.current ? 1 : 0 })
     /**
      * 🔴 D-370：⛔ 这里到此为止——不写 state、不挂定时器、不发任何 `scroll-top` 指令。
      * 受控 `scrollTop` 只由程序滚动（`scrollTo`/`scrollBy`/`reveal`）写；平台自己滚多少，
@@ -432,6 +443,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
         if (appliedDy <= 0) return
         if (Date.now() - lastUserScrollAtRef.current < 400) return
         const next = scrollTopRef.current + appliedDy
+        tr('kb.reveal', { sel: selector, top: Math.round(rect.top), h: Math.round(h), win: windowHeight, kb, dy: Math.round(dy), add: Math.round(appliedDy), to: Math.round(next) })
         programmaticScrollUntilRef.current = Date.now() + 300
         scrollTopRef.current = next
         setScrollTop(next)
@@ -449,6 +461,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    */
   const scrollTo = useCallback((top: number) => {
     const next = Math.max(0, top)
+    tr('kb.to', { top: Math.round(next), from: Math.round(scrollTopStateRef.current) })
     if (scrollNudgeTimerRef.current) {
       clearTimeout(scrollNudgeTimerRef.current)
       scrollNudgeTimerRef.current = null
@@ -471,6 +484,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   }, [])
 
   const scrollBy = useCallback((dy: number, opts?: { force?: boolean }) => {
+    tr('kb.by', { dy: Math.round(dy), base: Math.round(scrollTopRef.current), f: opts?.force ? 1 : 0, recent: Date.now() - lastUserScrollAtRef.current < 400 ? 1 : 0 })
     // 用户正在滑屏/惯性未停：不跟手指抢滚动（D-354）；切换态闭环校正由 userTouchedSince 把门后用 force 走
     // force：防切换前 900ms 触点窗内平台自动滚被记成用户滚动，导致 400ms 内 scrollBy 静默丢弃（D-366）。
     if (!opts?.force && Date.now() - lastUserScrollAtRef.current < 400) return
@@ -508,6 +522,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
 
   const reportBottomOverlay = useCallback((height: number) => {
     const v = Math.max(0, Math.round(Number(height) || 0))
+    tr('kb.overlay', { h: v })
     // 打开底部面板占位时，之前未执行的键盘 reveal 已无意义，直接取消防拽走
     if (v > 0) cancelReveal()
     setBottomOverlay((prev) => (prev === v ? prev : v))

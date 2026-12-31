@@ -28,6 +28,7 @@ import { confirmDelete } from '@/lib/use-selection'
 import { HelpEntry } from '@/components/help-entry'
 import { markOnboardingDone } from '@/lib/onboarding-store'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
+import DevTracePanel from '@/components/dev-trace-panel'
 // D-144：贴底固定条要让开 iOS 安全区（Home Indicator / 圆角），安卓上恒为 0
 import { bottomBarPadding } from '@/lib/safe-area'
 import BottomSheet from '@/components/ui/bottom-sheet'
@@ -67,6 +68,14 @@ function planTextOf(plan: ReviewPlan | null): string {
 /** P-034：题干内嵌图视图态，_url 是刚上传还没落库的临时签名 URL（落库前剥掉） */
 type InlineFigView = QuestionInlineFigure & { _url?: string }
 
+/** D-371 临时：黑匣子埋点（由详情页诊断组件注入 globalThis.__gkTrace；未注入时静默跳过） */
+function tr(tag: string, data?: unknown): void {
+  try {
+    const f = (globalThis as unknown as { __gkTrace?: (tag: string, data?: unknown) => void }).__gkTrace
+    if (typeof f === 'function') f(tag, data)
+  } catch { /* 诊断绝不影响业务 */ }
+}
+
 export default function DetailPage() {
   const fontClass = useFontScaleClass()
   const router = useRouter()
@@ -97,6 +106,40 @@ export default function DetailPage() {
    * `128` = 原本的 `pb-32`（128px），保留它再加键盘高度。
    */
   const kb = useKeyboardAvoid(128)
+
+  /** D-371 临时：真机黑匣子（设备信息 / 页面 setData 路径 / windowResize），诊断完成整段删除 */
+  useEffect(() => {
+    try {
+      const wi = Taro.getWindowInfo?.() || Taro.getSystemInfoSync()
+      tr('page.mount', { wh: Number(wi?.windowHeight) || 0, status: Number(wi?.statusBarHeight) || 0 })
+    } catch { /* 忽略 */ }
+    let wrapped: { setData?: (data: unknown, cb?: () => void) => unknown } | null = null
+    let origSetData: ((this: unknown, data: unknown, cb?: () => void) => unknown) | null = null
+    try {
+      const inst = Taro.getCurrentInstance() as unknown as { page?: { setData?: (data: unknown, cb?: () => void) => unknown } }
+      const pg = inst.page || null
+      if (pg && typeof pg.setData === 'function') {
+        wrapped = pg
+        const orig = pg.setData
+        origSetData = orig as never
+        pg.setData = function (this: unknown, data: unknown, cb?: () => void) {
+          try {
+            const keys = data && typeof data === 'object' ? Object.keys(data as Record<string, unknown>) : []
+            let size = -1
+            try { size = JSON.stringify(data || {}).length } catch { size = -1 }
+            tr('sd', { n: size, k: keys.slice(0, 4).join(',') + (keys.length > 4 ? `+${keys.length - 5 + 1}` : '') })
+          } catch { /* 忽略 */ }
+          return orig.call(this, data, cb)
+        }
+      }
+    } catch { /* 忽略 */ }
+    const onResize = (res: unknown) => { try { tr('win.resize', { v: res }) } catch { /* 忽略 */ } }
+    try { Taro.onWindowResize?.(onResize as never) } catch { /* 忽略 */ }
+    return () => {
+      try { Taro.offWindowResize?.(onResize as never) } catch { /* 忽略 */ }
+      try { if (wrapped && origSetData) wrapped.setData = origSetData as never } catch { /* 忽略 */ }
+    }
+  }, [])
   /**
    * 输入的**实时真相**（思傅 2026-10-31 第十轮，见 工程教训录 L29）
    *
@@ -1168,7 +1211,7 @@ export default function DetailPage() {
                     // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                     //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                     //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
-                    onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                    onInput={(e) => { tr('ta.onInput', { len: e.detail.value.length, cur: typeof e.detail.cursor === 'number' ? e.detail.cursor : -1, tail: e.detail.value.slice(-2) }); setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
                     // 失焦/聚焦补记光标：手指点选位置没有 input 事件，只有 blur/focus 的
                     // detail 带 cursor（否则符号会插到上一次打字的位置，思傅 2026-10-29）
                     // ⚠️ 2026-12-03 实测更正：微信 WebView 的 **focus 事件 detail 只有
@@ -1320,6 +1363,7 @@ export default function DetailPage() {
       </KeyboardScrollView>
       <SymbolDockLayer dock={qSymbolDock} />
       <SymbolDockLayer dock={aSymbolDock} />
+      <DevTracePanel />
       </>
     )
   }
@@ -1540,7 +1584,7 @@ export default function DetailPage() {
                     // ⚠️ 必须当场 setState（2026-10-31 第十一轮实测结论）：
                   //    下发的 value 只要等于原生文本，微信就不会重建文本、不会动光标；
                   //    藏进 ref 反而会让 state 滞后 ⇒ 下一次 commit 下发旧值 ⇒ 覆盖用户输入。
-                  onInput={(e) => { setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
+                  onInput={(e) => { tr('ta.onInput', { len: e.detail.value.length, cur: typeof e.detail.cursor === 'number' ? e.detail.cursor : -1, tail: e.detail.value.slice(-2) }); setQContent(e.detail.value); qDraftRef.current = e.detail.value; qCaret.track(e.detail.cursor, e.detail.value); qSymbolDock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value); dirtyRef.current = true }}
                   onBlur={(e) => { const c = (e.detail as { cursor?: number } | undefined)?.cursor; setQContent(qDraftRef.current); qCaret.blur(c); qSymbolDock.textareaBridge.onDockBlur(c) }}
                   onFocus={(e) => { if (!qSymbolDock.textareaBridge.onDockFocus(e)) return; const c = (e.detail as { cursor?: number } | undefined)?.cursor; qCaret.track(c); revealQuestionBox(c) }}
                 />
@@ -1827,6 +1871,7 @@ export default function DetailPage() {
 
       <SymbolDockLayer dock={qSymbolDock} />
       <SymbolDockLayer dock={aSymbolDock} />
+      <DevTracePanel />
 
       {/* 识别结果面板（D4：与识别页共用同一个 OCR 面板，勾选段落 → 追加/替换题干） */}
       {renderOcrSheet()}

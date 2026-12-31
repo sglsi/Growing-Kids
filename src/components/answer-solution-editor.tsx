@@ -81,6 +81,14 @@ interface Props {
   symbolDock?: SymbolDockController
 }
 
+/** D-371 临时：黑匣子埋点（由详情页诊断组件注入 globalThis.__gkTrace；未注入时静默跳过） */
+function tr(tag: string, data?: unknown): void {
+  try {
+    const f = (globalThis as unknown as { __gkTrace?: (tag: string, data?: unknown) => void }).__gkTrace
+    if (typeof f === 'function') f(tag, data)
+  } catch { /* 诊断绝不影响业务 */ }
+}
+
 export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, nudgeSel, onInput, onCaret, onBlurCaret, onBoxFocus, onCollapse, revealBox, symbolDock }: Props) {
   // 预览是纯展示开关，放组件内部即可（不涉及入库）
   const [preview, setPreview] = useState(false)
@@ -135,6 +143,7 @@ export default function AnswerSolutionEditor({ value, cursor, focus, blurEdge, n
             onClick={(e) => symbolDock?.textareaBridge.onDockTap(e)}
             onTouchEnd={(e) => symbolDock?.textareaBridge.onDockTouchEnd(e)}
             onInput={(e) => {
+              tr('ans.onInput', { len: e.detail.value.length, cur: typeof e.detail.cursor === 'number' ? e.detail.cursor : -1, tail: e.detail.value.slice(-2) })
               onInput(e.detail.value, e.detail.cursor)
               symbolDock?.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
             }}
