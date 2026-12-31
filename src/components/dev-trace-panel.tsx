@@ -12,12 +12,13 @@ try {
 
 /**
  * 临时诊断悬浮按钮（D-371 黑匣子，诊断完成即撤）。
- * 默认收起时只是一个 28px 小圆点贴在屏幕右侧，不影响操作；点开显示事件流，可复制/清空/关闭。
+ * 默认收起时只是一个 28px 小圆点贴在屏幕右侧，不影响操作；点开显示事件流，可复制/导出txt/清空/关闭。
  * ⚠️ 只在详情页挂载；面板自己的轮询 setState 只在打开后运行，收起即停。
  */
 export default function DevTracePanel() {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
+  const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -36,6 +37,90 @@ export default function DevTracePanel() {
   const handleClear = () => {
     traceReset()
     setText(traceCopyText())
+  }
+  /**
+   * D-375（思傅 2026-12-31 要求）：诊断面板「导出txt」——把当前全文写成 USER_DATA_PATH 下的
+   * `gk-trace-<月>-<日>-<时><分><秒>.txt`，再调原生 `wx.shareFileMessage` 直接转发到微信聊天/文件传输助手
+   * （贴进对话会被截断、有道笔记也有 1 万字上限，日志 800 条 + 1 万字符说明会丢后半段）。
+   * 走原生 `wx.*`（Taro 4.x 对 getFileSystemManager 无运行时实现，见 services/api.ts 同口径注释）；
+   * 环境不支持转发时只提示已保存路径，转发失败则回落把全文复制到剪贴板，保证日志拿得出来。
+   */
+  const handleExport = () => {
+    if (exporting) return
+    let body = ''
+    try { body = traceCopyText() } catch { body = text }
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const d = new Date()
+    const fileName = `gk-trace-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.txt`
+    const g = globalThis as unknown as {
+      wx?: {
+        env?: { USER_DATA_PATH?: string }
+        getFileSystemManager?: () => {
+          writeFile?: (o: {
+            filePath: string
+            data: string
+            encoding?: string
+            success?: () => void
+            fail?: (e: unknown) => void
+          }) => void
+        }
+        shareFileMessage?: (o: {
+          filePath: string
+          fileName?: string
+          success?: () => void
+          fail?: (e: unknown) => void
+        }) => void
+      }
+    }
+    const wxApi = g.wx
+    const fs = wxApi?.getFileSystemManager?.()
+    const dir = wxApi?.env?.USER_DATA_PATH
+    if (!wxApi || !fs?.writeFile || !dir) {
+      try { Taro.setClipboardData({ data: body }) } catch { /* 忽略 */ }
+      try { Taro.showToast({ title: '当前环境不支持导出，已复制全文', icon: 'none' }) } catch { /* 忽略 */ }
+      return
+    }
+    const filePath = `${dir}/${fileName}`
+    setExporting(true)
+    try {
+      fs.writeFile({
+        filePath,
+        data: body,
+        encoding: 'utf8',
+        success: () => {
+          setExporting(false)
+          if (typeof wxApi.shareFileMessage === 'function') {
+            try {
+              wxApi.shareFileMessage({
+                filePath,
+                fileName,
+                success: () => { try { Taro.showToast({ title: '已导出 ' + fileName, icon: 'none' }) } catch { /* 忽略 */ } },
+                fail: () => {
+                  /** 部分环境不支持转发（如开发者工具）：至少告诉用户文件已落在哪，并回落剪贴板 */
+                  try { Taro.setClipboardData({ data: body }) } catch { /* 忽略 */ }
+                  try { Taro.showToast({ title: '已保存 ' + fileName + '，已复制全文', icon: 'none' }) } catch { /* 忽略 */ }
+                },
+              })
+            } catch {
+              try { Taro.setClipboardData({ data: body }) } catch { /* 忽略 */ }
+              try { Taro.showToast({ title: '已保存 ' + fileName + '，已复制全文', icon: 'none' }) } catch { /* 忽略 */ }
+            }
+          } else {
+            try { Taro.setClipboardData({ data: body }) } catch { /* 忽略 */ }
+            try { Taro.showToast({ title: '已保存 ' + fileName + '，已复制全文', icon: 'none' }) } catch { /* 忽略 */ }
+          }
+        },
+        fail: () => {
+          setExporting(false)
+          try { Taro.setClipboardData({ data: body }) } catch { /* 忽略 */ }
+          try { Taro.showToast({ title: '写出文件失败，已复制全文', icon: 'none' }) } catch { /* 忽略 */ }
+        },
+      })
+    } catch {
+      setExporting(false)
+      try { Taro.setClipboardData({ data: body }) } catch { /* 忽略 */ }
+      try { Taro.showToast({ title: '导出异常，已复制全文', icon: 'none' }) } catch { /* 忽略 */ }
+    }
   }
 
   if (!open) {
@@ -62,10 +147,13 @@ export default function DevTracePanel() {
       }}
     >
       <View style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#ffffff' }}>输入诊断日志（复制后发给开发）</Text>
+        <Text style={{ fontSize: 14, color: '#ffffff' }}>输入诊断日志（导出 txt 发给开发）</Text>
         <View style={{ display: 'flex', flexDirection: 'row' }}>
           <View style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, backgroundColor: '#0B7A55', borderRadius: 8 }} onClick={handleCopy}>
             <Text style={{ fontSize: 12, color: '#ffffff' }}>复制</Text>
+          </View>
+          <View style={{ marginLeft: 8, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, backgroundColor: exporting ? '#2f6f5a' : '#0B7A55', borderRadius: 8 }} onClick={handleExport}>
+            <Text style={{ fontSize: 12, color: '#ffffff' }}>{exporting ? '导出中' : '导出txt'}</Text>
           </View>
           <View style={{ marginLeft: 8, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, backgroundColor: '#555555', borderRadius: 8 }} onClick={handleClear}>
             <Text style={{ fontSize: 12, color: '#ffffff' }}>清空</Text>

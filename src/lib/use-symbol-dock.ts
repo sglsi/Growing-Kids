@@ -88,6 +88,24 @@ export const KEYBOARD_CENTER_DELAY_MS = 360
  *    仍在带内（|dy|<12）一 px 不写，偏了才补最后一次，写完收工。
  */
 export const KEYBOARD_CENTER_VERIFY_MS = 480
+/**
+ * 🔴 D-375（思傅对 `2026.12.31.4/.5` 复测：「A1~A5 各测试有时正常有时不正常，完全靠运气」+「点文本框仍跳到框顶」）：
+ * 真机日志（`12-31 10:48 · 49e6ae7`，LOG 122219→122496）显示原生聚焦后连滚 `1535→77.4→1131.2→2115.2→1131.2`
+ * （持续 ~470ms，中途还有 169ms 的静默空隙），而 JS 侧都是「固定延迟 + 单次测量 + 单次写入」：
+ * 量在原生滚动中途 ⇒ 拿瞬时几何算出错位位移；写完原生又跳一次 ⇒ 从此没人复核。落点成不成功全看
+ * 那一拍是否恰好落在原生静默期 ⇒ 「靠运气」。D-375 改为**静置门控 + 有界复核闭环**：
+ * ① 只有原生 `getLastScrollAt()` 距现在 ≥ `SCROLL_SETTLE_QUIET_MS` 才量（量的是落定几何）；
+ * ② 每次写后（或首次量到带内）隔 `KEYBOARD_CENTER_VERIFY_MS` 复核一拍：仍在带内两次才算收敛；
+ *    又被原生拽走（drift≠0）才补写；写入封顶 `KEYBOARD_CENTER_MAX_WRITES`、总时长封顶
+ *    `KEYBOARD_CENTER_DEADLINE_MS`，碰屏 / 打字 / 开面板 / 失焦立即停 ⇒ 不轮回、不与手指抢。
+ * ③ 触点行当前屏幕Y 不再 clamp 到 0（被推到屏外时负数才是真位置，clamp 会让收敛慢几拍）。
+ */
+/** D-375：切换/居中类校正共用的「原生静置窗」（距最后一次 onScroll ≥ 此值才认为落定） */
+export const SCROLL_SETTLE_QUIET_MS = 200
+/** D-375：点框居中闭环封顶（总时长 / 静默期轮询间隔 / 最多写入次数） */
+export const KEYBOARD_CENTER_DEADLINE_MS = 2400
+export const KEYBOARD_CENTER_POLL_MS = 80
+export const KEYBOARD_CENTER_MAX_WRITES = 2
 /** 打字防遮挡节流间隔 */
 const TYPING_GUARD_THROTTLE_MS = 180
 /** D-363：安卓换行后原生容器还会自己再滚一下，等它稳定再补拍一次（只在盒底仍是光标行底时用） */
@@ -141,6 +159,12 @@ const PANEL_CARET_CORRECT_DELAYS_MS = [180, 360, 600]
 export const KEYBOARD_CARET_CORRECT_FIRST_MS = 720
 export const KEYBOARD_CARET_CORRECT_POLL_MS = 80
 export const KEYBOARD_CARET_CORRECT_DEADLINE_MS = 2500
+/**
+ * D-375：切回键盘校正的「有界复核」——首查在原生静置后量；写完（或首次量到带内）隔该间隔复核一拍：
+ * 带内确认一次才收工；又被原生拽走才补写，写入封顶 `KEYBOARD_SWAP_MAX_WRITES`（2 次），不轮回。
+ */
+export const KEYBOARD_SWAP_VERIFY_MS = 360
+export const KEYBOARD_SWAP_MAX_WRITES = 2
 /** 原生框实测高度 < 面板框高 × 该比例 ⇒ 判为 autoHeight 尚未落定，只等不写 */
 export const SWITCH_NATIVE_MIN_HEIGHT_RATIO = 0.4
 /** 估算位移 |dy| > max(120, 原生框高 × 该比例) ⇒ 判为估算失真，宁可不滚也不猛跳 */
@@ -160,6 +184,15 @@ const SWAP_CORRECT_FRESH_MS = 2500
  */
 export const JUMP_RESTORE_DELAY_MS = 110
 export const JUMP_RESTORE_TOLERANCE_PX = 8
+/**
+ * D-375：回车/删除回锚的「有界复核」——首拍仍 110ms；若写完原生又拽走（或仍在滚，等 `SCROLL_SETTLE_QUIET_MS`
+ * 静置后再判），`JUMP_RESTORE_VERIFY_MS` 后复核一拍，仍被向上拽走才补写；封顶 `JUMP_RESTORE_MAX_WRITES`(2)，
+ * 总时长 `JUMP_RESTORE_DEADLINE_MS` 封顶；连按时沿用同一锚点（`jumpRestoreAnchorRef`）。
+ */
+export const JUMP_RESTORE_VERIFY_MS = 140
+export const JUMP_RESTORE_RETRY_MS = 70
+export const JUMP_RESTORE_MAX_WRITES = 2
+export const JUMP_RESTORE_DEADLINE_MS = 800
 
 /** 传给 `<Textarea>` 的桥接 props（挂在 ui/textarea 已有透传 props 上，不改 ui/textarea） */
 export interface SymbolDockTextareaBridge {
@@ -235,7 +268,7 @@ export interface UseSymbolDockOptions {
     KeyboardAvoid,
     'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy'
   > &
-    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop' | 'scrollTo' | 'getNativeScrollTop' | 'getPreBurstScrollTop'>>
+    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop' | 'scrollTo' | 'getNativeScrollTop' | 'getPreBurstScrollTop' | 'getLastScrollAt'>>
 }
 
 /** 切回键盘后保留底部 overlay 的桥接窗口（等真实 keyboardHeight 接上再归零） */
@@ -256,10 +289,13 @@ export const PRE_SWAP_CAPTURE_TIMEOUT_MS = 60
  * 根因：面板点字（`selectPanelPos` → `commitPanelPos`）会作废缓存快照并重排拍点，但真机面板 2000+ 节点时
  * SelectorQuery ~380ms 才回来（LOG: 97145 dock.open → 98406 kb.by），点完字立刻切回键盘时缓存还是空的；
  * 旧口径缓存缺失仍只给 60ms 兜底 ⇒ 必超时 ⇒ snap=null ⇒ 键盘侧 0 校正 ⇒ 视口停在上次操作（回车/删除）的位置。
- * 现在：缓存缺失时等本次实测回调（最多 700ms）——量到即按**点击处**校正；仍量不到才兜底切换（退化为不校正，不卡死）。
+ * 现在：缓存缺失时等本次实测回调——量到即按**点击处**校正；仍量不到才兜底切换（退化为不校正，不卡死）。
  * 有缓存且与当前锚点 `pos` 一致时仍走 60ms 同步快路（0 等待）。
+ * 🔴 D-375：真机 `31.4` 日志（`.tmp/gk-trace-31.4.txt`）实测面板态拍点从 `dock.open` 到查询回调 **1140ms**
+ * （LOG 118607 dock.open → 119747 kb.by），旧 700ms 上限仍会经常在回调到达前兜底切走 ⇒ 现场快照拿不到 ⇒
+ * 视口停在上次操作处（思傅「A1~A5 有时正常有时不正常」）。等待上限提到 1100ms 并保留 60ms 快路。
  */
-export const PRE_SWAP_CAPTURE_WAIT_MS = 700
+export const PRE_SWAP_CAPTURE_WAIT_MS = 1100
 /** D-366：面板侧多拍校正在 [180,360,600] 后追加尾拍（覆盖键盘收起动画 ~350ms 后的原生二次布局落定） */
 export const PANEL_CARET_CORRECT_EXTRA_DELAYS_MS = [880]
 /** D-366：面板侧单轮切换校正最多写入次数（防抖动/防与手指抢屏） */
@@ -309,6 +345,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const centerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-372：触点居中首拍后的单次复核定时器（只补一次，无轮询） */
   const centerVerifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-375：点框居中闭环代际令牌（clearCenterTimer 自增，作废在途选择器查询回调，防关闭后迟到写入） */
+  const centerGenRef = useRef(0)
+  /** D-375：最近一次原生输入时刻（触点后用户开始打字 ⇒ 居中闭环让路，不再与打字抢屏） */
+  const lastInputAtRef = useRef(0)
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastTypingRunRef = useRef(0)
   /**
@@ -321,6 +361,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const typingSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-372：回车/删除后「原生向上跳走 ⇒ 一次回锚」定时器（每轮只一次，无轮询） */
   const jumpRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** D-375：本轮回车/删除系列的锚点（连按沿用同一锚点，不被原生拽歪的位置污染）、已写次数与截止时刻 */
+  const jumpRestoreAnchorRef = useRef(0)
+  const jumpRestoreWritesRef = useRef(0)
+  const jumpRestoreDeadlineRef = useRef(0)
   /** D-364：回车视口锚点守卫定时器（有界三拍，回到回车前真实滚动位，不做轮询硬锁） */
   /** D-363：切换态（面板 ⇄ 键盘）后的一次性光标校正定时器与快照 */
   const swapCorrectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -406,6 +450,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const clearCenterTimer = () => {
     clearTimer(centerTimerRef)
     clearTimer(centerVerifyTimerRef)
+    centerGenRef.current += 1
     centerTapPendingRef.current = false
   }
 
@@ -654,13 +699,19 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     swapCorrectAtRef.current = startAt
     const stableSel = opts.stableBoxSelector
     let finished = false
+    /** D-375：已写入次数（封顶 KEYBOARD_SWAP_MAX_WRITES）与「已量到一次带内」确认位 */
+    let writes = 0
+    let confirmed = false
     const finish = () => {
       finished = true
       swapCorrectTimerRef.current = null
     }
     /**
-     * 一次「检查」：条件没就绪只重新排下一次检查（不滚动）；就绪后只量一次、最多写一次、写完收工。
+     * 一次「检查」：条件没就绪只重新排下一次检查（不滚动）；就绪后量一次、越界才写、写完隔 VERIFY 复核。
      * 首查等 FIRST_MS（120ms 回焦 + 键盘动画 + 原生聚焦回正落定），之后每 POLL_MS 复查。
+     * D-375：① 量之前先等原生静置（getLastScrollAt ≥ SCROLL_SETTLE_QUIET_MS）——真机原生连滚
+     * `77.4→1131→2115→1131`（+470ms）中途量到的是瞬时几何，算出的 dy 必错；② 写后（或首次带内）
+     * 复核一拍：带内确认一次才收工，又被拽走才补写（封顶 2 次）⇒ 不再「靠运气」也不再五拍乱推。
      */
     const armNext = (delay: number) => {
       if (finished) return
@@ -680,6 +731,12 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         if (!(kbH > 0)) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
         const querySel = activeMeasureSelectorRef.current || stableSel
         if (!querySel) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
+        /** D-375：原生还在滚（距最后一次 onScroll < 静置窗）⇒ 只等不量 */
+        const lastScrollAt = typeof kbRef.current.getLastScrollAt === 'function' ? kbRef.current.getLastScrollAt() : 0
+        if (lastScrollAt > 0 && Date.now() - lastScrollAt < SCROLL_SETTLE_QUIET_MS) {
+          armNext(KEYBOARD_CARET_CORRECT_POLL_MS)
+          return
+        }
         queryRects([querySel, DOCK_ACCESSORY_BAR_SELECTOR], ([box, barRect]) => {
           if (finished) return
           if (gen !== swapCorrectGenRef.current || openRef.current) return
@@ -709,13 +766,26 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
           const caretY = top + scaled
           const barTop = barRect?.top
           const dy = switchBandDelta(caretY, kbH + DOCK_ACCESSORY_HEIGHT, barTop)
-          if (dy === 0 || Math.abs(dy) > Math.max(120, rawH * SWITCH_MAX_CORRECT_PX_RATIO)) {
+          if (dy === 0) {
+            /** D-375：首次带内只算「确认位」，隔 VERIFY 再量一次仍带内才收工（防原生随后又跳走） */
+            if (confirmed) { finish(); return }
+            confirmed = true
+            armNext(KEYBOARD_SWAP_VERIFY_MS)
+            return
+          }
+          if (Math.abs(dy) > Math.max(120, rawH * SWITCH_MAX_CORRECT_PX_RATIO)) {
             finish()
             return
           }
-          tr('swap.write', { dy: Math.round(dy), rawH: Math.round(rawH), caretY: Math.round(caretY), bar: Math.round(barTop ?? -1) })
+          if (writes >= KEYBOARD_SWAP_MAX_WRITES) {
+            finish()
+            return
+          }
+          tr('swap.write', { dy: Math.round(dy), rawH: Math.round(rawH), caretY: Math.round(caretY), bar: Math.round(barTop ?? -1), n: writes + 1 })
           kbRef.current.scrollBy(dy, { force: true })
-          finish()
+          writes += 1
+          confirmed = false
+          armNext(KEYBOARD_SWAP_VERIFY_MS)
         })
       }, delay)
     }
@@ -729,24 +799,54 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
    * `JUMP_RESTORE_TOLERANCE_PX` 以上才 `scrollTo(锚点)` 拉回；向下/未动一概不管，用户碰过屏则放弃。
    */
   const scheduleJumpRestore = useCallback(() => {
+    /**
+     * D-375：连按回车/删除时沿用同一锚点（上一轮定时器还在 ⇒ 本段尚未收尾），
+     * 否则把 `getPreBurstScrollTop()` 当新锚点会把已被原生拽歪的位置当成「原位」。
+     */
+    const pending = jumpRestoreTimerRef.current !== null
     clearTimer(jumpRestoreTimerRef)
     const at = Date.now()
-    jumpRestoreTimerRef.current = setTimeout(() => {
-      jumpRestoreTimerRef.current = null
+    const api0 = kbRef.current
+    /** 宿主未提供 `getPreBurstScrollTop`（旧门禁 / 极简 mock）⇒ 没有可信锚点，宁可不回锚 */
+    const anchorNow = typeof api0.getPreBurstScrollTop === 'function' ? api0.getPreBurstScrollTop() : 0
+    if (!pending || !(jumpRestoreAnchorRef.current > 0)) {
+      jumpRestoreAnchorRef.current = anchorNow
+      jumpRestoreWritesRef.current = 0
+    }
+    jumpRestoreDeadlineRef.current = at + JUMP_RESTORE_DEADLINE_MS
+    const anchor = jumpRestoreAnchorRef.current
+    const attempt = (first: boolean) => {
       if (openRef.current) return
       if (Date.now() < programmaticGuardUntilRef.current) return
       if (!(kbRef.current.keyboardHeight > 0)) return
+      if (!(anchor > 0)) return
       if (userTouchedSince(at)) return
       const api = kbRef.current
       const getNative = api.getNativeScrollTop
-      const getPre = api.getPreBurstScrollTop
       const native = typeof getNative === 'function' ? getNative() : api.getScrollTop?.() ?? 0
-      const anchor = typeof getPre === 'function' ? getPre.call(api) : native
-      if (!(anchor > 0)) return
       if (native >= anchor - JUMP_RESTORE_TOLERANCE_PX) return
-      tr('jump.restore', { from: Math.round(native), to: Math.round(anchor) })
+      /**
+       * D-375：复核拍先等原生静置（原生可能在首拍写完后再拽一次）；未静置每 70ms 再看，
+       * 到 `jumpRestoreDeadlineRef` 即收工，绝不无限忙等。
+       */
+      if (!first) {
+        const lastScrollAt = typeof api.getLastScrollAt === 'function' ? api.getLastScrollAt() : 0
+        if (lastScrollAt > 0 && Date.now() - lastScrollAt < SCROLL_SETTLE_QUIET_MS) {
+          if (Date.now() < jumpRestoreDeadlineRef.current) {
+            jumpRestoreTimerRef.current = setTimeout(() => { jumpRestoreTimerRef.current = null; attempt(false) }, JUMP_RESTORE_RETRY_MS)
+          }
+          return
+        }
+      }
+      if (jumpRestoreWritesRef.current >= JUMP_RESTORE_MAX_WRITES) return
+      tr('jump.restore', { from: Math.round(native), to: Math.round(anchor), retry: first ? 0 : 1 })
       if (typeof api.scrollTo === 'function') api.scrollTo(anchor)
-    }, JUMP_RESTORE_DELAY_MS)
+      jumpRestoreWritesRef.current += 1
+      if (jumpRestoreWritesRef.current < JUMP_RESTORE_MAX_WRITES && Date.now() < jumpRestoreDeadlineRef.current) {
+        jumpRestoreTimerRef.current = setTimeout(() => { jumpRestoreTimerRef.current = null; attempt(false) }, JUMP_RESTORE_VERIFY_MS)
+      }
+    }
+    jumpRestoreTimerRef.current = setTimeout(() => { jumpRestoreTimerRef.current = null; attempt(true) }, JUMP_RESTORE_DELAY_MS)
   }, [userTouchedSince])
 
   /** D-358：更新面板快照并只通知面板订阅者（整页 React 树不参与） */
@@ -1306,6 +1406,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
    */
   const onDockInputImpl = useCallback((cursor?: number, value?: string) => {
     void cursor
+    /** D-375：原生输入一到就记时刻 —— 触点后的居中复核闭环见用户已开始打字即让路（不抢屏） */
+    lastInputAtRef.current = Date.now()
     const curText = typeof value === 'string' ? value : readRef.current()
     const prevText = lastInputTextRef.current
     lastInputTextRef.current = curText
@@ -1422,9 +1524,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     /**
      * D-372：一次居中尝试。触点行在内容里的坐标是稳定的：`touchContentY = 触点时滚动位 + 触点屏幕Y`，
      * 所以它在任意时刻的屏幕Y = `touchContentY − 当前原生滚动位`。原生聚焦自己滚过（LOG: 1535→77.4）时
-     * 这个换算把位移补回来，不再拿过时的 `tapY` 当光标位置。返回 `{ drift }`（无法计算返回 null）。
+     * 这个换算把位移补回来，不再拿过时的 `tapY` 当光标位置。返回 `{ drift, dy }`（无法计算返回 null）。
+     * D-375：触点行屏幕Y 不再 clamp 到 0（被推出屏幕外时负数才是真位置）；是否写入由外层有界闭环决定。
      */
-    const runCenter = (r: unknown, beat: 'first' | 'verify'): { drift: number } | null => {
+    const runCenter = (r: unknown, beat: 'first' | 'verify'): { drift: number; dy: number } | null => {
       const rect = r as { top?: number; bottom?: number; height?: number } | null
       if (!rect || typeof rect.top !== 'number') return null
       const kbH = Math.max(kbRef.current.keyboardHeight, Number(revealOpts?.keyboardHeight) || 0)
@@ -1435,7 +1538,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       const drift = tapScrollTopRef.current - current
       // 触点抬起时屏幕 Y（onTouchEnd 先于 bindfocus，期间未自动滚动时即所点那一行的当前屏幕位置）
       const touchY = Math.min(Math.max(0, tapYRef.current), winH)
-      const caretY = Math.max(0, touchY + drift)
+      const caretY = touchY + drift
       const dy = computeCaretCenterDelta({
         caretY,
         boxTop: rect.top,
@@ -1445,47 +1548,78 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         windowShrunk,
       })
       tr('reveal.center', { tapY: Math.round(caretY), top: Math.round(rect.top), winH, kbH, shrink: windowShrunk ? 1 : 0, dy: Math.round(dy), drift: Math.round(drift), beat: beat === 'verify' ? 1 : 0 })
-      if (dy !== 0) {
-        // 居中轻推后 450ms 内屏蔽打字防遮挡回推，防「先推一下又推回来」的上下闪
-        clearTimer(typingTimerRef)
-        programmaticGuardUntilRef.current = Date.now() + 450
-        // D-372：原生聚焦的自动滚动紧跟用户触点，会被记成「用户滚动」⇒ 非 force 的 scrollBy 会被让路屏蔽，必须 force
-        kbRef.current.scrollBy(dy, { force: true })
-      }
-      return { drift }
+      return { drift, dy }
     }
-    /** D-372：量一次框矩形 → 居中；只有首拍观测到原生漂移（drift≠0）才排一次复核 */
-    const measure = (beat: 'first' | 'verify') => {
+    const gen = centerGenRef.current
+    const deadlineAt = Date.now() + KEYBOARD_CENTER_DEADLINE_MS
+    let writes = 0
+    let inBand = 0
+    let beats = 0
+    /** D-375：闭环是否还该继续（失焦/开面板/程序回焦/用户拖屏/已开始打字/超时 一律立即停） */
+    const centerAlive = (): boolean => {
+      if (gen !== centerGenRef.current) return false
+      if (openRef.current || repositioningRef.current) return false
+      if (Date.now() < programmaticGuardUntilRef.current) return false
+      if (userDraggedSince()) return false
+      if (lastInputAtRef.current > tapAtRef.current) return false
+      if (Date.now() > deadlineAt) return false
+      return true
+    }
+    const armCenterBeat = (delay: number) => {
+      clearTimer(centerVerifyTimerRef)
+      centerVerifyTimerRef.current = setTimeout(() => {
+        centerVerifyTimerRef.current = null
+        centerBeat()
+      }, delay)
+    }
+    /**
+     * D-375 有界闭环一拍：先等原生静置（距最后 `onScroll` ≥ `SCROLL_SETTLE_QUIET_MS`）才量框矩形
+     * （真机原生聚焦后会连滚 `77.4→1131→2115→1131` 约 470ms，中途量到的是瞬时几何）；
+     * 带内累计两拍才收工；越界才写（force），写后隔 `KEYBOARD_CENTER_VERIFY_MS` 复核，最多写
+     * `KEYBOARD_CENTER_MAX_WRITES` 次、总时长封顶 `KEYBOARD_CENTER_DEADLINE_MS`。
+     */
+    const centerBeat = () => {
+      if (!centerAlive()) return
+      const kbH = Math.max(kbRef.current.keyboardHeight, Number(revealOpts?.keyboardHeight) || 0)
+      if (kbH <= 0) return
+      const lastScrollAt = typeof kbRef.current.getLastScrollAt === 'function' ? kbRef.current.getLastScrollAt() : 0
+      if (lastScrollAt > 0 && Date.now() - lastScrollAt < SCROLL_SETTLE_QUIET_MS) {
+        armCenterBeat(KEYBOARD_CENTER_POLL_MS)
+        return
+      }
       Taro.createSelectorQuery()
         .select(selector)
         .boundingClientRect((r) => {
+          if (!centerAlive()) return
+          const beat: 'first' | 'verify' = beats === 0 ? 'first' : 'verify'
+          beats += 1
           const out = runCenter(r, beat)
-          if (beat !== 'first' || !out || out.drift === 0) return
-          /**
-           * D-372：只有「原生在首拍之前已经把页面滚走」（drift≠0）才需要复核 ——
-           * 原生的自动滚动会延续到 +470ms（LOG: 102844 1525.1 → 103014 2619.5 → 103054 1525.1），
-           * 一次居中可能被它随后覆盖；延后一拍再量：仍在带内一 px 不写，偏了才补最后一次。
-           * 没漂移（正常点框）⇒ 与 D-353 单拍口径完全一致，不增加任何写入。
-           */
-          clearTimer(centerVerifyTimerRef)
-          centerVerifyTimerRef.current = setTimeout(() => {
-            centerVerifyTimerRef.current = null
-            if (openRef.current || repositioningRef.current) return
-            if (Date.now() < programmaticGuardUntilRef.current) return
-            if (userDraggedSince()) return
-            measure('verify')
-          }, KEYBOARD_CENTER_VERIFY_MS)
+          if (!out) return
+          const dy = out.dy
+          if (dy !== 0) {
+            if (writes >= KEYBOARD_CENTER_MAX_WRITES) return
+            // 居中轻推后 450ms 内屏蔽打字防遮挡回推，防「先推一下又推回来」的上下闪
+            clearTimer(typingTimerRef)
+            programmaticGuardUntilRef.current = Date.now() + 450
+            // D-372：原生聚焦的自动滚动紧跟用户触点，会被记成「用户滚动」⇒ 非 force 的 scrollBy 会被让路屏蔽，必须 force
+            kbRef.current.scrollBy(dy, { force: true })
+            writes += 1
+            inBand = 0
+            armCenterBeat(KEYBOARD_CENTER_VERIFY_MS)
+            return
+          }
+          inBand += 1
+          if (inBand >= 2) {
+            tr('reveal.done', { writes, beats })
+            return
+          }
+          armCenterBeat(KEYBOARD_CENTER_VERIFY_MS)
         })
         .exec()
     }
     centerTimerRef.current = setTimeout(() => {
       centerTimerRef.current = null
-      if (openRef.current || repositioningRef.current) return
-      if (Date.now() < programmaticGuardUntilRef.current) return
-      const kbH = Math.max(kbRef.current.keyboardHeight, Number(revealOpts?.keyboardHeight) || 0)
-      if (kbH <= 0) return
-      if (userDraggedSince()) return
-      measure('first')
+      centerBeat()
     }, KEYBOARD_CENTER_DELAY_MS)
   }, [getWindowMetrics])
 

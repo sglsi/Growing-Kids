@@ -155,6 +155,12 @@ export interface KeyboardAvoid {
    * 记录段首位置，把回车前用户真正看着的静止位置交还给守卫。
    */
   getPreBurstScrollTop: () => number
+  /**
+   * D-375：最近一次原生 `onScroll` 的时刻（0 = 本次会话尚未收到滚动）。
+   * 校正类逻辑用「距上次滚动 ≥ 静置窗」判断原生是否已经停止自动滚动 —— 只在静置后量几何，
+   * 避免把原生连滚中途的瞬时位置（LOG: 1525→77.4→1131→2115→1131）当成落定位置算出错误位移。
+   */
+  getLastScrollAt?: () => number
   /** D-363：最近一次手指接触滚动容器的时间戳（0 = 从未） */
   getUserTouchAt: () => number
 }
@@ -372,6 +378,9 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     return nativeTopRef.current
   }, [])
 
+  /** D-375：最近一次原生 onScroll 的时刻（静置门控用；语义见接口注释） */
+  const getLastScrollAt = useCallback(() => lastScrollEventAtRef.current, [])
+
   const getUserTouchAt = useCallback(() => lastUserTouchAtRef.current, [])
 
   const cancelReveal = useCallback(() => {
@@ -575,6 +584,7 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     getScrollTop,
     getNativeScrollTop,
     getPreBurstScrollTop,
+    getLastScrollAt,
     getUserTouchAt,
   }
 }
