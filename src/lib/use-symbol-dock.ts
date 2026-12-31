@@ -250,6 +250,16 @@ export const OVERLAY_RELEASE_MAX_RETRY = 6
 
 /** D-366：切回键盘前「先异步实测偏移、后卸载面板」的兜底超时（ms），到点未回调也必须完成切换 */
 export const PRE_SWAP_CAPTURE_TIMEOUT_MS = 60
+/**
+ * 🔴 D-373（思傅 2026-12-31 对 `2026.12.31.3` 回执）：
+ *   「如果你只是将光标点击在这个地方，并没有进行操作，此时再进行切换时，会回到之前操作过的地方」
+ * 根因：面板点字（`selectPanelPos` → `commitPanelPos`）会作废缓存快照并重排拍点，但真机面板 2000+ 节点时
+ * SelectorQuery ~380ms 才回来（LOG: 97145 dock.open → 98406 kb.by），点完字立刻切回键盘时缓存还是空的；
+ * 旧口径缓存缺失仍只给 60ms 兜底 ⇒ 必超时 ⇒ snap=null ⇒ 键盘侧 0 校正 ⇒ 视口停在上次操作（回车/删除）的位置。
+ * 现在：缓存缺失时等本次实测回调（最多 700ms）——量到即按**点击处**校正；仍量不到才兜底切换（退化为不校正，不卡死）。
+ * 有缓存且与当前锚点 `pos` 一致时仍走 60ms 同步快路（0 等待）。
+ */
+export const PRE_SWAP_CAPTURE_WAIT_MS = 700
 /** D-366：面板侧多拍校正在 [180,360,600] 后追加尾拍（覆盖键盘收起动画 ~350ms 后的原生二次布局落定） */
 export const PANEL_CARET_CORRECT_EXTRA_DELAYS_MS = [880]
 /** D-366：面板侧单轮切换校正最多写入次数（防抖动/防与手指抢屏） */
@@ -326,8 +336,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   /**
    * D-363：切回键盘前实测到的「光标格相对文本框上沿偏移」（px）+ 采样时刻；
    * D-369：同时记住面板根壳高度 `boxHeight`，切回后按「原生框高 / 面板框高」等比换算（面板自绘排版与原生 textarea 行高不同，直接平移会偏数百 px）。
+   * 🔴 D-373：还记下这次测量对应的锚点 `pos`（`posRef.current`）——快照只对同一个锚点有效；
+   * 点字（只改锚点不改文本）后旧快照必须判失效，在途测量若锚点已变也不许回写（否则切换会落回上次操作处）。
    */
-  const swapCaretOffsetRef = useRef<{ offset: number; boxHeight: number; at: number } | null>(null)
+  const swapCaretOffsetRef = useRef<{ offset: number; boxHeight: number; at: number; pos: number } | null>(null)
   /** D-363：本次切换校正的起始时刻（用户在此之后的手指滚动 ⇒ 放弃校正，绝不与手指抢） */
   const swapCorrectAtRef = useRef(0)
   /** 程序回焦后禁止自动居中滚动的时间截止点 */
@@ -539,10 +551,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
         if (!sel) { runBeat(); return }
         const panelH = panelHeightRef.current
         const boxSel = panelBoxSelectorRef.current
+        /** D-373：这次查询量的是哪个锚点的光标格；回调回来若锚点已变（又点/又改了字）结果作废 */
+        const measuredPos = posRef.current
         queryRects([sel, DOCK_PANEL_LAYER_SELECTOR, boxSel], ([caretRect, panelLayerRect, boxRect]) => {
           if (gen !== swapCorrectGenRef.current || !openRef.current) return
           if (Date.now() - swapCorrectAtRef.current > SWAP_CORRECT_FRESH_MS) return
           if (userTouchedSince(swapCorrectAtRef.current)) return
+          if (posRef.current !== measuredPos) return
           if (typeof caretRect?.top === 'number' && Number.isFinite(caretRect.top)) {
             /**
              * 🔴 D-372（真机日志取证）：面板开着时顺手把「光标格相对面板根壳的偏移 + 根壳高」写进切换快照。
@@ -550,12 +565,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
              * 面板 2000+ 节点时该查询 >60ms 必然超时 ⇒ `snap=null`（LOG: dock.back→dock.back.run 恒 60ms，
              * 5/5 轮 `dock.back.run {"snap":null}`）⇒ `scheduleKeyboardCaretCorrect` 全程只空转 tick、0 次校正。
              * 面板侧的查询（打开/编辑后 180~880ms 拍点）本就实测成功并驱动过 +539 的滚动，复用它缓存快照。
+             * 🔴 D-373：快照与锚点绑定（`pos: measuredPos`），只对同一锚点有效。
              */
             const cacheTop = typeof boxRect?.top === 'number' && Number.isFinite(boxRect.top) ? boxRect.top : panelLayerRect?.top
             const cacheH =
               typeof boxRect?.height === 'number' && Number.isFinite(boxRect.height) && boxRect.height > 0 ? boxRect.height : 0
             if (typeof cacheTop === 'number' && Number.isFinite(cacheTop) && cacheH > 0) {
-              swapCaretOffsetRef.current = { offset: Math.max(0, caretRect.top - cacheTop), boxHeight: cacheH, at: Date.now() }
+              swapCaretOffsetRef.current = { offset: Math.max(0, caretRect.top - cacheTop), boxHeight: cacheH, at: Date.now(), pos: measuredPos }
             }
             const panelTop = panelLayerRect?.top
             const dy = switchBandDelta(caretRect.top, panelH, panelTop)
@@ -582,9 +598,12 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
      * 🔴 D-372：优先用面板侧拍点实测缓存的快照（同一会话内 `schedulePanelCaretCorrect` 每次查询成功都会写入，
      * 文本/锚点变化时清空重测）——真机上 60ms 内等不到 SelectorQuery 回调（LOG 实测 5/5 超时），
      * 有缓存就直接完成切换，不再把切回校正拖成死链。
+     * 🔴 D-373：缓存只在**锚点一致**时可用（`cached.pos === posRef.current`）；只点光标不改字时旧快照已作废，
+     * 必须走下面现场实测，由 `backToKeyboard` 的等待上限（PRE_SWAP_CAPTURE_WAIT_MS）接住。
      */
+    const posAtCapture = posRef.current
     const cached = swapCaretOffsetRef.current
-    if (cached && cached.boxHeight > 0) {
+    if (cached && cached.boxHeight > 0 && cached.pos === posAtCapture) {
       tr('swap.cap', { cached: 1, age: Date.now() - cached.at, o: Math.round(cached.offset), bh: Math.round(cached.boxHeight) })
       onCaptured?.()
       return
@@ -596,14 +615,14 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       onCaptured?.()
       return
     }
-    tr('swap.cap', { cached: 0, missing: 0 })
+    tr('swap.cap', { cached: 0, missing: 0, pos: posAtCapture })
     queryRects([sel, boxSel], ([caretRect, boxRect]) => {
       const c = caretRect?.top
       const b = boxRect?.top
       if (typeof c === 'number' && typeof b === 'number' && Number.isFinite(c) && Number.isFinite(b)) {
-        /** D-369：同一次查询同时记住面板根壳高度（换算原生偏移的唯一比例尺，非估算） */
+        /** D-369：同一次查询同时记住面板根壳高度（换算原生偏移的唯一比例尺，非估算）；D-373：绑定测量时的锚点 */
         const bh = typeof boxRect?.height === 'number' && Number.isFinite(boxRect.height) && boxRect.height > 0 ? boxRect.height : 0
-        swapCaretOffsetRef.current = { offset: Math.max(0, c - b), boxHeight: bh, at: Date.now() }
+        swapCaretOffsetRef.current = { offset: Math.max(0, c - b), boxHeight: bh, at: Date.now(), pos: posAtCapture }
       }
       onCaptured?.()
     })
@@ -655,7 +674,8 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
           return
         }
         const snap = swapCaretOffsetRef.current
-        if (!snap) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
+        /** D-373：快照必须对应当前锚点（点字后旧快照作废；在途测量写回的是别的锚点也不能用） */
+        if (!snap || snap.pos !== posRef.current) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
         const kbH = kbRef.current.keyboardHeight > 0 ? kbRef.current.keyboardHeight : lastKbHRef.current
         if (!(kbH > 0)) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }
         const querySel = activeMeasureSelectorRef.current || stableSel
@@ -1057,8 +1077,16 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       }, DOCK_FOCUS_AFTER_MOUNT_MS)
       scheduleKeyboardCaretCorrect()
     }
-    preSwapTimerRef.current = setTimeout(performBackToKeyboard, PRE_SWAP_CAPTURE_TIMEOUT_MS)
-    // 趁面板还在先实测「光标格相对面板根壳上沿的偏移」→ 量到（或 60ms 超时）才真正卸载面板
+    /**
+     * 🔴 D-373：有「锚点一致」的缓存快照 ⇒ 60ms 同步快路（量都不用量，面板立刻收）；
+     * 缓存缺失或快照属于别的锚点（刚点过字、面板拍点还没落定）⇒ 等本次实测回调
+     * （真机 SelectorQuery ~380ms，旧 60ms 必超时 ⇒ snap=null ⇒ 0 校正 ⇒ 回到上次操作处）。
+     */
+    const cachedForSwitch = swapCaretOffsetRef.current
+    const cacheHit = !!(cachedForSwitch && cachedForSwitch.boxHeight > 0 && cachedForSwitch.pos === posRef.current)
+    tr('dock.back.cache', { hit: cacheHit ? 1 : 0, pos: posRef.current, cachedPos: cachedForSwitch ? cachedForSwitch.pos : -1 })
+    preSwapTimerRef.current = setTimeout(performBackToKeyboard, cacheHit ? PRE_SWAP_CAPTURE_TIMEOUT_MS : PRE_SWAP_CAPTURE_WAIT_MS)
+    // 趁面板还在先实测「光标格相对面板根壳上沿的偏移」→ 量到（或有缓存的 60ms / 无缓存的 700ms 兜底）才真正卸载面板
     capturePanelCaretOffset(performBackToKeyboard)
   }, [flushPanelSync, capturePanelCaretOffset, scheduleKeyboardCaretCorrect])
 
