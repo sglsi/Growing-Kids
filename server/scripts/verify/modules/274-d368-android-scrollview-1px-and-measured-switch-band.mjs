@@ -615,7 +615,7 @@ m.test('D1 D-367 与 D-364/365/366 成果保持：cursorSpacing=74 四处绑定�
   const kbBody = dock.slice(iKb, dock.indexOf('const publishPanel = useCallback'))
   c.ok(kbBody.includes('queryRects([querySel, DOCK_ACCESSORY_BAR_SELECTOR]'), '键盘侧实测固定工具栏矩形')
   c.ok(!kbBody.includes('runBeat') && !kbBody.includes('KEYBOARD_CORRECT_MAX_WRITES'), 'D-370：旧多拍 force 写入与写入上限已删除')
-  c.ok(kbBody.includes('if (!snap) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }'), '!snap 只延后复查不写')
+  c.ok(kbBody.includes('if (!snap || snap.pos !== posRef.current) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }'), '!snap / 异锚点只延后复查不写（D-373）')
   c.eq((kbBody.match(/kbRef\.current\.scrollBy\(/g) || []).length, 1, 'D-370：键盘侧只保留一处 force scrollBy（单次写入）')
   c.ok(kbBody.includes('kbRef.current.scrollBy(dy, { force: true })'), '键盘侧仍 force scrollBy')
   c.ok(kbBody.includes('SWITCH_NATIVE_MIN_HEIGHT_RATIO') && kbBody.includes('SWITCH_MAX_CORRECT_PX_RATIO'), 'D-370：框高/位移合理性闸门在场')

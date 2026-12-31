@@ -538,7 +538,7 @@ m.test('B1b 防重入：35ms 测量窗口内连点两次「⌨ 系统键盘」�
   }
 })
 
-m.test('B2 60ms 兜底超时：exec 永不回调或晚至 90ms 超时才回调，都在 60ms 准时切到键盘、回焦只执行一次', (c) => {
+m.test('B2 兜底超时（D-373 口径）：无缓存且 exec 永不回调 ⇒ 等实测到 700ms 上限仍兜底切键盘；exec 晚回被 once-guard 吞掉、回焦只一次', (c) => {
   // 子场景 1：exec 永不回调
   {
     const w = createWorld()
@@ -554,7 +554,9 @@ m.test('B2 60ms 兜底超时：exec 永不回调或晚至 90ms 超时才回调�
       w.advance(59)
       c.eq(w.isOpen(), true, '兜底定时器前 59ms 面板仍在（等待测量窗口）')
       w.advance(1)
-      c.eq(w.isOpen(), false, '60ms 兜底超时一到立即切换面板为关闭（绝不卡死在面板态）')
+      c.eq(w.isOpen(), true, 'D-373：无缓存（查询不回）不再 60ms 就放弃——继续等实测回调')
+      w.advance(640) // 累计 700ms = PRE_SWAP_CAPTURE_WAIT_MS
+      c.eq(w.isOpen(), false, '等待上限 700ms 到点仍兜底切换（绝不卡死在面板态）')
       w.advance(125)
       c.eq(w.state.focusAtCalls.length, 1, '60ms 兜底切换后 120ms 回焦定时器正常触发且只触发 1 次')
       w.advance(2000)
@@ -855,7 +857,7 @@ m.test('C2 面板侧闭环多拍 + force 穿透：切换前刚摸屏（拍点落
  * D 组：源码红线与防回潮静态锁（bare() 去注释后断言代码结构）
  * ======================================================================================== */
 
-m.test('D1 源码锁：backToKeyboard 内 setOpen(false) 只在 performBackToKeyboard 中出现一次；!snap 走 runBeat 不断链；多拍常量字面量保留', (c) => {
+m.test('D1 源码锁：backToKeyboard 内 setOpen(false) 只在 performBackToKeyboard 中出现一次；!snap（或锚点不符）只延后复查不写；多拍常量字面量保留', (c) => {
   const dock = bare('src/lib/use-symbol-dock.ts')
   const bStart = dock.indexOf('const backToKeyboard = useCallback')
   const bEnd = dock.indexOf('const closePanel = useCallback')
@@ -871,7 +873,7 @@ m.test('D1 源码锁：backToKeyboard 内 setOpen(false) 只在 performBackToKey
   const iKb = dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback')
   const kbBody = dock.slice(iKb, dock.indexOf('const publishPanel = useCallback'))
   c.ok(!/if\s*\(\s*!snap\s*\)\s*return\b/.test(kbBody), '键盘侧快照暂缺不再裸 return 断链')
-  c.ok(kbBody.includes('if (!snap) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }'), '键盘侧 !snap 分支只延后再查、不写')
+  c.ok(kbBody.includes('if (!snap || snap.pos !== posRef.current) { armNext(KEYBOARD_CARET_CORRECT_POLL_MS); return }'), '键盘侧 !snap 或锚点不符分支只延后再查、不写（D-373）')
   c.ok(kbBody.includes('kbRef.current.keyboardHeight > 0 ? kbRef.current.keyboardHeight : lastKbHRef.current'), '键盘高回退 lastKbHRef.current')
   c.ok(kbBody.includes('KEYBOARD_CARET_CORRECT_FIRST_MS') && kbBody.includes('KEYBOARD_CARET_CORRECT_DEADLINE_MS') && kbBody.includes('kbRef.current.scrollBy(dy, { force: true })'),
     'D-370：单次校正带首查/封顶节拍并用 force scrollBy')

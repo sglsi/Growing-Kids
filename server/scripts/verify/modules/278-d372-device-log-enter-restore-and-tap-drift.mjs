@@ -360,13 +360,13 @@ m.test('A3 面板侧拍点缓存切换快照 + capturePanelCaretOffset 缓存命
   const iP = dock.indexOf('const schedulePanelCaretCorrect = useCallback')
   const panelBody = dock.slice(iP, dock.indexOf('const capturePanelCaretOffset = useCallback', iP))
   c.ok(panelBody.includes('queryRects([sel, DOCK_PANEL_LAYER_SELECTOR, boxSel]'), '面板拍点同查光标格 / 面板层 / 面板根壳（缓存快照的坐标系）')
-  c.ok(panelBody.includes('swapCaretOffsetRef.current = { offset: Math.max(0, caretRect.top - cacheTop), boxHeight: cacheH, at: Date.now() }'),
-    '拍点实测成功即写缓存快照 { offset, boxHeight, at }')
+  c.ok(panelBody.includes('swapCaretOffsetRef.current = { offset: Math.max(0, caretRect.top - cacheTop), boxHeight: cacheH, at: Date.now(), pos: measuredPos }'),
+    '拍点实测成功即写缓存快照 { offset, boxHeight, at, pos }（D-373：带锚点）')
   const iC = dock.indexOf('const capturePanelCaretOffset = useCallback')
   const capBody = dock.slice(iC, dock.indexOf('const scheduleKeyboardCaretCorrect = useCallback', iC))
   c.ok(capBody.indexOf('const cached = swapCaretOffsetRef.current') > 0 && capBody.indexOf('const cached = swapCaretOffsetRef.current') < capBody.indexOf('const sel = panelCaretSelectorRef.current'),
     '缓存优先于现场 SelectorQuery')
-  c.ok(capBody.includes('if (cached && cached.boxHeight > 0)') && capBody.includes("tr('swap.cap'"), '缓存命中直接 onCaptured（含 swap.cap 埋点 cached:1）')
+  c.ok(capBody.includes('if (cached && cached.boxHeight > 0 && cached.pos === posAtCapture)') && capBody.includes("tr('swap.cap'"), '缓存命中（同锚点）直接 onCaptured（含 swap.cap 埋点 cached:1；D-373 加锚点校验）')
   c.ok(!capBody.includes('swapCaretOffsetRef.current = null'), 'capture 内不清 null（D-365 口径保留）')
   c.ok(capBody.includes('cached: 0, missing: 1') && capBody.includes('queryRects([sel, boxSel]'), '缓存缺失时保留原现场查询兜底')
   const iT = dock.indexOf('const commitPanelText = useCallback')
