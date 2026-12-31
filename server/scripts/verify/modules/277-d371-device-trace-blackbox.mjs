@@ -117,4 +117,63 @@ m.test('D1 红线不回潮：onScroll 仍零回写、无 runBeat/五拍、无回
   c.ok(!ta.includes('D-371') && !ta.includes('__gkTrace') && !ta.includes('input-trace'), 'ui/textarea.tsx 零埋点零改动')
 })
 
+m.test('C4 D-374 kb.scroll 采样降噪：u/p 标志变化 / 方向反转 / 250ms 周期才入队；业务滚动状态仍每帧更新', (c) => {
+  const src = read('src/lib/use-keyboard-avoid.ts')
+  c.ok(src.includes('export const SCROLL_TRACE_SAMPLE_MS = 250'), '采样周期常量 SCROLL_TRACE_SAMPLE_MS = 250')
+  const reactMock = {
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: (init) => ({ current: init }),
+    useCallback: (fn) => fn,
+    useEffect: () => {},
+  }
+  const mod = loadTs(src, {
+    react: reactMock,
+    '@tarojs/taro': { default: {} },
+    './scroll-reveal': { computeRevealScroll: () => ({ scrollTop: 0, changed: false }) },
+  })
+  const events = []
+  const prevTrace = globalThis.__gkTrace
+  const origNow = Date.now
+  globalThis.__gkTrace = (tag, data) => { if (tag === 'kb.scroll') events.push(data) }
+  let t = 10000
+  Date.now = () => t
+  try {
+    const kb = mod.useKeyboardAvoid(120)
+    // 1) 同向连续拖动 12 帧 × 30ms（360ms）：只记 2 条（首帧 + 250ms 周期帧），旧口径 12 条
+    for (let i = 0; i < 12; i++) {
+      t += 30
+      kb.onScroll({ detail: { scrollTop: 100 + i * 20 } })
+    }
+    c.eq(events.length, 2, '12 帧同向连续滚动（360ms）只入队 2 条（首帧 + 周期帧）')
+    c.ok(events[0].top === 100 && events[0].u === 0 && events[0].p === 0, '首帧必记（flags 由空变化）')
+    c.ok(events[1].top === 280, '其后按 250ms 周期采样（第 10 帧 t=10300，距首帧 270ms）')
+    // 2) 方向反转：立即入队
+    t += 30
+    kb.onScroll({ detail: { scrollTop: 280 } })
+    c.eq(events.length, 3, '方向反转立即入队（不等 250ms）')
+    c.eq(events[2].top, 280, '反转那条是当帧位置')
+    // 3) 用户触点后滚动：u 标志 0→1 立即入队
+    kb.markUserTouch()
+    t += 30
+    kb.onScroll({ detail: { scrollTop: 260 } })
+    c.eq(events.length, 4, 'u 标志变化立即入队')
+    c.eq(events[3].u, 1, '该条 u=1')
+    // 4) 同向 30ms 帧不再入队
+    t += 30
+    kb.onScroll({ detail: { scrollTop: 240 } })
+    c.eq(events.length, 4, '标志/方向未变且距上次 <250ms 不入队')
+    // 5) 再过 250ms 周期帧入队
+    t += 260
+    kb.onScroll({ detail: { scrollTop: 220 } })
+    c.eq(events.length, 5, '距上次 ≥250ms 的周期帧入队')
+    c.eq(events[4].top, 220, '周期帧位置为当帧值')
+    // 6) 降噪不碰业务：原生位置 ref 仍逐帧更新
+    c.eq(kb.getNativeScrollTop(), 220, 'getNativeScrollTop 反映最后一帧（业务状态不吃采样）')
+    c.ok(src.indexOf('nativeTopRef.current = top') < src.indexOf('const prog = now < programmaticScrollUntilRef.current'), '业务状态更新在采样闸门之前')
+  } finally {
+    Date.now = origNow
+    globalThis.__gkTrace = prevTrace
+  }
+})
+
 export default m
