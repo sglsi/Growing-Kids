@@ -12718,3 +12718,21 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **打包与上传（按长期授权直传开发版）**：手工三步干净重建（`node scripts/gen-build-meta.mjs && npx taro build --type weapp && node scripts/fix-minified-optional-chain.mjs`），HEAD = `49e6ae7`，角标 **`12-31 10:48 · 49e6ae7`**，`dist/common.js` 含 `dock.back.cache`/`jump.restore`；`release-check --dev` **14 通过 / 2 警告 / 0 阻断**（角标 `49e6ae7 = HEAD 49e6ae7`）；`cli.bat upload --project "D:/AI/Growing-Kids" --version 2026.12.31.4 --port 48969` 直传成功，微信回执 `√ upload`、TOTAL **1,626,389 B（1.6 MB）**、AppID `wx48bf5ba9bae0bf39`。未 push、未动后端与生产。
 - **诚实边界**：① 「滑动时软键盘消失」在 800 条日志无 app 侧事件，本轮未修；② 本机模拟器无安卓软键盘、无法驱动真实 SelectorQuery 延迟（门禁以 `execDelayMs` 建模 380ms），修法只在「因果链 + 模块/负样本/静态门」成立，不预先宣称真机已解决；③ 无快照时会最多多等 ~300–700ms 才收面板（切回路径的等待上限），是否体感可接受需真机确认；④ 「连续快速点击回车仍有偏差」是本轮未触及的残留（单次/间断已通过）。验收见报告 v1.31 **附录 C3w**。
 - **⛔ 不许请回 / 修改清单**：把快照命中改回只看 `cached.boxHeight > 0`（不看 `pos`）；把「缓存缺失」的等待上限改回 60ms（退回 D-372 的必超时）；删掉 `dock.back.cache` 埋点（下一轮取证要靠它区分 hit/miss/锚点不符）；在拍点回调里去掉 `posRef.current !== measuredPos` 校验或用 `posRef.current` 当写回锚点；让 `capturePanelCaretOffset` 现场实测不写回或写回不带 `pos`；键盘侧 tick 不校验 `snap.pos`；在 `selectPanelPos`/`commitPanelPos` 里不清缓存甚至保留旧快照；给 `ui/textarea.tsx` 加 `D-373` 特判；把 `PRE_SWAP_CAPTURE_WAIT_MS` 改成无上限等待或轮询（⛔ `setInterval`）。
+
+## D-374（2026-12-31）黑匣子 `kb.scroll` 采样降噪（800 条缓冲不再被滚动帧 ~25s 刷满）
+
+- **触发**：思傅把 `2026.12.31.3`（`a53b094`）操作日志全文贴进对话（有道链接打不开）。**粘贴文本在 `1266687` 处被截断**（可见约 212 行 / 共 800 条），后半 ~590 条缺失。
+- **可见段（1241996~1266687，约 24.7s）解析**：
+  - 头部 `gk-trace 12-31 09:25 · a53b094 | android/ALT-AL10 | SDK 3.18.3 | wh=702/786 | events=800`；环形缓冲里连续 `kb.scroll` 占两百多条 ⇒ 最早只剩 1241996 的滚动，**更早的回车/切换证据被挤掉**（整段无 `ta.diff`）。
+  - `1245640 dock.open {len:2043,pos:484,kb:261}` → 59ms 后 `kb.evt {"h":0}`（开面板主动收键盘）；`kb.by {dy:-436,base:1325,f:1}` → `kb.to {top:889,from:507}`（D-372 面板拍点校正生效）。
+  - 面板内滑动 1253783~1259591 全部 `kb.scroll u:1 p:0`，**期间无任何 `kb.evt`**（键盘早已收，面板态）⇒「滑动时软键盘消失」可见段无 app 侧证据。
+  - `1266561 dock.back {pos:1533,kb:0,open:1}` → `swap.cap {cached:1,age:335,o:1583,bh:2133}` → `dock.back.run {snap:{o:1583,bh:2133}}`：缓存命中；`o/bh=74.2%`≈`pos/len=75.0%`（1533/2044）⇒ 快照对的就是新点位置（这次点完 ~0.9s 才切，拍点已落定）⇒ 与 D-373 判定一致（坏的是点完立刻切、缓存空 + 旧 60ms 兜底必超时）。
+  - 可见段止于 `1266682 dock.focusAt {target:1533,len:2044,kb:0}`；之后 `swap.q`/`swap.write`（以及是否再出现 `kb.evt h:0`）在缺失的后半段。
+- **修法（只动诊断，业务零改动）**：`src/lib/use-keyboard-avoid.ts`：导出 `SCROLL_TRACE_SAMPLE_MS = 250`；`onScroll` 里 `kb.scroll` 改采样入队——仅当 `u/p` 标志变化、方向反转、或距上次 ≥250ms 才 `tr`；`burstStartTop`、`lastUserScrollAt`、`nativeTopRef/scrollTopRef` 照旧逐帧更新。`onScroll` 仍零 setState/零 `scroll-top`（D-370 红线）。
+- **测试与提交**：代码 commit `f8fb73a`（`chore(D-374)`）+ 门禁 commit `edd953c`（`test(D-374)`），均未 push。
+  - M277 新增 **C4**（行为：12 帧同向 360ms 只入队 2 条；方向反转立即记；用户触点后 u 标志变化立即记；周期帧入队；`getNativeScrollTop()` 仍反映最后一帧）—— M277 8/8。
+  - 负样本 **2/2**（`.tmp/auto/d374-negative.mjs`）：N1 周期阈值改 0（回到每帧都记）、N2 去掉方向必记 —— 均抓 C4、sha256 逐字节还原。
+  - 回归 **31 模块 287/287 PASS**；`tsc` 0 错、ESLint `--max-warnings=0` 0 错、`ui-check` 0 违规（114 文件）、`method-gates` 三条硬门、`sync-preset-pixels --check` 全过；`release-check --dev` **14/2/0**。
+- **打包上传**：角标 `12-31 11:15 · edd953c`，直传 **`2026.12.31.5`**（TOTAL 1,626,666 B，AppID `wx48bf5ba9bae0bf39`）＝31.4 同业务修复 + 本降噪；请装 31.5 按 C3w 复测。
+- **诚实边界**：日志后半截缺失，`swap.q/swap.write` 与 1266687 之后是否出现 `kb.evt h:0` 未见；「滑动时软键盘消失」仍无日志证据、未修；模拟器无安卓软键盘，未真机验收不宣称已解决。
+- **⛔ 不许请回 / 修改清单**：把 `kb.scroll` 改回每帧必记；把采样阈值砍到 0/几十 ms；在 `onScroll` 里做任何 setState/下发 scroll-top/挂定时器；用采样后的 ref 替代 `nativeTopRef`（业务必须全量）。
