@@ -92,12 +92,17 @@ export function KeyboardScrollView({
     onTouchStart?: (e: unknown) => void
     onTouchMove?: (e: unknown) => void
   }
+  /** D-376：取触点 Y（容器层真实触点），随 `markUserTouch` 一起记给 kb 供兜底居中 */
+  const touchY = (e: unknown): number | undefined => {
+    const ev = e as { touches?: Array<{ clientY?: number }>; changedTouches?: Array<{ clientY?: number }> } | null
+    return ev?.touches?.[0]?.clientY ?? ev?.changedTouches?.[0]?.clientY
+  }
   const handleTouchStart = (e: unknown) => {
-    kb.markUserTouch?.()
+    kb.markUserTouch?.(touchY(e))
     restTouchStart?.(e)
   }
   const handleTouchMove = (e: unknown) => {
-    kb.markUserTouch?.()
+    kb.markUserTouch?.(touchY(e))
     restTouchMove?.(e)
   }
 

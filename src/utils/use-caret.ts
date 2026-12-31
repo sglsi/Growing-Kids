@@ -118,6 +118,11 @@ export interface Caret {
   /** 当前可用的插入位置 */
   position: (len: number) => number
   /**
+   * D-376：是否已知光标位（`live >= 0`）。false＝本页面实例还没收到过光标（刚进页面只点过文本框、
+   * 既没打字也没失焦带回 cursor）⇒ `position()` 只能退回 `len`（文本末尾）。
+   */
+  hasKnownPosition: () => boolean
+  /**
    * D-351：彻底脱离程序聚焦态（进入符号面板停靠态 / 用户直接原生聚焦时用）。
    * 取消所有未完成的回焦、兜底、20ms deliver、400ms 撤光标与 quiet 定时器并清空微调会话，
    * 落到失焦态且撤掉 `cursor/selection`——**绝不留下任何能稍后把键盘弹回来的定时器**。
@@ -575,6 +580,9 @@ export function useCaret(): Caret {
     return Math.min(p, len)
   }, [])
 
+  /** D-376：光标是否已知（供面板打开时判断能不能直接用 position()，未知时先等 blur 带回 cursor） */
+  const hasKnownPosition = useCallback(() => live.current >= 0, [])
+
   const clearAllTimers = useCallback(() => {
     if (releaseTimerRef.current) {
       clearTimeout(releaseTimerRef.current)
@@ -684,6 +692,7 @@ export function useCaret(): Caret {
     refocus,
     blur,
     position,
+    hasKnownPosition,
     detach,
     adoptFocus,
     holdBlurGrace,

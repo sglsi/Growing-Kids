@@ -151,8 +151,19 @@ export function computeCaretCenterDelta(input: CaretVisibilityInput): number {
   if (!Number.isFinite(caretY) || !Number.isFinite(boxTop)) return 0
   const accessory = Math.max(0, input.accessoryHeight || 0)
   const visibleEnd = windowHeight - (input.windowShrunk ? 0 : keyboardHeight) - accessory - 8
-  const visibleStart = Math.max(input.topSafe ?? 0, Math.min(boxTop, visibleEnd))
-  if (!(visibleEnd - visibleStart >= 48)) return 0
+  const topSafe = Math.max(0, input.topSafe ?? 0)
+  if (!(visibleEnd - topSafe >= 48)) return 0
+  /**
+   * 🔴 D-376（真机日志 `gk-trace-12-31-150122.txt`，31.6）：键盘弹出瞬间原生会把 ScrollView 甩回 0，
+   * 此刻「框顶」`boxTop` 落在可见带**下方**（实测 428 / 2334 > visibleEnd 387）。旧式
+   * `visibleStart = max(topSafe, min(boxTop, visibleEnd))` 把它夹成 `visibleStart = visibleEnd`
+   * ⇒ 有效带高 0 ⇒ `return 0` ⇒ 居中闭环 0 次写入（日志 `reveal.center {top:428, dy:0}` 紧跟
+   * `reveal.done {writes:0}`），页面就停在顶部、光标还留在下方（思傅回执：「点文本框后直接回到
+   * 文本框顶部…回车还在下部」）。现在：框顶在带内且留得出 ≥48px 才从框顶起（不把光标居中到框外页头）；
+   * 框顶已落到带下方 / 几乎贴带底 ⇒ 带取满 `[topSafe, visibleEnd]`，照样把光标拉回可见带正中。
+   */
+  const boxStart = Math.max(topSafe, boxTop)
+  const visibleStart = boxStart <= visibleEnd - 48 ? boxStart : topSafe
   const centerY = (visibleStart + visibleEnd) / 2
   const dy = Math.round(caretY - centerY)
   return Math.abs(dy) < 12 ? 0 : dy

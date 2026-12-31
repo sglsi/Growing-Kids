@@ -140,7 +140,13 @@ export interface KeyboardAvoid {
    * ⇒ 安卓换行时微信容器的自动滚动会反过来屏蔽掉我们 400ms 内的校正滚动（思傅反馈「下部回车跳到框上部」）
    * ⇒ 跳位后谁也救不回来。没有真实手指触点就不算用户滚动。
    */
-  markUserTouch: () => void
+  markUserTouch: (y?: number) => void
+  /**
+   * D-376：最近一次滚动容器真实触点（`markUserTouch`）的时刻 / Y / 当时原生滚动位。
+   * 真机日志实证：偶发 `onDockTap` 没被调到（`ta.focus touchAgo:1798699138674`＝dock 侧触点时间 0），
+   * 而容器层 `touchstart` 仍到了（同一刻 `kb.scroll` 仍是 `u:1`）。居中仍用**真实触点**而非「框中点盲滚」。
+   */
+  getUserTouchInfo: () => { at: number; y: number; scrollTop: number }
   /** D-363：当前真实滚动位置（以 `onScroll` 事件为准，不是可能陈旧的受控 state） */
   getScrollTop: () => number
   /**
@@ -232,6 +238,9 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
    * 判定「这段滚动是不是用户手指造成的」的唯一依据（⛔ 不再把平台自动滚动当成用户滚动）。
    */
   const lastUserTouchAtRef = useRef(0)
+  /** D-376：最近一次容器触点的 Y 与当时原生滚动位（`getUserTouchInfo` 兜底用） */
+  const lastUserTouchYRef = useRef(0)
+  const lastUserTouchScrollTopRef = useRef(0)
   /** 手指抬起后惯性滚动还会持续一段，用「延续窗口」把同一次用户滚动串起来 */
   const USER_SCROLL_EPISODE_MS = 400
   /** 触点之后多久内的滚动仍算这一次手指动作 */
@@ -362,8 +371,11 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   }, [])
 
   /** D-363：手指按在滚动容器上（touchstart / touchmove 都报，重复报无害） */
-  const markUserTouch = useCallback(() => {
+  const markUserTouch = useCallback((y?: number) => {
     lastUserTouchAtRef.current = Date.now()
+    const yy = Number(y)
+    if (Number.isFinite(yy) && yy > 0) lastUserTouchYRef.current = yy
+    lastUserTouchScrollTopRef.current = nativeTopRef.current
   }, [])
 
   const getScrollTop = useCallback(() => scrollTopRef.current, [])
@@ -382,6 +394,11 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
   const getLastScrollAt = useCallback(() => lastScrollEventAtRef.current, [])
 
   const getUserTouchAt = useCallback(() => lastUserTouchAtRef.current, [])
+
+  const getUserTouchInfo = useCallback(
+    () => ({ at: lastUserTouchAtRef.current, y: lastUserTouchYRef.current, scrollTop: lastUserTouchScrollTopRef.current }),
+    [],
+  )
 
   const cancelReveal = useCallback(() => {
     if (revealTimerRef.current) {
@@ -586,5 +603,6 @@ export function useKeyboardAvoid(basePadding = 0): KeyboardAvoid {
     getPreBurstScrollTop,
     getLastScrollAt,
     getUserTouchAt,
+    getUserTouchInfo,
   }
 }

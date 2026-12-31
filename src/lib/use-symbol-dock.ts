@@ -89,6 +89,20 @@ export const KEYBOARD_CENTER_DELAY_MS = 360
  */
 export const KEYBOARD_CENTER_VERIFY_MS = 480
 /**
+ * 🔴 D-376（思傅 31.6 真机回执 + `gk-trace-12-31-150122.txt`）：
+ * ① 键盘弹出的瞬间原生 ScrollView 会把滚动位甩回 0（20/20 次 `kb.scroll {"top":0}` 紧跟 `ta.focus`）；
+ *    多数时候原生自己会再滚回原位，但有 6 次停在 0 —— 而旧 `computeCaretCenterDelta` 在「框顶已落到
+ *    可见带下方」时把可见带夹成 0 高、返回 dy=0（日志 `reveal.center {top:428, dy:0}` +
+ *    `reveal.done {writes:0}`）⇒ 页面停在顶部、光标其实在下面（回执：「回到文本框顶部，回车还在下部」）。
+ *    修法：`scroll-reveal.ts` 让可见带不再被 boxTop 夹没；`revealBoxReveal` 无 dock 触点时退回容器层真实触点。
+ * ② 面板打开时若光标位未知（新进页面只点过框没打字：`live<0` ⇒ `position()` 退回 `len` 末尾），
+ *    面板会开在文本最底部（回执 A3 三次都如此）；而原生失焦带回的 `blur.detail.cursor` 本可提供真位，
+ *    却因为面板态会卸载原生 Textarea 而丢掉 ⇒ 先 detach 等 blur（≤ 本窗口）再开。
+ */
+export const OPEN_BLUR_WAIT_MS = 180
+/** D-376：距最近一次点按文本框多久以内才认为「有按压可等 blur 带回光标」 */
+export const OPEN_BLUR_TAP_WINDOW_MS = 3600
+/**
  * 🔴 D-375（思傅对 `2026.12.31.4/.5` 复测：「A1~A5 各测试有时正常有时不正常，完全靠运气」+「点文本框仍跳到框顶」）：
  * 真机日志（`12-31 10:48 · 49e6ae7`，LOG 122219→122496）显示原生聚焦后连滚 `1535→77.4→1131.2→2115.2→1131.2`
  * （持续 ~470ms，中途还有 169ms 的静默空隙），而 JS 侧都是「固定延迟 + 单次测量 + 单次写入」：
@@ -268,7 +282,7 @@ export interface UseSymbolDockOptions {
     KeyboardAvoid,
     'keyboardHeight' | 'reportBottomOverlay' | 'reportKeyboardHeight' | 'cancelReveal' | 'scrollBy'
   > &
-    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop' | 'scrollTo' | 'getNativeScrollTop' | 'getPreBurstScrollTop' | 'getLastScrollAt'>>
+    Partial<Pick<KeyboardAvoid, 'markUserTouch' | 'getUserTouchAt' | 'getScrollTop' | 'scrollTo' | 'getNativeScrollTop' | 'getPreBurstScrollTop' | 'getLastScrollAt' | 'getUserTouchInfo'>>
 }
 
 /** 切回键盘后保留底部 overlay 的桥接窗口（等真实 keyboardHeight 接上再归零） */
@@ -347,6 +361,12 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
   const centerVerifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** D-375：点框居中闭环代际令牌（clearCenterTimer 自增，作废在途选择器查询回调，防关闭后迟到写入） */
   const centerGenRef = useRef(0)
+  /** D-376：两段式开面板（先失焦等 blur cursor 再开）的等待标志 / 完成回调 / 兜底定时器 / 跳过一次 / 自引用 */
+  const openingWaitRef = useRef(false)
+  const openWaitFinishRef = useRef<((pos?: number) => void) | null>(null)
+  const openWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const openWaitSkipRef = useRef(false)
+  const openSymbolsRef = useRef<(() => void) | null>(null)
   /** D-375：最近一次原生输入时刻（触点后用户开始打字 ⇒ 居中闭环让路，不再与打字抢屏） */
   const lastInputAtRef = useRef(0)
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -983,6 +1003,10 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       clearPanelSyncTimer()
       clearBlurHideTimer()
       clearFocusAfterMountTimer()
+      // D-376：两段式开面板卸载即作废（防卸载后 180ms 兜底仍在开面板）
+      openingWaitRef.current = false
+      openWaitFinishRef.current = null
+      clearTimer(openWaitTimerRef)
     }
   }, [closeForGlobalSwitch])
 
@@ -995,6 +1019,40 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     }
     // D-360：点击手势在 touchstart 与 click 都会调用本函数（iOS 双保险），已打开时幂等返回
     if (openRef.current) return
+    /**
+     * 🔴 D-376 两段式开面板：光标位未知（刚点过文本框还没打字，`live<0`）时，`position()` 只能退回 `len`（末尾）
+     * ⇒ 面板会开在文本最底部（真机回执 A3）。此时先让原生失焦（Textarea 还挂着 ⇒ blur 带回真实 cursor），
+     * 拿到 cursor 再开；`OPEN_BLUR_WAIT_MS` 内没等到就按旧口径开（跳过标志防递归重等）。
+     */
+    if (
+      !openWaitSkipRef.current &&
+      !openingWaitRef.current &&
+      typeof caretRef.current.hasKnownPosition === 'function' &&
+      !caretRef.current.hasKnownPosition() &&
+      Date.now() - boxTouchAtRef.current < OPEN_BLUR_TAP_WINDOW_MS
+    ) {
+      openingWaitRef.current = true
+      clearCenterTimer()
+      kbRef.current.cancelReveal?.()
+      kbRef.current.reportBottomOverlay(panelHeightRef.current)
+      caretRef.current.detach()
+      try { Taro.hideKeyboard({}) } catch { /* 忽略 */ }
+      const finish = (cursorPos?: number) => {
+        if (!openingWaitRef.current) return
+        openingWaitRef.current = false
+        clearTimer(openWaitTimerRef)
+        if (typeof cursorPos === 'number' && cursorPos >= 0) caretRef.current.track(cursorPos)
+        openWaitSkipRef.current = true
+        openSymbolsRef.current?.()
+      }
+      openWaitFinishRef.current = finish
+      openWaitTimerRef.current = setTimeout(() => {
+        openWaitTimerRef.current = null
+        finish()
+      }, OPEN_BLUR_WAIT_MS)
+      return
+    }
+    openWaitSkipRef.current = false
     clearOverlayTimer()
     clearRepositionTimer()
     clearCenterTimer()
@@ -1043,6 +1101,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
      */
     schedulePanelCaretCorrect()
   }, [publishPanel, schedulePanelCaretCorrect])
+  openSymbolsRef.current = openSymbols
 
   /**
    * 面板态插入（D-357）：面板打开期间原生 `<Textarea>` 已让位给 `DockPanelEditor`，
@@ -1306,6 +1365,13 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
 
   const onDockBlur = useCallback((cursor?: number) => {
     tr('ta.blur', { cur: typeof cursor === 'number' ? cursor : -1, open: openRef.current ? 1 : 0, rep: repositioningRef.current ? 1 : 0 })
+    // D-376：两段式开面板正在等这次 blur 的 cursor（见 openSymbols）→ 交给它继续开面板，不走普通失焦分支
+    if (openingWaitRef.current) {
+      const finish = openWaitFinishRef.current
+      openWaitFinishRef.current = null
+      finish?.(typeof cursor === 'number' ? cursor : undefined)
+      return
+    }
     // 面板开着时点文本框调光标：用 blur 带回的真实光标更新锚点，面板保持打开
     if (repositioningRef.current) {
       clearRepositionTimer()
@@ -1508,9 +1574,31 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
     if (Date.now() < programmaticGuardUntilRef.current) return
 
     // 先取出触点快照，再由 clearCenterTimer 清掉待消费标记（消费原子化，防先清后读恒 false）
-    const pendingTap = centerTapPendingRef.current
-    const tapAge = Date.now() - tapAtRef.current
+    let pendingTap = centerTapPendingRef.current
+    let tapAge = Date.now() - tapAtRef.current
+    let tapY = tapYRef.current
+    let tapScrollTop = tapScrollTopRef.current
+    let tapTouchAt = tapTouchAtRef.current
+    let tapAt = tapAtRef.current
     clearCenterTimer()
+    /**
+     * 🔴 D-376 兜底：dock 层触点事件偶尔没到（真机日志 `ta.focus {touchAgo:1798699138674}`＝boxTouchAtRef 仍为 0），
+     * 旧代码在这里直接 return ⇒ 居中闭环根本没开 ⇒ 原生把页面甩回 0 之后再没人拉回来（「回到文本框顶部」）。
+     * 退回**滚动容器层的真实触点**（KeyboardScrollView touchstart 记下的 Y 与当时原生滚动位）——
+     * 仍是真实手指触点，不是「拿框中点盲滚」（D-372 红线不动）。
+     */
+    if (!pendingTap || tapAge > 2000) {
+      const info = kbRef.current.getUserTouchInfo?.()
+      const at = info?.at ?? 0
+      if (info && info.y > 0 && at > 0 && Date.now() - at <= 900) {
+        pendingTap = true
+        tapY = info.y
+        tapScrollTop = info.scrollTop
+        tapTouchAt = at
+        tapAt = at
+        tapAge = Date.now() - at
+      }
+    }
     // 只消费这一次真实手指触点；没有触点（如程序回焦、自动聚焦）绝不拿「框中点」盲滚
     if (!pendingTap || tapAge > 2000) return
     /**
@@ -1519,7 +1607,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
      */
     const userDraggedSince = () => {
       const t = kbRef.current.getUserTouchAt?.() ?? 0
-      return t > tapTouchAtRef.current + 20
+      return t > tapTouchAt + 20
     }
     /**
      * D-372：一次居中尝试。触点行在内容里的坐标是稳定的：`touchContentY = 触点时滚动位 + 触点屏幕Y`，
@@ -1535,9 +1623,9 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       const { winH, windowShrunk } = getWindowMetrics(kbH)
       if (!winH) return null
       const current = kbRef.current.getNativeScrollTop?.() ?? kbRef.current.getScrollTop?.() ?? 0
-      const drift = tapScrollTopRef.current - current
+      const drift = tapScrollTop - current
       // 触点抬起时屏幕 Y（onTouchEnd 先于 bindfocus，期间未自动滚动时即所点那一行的当前屏幕位置）
-      const touchY = Math.min(Math.max(0, tapYRef.current), winH)
+      const touchY = Math.min(Math.max(0, tapY), winH)
       const caretY = touchY + drift
       const dy = computeCaretCenterDelta({
         caretY,
@@ -1561,7 +1649,7 @@ export function useSymbolDock(opts: UseSymbolDockOptions): SymbolDockController 
       if (openRef.current || repositioningRef.current) return false
       if (Date.now() < programmaticGuardUntilRef.current) return false
       if (userDraggedSince()) return false
-      if (lastInputAtRef.current > tapAtRef.current) return false
+      if (lastInputAtRef.current > tapAt) return false
       if (Date.now() > deadlineAt) return false
       return true
     }
