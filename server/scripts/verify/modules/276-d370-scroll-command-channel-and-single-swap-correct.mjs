@@ -729,8 +729,9 @@ m.test('D1 源码锁（键盘侧）：onScroll 0 setState/0 定时器；受控 s
 
   const ksv = bare('src/components/ui/keyboard-scroll-view.tsx')
   c.ok(ksv.includes("height: 'calc(100% - 1px)'"), 'D-368 内联 1px 高度保留')
-  c.ok(ksv.includes('scrollTop={commandTop}') && ksv.includes('kb.onScroll(e)') && ksv.includes('kb.markUserTouch?.()'),
-    'KeyboardScrollView 仍接受控命令值与触摸归因')
+  // D-376：触摸归因同时把触点 Y 记进 kb（getUserTouchInfo 兜底居中用），不能再退回无参 markUserTouch()
+  c.ok(ksv.includes('scrollTop={commandTop}') && ksv.includes('kb.onScroll(e)') && ksv.includes('kb.markUserTouch?.(touchY(e))'),
+    'KeyboardScrollView 仍接受控命令值与触摸归因（D-376：带触点 Y）')
   c.ok(ksv.includes('setCommandTop((prev) => (prev === kb.scrollTop ? prev : kb.scrollTop))'),
     'commandTop 只随程序命令值变化（普通重渲染不下发 scroll-top）')
 })

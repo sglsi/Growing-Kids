@@ -414,6 +414,8 @@ m.test('B4 平板防跳末/防面板消失：无触点被动 focus 不关面板�
 
     w.get().q.textareaBridge.onDockTouchEnd({ changedTouches: [{ clientY: 150 }] })
     w.get().q.openSymbols()
+    // D-376：刚点过框且光标位未知（新页面实例 live<0）⇒ 两段式开面板先等 blur cursor（≤180ms），超时兜底照旧打开
+    w.advance(200)
     c.eq(w.get().q.open, true, '题干符号面板已打开')
     const answerPassive = w.get().a.textareaBridge.onDockFocus({ detail: { height: 320 } })
     c.eq(answerPassive, false, '答案框无触点被动 focus 返回 false，页面不得跳向详情页末尾')

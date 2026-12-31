@@ -802,7 +802,8 @@ m.test('F2 触摸归因接线 + 打字第二拍在源码里落位', (c) => {
   c.ok(/const isUserScroll = touchedRecently \|\| inUserEpisode/.test(kb) && /if \(now >= programmaticScrollUntilRef\.current && isUserScroll\)/.test(kb),
     'onScroll 只在「有触点」或「仍在用户惯性里」时归作用户滚动（D-369 提为 isUserScroll，同一归因口径；非用户滚动当场回写受控值）')
   const ksv = bare('src/components/ui/keyboard-scroll-view.tsx')
-  c.eq((ksv.match(/kb\.markUserTouch\?\.\(\)/g) || []).length, 2, 'KeyboardScrollView 的 touchstart/touchmove 都打时间戳')
+  // D-376：两处均改为带触点 Y 调用 `markUserTouch?.(touchY(e))`（时间戳仍在 markUserTouch 内打）
+  c.eq((ksv.match(/kb\.markUserTouch\?\.\(touchY\(e\)\)/g) || []).length, 2, 'KeyboardScrollView 的 touchstart/touchmove 都打时间戳（D-376 起带触点 Y）')
   c.ok(ksv.includes('onTouchStart={handleTouchStart as never}') && ksv.includes('onTouchMove={handleTouchMove as never}') && ksv.includes('restTouchStart?.(e)') && ksv.includes('restTouchMove?.(e)'),
     '接线顺带链式调用调用方原有触摸回调（不吃外部 handler）')
   const dock = bare('src/lib/use-symbol-dock.ts')

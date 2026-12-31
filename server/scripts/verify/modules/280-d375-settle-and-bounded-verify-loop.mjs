@@ -433,7 +433,8 @@ m.test('A4 点框居中闭环：caretY 不 clamp、centerAlive 让路、静置�
   c.ok(body.includes('const gen = centerGenRef.current') && body.includes('const deadlineAt = Date.now() + KEYBOARD_CENTER_DEADLINE_MS'), '代际令牌与总时长封顶')
   c.ok(body.includes('const centerAlive = (): boolean => {'), '闭环存活判定中心化')
   c.ok(body.includes('if (gen !== centerGenRef.current) return false'), '代际令牌作废在途回调')
-  c.ok(body.includes('if (lastInputAtRef.current > tapAtRef.current) return false'), '用户已开始打字 ⇒ 立即让路（不抢屏）')
+  // D-376：触点快照改为局部可变量（tapAt 可被容器层触点兜底改写），判定仍比对本地 tapAt
+  c.ok(body.includes('if (lastInputAtRef.current > tapAt) return false'), '用户已开始打字 ⇒ 立即让路（不抢屏）')
   c.ok(body.includes('if (userDraggedSince()) return false'), '手指拖屏 ⇒ 让路')
   c.ok(body.includes('if (Date.now() > deadlineAt) return false'), '总时长封顶后停工')
   c.ok(body.includes('SCROLL_SETTLE_QUIET_MS') && body.includes('KEYBOARD_CENTER_POLL_MS'), '量之前静置门控 + 轮询间隔常量')
