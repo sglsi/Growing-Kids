@@ -109,6 +109,7 @@
     "eslint-plugin-tailwindcss": "^3.18.3",
     "less": "^4.2.0",
     "lint-staged": "^16.1.2",
+    "miniprogram-automator": "^0.13.0",
     "miniprogram-ci": "^2.1.26",
     "only-allow": "^1.2.2",
     "postcss": "^8.5.6",

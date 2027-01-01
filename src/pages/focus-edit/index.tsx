@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { View, Text } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { Textarea } from '@/components/ui/textarea'
@@ -11,6 +11,7 @@ import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
 import { rawWindowInfo } from '@/lib/device-info'
 import { useFontScaleClass } from '@/services/font-scale'
 import { BRAND, BRAND_FOREGROUND } from '@/lib/theme'
+import { trace, traceCopyText } from '@/lib/input-trace'
 
 /**
  * 🔬 D-377/D-378 专注编辑「最小实验页」（v2a，思傅批准破例）—— 只验证方向，不是正式功能。
@@ -98,6 +99,25 @@ function tr(tag: string, data?: unknown): void {
   } catch { /* 诊断绝不影响业务 */ }
 }
 
+/**
+ * 🔧 D-379 模拟键盘 + 自动化通道（仅本实验页；思傅批准「你来编写键盘直接进行测试」）：
+ * - 直达本页（自动化 `reLaunch`）时详情页诊断组件没加载，`__gkTrace` 不存在 ⇒ 本页自己补挂（与 dev-trace-panel 同款）；
+ * - 模拟键盘条高度 261 = ALT-AL10 真机实测键盘高，走 `kb.reportKeyboardHeight()` 同一管线，
+ *   让 v2a 几何（boxH/面板高/固定栏）与 useSymbolDock 的开面板/切回流程在模拟器里可整链路驱动；
+ * - `globalThis.__feMock` 只供 `scripts/auto-focus-edit-test.mjs`（miniprogram-automator）调用，
+ *   页面卸载即清除；⛔ 详情页/记忆页不得出现（M283 锁）。
+ */
+try {
+  const g = globalThis as unknown as { __gkTrace?: typeof trace; __gkTraceText?: typeof traceCopyText }
+  if (!g.__gkTrace) {
+    g.__gkTrace = trace
+    g.__gkTraceText = traceCopyText
+  }
+} catch { /* 忽略 */ }
+
+/** 模拟键盘高度（px）：ALT-AL10 / 微信 8.0.81 真机实测 261 */
+const MOCK_KB_H = 261
+
 export default function FocusEditPage() {
   const [text, setText] = useState(DEMO_TEXT)
   const textRef = useRef(DEMO_TEXT)
@@ -153,6 +173,186 @@ export default function FocusEditPage() {
   useEffect(() => () => {
     if (blurZeroTimerRef.current) clearTimeout(blurZeroTimerRef.current)
   }, [])
+
+  // ── D-379 模拟键盘 + 自动自测（仅实验页；__feMock 供 scripts/auto-focus-edit-test.mjs 驱动） ──
+  const dockRef = useRef(dock)
+  dockRef.current = dock
+  const geomRef = useRef({ winH, kbH, boxH, open: dock.open, pos: dock.pos, panel: dock.panelHeight })
+  geomRef.current = { winH, kbH, boxH, open: dock.open, pos: dock.pos, panel: dock.panelHeight }
+  const [mockOn, setMockOn] = useState(false)
+  const [selfTestView, setSelfTestView] = useState<Array<{ name: string; ok: boolean; detail: string }>>([])
+  const selfTestStepsRef = useRef<Array<{ name: string; ok: boolean; detail: string }>>([])
+  const selfTestRunningRef = useRef(false)
+  const selfTestDoneRef = useRef(true)
+
+  const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+
+  const mockShow = useCallback(() => {
+    setMockOn(true)
+    kb.reportKeyboardHeight(MOCK_KB_H)
+    tr('fe.mock', { act: 'kbShow', h: MOCK_KB_H })
+  }, [kb])
+
+  const mockHide = useCallback(() => {
+    setMockOn(false)
+    kb.reportKeyboardHeight(0)
+    tr('fe.mock', { act: 'kbHide' })
+  }, [kb])
+
+  /** 模拟「点文本框第 lineNo 行」：caret.track 记已知位 + onDockTap 记触点归因 */
+  const mockTapLine = useCallback((lineNo: number) => {
+    const cur = textRef.current
+    const tag = `【行 ${String(lineNo).padStart(2, '0')}】`
+    const pos = cur.indexOf(tag)
+    if (pos < 0) {
+      tr('fe.mock', { act: 'tap', lineNo, err: 'line not found' })
+      return false
+    }
+    caret.track(pos)
+    dockRef.current.textareaBridge.onDockTap({
+      timeStamp: Date.now(),
+      touches: [{ clientY: 300 }],
+      changedTouches: [{ clientY: 300 }],
+    })
+    tr('fe.mock', { act: 'tap', lineNo, pos })
+    return true
+  }, [caret])
+
+  /** 模拟键盘态打字（回车/删除/符号）：走 onInput 同款簿记（setText + textRef + caret.track） */
+  const mockType = useCallback((kind: 'enter' | 'del' | 'sym') => {
+    const cur = textRef.current
+    const pos = Math.max(0, Math.min(cur.length, caret.position(cur.length)))
+    let next = cur
+    let nextPos = pos
+    if (kind === 'enter') {
+      next = text.slice(0, pos) + '\n' + text.slice(pos)
+      nextPos = pos + 1
+    } else if (kind === 'del') {
+      if (pos > 0) {
+        next = text.slice(0, pos - 1) + text.slice(pos)
+        nextPos = pos - 1
+      }
+    } else {
+      next = text.slice(0, pos) + '√' + text.slice(pos)
+      nextPos = pos + 1
+    }
+    textRef.current = next
+    setText(next)
+    caret.track(nextPos, next)
+    tr('fe.mock', { act: 'type', kind, pos, nextPos, len: next.length })
+    return true
+  }, [caret])
+
+  /** 自动自测：S2「光标未知」依赖页面刚挂载的初始态（automator 每次 reLaunch 全新页面） */
+  const runSelfTest = useCallback(async () => {
+    const steps = selfTestStepsRef.current
+    steps.length = 0
+    selfTestDoneRef.current = false
+    const push = (name: string, ok: boolean, detail: string) => {
+      steps.push({ name, ok, detail })
+      tr('fe.test', { name, ok, detail })
+      setSelfTestView([...steps])
+    }
+    const g = () => geomRef.current
+    try {
+      // R 复位：关面板、收模拟键盘（live 保持挂载初值 -1 ⇒ 光标未知）
+      if (dockRef.current.open) {
+        dockRef.current.backToKeyboard()
+        await sleep(700)
+      }
+      setMockOn(false)
+      kb.reportKeyboardHeight(0)
+      await sleep(250)
+      push('R 复位（面板关/键盘0）', !g().open && g().kbH === 0, `open=${g().open} kbH=${g().kbH} known=${caret.hasKnownPosition() ? 1 : 0}`)
+      // S1 弹模拟键盘：几何 = win − 48 −(261+46)− 8
+      mockShow()
+      await sleep(350)
+      const g1 = g()
+      push('S1 键盘态几何', g1.kbH === MOCK_KB_H && g1.boxH === g1.winH - 48 - MOCK_KB_H - DOCK_ACCESSORY_HEIGHT - 8,
+        `kb=${g1.kbH} box=${g1.boxH} 期望=${g1.winH - 48 - MOCK_KB_H - DOCK_ACCESSORY_HEIGHT - 8}`)
+      // S2 光标未知时开面板：两段式等 blur 超时(180ms) → 兜底文末
+      const knownBefore = caret.hasKnownPosition()
+      dockRef.current.textareaBridge.onDockTap({
+        timeStamp: Date.now(),
+        touches: [{ clientY: 300 }],
+        changedTouches: [{ clientY: 300 }],
+      })
+      dockRef.current.openSymbols()
+      await sleep(700)
+      const g2 = g()
+      push('S2 光标未知开面板→文末兜底', !knownBefore && g2.open && g2.pos === textRef.current.length,
+        `known0=${knownBefore ? 1 : 0} open=${g2.open} pos=${g2.pos} len=${textRef.current.length}`)
+      dockRef.current.backToKeyboard()
+      await sleep(700)
+      // S3 光标已知（模拟点行20）时开面板：锚定点击处（D-376 两段式直接开）
+      const tapOk = mockTapLine(20)
+      const pos20 = tapOk ? textRef.current.indexOf('【行 20】') : -1
+      dockRef.current.openSymbols()
+      await sleep(700)
+      const g3 = g()
+      push('S3 点行20开面板→锚定点击处', pos20 >= 0 && g3.open && g3.pos === pos20,
+        `pos20=${pos20} open=${g3.open} pos=${g3.pos}`)
+      // S4 面板内：点行30 → 插符号 → 回车 → 删除复原
+      const pos30 = textRef.current.indexOf('【行 30】')
+      dockRef.current.selectPanelPos(pos30)
+      await sleep(150)
+      const before = textRef.current
+      dockRef.current.insertSymbol('√')
+      await sleep(150)
+      const afterIns = textRef.current
+      push('S4a 面板点行30插√', afterIns === before.slice(0, pos30) + '√' + before.slice(pos30),
+        `pos=${g().pos} len=${afterIns.length}`)
+      dockRef.current.newlineInPanel()
+      await sleep(150)
+      const afterNl = textRef.current
+      dockRef.current.deleteInPanel()
+      await sleep(150)
+      push('S4b 面板回车→删除复原', afterNl.length === afterIns.length + 1 && textRef.current === afterIns,
+        `nlLen=${afterNl.length} restored=${textRef.current === afterIns}`)
+      // S5 切回键盘：光标保留在面板光标处（内部真位 = pos30+1；面板态公开 state 走 600ms
+      // 快照合并（D-358）不可作期望值——实测 swap 捕获/回焦即 pos30~pos30+1，容差 ±1）
+      dockRef.current.backToKeyboard()
+      await sleep(800)
+      const g5 = g()
+      const caretPos = caret.position(textRef.current.length)
+      push('S5 切回键盘光标保留在面板光标处', !g5.open && Math.abs(caretPos - (pos30 + 1)) <= 1,
+        `open=${g5.open} caretPos=${caretPos} 面板位=${pos30 + 1}`)
+      // S6 收键盘：几何复原
+      mockHide()
+      await sleep(300)
+      const g6 = g()
+      push('S6 收键盘几何复原', g6.kbH === 0 && g6.boxH === g6.winH - 48 - 8, `kb=${g6.kbH} box=${g6.boxH} 期望=${g6.winH - 48 - 8}`)
+    } catch (e) {
+      push('X 自测异常', false, String(e))
+    } finally {
+      selfTestDoneRef.current = true
+      setSelfTestView([...selfTestStepsRef.current])
+    }
+  }, [caret, kb, mockShow, mockHide, mockTapLine, mockType])
+
+  /** 自动化通道：挂到 globalThis，页面卸载即清除（M283 锁：只许出现在本文件） */
+  useEffect(() => {
+    const g = globalThis as unknown as Record<string, unknown>
+    g.__feMock = {
+      show: () => { mockShow(); return true },
+      hide: () => { mockHide(); return true },
+      tap: (line: number) => mockTapLine(line),
+      type: (kind: 'enter' | 'del' | 'sym') => mockType(kind),
+      openPanel: () => { dockRef.current.openSymbols(); return true },
+      back: () => { dockRef.current.backToKeyboard(); return true },
+      runTest: () => {
+        if (selfTestRunningRef.current) return 'busy'
+        selfTestRunningRef.current = true
+        runSelfTest().finally(() => { selfTestRunningRef.current = false })
+        return 'started'
+      },
+      status: () => ({ running: selfTestRunningRef.current, done: selfTestDoneRef.current, steps: selfTestStepsRef.current.length }),
+      results: () => selfTestStepsRef.current.map((s) => ({ name: s.name, ok: s.ok, detail: s.detail })),
+      geom: () => ({ ...geomRef.current }),
+      trace: () => traceCopyText(),
+    }
+    return () => { delete g.__feMock }
+  }, [mockShow, mockHide, mockTapLine, mockType, runSelfTest])
 
   return (
     <View
@@ -256,12 +456,70 @@ export default function FocusEditPage() {
         )}
       </View>
 
-      <View className="px-4 pt-2">
-        <Text className="block text-sm text-muted-foreground">
-          实验页 v2a：页面不滚动，输入框固定高度（框内滑动），页面键盘防顶起已关闭。只验证输入体验（点按定位 /
-          回车 / 删除 / 符号面板 / 切回键盘），不保存内容。验完即删。
-        </Text>
-      </View>
+      {!mockOn && (
+        <View className="px-4 pt-2">
+          <Text className="block text-sm text-muted-foreground">
+            实验页 v2a：页面不滚动，输入框固定高度（框内滑动），页面键盘防顶起已关闭。只验证输入体验（点按定位 /
+            回车 / 删除 / 符号面板 / 切回键盘），不保存内容。验完即删。
+          </Text>
+        </View>
+      )}
+
+      {/* D-379：键盘态固定工具栏（Ω/完成）——v2a 原缺，补上（真机键盘态与模拟键盘态都显示） */}
+      {(mockOn || kbH > 0) && !dock.open && (
+        <View className="flex flex-row items-center px-4" style={{ height: DOCK_ACCESSORY_HEIGHT, flexShrink: 0 }}>
+          <View
+            className="flex flex-row items-center justify-center rounded-lg px-4"
+            style={{ backgroundColor: BRAND, height: 32 }}
+            onClick={() => dock.openSymbols()}
+          >
+            <Text className="text-sm font-medium" style={{ color: BRAND_FOREGROUND }}>Ω 数学符号</Text>
+          </View>
+          <View className="flex-1" />
+          <View
+            className="flex flex-row items-center justify-center rounded-lg px-4"
+            style={{ height: 32, borderWidth: 1, borderColor: '#D4D4D8' }}
+            onClick={() => dock.finishKeyboard()}
+          >
+            <Text className="text-sm font-medium text-foreground">完成</Text>
+          </View>
+        </View>
+      )}
+
+      {/* D-379 模拟键盘条（261px，仅实验页自动化/真机调试用；⛔ 不得扩散到其它页面） */}
+      {mockOn && !dock.open && (
+        <View className="flex flex-col px-3 py-2" style={{ height: MOCK_KB_H, flexShrink: 0, backgroundColor: '#E5E7EB' }}>
+          <Text className="text-sm" style={{ color: '#4B5563' }}>模拟键盘 261px（自动化测试用，真机无此条）</Text>
+          <View className="flex flex-row flex-wrap mt-1">
+            {([
+              ['收起', () => mockHide()],
+              ['点行20', () => mockTapLine(20)],
+              ['回车', () => mockType('enter')],
+              ['⌫', () => mockType('del')],
+              ['√', () => mockType('sym')],
+              ['自动自测', () => { if (!selfTestRunningRef.current) { selfTestRunningRef.current = true; runSelfTest().finally(() => { selfTestRunningRef.current = false }) } }],
+            ] as Array<[string, () => void]>).map(([label, fn]) => (
+              <View
+                key={label}
+                className="mr-2 mb-1 px-3 rounded-md"
+                style={{ height: 36, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D4D4D8' }}
+                onClick={fn}
+              >
+                <Text className="text-sm" style={{ color: '#1F2937' }}>{label}</Text>
+              </View>
+            ))}
+          </View>
+          {selfTestView.length > 0 && (
+            <View>
+              {selfTestView.map((s, i) => (
+                <Text key={i} className="block text-sm" style={{ color: s.ok ? '#15803D' : '#B91C1C' }}>
+                  {s.ok ? 'PASS' : 'FAIL'} · {s.name} · {s.detail}
+                </Text>
+              ))}
+            </View>
+          )}
+        </View>
+      )}
 
       <SymbolDockLayer dock={dock} />
     </View>
