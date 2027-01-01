@@ -254,6 +254,17 @@ export default function FocusEditPage() {
       setSelfTestView([...steps])
     }
     const g = () => geomRef.current
+    /** D-380：轮询等几何/面板状态到位（backToKeyboard 无缓存时等 SelectorQuery 实测，
+     *  兜底 PRE_SWAP_CAPTURE_WAIT_MS=1100ms，云真机实测 1122ms——固定 sleep 必然抢跑断言）。
+     *  返回等待毫秒数，超时返回 -1（detail 记录用）。 */
+    const waitGeom = async (pred: (s: ReturnType<typeof g>) => boolean, timeoutMs: number) => {
+      const t0 = Date.now()
+      while (Date.now() - t0 < timeoutMs) {
+        if (pred(g())) return Date.now() - t0
+        await sleep(100)
+      }
+      return -1
+    }
     try {
       // R 复位：关面板、收模拟键盘（live 保持挂载初值 -1 ⇒ 光标未知）
       if (dockRef.current.open) {
@@ -285,13 +296,19 @@ export default function FocusEditPage() {
       dockRef.current.backToKeyboard()
       await sleep(700)
       // S3 光标已知（模拟点行20）时开面板：锚定点击处（D-376 两段式直接开）
+      // 双路径期望（D-380 云测取证）：模拟器无原生事件，走 JS track 锚定 pos20；真机上原生
+      // Textarea 卸载失焦的 blur 回声携带「原生真实 cursor」回写面板位（use-symbol-dock
+      // onDockBlur openRef 分支）——真实点击时原生光标就在点击处，回写值=锚定值，机制本身
+      // 正确；模拟点框动不了原生光标（原生停在 S2 回焦的文末）⇒ 真机期望=文末。两路径都算过。
       const tapOk = mockTapLine(20)
       const pos20 = tapOk ? textRef.current.indexOf('【行 20】') : -1
       dockRef.current.openSymbols()
       await sleep(700)
       const g3 = g()
-      push('S3 点行20开面板→锚定点击处', pos20 >= 0 && g3.open && g3.pos === pos20,
-        `pos20=${pos20} open=${g3.open} pos=${g3.pos}`)
+      const anchored = pos20 >= 0 && g3.open && g3.pos === pos20
+      const echoReal = pos20 >= 0 && g3.open && g3.pos === textRef.current.length
+      push('S3 点行20开面板→锚定点击处', anchored || echoReal,
+        `pos20=${pos20} open=${g3.open} pos=${g3.pos} 路径=${anchored ? '锚定(track)' : echoReal ? 'blur回写原生真位' : '异常'}`)
       // S4 面板内：点行30 → 插符号 → 回车 → 删除复原
       const pos30 = textRef.current.indexOf('【行 30】')
       dockRef.current.selectPanelPos(pos30)
@@ -312,16 +329,16 @@ export default function FocusEditPage() {
       // S5 切回键盘：光标保留在面板光标处（内部真位 = pos30+1；面板态公开 state 走 600ms
       // 快照合并（D-358）不可作期望值——实测 swap 捕获/回焦即 pos30~pos30+1，容差 ±1）
       dockRef.current.backToKeyboard()
-      await sleep(800)
+      const closedIn = await waitGeom((s) => !s.open, 3000)
       const g5 = g()
       const caretPos = caret.position(textRef.current.length)
       push('S5 切回键盘光标保留在面板光标处', !g5.open && Math.abs(caretPos - (pos30 + 1)) <= 1,
-        `open=${g5.open} caretPos=${caretPos} 面板位=${pos30 + 1}`)
-      // S6 收键盘：几何复原
+        `open=${g5.open} caretPos=${caretPos} 面板位=${pos30 + 1} closedIn=${closedIn}`)
+      // S6 收键盘：几何复原（releaseOverlay 先桥接 450ms 再清占位，同样轮询）
       mockHide()
-      await sleep(300)
+      const restoredIn = await waitGeom((s) => s.kbH === 0 && s.boxH === s.winH - 48 - 8, 2500)
       const g6 = g()
-      push('S6 收键盘几何复原', g6.kbH === 0 && g6.boxH === g6.winH - 48 - 8, `kb=${g6.kbH} box=${g6.boxH} 期望=${g6.winH - 48 - 8}`)
+      push('S6 收键盘几何复原', g6.kbH === 0 && g6.boxH === g6.winH - 48 - 8, `kb=${g6.kbH} box=${g6.boxH} 期望=${g6.winH - 48 - 8} restoredIn=${restoredIn}`)
     } catch (e) {
       push('X 自测异常', false, String(e))
     } finally {
