@@ -12824,3 +12824,17 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **构建/上传**：三步构建角标 **`01-01 10:04 · 38e1a6a6`**；`release-check --dev` **14/2/0**；上传开发版 **`2027.01.01.2`**（TOTAL 1,640,546 B）。提交 `782fc01c feat(D-378)`、`38e1a6a6 test(D-378)`，**未 push**。报告升 **v1.37**（v2a 条目、D-377 块引用标历史、附录 C3y-实验 重写为 v2a 步骤与回执模板）。
 - **诚实边界**：模拟器无安卓软键盘，以下全部**未真机验证**：① 键盘弹起瞬间框高骤缩（`boxH` 随 `kbH` 变）是否会重置原生光标/选区（D-210 风险点，v2a 为了忠实社区做法先按「随键盘高度调框高」实现）；② 面板态 `KeyboardScrollView` 在普通页里的 reveal/swap 校正；③ 原生框内滚动 + 固定栏 46px 遮挡下光标可见性；④ 面板态卸载/复挂 Textarea 的连续性。不代表正式迁移方案；回执后按数据再决定是否进入正式迁移/是否冻住首焦点高度。
 - **⛔ 不许请回的旧坑**：v1 三不像（autoHeight 全文框 + 页面滚动 + adjust-position，外加对空 scroll-view 的 JS 校正）；把 `height:` 例外扩散到详情页/记忆页（M159 B/M282 B 会抓）；为 v2a 去改 `ui/textarea.tsx`（本轮 0 改动）；未真机验收宣称「专注编辑已解决」。
+
+## D-379（2027-01-01）实验页「模拟键盘 + 自动自测」——思傅批准 AI 直接测试；模拟器 8/8；补齐 v2a 键盘态工具栏
+
+- **触发**：思傅说「你来编写键盘直接进行测试」。模拟器没有安卓软键盘是既有约束（D-378 起真机回执是唯一验证通道），本轮补齐两件事：页面内模拟键盘 + miniprogram-automator 自动化（思傅批准安装 devDependency）。
+- **做了什么**：
+  1. **模拟键盘条**（`src/pages/focus-edit/index.tsx`，`MOCK_KB_H = 261`＝ALT-AL10 真机实测键盘高）：走 `kb.reportKeyboardHeight()` 同一管线（不另立几何）；条上按钮＝收起/点行20/回车/⌫/√/自动自测；模拟打字走 onInput 同款簿记（setText + textRef + caret.track），模拟点框＝`caret.track(pos)` + `onDockTap` 触点归因。**顺带补齐 v2a 原缺的键盘态固定工具栏（Ω 数学符号 / 完成）**——此前键盘态根本开不了面板（v2a 只在面板态套 KeyboardScrollView）。
+  2. **自动化通道**：页面挂 `globalThis.__feMock`（`runTest/status/results/trace` 四入口，卸载 effect `delete`，⛔ 只许出现在 focus-edit）；并补挂 `__gkTrace`（automator `reLaunch` 直达实验页时详情页诊断组件未加载）。新脚本 `scripts/auto-focus-edit-test.mjs`：`cli auto --auto-port 9420` + `automator.connect` → `reLaunch('/pages/focus-edit/index')` → `evaluate` 跑 8 步自测 → 轮询取结果 → trace 交叉核对，全 PASS 退出 0。**坑**：miniprogram-automator 是 CJS，ESM 动态 import 互操作丢命名导出 ⇒ createRequire；沙箱代理打断 pnpm 拉包（`bad request: 缺少端口`）⇒ `env -u HTTP_PROXY …` 直连国内镜像解决（本机教训）。
+  3. **自测 8 步全 PASS**（模拟器 devtools/iOS 390×753/SDK 3.17.6）：R 复位（live 保持挂载初值 -1＝光标未知）；S1 键盘态几何 `box=win−48−261−46−8=390`；S2 光标未知开面板→文末兜底（D-376 两段式超时 180ms）；S3 点行20 开面板→锚定点击处（pos20=953）；S4a 面板点行30 插 √（内容逐字节正确）；S4b 面板回车→删除复原；S5 切回键盘光标保留在面板光标处（caretPos=1488=面板位）；S6 收键盘几何复原（box=697=win−48−8）。
+- **S5 的 FAIL 教训（修测试不修应用）**：初版断言拿 `dock.pos`（面板态公开 state）当期望值，FAIL（953 vs 1488）。trace 取证：`swap.cap` 捕获的内部真位就是 1488 且 `dock.focusAt target=1488`——面板态公开 state 走 600ms 快照合并（D-358），本就滞后；错在测试断言，不在应用。改用内部真位 ±1 容差后 8/8。
+- **门禁**：新增 **M283**（`__feMock`/`MOCK_KB_H` 只许在 focus-edit；卸载必 delete；自测覆盖 D-376 两分支；工具栏渲染条件防「短路恒不渲染」）+ 负样本 **6/6**（泄漏/绕管线/扩散详情页/面板态渲染模拟条/工具栏丢失/脚本改碰详情页，逐字节还原）；全量 **36 模块 338/338**（其中 P-063 抓过实验页 text-xs 违规，已改 text-sm）。
+- **产物**：三步构建角标 **`01-01 11:01 · 18d3b960`**；`release-check --dev` **14/2/0**；上传开发版 **`2027.01.01.3`**（TOTAL 1,675,063 B）。提交 `7f15809a feat(D-379)`、`18d3b960 test(D-379)`（均未 push）。
+- **诚实边界**：模拟器 8/8 只证明 v2a 页面自身几何与 useSymbolDock 状态链正确；**原生 adjust-position、原生框内滚动、真实点框被甩顶（kb.scroll top:0）在模拟器复现不了**，真机仍按报告附录 C3y-实验（2027.01.01.3）验收；`kb.scrollBy/scrollTo` 在键盘态仍无滚动消费者（v2a 设计使然，原生框内滚动兜底）。
+- **⛔ 不许请回**：把模拟键盘/`__feMock` 写进详情页/记忆页（M283 阻断）；把模拟器 8/8 宣称为「v2a 真机已验证」；自动化脚本绕开实验页去驱动正式页面；卸载不 delete `__feMock`。
+
