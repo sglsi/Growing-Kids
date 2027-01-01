@@ -17,6 +17,12 @@
 // 所以本项目口径：**调用点一律不给 Textarea 传 `height`**，要初始高度就
 // `autoHeight` + `style={{minHeight: N}}`。
 //
+// ── D-378 唯一例外（2027-01-01，思傅批准破例）─────────────────────────────
+// 专注编辑最小实验页 `src/pages/focus-edit/index.tsx`（v2a）要固定高度铺满可用区，
+// 写法 = 固定 `height` + 外壳上下 `paddingTop/paddingBottom: 0`（内容盒 === height，内层同高不溢出）
+// + 不传 `autoHeight`。门禁 A 只放这一个文件，且必须满足这三条；⛔ 详情页/记忆页仍禁固定 height，
+// ⛔ 实验未真机验收/成熟前不得扩散到别的调用点。
+//
 // ── 锁的是什么 ────────────────────────────────────────────────────────────
 //   A 全仓扫描：任何 `<Textarea …/>` 里都不许出现 `height:`（`minHeight:` 不算）
 //   B 记忆页契约：内容框必须是 `autoHeight` + `minHeight`，且不再有固定高度
@@ -68,10 +74,13 @@ m.test('A 全仓 `<Textarea/>` 调用点不得出现固定 height（D-209 反模
   c.ok(files.length > 20, `应扫到足够多的页面（实际 ${files.length} 个 .tsx）`)
   const bad = []
   let callSites = 0
+  /** D-378（v2a 最小实验，思傅批准破例）：唯一获准的固定高度调用点 */
+  const FOCUS_FILL_OK = 'src/pages/focus-edit/index.tsx'
+  let focusFillSites = 0
   for (const f of files) {
     const src = stripComments(fs.readFileSync(f, 'utf8'))
-    // 只截每个 <Textarea … /> 的属性区（最长 2000 字符，够用且不会跨到别的元素）
-    const re = /<Textarea\b([\s\S]{0,2000}?)\/>/g
+    // 只截每个 <Textarea … /> 的属性区（D-378：实验页铺满式调用点属性区约 2.4KB，窗口 2000→3200；非贪婪，遇首个 /> 即止）
+    const re = /<Textarea\b([\s\S]{0,3200}?)\/>/g
     let hit
     while ((hit = re.exec(src))) {
       callSites++
@@ -79,12 +88,29 @@ m.test('A 全仓 `<Textarea/>` 调用点不得出现固定 height（D-209 反模
       // 大小写敏感：`minHeight:` / `maxHeight:` / `lineHeight:` 的 H 是大写，不会误伤
       if (/\bheight\s*:/.test(attrs)) {
         const rel = path.relative(ROOT, f).replace(/\\/g, '/')
+        /**
+         * D-378 例外（只认这一个文件，且必须按 v2a 合规写法）：
+         * 外壳 `box-sizing:border-box` 带 `py-2` 时，内层同高会溢出 16px（D-209 的「半行露框外」）。
+         * 获准条件 = 固定 height + 上下 padding 显式归零（外壳内容盒 === height）+ 不传 autoHeight。
+         * 其它任何文件传 height 一律照旧阻断；例外不得扩散（成熟前只有实验页）。
+         */
+        if (rel === FOCUS_FILL_OK) {
+          const okFill =
+            /paddingTop\s*:\s*0\b/.test(attrs) &&
+            /paddingBottom\s*:\s*0\b/.test(attrs) &&
+            !/\bautoHeight\b/.test(attrs)
+          if (okFill) {
+            focusFillSites++
+            continue
+          }
+        }
         bad.push(`${rel}@${src.slice(0, hit.index).split('\n').length}`)
       }
     }
   }
   c.ok(callSites >= 8, `应扫到 ≥8 个 Textarea 调用点（实际 ${callSites}，低于此值说明正则失配）`)
   c.eq(bad.length, 0, `⛔ 这些调用点还在传固定 height（改成 autoHeight + minHeight）：${bad.join(' , ') || '无'}`)
+  c.eq(focusFillSites, 1, 'D-378：唯一例外（focus-edit 实验页 v2a 固定高度铺满）必须存在且写法合规（height + 上下 padding 0、无 autoHeight）')
 })
 
 m.test('B 记忆页「内容」框：autoHeight + minHeight，不再固定 160px', (c) => {
