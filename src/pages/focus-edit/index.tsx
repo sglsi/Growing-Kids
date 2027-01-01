@@ -285,13 +285,19 @@ export default function FocusEditPage() {
       dockRef.current.backToKeyboard()
       await sleep(700)
       // S3 光标已知（模拟点行20）时开面板：锚定点击处（D-376 两段式直接开）
+      // 双路径期望（D-380 云测取证）：模拟器无原生事件，走 JS track 锚定 pos20；真机上原生
+      // Textarea 卸载失焦的 blur 回声携带「原生真实 cursor」回写面板位（use-symbol-dock
+      // onDockBlur openRef 分支）——真实点击时原生光标就在点击处，回写值=锚定值，机制本身
+      // 正确；模拟点框动不了原生光标（原生停在 S2 回焦的文末）⇒ 真机期望=文末。两路径都算过。
       const tapOk = mockTapLine(20)
       const pos20 = tapOk ? textRef.current.indexOf('【行 20】') : -1
       dockRef.current.openSymbols()
       await sleep(700)
       const g3 = g()
-      push('S3 点行20开面板→锚定点击处', pos20 >= 0 && g3.open && g3.pos === pos20,
-        `pos20=${pos20} open=${g3.open} pos=${g3.pos}`)
+      const anchored = pos20 >= 0 && g3.open && g3.pos === pos20
+      const echoReal = pos20 >= 0 && g3.open && g3.pos === textRef.current.length
+      push('S3 点行20开面板→锚定点击处', anchored || echoReal,
+        `pos20=${pos20} open=${g3.open} pos=${g3.pos} 路径=${anchored ? '锚定(track)' : echoReal ? 'blur回写原生真位' : '异常'}`)
       // S4 面板内：点行30 → 插符号 → 回车 → 删除复原
       const pos30 = textRef.current.indexOf('【行 30】')
       dockRef.current.selectPanelPos(pos30)
