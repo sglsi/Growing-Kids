@@ -97,3 +97,38 @@ export function decideBlurCursor(
   // ⚠️ 任何分支都不得返回 -1：微信 textarea 的 cursor 默认值 -1 语义是
   //    「置于文本末尾」，写 -1 等于命令光标去末尾（2026-10-31 逗号事故）。
 }
+
+/**
+ * D-381 换行编辑后的光标锚点结算（只在 `useCaret.track` 里调用）。
+ *
+ * 真机实证（2027-01-01，ALT-AL10 / 微信 8.0.81，`gk-trace-01-01-212738.txt`）：
+ * 行 35 结尾回车再删除后，原生 `detail.cursor = 1816`（行 35 结尾、`\n` 之前），
+ * 而 `diffCursor` 算出的 1817 恰好跨过 `\n` 落到「【行 36】」开头。开符号面板时
+ * `caret.position()` 取 1817 ⇒ 面板自绘光标和插符号都落到下一行开头（思傅第 6 步回执）。
+ *
+ * 根因是「纯文本差值」无法表达微信对换行编辑的光标落点约定，而原生 `detail.cursor`
+ * 正是用户肉眼看到的真实光标。故仅当本次编辑片段含换行、且原生 cursor 有效时采信原生值；
+ * ⛔ 不得扩大到普通中间输入（组词/标点时 detail.cursor 不可信，见本文件顶部版本史）。
+ */
+export function resolveNewlineEditCursor(
+  prev: string | null,
+  next: string,
+  nativeCursor: number | undefined,
+  diffed: number,
+): number {
+  if (prev === null || prev === next) return diffed
+  if (typeof nativeCursor !== 'number' || !Number.isFinite(nativeCursor) || nativeCursor < 0) return diffed
+  const min = Math.min(prev.length, next.length)
+  let p = 0
+  while (p < min && prev.charCodeAt(p) === next.charCodeAt(p)) p++
+  let s = 0
+  while (
+    s < prev.length - p &&
+    s < next.length - p &&
+    prev.charCodeAt(prev.length - 1 - s) === next.charCodeAt(next.length - 1 - s)
+  ) s++
+  const edited = prev.slice(p, prev.length - s) + next.slice(p, next.length - s)
+  if (!edited.includes('\n') && !edited.includes('\r')) return diffed
+  const c = Math.round(nativeCursor)
+  return c >= 0 && c <= next.length ? c : diffed
+}

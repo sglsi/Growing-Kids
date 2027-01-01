@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Taro from '@tarojs/taro'
-import { diffCursor } from './caret-decision'
+import { diffCursor, resolveNewlineEditCursor } from './caret-decision'
 
 /** 平台判定只放在本文件（hook 层）；ui/textarea.tsx 与页面组件一律不读平台（D-226）。 */
 let cachedIOS: boolean | null = null
@@ -256,7 +256,9 @@ export function useCaret(): Caret {
     const prev = prevValueRef.current
     prevValueRef.current = value
     const diffed = prev === null ? null : diffCursor(prev, value, live.current)
-    if (diffed !== null) live.current = diffed
+    // D-381：仅「本次编辑含换行」时采信原生 detail.cursor（差值会把光标算到 \n 另一侧，
+    // 导致开符号面板锚点跨行）；普通中间输入仍以文本差值为准，不推翻历史结论。
+    if (diffed !== null) live.current = resolveNewlineEditCursor(prev, value, cursor, diffed)
     else if (typeof cursor === 'number' && cursor >= 0) live.current = cursor
   }, [])
 
