@@ -110,8 +110,18 @@ function collectGit() {
   try {
     const sha = run(['rev-parse', 'HEAD'])
     const branch = run(['rev-parse', '--abbrev-ref', 'HEAD'])
-    const porcelain = run(['status', '--porcelain'])
-    const dirtyFiles = porcelain ? porcelain.split('\n').filter(Boolean) : []
+    // D-380：⛔ 不能对整段输出 trim()——porcelain 每行前 3 字符是状态码列（首行以空格开头），
+    // 全局 trim 会吃掉首行前导空格使路径解析错位（首轮「dirty 1 个文件」即此假象）。只去尾部换行。
+    const porcelain = execFileSync('git', ['status', '--porcelain'], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).replace(/[\r\n]+$/, '')
+    // D-380：`.workbuddy/` 是台账/记忆（约定**不入 commit**，D-369 起），从不进构建产物
+    // ⇒ 不参与 D-251 dirty 判定；否则台账每轮更新都会让产物「永远无法对应 commit」。
+    const LEDGER_PREFIX = '.workbuddy/'
+    const dirtyFiles = porcelain
+      ? porcelain.split('\n').filter(Boolean).filter((l) => {
+          const p = l.slice(3).replace(/^"(.*)"$/, '$1')
+          return !p.startsWith(LEDGER_PREFIX)
+        })
+      : []
     return { sha, branch, dirty: dirtyFiles.length > 0, dirty_files: dirtyFiles.length, dirty_list: dirtyFiles.slice(0, 20) }
   } catch {
     return { sha: '(unknown)', branch: '(unknown)', dirty: true, dirty_files: -1, dirty_list: [] }
