@@ -1,39 +1,47 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { View, Text } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { Textarea } from '@/components/ui/textarea'
+import KeyboardScrollView from '@/components/ui/keyboard-scroll-view'
 import DockPanelEditor from '@/components/dock-panel-editor'
 import SymbolDockLayer from '@/components/symbol-dock'
 import { useCaret } from '@/utils/use-caret'
-import { useSymbolDock } from '@/lib/use-symbol-dock'
+import { DOCK_ACCESSORY_HEIGHT, useSymbolDock } from '@/lib/use-symbol-dock'
 import { useKeyboardAvoid } from '@/lib/use-keyboard-avoid'
+import { rawWindowInfo } from '@/lib/device-info'
+import { useFontScaleClass } from '@/services/font-scale'
 import { BRAND, BRAND_FOREGROUND } from '@/lib/theme'
 
 /**
- * 🔬 D-377 专注编辑「最小实验页」（2026-01-01，思傅批准）—— 只验证方向，不是正式功能。
+ * 🔬 D-377/D-378 专注编辑「最小实验页」（v2a，思傅批准破例）—— 只验证方向，不是正式功能。
  *
- * ## 它和详情页当前输入链路的唯一区别
- * - 详情页：原生 Textarea 内嵌在自定义 `<KeyboardScrollView>` 里，于是「键盘避让 / 首次点框回顶 /
- *   点哪行居中 / 回车删除回锚 / 切回视口校正」全部要自己算（use-keyboard-avoid + use-symbol-dock 的
- *   揭示/居中/校正/回锚那一整套，1700 多行里约 1/3 是它）。
- * - 本页：**不用自定义 ScrollView、不调 reveal / 不传 revealBox**。输入框就放在普通页面里，
- *   文本长了靠**原生页面（window）滚动**，键盘弹起交给**原生 `adjust-position`（默认 true）**。
- *   也就是社区里常见的「把一个原生 textarea 放进普通页面」写法（如微信服务市场「灵感日记」的
- *   全屏输入案例，只是它改高度、我们不改）。
+ * ## v2a：忠实还原社区「全屏输入」写法（D-378 改）
+ * v1（2027.01.01.1）做成了「autoHeight 全文框 + 页面滚动 + 原生 adjust-position」的三不像：
+ * 2046 字撑出 1264~1298px 高的框、页面能滚、可脚本没有 scroll-view 消费者、原生又按框顶对齐 ⇒
+ * 17 轮里 box top 落在 -6~-652 任意值，切回必回顶部。不能据此判定方向。
  *
- * ## 保留不变的一类（思傅选定的符号方案 a）
- * 数学符号面板整条链路照旧搬入：`useSymbolDock` + `DockPanelEditor` + `SymbolDockLayer`
- * （面板态顶替键盘位置、替换原生 Textarea 自绘文本与光标）。它在专注页里是否同样会出问题，
- * 正是本实验要看的第二件事。
+ * v2a 改成社区做法（微信服务市场「灵感日记」全屏输入案例的同构）：
+ * 1. **整个页面不滚动**（`100vh` + `overflow: hidden` + 页面配置 `disableScroll: true`）；
+ * 2. **输入框是固定高度的原生 `<Textarea>`**（高度 = 窗口高 − 顶栏 − 键盘/面板占用 − 间隙），
+ *    长文本的滚动**由原生 textarea 自己内部完成**（不接管、不重画、不替换）；
+ * 3. **`adjustPosition={false}`**：不让原生推页面（页面本来就不滚），键盘靠上面第 2 条的框高自己让位；
+ * 4. 符号面板（思傅选方案 a）照旧复用 `useSymbolDock` + `DockPanelEditor` + `SymbolDockLayer`；
+ *    面板态把 `DockPanelEditor` 放进**同样大小的盒子**、外套 `KeyboardScrollView`，
+ *    让面板内的校正逻辑（reveal/swap）有一个明确的滚动容器可消费。
+ *
+ * ## 破例边界（M159 例外清单只认这一个文件）
+ * 固定高度是 D-209 的禁例。这里能成立的原因是**外壳上下 padding 设为 0**（style 内联 `paddingTop/paddingBottom: 0`），
+ * 使 `box-sizing: border-box` 的外壳内容盒 === height，内层原生 textarea 同高才不会溢出；
+ * 且这不是详情页/记忆页的解法（它们仍必须 autoHeight + minHeight）。成熟前不得扩散。
  *
  * ## 实验期边界
  * - 不写库、不回填、「完成」只是返回；不触碰详情页/记忆页的既有输入逻辑（入口在诊断面板「诊」里）。
  * - 验完即删（页面 + app.config 注册 + 诊断面板入口三处，可整块回滚）。
  */
 
-/** 40 行示例文本：让页面足够长（需要先滑动再点中部/下部），行首带编号方便定位点到了哪一行 */
+/** 40 行示例文本：用来模拟题目详情页里的长文本（框固定高度后，靠框内滑动看后段） */
 const DEMO_TEXT = [
-  '【专注编辑实验】共 40 行示例题干，用来模拟题目详情页里的长文本。请先向上滑动，再点中部或下部。',
+  '【专注编辑实验】共 40 行示例题干，用来模拟题目详情页里的长文本。框内可直接滑动；先点中部，再滑到下部/文末。',
   '【行 02】已知函数 f(x) = x² − 2x + 3，定义域为 R，求 f(x) 的最小值。',
   '【行 03】解：配方得 f(x) = (x − 1)² + 2，当 x = 1 时取最小值 2。',
   '【行 04】在 △ABC 中，∠A = 60°，b = 4，c = 7，求边 a 的长度。',
@@ -75,6 +83,13 @@ const DEMO_TEXT = [
   '【行 40】【结束标记】这一行在文本末尾，用来判断「跳到顶部」「跳到中部」「落到末尾」三种情况。',
 ].join('\n')
 
+/** 顶栏高度（与渲染一致，同步用于高度计算） */
+const HEADER_H = 48
+/** 文本框与键盘/面板之间留的间隙，别让最后一行紧贴固定栏上沿 */
+const BOX_GAP = 8
+/** 输入框最小高度（可用区再小也不塌成一条） */
+const MIN_BOX_H = 160
+
 /** D-371 同款黑匣子入口（由详情页诊断组件注入 globalThis.__gkTrace；未注入时静默跳过） */
 function tr(tag: string, data?: unknown): void {
   try {
@@ -86,14 +101,17 @@ function tr(tag: string, data?: unknown): void {
 export default function FocusEditPage() {
   const [text, setText] = useState(DEMO_TEXT)
   const textRef = useRef(DEMO_TEXT)
+  const fontClass = useFontScaleClass()
   const caret = useCaret()
   /** 只借它拿真实键盘高度（原生 onKeyboardHeightChange + reportKeyboardHeight）与给 useSymbolDock 的 kb 参数 */
   const kb = useKeyboardAvoid()
+  const focusedRef = useRef(false)
+  const blurZeroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   /**
-   * 与详情页完全同一套符号停靠（方案 a）：
-   * - 页面不接自定义滚动容器 ⇒ `kb.scrollBy/scrollTo` 的写入没有 scroll-view 消费（无副作用，只多几次轻量 state 更新）；
-   * - 也不传 `revealBox` ⇒ `ui/Textarea` 不下发 `adjust-position:false`，键盘避让交给原生（社区普通页面写法）。
+   * 与详情页完全同一套符号停靠（方案 a）。区别只在「滚动由谁负责」：
+   * - 键盘态：页面不滚、这里也不放 scroll-view ⇒ `kb.scrollBy/scrollTo` 无消费者（原生 textarea 内部滚动）；
+   * - 面板态：盒子外套 `KeyboardScrollView`，面板内的 reveal/swap 校正有真正的滚动容器。
    */
   const dock = useSymbolDock({
     caret,
@@ -108,10 +126,44 @@ export default function FocusEditPage() {
     kb,
   })
 
+  /**
+   * v2a 几何：框高 = 当前窗口高 − 顶栏 − 底部占用（键盘 + 固定栏 / 面板）− 间隙。
+   * 窗口高每拍现读 `rawWindowInfo()`（有些机型键盘弹起会把 windowHeight 挤小，现读不会把可见区算高）；
+   * 键盘高/面板高来自 hook 状态，变化时本页会重渲染再算一次。
+   */
+  const winH = Math.max(320, Math.round(Number(rawWindowInfo()?.windowHeight) || 0) || 667)
+  const kbH = Math.max(0, Math.round(Number(kb.keyboardHeight) || 0))
+  const bottomOccupied = dock.open
+    ? dock.panelHeight
+    : (kbH > 0 ? kbH + DOCK_ACCESSORY_HEIGHT : 0)
+  const boxH = Math.max(MIN_BOX_H, winH - HEADER_H - bottomOccupied - BOX_GAP)
+
+  useEffect(() => {
+    tr('fe.layout', {
+      win: winH,
+      kb: kbH,
+      kbRaw: Math.round(Number(kb.keyboardHeight) || 0),
+      open: dock.open ? 1 : 0,
+      panel: dock.panelHeight,
+      acc: DOCK_ACCESSORY_HEIGHT,
+      box: boxH,
+    })
+  }, [winH, kbH, dock.open, dock.panelHeight, boxH])
+
+  useEffect(() => () => {
+    if (blurZeroTimerRef.current) clearTimeout(blurZeroTimerRef.current)
+  }, [])
+
   return (
-    <View className="min-h-screen bg-background">
-      {/* 顶部条：只在页面最上方，随原生页面滚动会滚走（专注编辑页本来就让输入区占满） */}
-      <View className="flex flex-row items-center justify-between px-4" style={{ height: 48 }}>
+    <View
+      className={`bg-background ${fontClass}`}
+      style={{ height: '100vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
+    >
+      {/* 顶部条：固定不滚（整个页面不滚动，v2a） */}
+      <View
+        className="flex flex-row items-center justify-between px-4"
+        style={{ height: HEADER_H, flexShrink: 0 }}
+      >
         <Text className="text-sm font-medium text-foreground">专注编辑（实验）</Text>
         <View
           className="flex flex-row items-center justify-center px-4 rounded-lg"
@@ -122,13 +174,16 @@ export default function FocusEditPage() {
         </View>
       </View>
 
-      <View className="px-4 pb-16">
-        {/* 唯一的外层框：面板态与键盘态共用同一位置（与详情页 #question-box 同构） */}
-        <View id="focus-edit-box">
-          {dock.open ? (
+      {/*
+        唯一输入盒子：键盘态 = 固定高度原生 Textarea（框内滚动自管）；面板态 = 同尺寸盒子里换成
+        KeyboardScrollView + DockPanelEditor（让面板校正有滚动容器）。位置左右各 16px。
+      */}
+      <View id="focus-edit-box" className="mx-4" style={{ height: boxH, flexShrink: 0 }}>
+        {dock.open ? (
+          <KeyboardScrollView kb={kb} className="w-full rounded-xl bg-background" contentClassName="px-3 py-2">
             <DockPanelEditor
               className="border-0 ring-0 rounded-xl"
-              style={{ minHeight: 160 }}
+              style={{ minHeight: Math.max(96, boxH - 16) }}
               text={dock.panelText}
               pos={dock.pos}
               subscribe={dock.subscribePanel}
@@ -138,56 +193,73 @@ export default function FocusEditPage() {
               boxSelectorRef={dock.panelBoxSelectorRef}
               placeholder="在这里编辑"
             />
-          ) : (
-            <Textarea
-              className="border-0 ring-0 rounded-xl"
-              // autoHeight + minHeight（D-209：不给 Textarea 传固定 height），内容长了靠原生页面滚动
-              autoHeight
-              style={{ minHeight: 160 }}
-              value={text}
-              placeholder="在这里编辑"
-              maxlength={-1}
-              cursor={caret.cursor}
-              focus={caret.focus}
-              blurEdge={caret.blurEdge}
-              nudgeSel={caret.nudgeSel}
-              showConfirmBar={dock.textareaBridge.showConfirmBar}
-              cursorSpacing={dock.keyboardCursorSpacing}
-              // ⛔ 刻意不传 revealBox：不留自定义滚动/居中，键盘避让走原生 adjust-position
-              onClick={(e) => dock.textareaBridge.onDockTap(e)}
-              onTouchEnd={(e) => dock.textareaBridge.onDockTouchEnd(e)}
-              onInput={(e) => {
-                tr('ta.onInput', {
-                  len: e.detail.value.length,
-                  cur: typeof e.detail.cursor === 'number' ? e.detail.cursor : -1,
-                  tail: e.detail.value.slice(-2),
-                })
-                setText(e.detail.value)
-                textRef.current = e.detail.value
-                caret.track(e.detail.cursor, e.detail.value)
-                dock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
-              }}
-              onBlur={(e) => {
-                const c = (e.detail as { cursor?: number } | undefined)?.cursor
-                tr('ta.blur', { cur: typeof c === 'number' ? c : -1 })
-                setText(textRef.current)
-                caret.blur(c)
-                dock.textareaBridge.onDockBlur(c)
-              }}
-              onFocus={(e) => {
-                if (!dock.textareaBridge.onDockFocus(e)) return
-                // D-220：原生 bindfocus 的 detail.height 就是键盘高度（唯一同步来源）；写回 kb 供面板/固定栏用
-                const h = Math.round(Number((e.detail as { height?: number } | undefined)?.height) || 0)
-                tr('ta.focus', { h, known: caret.hasKnownPosition() ? 1 : 0 })
-                if (h > 0) kb.reportKeyboardHeight(h)
-                caret.track((e.detail as { cursor?: number } | undefined)?.cursor)
-              }}
-            />
-          )}
-        </View>
+          </KeyboardScrollView>
+        ) : (
+          <Textarea
+            className="border-0 ring-0 rounded-xl"
+            // 🔴 D-378（v2a，M159 唯一例外）：固定高度铺满可用区；上下 padding 必须为 0，外壳内容盒
+            // = height 才与内层同高（否则复现 D-209 的「半行露在框外」）。⛔ 别扩散到详情页/记忆页。
+            style={{ height: boxH, paddingTop: 0, paddingBottom: 0 }}
+            value={text}
+            placeholder="在这里编辑"
+            maxlength={-1}
+            cursor={caret.cursor}
+            focus={caret.focus}
+            blurEdge={caret.blurEdge}
+            nudgeSel={caret.nudgeSel}
+            showConfirmBar={dock.textareaBridge.showConfirmBar}
+            cursorSpacing={dock.keyboardCursorSpacing}
+            // D-378：v2a 的核心开关——不让微信推页面（页面不滚），键盘让位靠上面的框高自己让
+            adjustPosition={false}
+            // ⛔ 刻意不传 revealBox / 不调 reveal：键盘避让不归 JS 管线管
+            onClick={(e) => dock.textareaBridge.onDockTap(e)}
+            onTouchEnd={(e) => dock.textareaBridge.onDockTouchEnd(e)}
+            onInput={(e) => {
+              tr('ta.onInput', {
+                len: e.detail.value.length,
+                cur: typeof e.detail.cursor === 'number' ? e.detail.cursor : -1,
+                tail: e.detail.value.slice(-2),
+              })
+              setText(e.detail.value)
+              textRef.current = e.detail.value
+              caret.track(e.detail.cursor, e.detail.value)
+              dock.textareaBridge.onDockInput(e.detail.cursor, e.detail.value)
+            }}
+            onBlur={(e) => {
+              focusedRef.current = false
+              const c = (e.detail as { cursor?: number } | undefined)?.cursor
+              tr('ta.blur', { cur: typeof c === 'number' ? c : -1 })
+              setText(textRef.current)
+              caret.blur(c)
+              dock.textareaBridge.onDockBlur(c)
+              // 键盘收起的兜底：系统没来 onKeyboardHeightChange(0) 时 350ms 后仍未聚焦就把键盘高归零
+              if (blurZeroTimerRef.current) clearTimeout(blurZeroTimerRef.current)
+              blurZeroTimerRef.current = setTimeout(() => {
+                blurZeroTimerRef.current = null
+                if (!focusedRef.current) kb.reportKeyboardHeight(0)
+              }, 350)
+            }}
+            onFocus={(e) => {
+              if (!dock.textareaBridge.onDockFocus(e)) return
+              focusedRef.current = true
+              if (blurZeroTimerRef.current) {
+                clearTimeout(blurZeroTimerRef.current)
+                blurZeroTimerRef.current = null
+              }
+              // D-220：原生 bindfocus 的 detail.height 就是键盘高度（唯一同步来源）；写回 kb 供框高/面板用
+              const h = Math.round(Number((e.detail as { height?: number } | undefined)?.height) || 0)
+              tr('ta.focus', { h, known: caret.hasKnownPosition() ? 1 : 0 })
+              if (h > 0) kb.reportKeyboardHeight(h)
+              caret.track((e.detail as { cursor?: number } | undefined)?.cursor)
+            }}
+          />
+        )}
+      </View>
 
-        <Text className="mt-4 block text-xs text-muted-foreground">
-          实验页：只验证输入体验（点按定位 / 回车 / 删除 / 符号面板 / 切回键盘），不保存内容。验完即删。
+      <View className="px-4 pt-2">
+        <Text className="block text-sm text-muted-foreground">
+          实验页 v2a：页面不滚动，输入框固定高度（框内滑动），页面键盘防顶起已关闭。只验证输入体验（点按定位 /
+          回车 / 删除 / 符号面板 / 切回键盘），不保存内容。验完即删。
         </Text>
       </View>
 
