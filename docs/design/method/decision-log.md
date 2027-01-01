@@ -12805,4 +12805,22 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **诚实边界**：模拟器无安卓软键盘，实验页交互**未真机验证**；实验页不含「回填详情页」，不代表正式交互方案；`useSymbolDock` 的 `kb.scrollBy/scrollTo` 在本页无 scroll-view 消费（会多几次 state 更新，属预期）；三种平台差异（Android `adjust-position` 是否推窗口/固定栏位置、iOS 上推导航栏、面板态在普通页面滚动下的表现）全靠真机回执。
 - **怎么测**：报告 v1.36 附录 **C3y-实验**（打开任一题目详情页 → 「诊」→「专注编辑实验（临时）」→ 先滑到中部 → 第一次点中部看是否回顶 → 回车/删除 → 下部重复 → Ω 符号面板看光标落点 → 切回系统键盘 → 文末 → 完成返回；回执模板在附录里）。
 - **⛔ 不许请回的旧坑**：把实验页改成内嵌自定义 `ScrollView` 再调 `reveal`/居中（那就回到 D-351~D-376 的老路）；用原生 `editor` 作符号插入（D-223 已否，除非重新取证）；实验未真机验收前宣称「专注编辑已解决」；把实验页当正式功能继续加功能（验完即删，正式迁移另立决策）。
+## D-378（2027-01-01）专注编辑实验页改 v2a——忠实还原社区「全屏输入」（固定高度原生框＋页面不滚＋adjustPosition=false），D-209 仅此页破例
 
+- **触发**：思傅对 `2027.01.01.1`（D-377 实验页 v1）做了 A1~A4（17 轮面板往返）并回传 800 条真机日志 `gk-trace-01-01-092637.txt`（头部 `01-01 08:27 · 29d9e7c3`，断网不影响本地日志）。回执 A1 0/5、A2 0/3、A3 0/3、A4 中段 1/3＋文末 5/6，多为「切系统键盘直接回到文本框顶部/上部/中部」。**v1 判为搭错**（不能据此判「专注编辑」方向无效）。思傅拍板：**选 v2a、批准破例**，规则服务于更好实现，「先小范围试验，成熟后再扩充」。
+- **v1 日志取证（三条实证）**：
+  - ① 实验页没有滚动容器 ⇒ `useSymbolDock` 的 `kb.scrollBy/scrollTo` 全空转（每轮开面板 3 条 `kb.by dst 195~1234`、切回 `swap.write dy 39~322×2`），切回实测 box top 每轮 -6/-203/-237/-254/-306/-323/-417/-652（视口完全由原生决定）；
+  - ② 没传 `revealBox` ⇒ `adjust-position` 仍默认 true；2046 字 autoHeight 框 1264~1298px 对 702 窗口，原生按框顶对齐 ⇒ 3 轮切回 box top≈-6（回顶部）、其余任意；
+  - ③ 面板态自绘行高 24 vs 原生 ~21.5 且窗口滚动位未变 ⇒ 行号上移 ~4 行（19→15），**光标没丢**；**好结果**：`dock.open` 的 pos 17/17 = 真实光标，无一次落文末 2046 ⇒ D-376 两段式开面板有效。
+- **根因归纳**：v1 是「autoHeight 全文框 + 页面滚动 + 原生 adjust-position + 对空 scroll-view 的 JS 校正」三不像；社区「全屏输入」（微信服务市场「灵感日记」案例）漏学的另一半 = **固定高度≈可视区原生框（框内滚动）+ `adjust-position=false` + 整页不滚**。
+- **v2a 改法（`src/pages/focus-edit/index.tsx` + `index.config.ts`）**：
+  1. 页面 `height: '100vh'` + `overflow: 'hidden'` + `index.config.ts` `disableScroll: true` ⇒ 整页不滚；
+  2. `Textarea` 固定高度 `boxH = max(160, winH − 顶栏48 − 底部占用 − 间隙8)`；底部占用 = 面板开时 `dock.panelHeight`、键盘态 `kbH + DOCK_ACCESSORY_HEIGHT(46)`、静默 0；`winH` 每拍现读 `rawWindowInfo()?.windowHeight`（键盘挤小时不把可见区算高）；长文本滚动交**原生 textarea 内部**；
+  3. `adjustPosition={false}`、**不传 `revealBox`**（不调 reveal）；
+  4. 面板态（方案 a）：把 `DockPanelEditor` 放进同尺寸 `#focus-edit-box`，外面套 `KeyboardScrollView kb={kb}`（面板 reveal/swap 校正终于有滚动容器可消费）；
+  5. D-209 固定高度禁例**仅此页破例**：`style={{ height: boxH, paddingTop: 0, paddingBottom: 0 }}`（外壳 `box-sizing:border-box` 内容盒 === height，内层同高不溢出；不传 autoHeight）；**不改** `ui/textarea.tsx`（共享组件 0 改动）；
+  6. 补 `useFontScaleClass` + `text-sm`（P-063 大字/字阶护栏、ui:check V3 新增文件检查），新增 `tr('fe.layout', {win,kb,open,panel,acc,box})` 埋点供日志核对几何。
+- **门禁与负样本**：M159 改成显式例外常量 `FOCUS_FILL_OK = 'src/pages/focus-edit/index.tsx'`（仅该文件获准 `height:`，且必须 `paddingTop: 0`+`paddingBottom: 0`+无 `autoHeight`；断言 `focusFillSites === 1` 防扩散；属性区扫描窗口 2000→3200，实验页调用点约 2.4KB）；新增 **M282**（A v2a 五要点源码锁 / B 破例边界：详情页/记忆页仍禁 height / C 例外必须显式写在 M159）；`tsc=0`、ESLint 0；全量 35 模块 **333/333 PASS**；D-378 负样本 **7/7**（去 `adjustPosition`、改回 autoHeight、padding 不归零、去 disableScroll、面板态不套 KeyboardScrollView、boxH 不扣底部占用、例外扩散到详情页，全部抓出并逐字节还原）。
+- **构建/上传**：三步构建角标 **`01-01 10:04 · 38e1a6a6`**；`release-check --dev` **14/2/0**；上传开发版 **`2027.01.01.2`**（TOTAL 1,640,546 B）。提交 `782fc01c feat(D-378)`、`38e1a6a6 test(D-378)`，**未 push**。报告升 **v1.37**（v2a 条目、D-377 块引用标历史、附录 C3y-实验 重写为 v2a 步骤与回执模板）。
+- **诚实边界**：模拟器无安卓软键盘，以下全部**未真机验证**：① 键盘弹起瞬间框高骤缩（`boxH` 随 `kbH` 变）是否会重置原生光标/选区（D-210 风险点，v2a 为了忠实社区做法先按「随键盘高度调框高」实现）；② 面板态 `KeyboardScrollView` 在普通页里的 reveal/swap 校正；③ 原生框内滚动 + 固定栏 46px 遮挡下光标可见性；④ 面板态卸载/复挂 Textarea 的连续性。不代表正式迁移方案；回执后按数据再决定是否进入正式迁移/是否冻住首焦点高度。
+- **⛔ 不许请回的旧坑**：v1 三不像（autoHeight 全文框 + 页面滚动 + adjust-position，外加对空 scroll-view 的 JS 校正）；把 `height:` 例外扩散到详情页/记忆页（M159 B/M282 B 会抓）；为 v2a 去改 `ui/textarea.tsx`（本轮 0 改动）；未真机验收宣称「专注编辑已解决」。
