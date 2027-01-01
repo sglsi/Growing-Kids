@@ -67,7 +67,10 @@ export default defineAppConfig({
     // H5 扫码登录·手机端落地页（电脑浏览器无 wx.login；手机微信扫码后打开本页授权）
     'pages/scan-login/index',
     // P-042：资料文件内容编辑（PDF 加/删页 + Word 保真改写），由资料库/导出产物卡片「⋯」进入
-    'pages/doc-editor/index'
+    'pages/doc-editor/index',
+    // 🔬 D-377 专注编辑最小实验页（2026-01-01 思傅批准；入口在详情页「诊」面板里）
+    //    ⛔ 实验页：验完连同诊断面板入口一起删，不要当正式功能迭代。
+    'pages/focus-edit/index'
   ],
   window: {
     backgroundTextStyle: 'light',

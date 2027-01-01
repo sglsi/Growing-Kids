@@ -34,6 +34,14 @@ export default function DevTracePanel() {
       Taro.setClipboardData({ data: traceCopyText() })
     } catch { /* 忽略 */ }
   }
+  /** 🔬 D-377 临时入口：进「专注编辑」最小实验页（验完随实验页一起删） */
+  const goFocusExperiment = () => {
+    try {
+      setOpen(false)
+      Taro.navigateTo({ url: '/pages/focus-edit/index' })
+    } catch { /* 忽略 */ }
+  }
+
   const handleClear = () => {
     traceReset()
     setText(traceCopyText())
@@ -161,6 +169,12 @@ export default function DevTracePanel() {
           <View style={{ marginLeft: 8, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, backgroundColor: '#555555', borderRadius: 8 }} onClick={() => setOpen(false)}>
             <Text style={{ fontSize: 12, color: '#ffffff' }}>关闭</Text>
           </View>
+        </View>
+      </View>
+      {/* 🔬 D-377 临时入口行（验完删） */}
+      <View style={{ display: 'flex', flexDirection: 'row', marginTop: 8 }}>
+        <View style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, backgroundColor: '#0B7A55', borderRadius: 8 }} onClick={goFocusExperiment}>
+          <Text style={{ fontSize: 12, color: '#ffffff' }}>专注编辑实验（临时）</Text>
         </View>
       </View>
       <ScrollView
