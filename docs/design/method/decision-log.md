@@ -12838,3 +12838,22 @@ OCR 正文相似度：p06 **100.00%**、p07 97.94%、p09 97.98%、p06gray 98.30%
 - **诚实边界**：模拟器 8/8 只证明 v2a 页面自身几何与 useSymbolDock 状态链正确；**原生 adjust-position、原生框内滚动、真实点框被甩顶（kb.scroll top:0）在模拟器复现不了**，真机仍按报告附录 C3y-实验（2027.01.01.3）验收；`kb.scrollBy/scrollTo` 在键盘态仍无滚动消费者（v2a 设计使然，原生框内滚动兜底）。
 - **⛔ 不许请回**：把模拟键盘/`__feMock` 写进详情页/记忆页（M283 阻断）；把模拟器 8/8 宣称为「v2a 真机已验证」；自动化脚本绕开实验页去驱动正式页面；卸载不 delete `__feMock`。
 
+
+## D-380（2027-01-01）MiniTest 云测四轮取证——S5 抢跑/云真机无 IME 定论；负样本 BAK 残留复活旧代码根修
+
+**背景**：思傅指定「先 MiniTest 云测」验证专注编辑实验页（v2a）在真机的三类行为（adjust-position/框内滚动/点框甩顶）。四轮云测（任务 223646→…→223768，WeTestC2）+ 本机取证，把每一轮失败都钉到了根因。
+
+**云测定论**（铁证=report/v2/overview + case_running_log 接口，SPA 逆向所得）：
+- **evaluate 信封**：云测 minium 返回 `{id,result:{...}}`，脚本必须拆包（`_unwrap` 只剥纯信封层）。
+- **minium 1.6.2 API 面**：`get_element` 无 timeout 参数；`Element.tap` 可用（返回命中坐标）。
+- **S3 双路径**：模拟点框动不了原生光标 ⇒ 开面板后原生卸载失焦，blur 回声携带原生真位（文末）回写面板位（use-symbol-dock onDockBlur openRef 分支）；**真实点击时原生光标就在点击处=回写值即锚定值，机制本身正确**。自测期望改「锚定(track)∥blur回写原生真位」双路径，detail 记路径。⛔ 不能拿模拟点框的 JS 假位置当真机锚定断言的唯一期望。
+- **WeTest 云真机无 IME**（⛔ 用云测验真键盘）：tap 成功、0 次 onKeyboardHeightChange、kbH 恒 0 ⇒ TC2/TC3 改「轮询 6s 等键盘→无键盘先断言点框不破页（scroll_y=0、不误开面板）→如实 skipTest」。真键盘几何只能实体真机（C3y）。
+- **S5/S6 抢跑**：`backToKeyboard` 无缓存时等 SelectorQuery 实测，兜底 `PRE_SWAP_CAPTURE_WAIT_MS=1100ms`（云真机实测 1122ms）；固定 sleep(800)/sleep(300) 必然抢跑断言。改 `waitGeom` 轮询（等 open 收拢 ≤3s / 几何复原 ≤2.5s，detail 记 closedIn/restoredIn）。内部行为本就正确：focusAt 1488=面板位、box 复原、caret 保留。
+
+**⛔ 工程根因（比云测本身更重要）**：
+1. **负样本 BAK 残留复活旧代码**：d378/d379 负样本脚本「启动无条件写回 BAK_DIR 残留 .orig」——残留是任意旧版本内容时，等于把旧代码写回工作区。实锤链：16:27 负样本启动复活 D-379 时代旧页面 → 16:28:50 commit f8d4d6ee 把旧内容提交（S3 双路径被回退、waitGeom 丢失，**commit message 与实际内容不符**）→ 开发者工具编译缓存又把旧页面模块混进新角标包（S3双路径+旧S5 混合体跑上云真机）。修复：残留恢复改 `git checkout`（与 HEAD 有差异才还原）、清空全部 bak 残留、`cli cache --clean compile`。**教训：任何「写盘→还原」的测试基建，还原必须以 git 为真相源，不能信自己的备份文件**；commit message 描述与 diff 必须人工对一眼。
+2. **D-251 dirty 判定两处根因**：`collectGit` 对 porcelain 全局 trim 吃掉首行前导空格 ⇒ 首行路径解析错位、豁免失效（历轮 dirty 假象之源）；台账 `.workbuddy/` 不入 commit 的约定（D-369 起）未落地到闸门。均已修（0b1bb28a）。
+
+**产物**：开发版 **`2027.01.01.6`**（角标 `01-01 20:39 · b41a509f`，TOTAL 1,675,728B，dist 特征核验 closedIn/路径= 齐全）；模拟器 8/8（S3 双路径、S5 closedIn=501、S6 restoredIn=102）；M123/159/282/283=17/17、负样本 6/6（脚本已修后复跑）、tsc src 0、release-check 14/2/0。提交：`2dd32491`(S3双路径)、`4dcc5100`(云测用例入库)、`0b1bb28a`(D-251 根修)、`f8d4d6ee`(名不符实，已被 b41a509f 纠正内容)、`a4595f6f`(TC2/TC3 skipTest)、`b41a509f`(恢复双路径+轮询)。均未 push。
+
+**诚实边界**：云测四轮的最终结论是「TC1 状态链真机成立（除抢跑已修）+TC2/TC3 环境受限 skip」；**真键盘三类行为（adjust-position/框内滚动/点框甩顶）云测平台测不了**，仍按 C3y 实体真机验收 `2027.01.01.6`；云测 API 自动提测卡在「用例绑定格式未暴露」（POST /case_plan 建计划成功但用例数 0），提测仍走 UI。
