@@ -373,4 +373,17 @@ m.test('🔴 diffCursor：从文本差值算真实插入点（detail.cursor 在�
   }
 })
 
+m.test('🔴 D-381 换行编辑光标锚点：只采信原生 detail.cursor，不扩大到普通输入', async (c) => {
+  const resolve = CARET.resolveNewlineEditCursor
+  c.ok(typeof resolve === 'function', '缺少 resolveNewlineEditCursor 纯函数')
+  // gk-trace-01-01-212738.txt 实测：删 \n 后原生 1816（行35结尾），diff 1817（跨到行36开头）
+  c.eq(resolve('XY\nZ', 'XYZ', 1, 2), 1, '删换行：采信原生 cursor（回上一行尾，不跨行）')
+  c.eq(resolve('XYZ', 'XY\nZ', 2, 3), 2, '插换行：采信原生 cursor（不跨过 \\n）')
+  c.eq(resolve('XY\nZ', 'XYZ', -1, 2), 2, '原生 cursor 缺失/无效时退回 diffCursor')
+  c.eq(resolve('XY\nZ', 'XYZ', 99, 2), 2, '原生 cursor 越界时退回 diffCursor')
+  c.eq(resolve('abc', 'abcd', 2, 4), 4, '非换行中间插入仍以文本差值为准（detail.cursor 不可信）')
+  c.eq(resolve('abc,def', 'abc,ef', 7, 4), 4, '非换行中间退格仍以文本差值为准')
+  c.eq(resolve('abc', 'abc', 1, 3), 3, '文本没变不采信原生 cursor')
+})
+
 export default m
